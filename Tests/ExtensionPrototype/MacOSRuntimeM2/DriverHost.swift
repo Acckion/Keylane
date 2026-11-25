@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Network
 import os
 @testable import KeylaneCore
 
@@ -26,7 +27,7 @@ import os
                     try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try file.body.write(to: path, options: .withoutOverwriting)
                 }
-                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects"] {
+                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess"] {
                     try MacOSReviewedRaycastViewAdapter.wrapper(command: name + ".tsx")
                         .write(to: scratch.appendingPathComponent(name + "Entry.mjs"), options: .withoutOverwriting)
                 }
@@ -48,10 +49,61 @@ import os
             ownership = nil
         }
         let observed = ObservedEffects()
+        let dataProbe = FixtureDataHTTP()
+        let network = mode.hasPrefix("view-production-b04-data-") ? dataProbe.transport() : nil
         let driver = MacOSRestrictedNoViewDriver(application: .main, expectedDigest: mode == "helper-digest" ? "" : FixtureSigning.digest,
                                                  signingRequirement: FixtureSigning.requirement, ownership: ownership,
                                                  deliver: { observed.record($0) },
-                                                 storage: mode.hasPrefix("batch-02-") ? .init(root: scratch) : nil)
+                                                 storage: mode.hasPrefix("batch-02-") || mode.hasPrefix("view-production-b04-")
+                                                    || mode.hasPrefix("batch-04-cache-") ? .init(root: scratch) : nil,
+                                                 network: network)
+        if mode.hasPrefix("batch-04-sqlite-") {
+            do {
+                let allowed = mode.hasSuffix("allowed")
+                let bytes = try Data(contentsOf: scratch.appendingPathComponent("Batch04SQLite.js"))
+                let id = UUID().uuidString
+                let lease = OSAllocatedUnfairLock(initialState: true)
+                let receipt = StoreRuntimeBridge.Receipt(
+                    provenance: .init(installation: .init(id: id, generation: 0),
+                                      entry: "src/main.js", projectDigest: "", runtimeDigest: ""),
+                    artifactDigest: MacOSExtensionBuild.hash(bytes))
+                var launch = StoreGuestLaunchContext(arguments: ["mode": allowed ? "allowed" : "denied"])
+                launch.packagedAssets = ["/assets/sample.sqlite": try Data(contentsOf: scratch.appendingPathComponent("batch-04-fixture.sqlite"))]
+                let ticket = StoreGuestRunTicket(id: UUID(), profileID: UUID(),
+                    installation: .init(id: id, generation: 1), receipt: receipt,
+                    commandID: "extension:raycast:fixture/batch-04/sql",
+                    capabilities: allowed ? [MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite]
+                        : [MacOSReviewedRaycastAssets.capability],
+                    launchContext: launch, macOSLease: lease, liveLease: { lease.withLock { $0 } })
+                try await driver.run(bytes: bytes, ticket: ticket)
+                exit(0)
+            } catch {
+                FileHandle.standardError.write(Data(String(describing: error).utf8))
+                exit(1)
+            }
+        }
+        if mode.hasPrefix("batch-04-cache-") {
+            do {
+                let phase = String(mode.dropFirst("batch-04-cache-".count))
+                let bytes = try Data(contentsOf: scratch.appendingPathComponent("Batch04Cache.js"))
+                let installation = "00000000-0000-4000-8000-000000000004"
+                let lease = OSAllocatedUnfairLock(initialState: true)
+                let receipt = StoreRuntimeBridge.Receipt(
+                    provenance: .init(installation: .init(id: installation, generation: 0),
+                                      entry: "src/main.js", projectDigest: "", runtimeDigest: ""),
+                    artifactDigest: MacOSExtensionBuild.hash(bytes))
+                let ticket = StoreGuestRunTicket(id: UUID(), profileID: UUID(),
+                    installation: .init(id: installation, generation: 1), receipt: receipt,
+                    commandID: "extension:raycast:fixture/batch-04/main",
+                    capabilities: phase == "denied" ? [] : [MacOSReviewedRaycastCache.capability],
+                    launchContext: .init(arguments: ["mode": phase]), macOSLease: lease, liveLease: { lease.withLock { $0 } })
+                try await driver.run(bytes: bytes, ticket: ticket)
+                exit(observed.history.isEmpty ? 0 : 1)
+            } catch {
+                FileHandle.standardError.write(Data(String(describing: error).utf8))
+                exit(1)
+            }
+        }
         if mode.hasPrefix("batch-03-hud-") {
             do {
                 let allowed = mode == "batch-03-hud-allowed"
@@ -65,6 +117,27 @@ import os
         if mode.hasPrefix("view-production-") {
             do {
                 try await runThroughRegistry(driver: driver, scratch: scratch, withCapabilities: false, viewMode: mode)
+                if mode == "view-production-b04-data-allowed" {
+                    let trace = await dataProbe.events()
+                    guard trace.contains("aborted:/old"), trace.contains("request:/new"), trace.contains("request:/favicon.ico"),
+                          !trace.contains("completed:/old") else {
+                        FileHandle.standardError.write(Data(String(describing: trace).utf8))
+                        exit(1)
+                    }
+                } else if mode == "view-production-b04-data-close" {
+                    for _ in 0..<20 {
+                        if await dataProbe.events().contains("aborted:/old") { break }
+                        try await Task.sleep(for: .milliseconds(10))
+                    }
+                    let trace = await dataProbe.events()
+                    guard trace == ["request:/old", "aborted:/old"] else {
+                        FileHandle.standardError.write(Data(String(describing: trace).utf8))
+                        exit(1)
+                    }
+                } else if mode == "view-production-b04-data-denied" {
+                    let trace = await dataProbe.events()
+                    guard trace.isEmpty else { exit(1) }
+                }
                 let expected = mode == "view-production-effects"
                     ? ["clear:false", "close:false:suspended", "View HUD", "root:true", "close:false"] : []
                 if observed.history != expected {
@@ -529,6 +602,168 @@ import os
         }
     }
 
+    private actor FixtureDataHTTP {
+        var trace: [String] = []
+        func events() -> [String] { trace }
+
+        nonisolated func transport() -> MacOSReviewedHTTP {
+            MacOSReviewedHTTP(hosts: ["fixture.example"], resolve: { _ in [IPv4Address("93.184.216.34")!] },
+                exchange: { destination, _, _ in try await self.exchange(destination.target) })
+        }
+
+        func exchange(_ target: String) async throws -> Data {
+            trace.append("request:" + target)
+            if target == "/old" {
+                do { try await Task.sleep(for: .milliseconds(600)) }
+                catch { trace.append("aborted:" + target); throw error }
+            }
+            let body: Data
+            let contentType: String
+            if target == "/favicon.ico" {
+                body = Data([0, 128, 255])
+                contentType = "image/x-icon"
+            } else {
+                body = Data(#"{"value":"RESULT"}"#.replacingOccurrences(of: "RESULT", with: String(target.dropFirst())).utf8)
+                contentType = "application/json"
+            }
+            trace.append("completed:" + target)
+            return Data("HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\n\r\n".utf8) + body
+        }
+    }
+
+    private static func exerciseDataAccess(mode: String, admission: MacOSExtensionRunAdmission,
+                                           context: RaycastStoreInstallCoordinator.RunContext, profileID: UUID,
+                                           seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver) async throws {
+        let allowed = mode == "view-production-b04-data-allowed"
+        let closes = mode == "view-production-b04-data-close"
+        let mailbox = MacOSReviewedViewSession.Mailbox()
+        var frames: [String] = []
+        let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox) { snapshot, revision in
+            frames.append(snapshot.markdown)
+            if closes {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    mailbox.submit(.finish, revision: revision)
+                }
+                return
+            }
+            let fields = snapshot.markdown.split(separator: "|", omittingEmptySubsequences: false)
+            guard fields.count == 6 else { mailbox.submit(.finish, revision: revision); return }
+            let action: String?
+            if !allowed {
+                if snapshot.markdown == "old|http-denied|-|asset-denied|sql-denied|0" { mailbox.submit(.finish, revision: revision) }
+                return
+            } else if fields[0] == "old" {
+                action = "Switch"
+            } else if fields[1] != "new" {
+                action = nil
+            } else if fields[3] == "2" {
+                action = "More"
+            } else if fields[5] == "0" {
+                action = "Probe"
+            } else if fields[2] == "0,128,255" {
+                mailbox.submit(.finish, revision: revision)
+                action = nil
+            } else {
+                action = nil
+            }
+            if let action, let item = snapshot.actions.first(where: { $0.title == action }) {
+                mailbox.submit(.action(.action(item.id)), revision: revision)
+            }
+        }
+        try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
+            try await admission.start(context, profileID: profileID, seal: seal, driver: driver)
+        }
+        if closes {
+            guard frames == ["old|-|-|2|测试:0,128,255|0"] else { throw CocoaError(.fileReadCorruptFile) }
+            return
+        }
+        let expected = allowed ? "new|new|0,128,255|2,4|测试:0,128,255|4" : "old|http-denied|-|asset-denied|sql-denied|0"
+        guard frames.last == expected, !frames.contains(where: { $0.contains("|old|") }) else {
+            FileHandle.standardError.write(Data(String(describing: frames).utf8))
+            throw CocoaError(.fileReadCorruptFile)
+        }
+    }
+
+    private static func exerciseBatch04(mode: String, admission: MacOSExtensionRunAdmission,
+                                        context: RaycastStoreInstallCoordinator.RunContext, profileID: UUID,
+                                        seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver) async throws {
+        let allowed = mode == "view-production-b04-storage"
+        let denied = mode == "view-production-b04-denied"
+        let hideBeforeCommit = mode == "view-production-b04-hidden"
+        let route = hideBeforeCommit ? ["Store"] : denied ? ["Store", "Use cache"] :
+            ["Switch", "Resolve old", "Resolve new", "Advance", "Rollback", "Warm", "Store", "Use cache"]
+        let mailbox = MacOSReviewedViewSession.Mailbox()
+        var frames: [MacOSReviewedViewSession.Detail] = []
+        var visible = true
+        let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, isActive: { visible }) { snapshot, sequence in
+            frames.append(snapshot)
+            if sequence < route.count, let action = snapshot.actions.first(where: { $0.title == route[sequence] }) {
+                mailbox.submit(.action(.action(action.id)), revision: sequence)
+                if hideBeforeCommit { visible = false }
+            } else {
+                mailbox.submit(.finish, revision: sequence)
+            }
+        }
+        do {
+            try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
+                try await admission.start(context, profileID: profileID, seal: seal, driver: driver)
+            }
+            if hideBeforeCommit { throw CocoaError(.fileReadCorruptFile) }
+        } catch is CancellationError where hideBeforeCommit && frames.count == 1 {
+            frames = []
+            let reopened = MacOSReviewedViewSession.Presentation(mailbox: mailbox) { snapshot, sequence in
+                frames.append(snapshot)
+                mailbox.submit(.finish, revision: sequence)
+            }
+            try await MacOSReviewedViewSession.$presentation.withValue(reopened) {
+                try await admission.start(context, profileID: profileID, seal: seal, driver: driver)
+            }
+            guard frames.map(\.markdown) == ["old|-|0|1|-|0|0|0|ab|-|0"],
+                  frames.allSatisfy({ $0.storageWrites.requiredCapabilities.isEmpty }) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return
+        }
+        if denied {
+            guard frames.map(\.markdown) == [
+                "old|-|0|1|-|0|0|0|ab|-|0", "old|-|0|1|-|0|0|0|ab|-|3", "old|-|0|1|-|0|0|0|ab|v:1,v:2|3"
+            ], frames.allSatisfy({ $0.storageWrites.requiredCapabilities.isEmpty }) else {
+                FileHandle.standardError.write(Data(String(describing: frames.map(\.markdown)).utf8))
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return
+        }
+        let expected = [
+            "old|-|0|1|-|0|0|0|ab|-|0", "new|-|1|1|-|0|0|0|ab|-|0", "new|-|1|1|-|0|0|0|ab|-|0",
+            "new|latest|1|1|-|0|0|0|ab|-|0", "new|latest|1|12|-|0|0|0|ab|-|0",
+            "new|latest|1|12|-|0|0|0|ab|-|0", "new|latest|1|12|warm|0|0|0|ab|-|0",
+            "new|latest|1|12|warm|1|1|8|ba|-|0", "new|latest|1|12|warm|1|1|8|ba|v:1,v:1|0"
+        ]
+        guard frames.map(\.markdown) == expected, allowed, frames[7].storageWrites.requiredCapabilities.count == 2 else {
+            FileHandle.standardError.write(Data(String(describing: frames.map(\.markdown)).utf8))
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        frames = []
+        let reopened = MacOSReviewedViewSession.Presentation(mailbox: mailbox) { snapshot, sequence in
+            frames.append(snapshot)
+            let selection: MacOSReviewedViewSession.Mailbox.Selection
+            if sequence == 0, let cache = snapshot.actions.first(where: { $0.title == "Use cache" }) {
+                selection = .action(.action(cache.id))
+            } else {
+                selection = .finish
+            }
+            mailbox.submit(selection, revision: sequence)
+        }
+        try await MacOSReviewedViewSession.$presentation.withValue(reopened) {
+            try await admission.start(context, profileID: profileID, seal: seal, driver: driver)
+        }
+        guard frames.map(\.markdown) == ["old|-|0|1|warm|1|1|8|ba|-|0", "old|-|0|1|warm|1|1|8|ba|v:1,v:1|0"] else {
+            FileHandle.standardError.write(Data(String(describing: frames.map(\.markdown)).utf8))
+            throw CocoaError(.fileReadCorruptFile)
+        }
+    }
+
     private static func runThroughRegistry(driver: MacOSRestrictedNoViewDriver, scratch: URL, withCapabilities: Bool, viewMode: String? = nil) async throws {
         let key = P256.Signing.PrivateKey(), id = UUID(), revision = String(repeating: "a", count: 40)
         let source = try RaycastStoreSource(slug: "m2-fixture", catalog: .init(revision: revision, slugs: ["m2-fixture"]))
@@ -542,6 +777,8 @@ import os
         if let viewMode {
             let file = if viewMode.hasSuffix("legacy") { "Batch03LegacyRender.js" }
                 else if viewMode.contains("effects") { "Batch03ViewEffects.js" }
+                else if viewMode.hasPrefix("view-production-b04-data-") { "Batch04DataAccess.js" }
+                else if viewMode.hasPrefix("view-production-b04-") { "Batch04DataHooks.js" }
                 else { "Batch03NativeView.js" }
             bytes = try Data(contentsOf: scratch.appendingPathComponent(file))
         } else {
@@ -550,6 +787,11 @@ import os
         let grants = if viewMode == "view-production-no-grant" { Set<String>() }
             else if viewMode == "view-production-effects" {
                 MacOSNoViewCapabilities.navigation.union([MacOSReviewedViewSession.capability, MacOSNoViewCapabilities.toast])
+            } else if viewMode == "view-production-b04-data-allowed" || viewMode == "view-production-b04-data-close" {
+                Set([MacOSReviewedViewSession.capability, MacOSReviewedHTTP.capability,
+                     MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite])
+            } else if viewMode == "view-production-b04-storage" || viewMode == "view-production-b04-hidden" {
+                Set([MacOSReviewedViewSession.capability, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability])
             } else if viewMode != nil { Set([MacOSReviewedViewSession.capability]) }
             else { withCapabilities ? feedbackFixtureCapabilities : [] }
         let original = Data(#"{"name":"m2-fixture","title":"First party","author":"fixture","platforms":["macOS"],"commands":[{"name":"main","title":"Main","mode":"no-view"}]}"#.utf8)
@@ -558,12 +800,17 @@ import os
             metadata["commands"] = [["name": "main", "title": "Main", "mode": "view"]]
         }
         if withCapabilities { metadata["preferences"] = [["name":"label","title":"Label","type":"textfield","required":true]] }
-        let files = [entry: bytes, "package.json": try JSONSerialization.data(withJSONObject: metadata)]
+        var files = [entry: bytes, "package.json": try JSONSerialization.data(withJSONObject: metadata)]
+        let hasData = viewMode?.hasPrefix("view-production-b04-data-") == true
+        if hasData {
+            files["assets/sample.sqlite"] = try Data(contentsOf: scratch.appendingPathComponent("batch-04-fixture.sqlite"))
+            files["assets/rows.json"] = Data(#"{"records":[{"score":-1},{"score":1},{"score":2}]}"#.utf8)
+        }
         let tree = files.map { path, data -> [String: Any] in
             let blob = Data("blob \(data.count)\0".utf8) + data
             let digest = Insecure.SHA1.hash(data: blob).map { String(format: "%02x", $0) }.joined()
             return ["path": path, "sha": digest, "size": data.count, "mode": "100644", "type": "blob"]
-        } + [["path":"src","sha":revision,"mode":"040000","type":"tree"]]
+        } + (hasData ? ["src", "assets"] : ["src"]).map { ["path":$0,"sha":revision,"mode":"040000","type":"tree"] }
         let snapshot = try RaycastStoreSnapshot(source: source, treeSHA: revision,
             recursiveTreeJSON: JSONSerialization.data(withJSONObject: ["sha":revision,"truncated":false,"tree":tree]))
         let project = try RaycastStoreBuildProject(source: .init(snapshot: snapshot, files: files),
@@ -595,6 +842,14 @@ import os
                                                     commandID: command, capabilities: [])
         let context = RaycastStoreInstallCoordinator.RunContext(installation: installed, commandID: command,
                                                                  artifact: artifact, registry: registry)
+        if let viewMode, viewMode.hasPrefix("view-production-b04-data-") {
+            try await exerciseDataAccess(mode: viewMode, admission: admission, context: context, profileID: id, seal: seal, driver: driver)
+            return
+        }
+        if let viewMode, viewMode.hasPrefix("view-production-b04-") {
+            try await exerciseBatch04(mode: viewMode, admission: admission, context: context, profileID: id, seal: seal, driver: driver)
+            return
+        }
         if let viewMode {
             var snapshots: [MacOSReviewedViewSession.Detail] = []
             let mailbox = MacOSReviewedViewSession.Mailbox()

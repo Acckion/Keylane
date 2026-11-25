@@ -89,6 +89,9 @@ package final class MacOSExtensionRunAdmission: Sendable {
 
     static func supports(command: RaycastExtensionManifest.Command, manifest: RaycastExtensionManifest,
                          capabilities: Set<String>) -> Bool {
+        if capabilities.contains(MacOSNoViewCapabilities.sqlite) && !capabilities.contains(MacOSReviewedRaycastAssets.capability) {
+            return false
+        }
         if command.mode == .view {
             return MacOSReviewedViewSession.canRun(capabilities)
                 && !command.disabledByDefault && command.backgroundIntervalSeconds == nil && command.arguments.isEmpty

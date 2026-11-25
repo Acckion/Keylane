@@ -6,6 +6,7 @@ package enum MacOSNoViewCapabilities {
     static let preferences = "preferences.read"
     static let selectedPreferences = "preferences.selection.read"
     static let secretPreferences = "preferences.secrets.read"
+    static let sqlite = "data.sqlite.read"
     static let toast = "feedback.toast"
     static let clipboard = "clipboard.write"
     static let closeWindow = "navigation.close"
@@ -30,7 +31,7 @@ package enum MacOSNoViewCapabilities {
 
     @TaskLocal package static var displayPreferences: DisplayPreferences?
     static let supported = navigation.union([preferences, selectedPreferences, secretPreferences, toast, clipboard, openPreferences, diagnostics, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
-                                             MacOSReviewedRaycastLocalStorage.capability])
+                                             MacOSReviewedRaycastLocalStorage.capability, sqlite])
 
     struct Request: Encodable {
         let cacheSnapshot: String?
@@ -41,6 +42,7 @@ package enum MacOSNoViewCapabilities {
         let preferences: [String: StoreGuestLaunchContext.OrdinaryPreference]
         let preferenceFields: [RaycastExtensionManifest.Field]
         let packagedAssets: [String: Data]?
+        var sqlite: Bool? = nil
         let supportFiles: [String: Data]?
         let toast: Bool
         let clipboard: Bool

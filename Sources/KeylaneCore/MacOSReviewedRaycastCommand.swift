@@ -12,6 +12,8 @@ package enum MacOSReviewedRaycastCommand {
         package let argument: String?
         package let capabilities: Set<String>
         var additionalArguments: [String] = []
+        // Reviewed source only. A manifest or guest cannot supply destinations.
+        var networkHosts: Set<String> = []
         package var argumentNames: [String] { argument.map { [$0] + additionalArguments } ?? [] }
         package var argumentIsOptional: Bool { slug == "lorem-ipsum" && argument != nil }
     }

@@ -9,7 +9,7 @@ package enum MacOSReviewedRaycastAPI {
         .init(path: "node_modules/@raycast/api/index.js", body: Data(([MacOSReviewedRaycastValues.source, MacOSReviewedRaycastCache.source, MacOSReviewedRaycastLocalStorage.source, source].joined(separator: "\n")).utf8)),
         .init(path: "node_modules/@raycast/utils/package.json",
               body: Data(#"{"name":"@raycast/utils","type":"module","main":"index.js"}"#.utf8)),
-        .init(path: "node_modules/@raycast/utils/index.js", body: Data(utilsSource.utf8))
+        .init(path: "node_modules/@raycast/utils/index.js", body: Data(([utilsSource, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataAPI.source].joined(separator: "\n")).utf8))
     ]
 
     private static let utilsSource = #"""

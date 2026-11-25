@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import plistlib
 import re
+import sqlite3
 import shutil
 import subprocess
 import tarfile
@@ -94,7 +95,7 @@ def bundle_react_fixture(task, archive_directory):
                     '--outfile=Batch03React.js'], cwd=task, check=True, capture_output=True, timeout=15)
 
 
-def bundle_native_view_fixtures(host, task):
+def bundle_native_view_fixtures(host, task, batch04):
     # The previous fixture has no Raycast adapter yet. Use a separate project
     # for the exact production adapter so the two @raycast/api modules cannot mix.
     view = task/'view-adapter'
@@ -103,7 +104,10 @@ def bundle_native_view_fixtures(host, task):
     for name in ['react', 'react-reconciler', 'scheduler']:
         shutil.copytree(task/'node_modules'/name, view/'node_modules'/name)
     subprocess.run([str(host), 'reviewed-view-adapter', str(view)], check=True, timeout=10)
-    for name in ['Batch03NativeView', 'Batch03LegacyRender', 'Batch03ViewEffects']:
+    fixtures = ['Batch03NativeView', 'Batch03LegacyRender', 'Batch03ViewEffects']
+    if batch04:
+        fixtures.extend(['Batch04DataHooks', 'Batch04DataAccess'])
+    for name in fixtures:
         shutil.copyfile(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2'/f'{name}.tsx', view/f'{name}.tsx')
         subprocess.run([str(task/'fixture-esbuild'), f'{name}Entry.mjs', '--bundle', '--platform=neutral',
                         '--format=iife', '--global-name=__keylaneCommandExports', '--jsx=automatic', '--main-fields=module,main',
@@ -114,12 +118,16 @@ def bundle_native_view_fixtures(host, task):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--products', type=Path, required=True)
+    parser.add_argument('--package-name', default=re.sub(r'\W', '_', ROOT.name.lower()))
     parser.add_argument('--report', type=Path, required=True)
     parser.add_argument('--batch-01', nargs=2, type=Path, metavar=('COMPILER_ARCHIVE', 'API_ARCHIVE'))
     parser.add_argument('--batch-02', type=Path, metavar='COMPILER_ARCHIVE')
     parser.add_argument('--batch-03', type=Path, metavar='COMPILER_ARCHIVE')
     parser.add_argument('--batch-03-react-archives', type=Path)
+    parser.add_argument('--batch-04', action='store_true', help='Also exercise reviewed view data hooks')
     args = parser.parse_args()
+    if args.batch_04 and not args.batch_03_react_archives:
+        parser.error('--batch-04 requires --batch-03-react-archives')
     if args.batch_03_react_archives and not args.batch_03:
         parser.error('--batch-03-react-archives requires --batch-03')
     identity = broker.m0.resolve_identity()
@@ -159,7 +167,7 @@ def main():
         constants.write_text('enum FixtureSigning { static let digest = ' + json.dumps(digest)
                              + '; static let requirement = ' + json.dumps(requirement) + ' }\n')
         compile_result = subprocess.run(['swiftc', '-parse-as-library', '-target', 'arm64-apple-macos26.0',
-                        '-package-name', 'keylane_macos_runtime_design', '-I', str(args.products),
+                        '-package-name', args.package_name, '-I', str(args.products),
                         str(args.products/'KeylaneCore.o'), str(constants),
                         str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/DriverHost.swift'),
                         '-o', str(host)], capture_output=True, text=True)
@@ -195,13 +203,31 @@ def main():
                 if result.returncode:
                     print(f'{mode}: {result.stderr}')
                 cases[mode] = result.returncode == 0 and not broker.helper_pids(helper)
+        if args.batch_04:
+            with sqlite3.connect(task/'batch-04-fixture.sqlite') as fixture:
+                fixture.execute('CREATE TABLE records (id INTEGER, title TEXT, bytes BLOB)')
+                fixture.execute('INSERT INTO records VALUES (?, ?, ?)', (1, '测试', bytes([0, 128, 255])))
         if args.batch_03_react_archives:
             bundle_react_fixture(task, args.batch_03_react_archives)
-            bundle_native_view_fixtures(host, task)
-            for mode in ['view-session-react', 'view-session-react-group-denied',
+            bundle_native_view_fixtures(host, task, args.batch_04)
+            modes = ['view-session-react', 'view-session-react-group-denied',
                          'view-production-confirm', 'view-production-decline', 'view-production-legacy',
                          'view-production-revoked', 'view-production-no-grant', 'view-production-no-presentation',
-                         'view-production-effects', 'view-production-effects-denied']:
+                         'view-production-effects', 'view-production-effects-denied']
+            if args.batch_04:
+                modes.extend(['view-production-b04-storage', 'view-production-b04-denied', 'view-production-b04-hidden',
+                              'view-production-b04-data-allowed', 'view-production-b04-data-denied',
+                              'view-production-b04-data-close'])
+            for mode in modes:
+                result = subprocess.run([str(host), mode, str(task)], timeout=10, capture_output=True, text=True)
+                if result.returncode:
+                    print(f'{mode}: {result.stderr}')
+                cases[mode] = result.returncode == 0 and not broker.helper_pids(helper)
+        if args.batch_04:
+            for source in ['Batch04Cache', 'Batch04SQLite']:
+                bundle_reviewed_fixture(host, task, args.batch_03, source)
+            for mode in ['batch-04-cache-write', 'batch-04-cache-reopen', 'batch-04-cache-denied',
+                         'batch-04-sqlite-allowed', 'batch-04-sqlite-denied']:
                 result = subprocess.run([str(host), mode, str(task)], timeout=10, capture_output=True, text=True)
                 if result.returncode:
                     print(f'{mode}: {result.stderr}')

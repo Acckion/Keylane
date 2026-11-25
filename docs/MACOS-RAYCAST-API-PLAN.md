@@ -133,3 +133,44 @@ python3 scripts/verify-macos-run-m2.py --products "$PRODUCTS" \
 - 本阶段只支持受监督的 Detail。确认框记住选择、自定义图标、会话外 Toast 按钮和部分外观语义未做到 Raycast 等价。列表、网格、表单及其他页面组件由后续批次负责。签名样板不等于已有公开商店 view 命令通过实机测试。未覆盖 Mac 安装版。
 - 112 项 Swift 定向测试、81 项发布脚本检查、40 项签名运行器检查及 21 项签名构建和商店检查通过。三款原有公开扩展十条无界面命令保持可构建、安装、运行和卸载。
 - [37 项独立证据](evidence/macos-runtime-m2/batch-03-interface-evidence.csv) · [签名运行器复验](evidence/macos-runtime-m2/batch-03-launcher-signed-runtime.json) · [签名构建与真实扩展回归](evidence/macos-runtime-m2/batch-03-launcher-signed-builder.json) · [Raycast 动作菜单](https://developers.raycast.com/api-reference/user-interface/action-panel) · [Raycast 导航](https://developers.raycast.com/api-reference/user-interface/navigation) · [Raycast 确认](https://developers.raycast.com/api-reference/feedback/alert) · [Raycast Toast](https://developers.raycast.com/api-reference/feedback/toast)
+
+## 第 04 批首轮：Promise 与安装内数据
+
+2026-11-25 · EXT-01-a · 独立工作树，前序 [#252](https://github.com/Acckion/Keylane/pull/252) `1b41d0be`，构建底座 [#241](https://github.com/Acckion/Keylane/pull/241)。本轮接入 11 项中的 6 项，不改前序 PR 或旧兼容统计。
+
+| 接口 | 本轮接入 | 已知差异 |
+| --- | --- | --- |
+| `usePromise` | React 当前请求代次、防止旧结果覆盖、取消信号、按游标／页累加、重新验证和失败回滚 | 不增加独立壁钟事件源。等待真实宿主 I/O 的请求将在数据桥补验 |
+| `useCachedPromise` | 先读安装内缓存，可保留前一结果，首屏刷新和乐观回滚复用 `usePromise` | 有界 JSON 值，不支持 Node Buffer 序列化或自定义计时防抖 |
+| `useCachedState` | 支持同名状态共享、命名空间、函数形式更新，跨辅助进程重开恢复 | 只写受保护的 Cache 快照，受现有容量限制。同帧写合并，不新增后台定时器 |
+| `useLocalStorage` | 复用第 02 批安装内存储，支持 JSON 值及读、写、删除 | 不仿真旧 Node 二进制编码 |
+| `useFrecencySorting` | 频率／时间衰减、本地记录、稳定的未访问顺序、支持命名空间和重置 | 每个命名空间只保留优先级最高的 32 条记录，不声称与 Raycast 算式一致 |
+| `withCache` | 无界面和视图命令共用；缓存键区分参数类型，支持重开恢复、过期、结果校验和显式清除 | 未授权时仅计算，无持久化。非 JSON 或超限结果不入缓存 |
+
+视图复用第 02 批的按安装 Cache／LocalStorage。仅持有相应能力时传入快照。每帧变化经有界解码和宿主校验，在会话仍活跃且租约有效时原子提交。读取 hooks 不更新 LRU。离开页面或撤权时不得提交晚到写入。未扩大现有商店命令的授权，未开启网络、未安装覆盖。
+
+112 项 Swift 定向、81 项打包脚本、46 项 Apple Development 签名运行检查通过。6 项新增场景覆盖旧查询迟到、游标分页、失败回滚、两种存储重开、纯缓存过期／自定义校验／清除、无授权和隐藏后晚到写入。签名验证使用首方命令，经同一注册表、签名运行助手与租约接入，不代表公开扩展或已安装 Launcher 实机验收。[签名报告](evidence/macos-runtime-m2/batch-04-data-hooks-signed-runtime.json)
+
+复跑时在第 03 批签名运行器参数上增加 `--batch-04`，同样使用固定 esbuild 与 React 归档。
+
+下一轮以类型化宿主请求接入 HTTP(S) 和受控 SQLite，随后完成 `useFetch`、`useStreamJSON`、`getFavicon`、`executeSQL`、`useSQL`。网络需验证每次连接和跳转的目的地、额度与取消。SQLite 只读能力应绑定明确的数据库来源，不通过原始宿主路径或全盘访问绕过授权。
+
+[Promise 契约](https://developers.raycast.com/utilities/react-hooks/usepromise) · [带缓存的 Promise](https://developers.raycast.com/utilities/react-hooks/usecachedpromise) · [缓存状态](https://developers.raycast.com/utilities/react-hooks/usecachedstate) · [本地存储](https://developers.raycast.com/utilities/react-hooks/uselocalstorage) · [频率排序](https://developers.raycast.com/utilities/react-hooks/usefrecencysorting) · [withCache](https://developers.raycast.com/utilities/functions/withcache)
+
+### 第 04 批收口：受控 HTTP 与只读 SQLite
+
+2026-11-25 · 11 项均已接到当前受限运行器的相应入口。没有新增商店默认授权，也未改动前序 [#252](https://github.com/Acckion/Keylane/pull/252) 或 [#241](https://github.com/Acckion/Keylane/pull/241)。下表按当前隔离支持范围验收，不改旧 CSV 的兼容状态。
+
+| 接口 | 已接通并验证 | 保留差异 |
+| --- | --- | --- |
+| `useFetch` | 受控 GET／HEAD，状态、Content-Type、自定义解析与映射、JSON／文字／二进制响应，查询变更和退出取消 | 只在视图会话中使用。不支持认证、任意头、请求体、完整 Web Fetch 或 Node 网络栈。二进制可用但不进入 JSON 缓存 |
+| `useStreamJSON` | 受控 HTTP(S) 和签名 `file:///assets/` 来源。支持数组路径、按页处理、筛选和转换，不为翻页重复下载 | 每个资源上限 64 KiB，解析后按页消费。尚无大文件的增量下载、落盘和流式读取，不映射宿主文件或 `/support` |
+| `getFavicon` | 生成同源 `/favicon.ico` 描述符及 fallback／mask／size。通过受控 HTTP 复验图标字节 | 不调用第三方 favicon 服务。第 05 批验收原生列表图片渲染 |
+| `executeSQL` | 两种命令模式均使用已签名资源中的 SQLite 字节，支持只读单条 SELECT／CTE、结果额度、JSON／二进制列 | 不开放系统数据库、本机路径、写入、多语句、附加数据库、扩展加载、虚拟表或全盘访问 |
+| `useSQL` | 共用 `executeSQL`，使用已有请求代次和错误状态 | 不弹全盘权限提示。未授权返回错误 |
+
+- HTTP 只由宿主按命令审核记录中的站点授权发出。每跳筛选解析地址后再连接该地址，TLS 仍校验原域名。拒绝保留和私网地址、凭据、自定义端口、跨站重定向和 HTTPS 降级。只支持 IPv4，最多两次同源重定向和 64 KiB 正文。不使用 Cookie、系统 HTTP 代理或鉴权。
+- 请求和结果使用独立的会话编号。宿主仅在上一帧通过活跃界面和租约校验后接收 I/O，响应与原生动作有固定分派顺序。页面退出、请求替换和撤权取消未完成请求。SQLite 在签名辅助进程中查询容量受限的内存副本，宿主不解析来宾 SQLite 文件。
+- 使用生产会话、原生协议、Apple Development 签名辅助进程复验。HTTP 的离线样板覆盖二进制、重定向重新校验、查询替换取消、关闭取消与无授权不发请求。SQLite 以合成数据库复验读取及对写入、附加库、多语句和非资源路径的拒绝。118 项 Swift 核心测试、51 项签名检查和 81 项打包脚本检查通过。默认跳过 1 项需联网的测例，单独试测结果见下。
+- 真实公网 TLS 成功路径仍待验收。对公开 `example.com` 的试测中，本机 DNS 返回 `198.18.0.0/15` 的保留地址，宿主在连接前正确拒绝。没有放宽规则或更改本机网络。尚未用公开商店扩展或实际安装版验收。
+- [签名报告](evidence/macos-runtime-m2/batch-04-data-access-signed-runtime.json) · [useFetch](https://developers.raycast.com/utilities/react-hooks/usefetch) · [useStreamJSON](https://developers.raycast.com/utilities/react-hooks/usestreamjson) · [getFavicon](https://developers.raycast.com/utilities/icons/getfavicon) · [executeSQL](https://developers.raycast.com/utilities/functions/executesql) · [useSQL](https://developers.raycast.com/utilities/react-hooks/usesql)

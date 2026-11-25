@@ -18,7 +18,7 @@ let package = Package(
         .target(name: "KeylaneProviderConfig", dependencies: [.product(name: "Yams", package: "Yams")]),
         .executableTarget(name: "Keylane", dependencies: ["KeylaneCore", "KeylaneProviderConfig"]),
         .executableTarget(name: "KeylaneExtensionCLI", dependencies: ["KeylaneCore"]),
-        .executableTarget(name: "KeylaneExtensionRunHelper"),
+        .executableTarget(name: "KeylaneExtensionRunHelper", linkerSettings: [.linkedLibrary("sqlite3")]),
         .executableTarget(name: "KeylaneExtensionBuildHelper", dependencies: ["KeylaneCore"]),
         .testTarget(name: "KeylaneCoreTests", dependencies: ["KeylaneCore"]),
         .testTarget(name: "KeylaneProviderConfigTests", dependencies: ["KeylaneProviderConfig"]),

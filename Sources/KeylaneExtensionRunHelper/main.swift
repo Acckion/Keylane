@@ -106,6 +106,7 @@ private func evaluate() throws -> Bool {
             return readFile(assets[key], text: text)
         }
         api.setObject(read, forKeyedSubscript: "readAsset" as NSString)
+        if request["sqlite"] as? Bool == true { RuntimeSQLite.bind(to: api, assets: assets) }
     }
 
     let cacheEnabled = request["cacheSnapshot"] != nil
@@ -142,26 +143,16 @@ private func evaluate() throws -> Bool {
 
     var cacheUpdate: Data?
     if let supplied = request["cacheSnapshot"] {
-        guard let snapshot = supplied as? String, snapshot.utf8.count <= 32 * 1024 else { return false }
-        api.setObject(snapshot, forKeyedSubscript: "cacheSnapshot" as NSString)
-        let update: @convention(block) (JSValue) -> Bool = { value in
-            guard value.isString, let snapshot = value.toString(), snapshot.utf8.count <= 32 * 1024 else { return false }
-            cacheUpdate = Data(snapshot.utf8)
-            return true
-        }
-        api.setObject(update, forKeyedSubscript: "updateCache" as NSString)
+        guard let snapshot = supplied as? String,
+              bindRuntimeStorage(.cache, seed: snapshot, to: api, record: { cacheUpdate = $0 })
+        else { return false }
     }
 
     var localStorageUpdate: Data?
     if let supplied = request["localStorageSnapshot"] {
-        guard let snapshot = supplied as? String, snapshot.utf8.count <= 32 * 1024 else { return false }
-        api.setObject(snapshot, forKeyedSubscript: "localStorageSnapshot" as NSString)
-        let update: @convention(block) (JSValue) -> Bool = { value in
-            guard value.isString, let snapshot = value.toString(), snapshot.utf8.count <= 32 * 1024 else { return false }
-            localStorageUpdate = Data(snapshot.utf8)
-            return true
-        }
-        api.setObject(update, forKeyedSubscript: "updateLocalStorage" as NSString)
+        guard let snapshot = supplied as? String,
+              bindRuntimeStorage(.localStorage, seed: snapshot, to: api, record: { localStorageUpdate = $0 })
+        else { return false }
     }
 
     func enqueue(_ kind: String, _ limit: Int) -> @convention(block) (JSValue) -> Bool {
@@ -233,32 +224,7 @@ private func evaluate() throws -> Bool {
     api.setObject(randomID, forKeyedSubscript: "randomID" as NSString)
     context.setObject(api, forKeyedSubscript: "keylane" as NSString)
     context.evaluateScript("Object.freeze(globalThis.keylane)")
-    // JavaScriptCore has typed arrays but does not supply the web UTF-8 encoder.
-    context.evaluateScript("""
-        if (typeof globalThis.TextEncoder === "undefined") {
-          globalThis.TextEncoder = class TextEncoder {
-            get encoding() { return "utf-8"; }
-            encode(input = "") {
-              const bytes = [];
-              for (const character of String(input)) {
-                let code = character.codePointAt(0);
-                if (code >= 0xd800 && code <= 0xdfff) code = 0xfffd;
-                if (code < 0x80) {
-                  bytes.push(code);
-                } else if (code < 0x800) {
-                  bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
-                } else if (code < 0x10000) {
-                  bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
-                } else {
-                  bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f),
-                             0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
-                }
-              }
-              return Uint8Array.from(bytes);
-            }
-          };
-        }
-        """)
+    installRuntimeTextEncoder(in: context)
     // Capture the Promise and property primitives before running guest code.
     // Calling through JavaScriptCore services resolved Promise jobs; this
     // runtime supplies no external event source for a promise left pending.

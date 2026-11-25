@@ -9,17 +9,24 @@ package enum MacOSReviewedRaycastViewAdapter {
         .init(path: modulePath, body: Data(source.utf8)),
         .init(path: "node_modules/@keylane/reviewed-view/package.json",
               body: Data(#"{"name":"@keylane/reviewed-view","main":"index.cjs"}"#.utf8)),
-        .init(path: "node_modules/@raycast/api/index.js", body: Data((MacOSReviewedRaycastValues.pureSource + "\n" + api).utf8)),
+        .init(path: "node_modules/@raycast/api/index.js", body: Data([MacOSReviewedRaycastValues.pureSource, MacOSReviewedRaycastCache.source,
+                          MacOSReviewedRaycastLocalStorage.source, api].joined(separator: "\n").utf8)),
         .init(path: "node_modules/@raycast/api/package.json",
               body: Data(#"{"name":"@raycast/api","type":"module","main":"index.js"}"#.utf8)),
-        .init(path: "node_modules/@raycast/utils/index.js", body: Data(utils.utf8)),
+        .init(path: "node_modules/@raycast/utils/index.js", body: Data([utils, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataHooks.source, MacOSReviewedRaycastDataAPI.source, MacOSReviewedRaycastDataAPI.view]
+                    .joined(separator: "\n").utf8)),
         .init(path: "node_modules/@raycast/utils/package.json",
               body: Data(#"{"name":"@raycast/utils","type":"module","main":"index.js"}"#.utf8)),
     ]
 
     package static let dependencies: [RaycastStoreDependencyPlan.Node] = [
         node("react", "19.0.0", "V8AVnmPIICiWpGfm6GLzCR/W5FXLchHop40W4nXBmdlEceh16rCN8O8LNWm5bh5XUX91fh7KpA+W0TgMKmgTpQ=="),
-        node("react-reconciler", "0.31.0", "7Ob7Z+URmesIsIVRjnLoDGwBEG/tVitidU0nMsqX/eeJaLY89RISO/10ERe0MqmzuKUUB1rmY+h1itMbUHg9BQ=="),
+        node("react-reconciler", "0.31.0", "7Ob7Z+URmesIsIVRjnLoDGwBEG/tVitidU0nMsqX/eeJaLY89RISO/10ERe0MqmzuKUUB1rmY+h1itMbUHg9BQ==", edges: [
+            .init(name: "scheduler", requestedVersion: "^0.25.0", kind: .production,
+                  targetPath: "node_modules/scheduler", optionalPeer: false),
+            .init(name: "react", requestedVersion: "^19.0.0", kind: .peer,
+                  targetPath: "node_modules/react", optionalPeer: false),
+        ]),
         node("scheduler", "0.25.0", "xFVuu11jh+xcO7JOAGJNOXld8/TcEHK/4CituBUeUb5hqxJLj9YuemAEuvm9gQ/+pgXYfbQuqAkiYu+u7YEsNA==")
     ]
 
@@ -31,9 +38,10 @@ package enum MacOSReviewedRaycastViewAdapter {
         return files.map { $0.path == modulePath ? .init(path: $0.path, body: header + $0.body) : $0 }
     }
 
-    private static func node(_ name: String, _ version: String, _ digest: String) -> RaycastStoreDependencyPlan.Node {
+    private static func node(_ name: String, _ version: String, _ digest: String,
+                             edges: [RaycastStoreDependencyPlan.Edge] = []) -> RaycastStoreDependencyPlan.Node {
         .init(path: "node_modules/" + name, name: name, version: version, dev: false, optional: false, devOptional: false,
-            os: nil, cpu: nil, hasNativeBuild: false, edges: [], blockers: [],
+            os: nil, cpu: nil, hasNativeBuild: false, edges: edges, blockers: [],
             registryTarball: URL(string: "https://registry.npmjs.org/\(name)/-/\(name)-\(version).tgz"), integrity: "sha512-" + digest)
     }
 
@@ -92,8 +100,7 @@ package enum MacOSReviewedRaycastViewAdapter {
         """.utf8)
     }
 
-    // Keep the utility entry small. The wider @raycast/utils surface is
-    // qualified separately, not implicitly enabled by React rendering.
+    // Only reviewed utility exports are included in the view bundle.
     private static let utils = #"""
     import { Toast, showToast } from "@raycast/api";
     export function showFailureToast(error, options) {
@@ -329,6 +336,42 @@ package enum MacOSReviewedRaycastViewAdapter {
       });
     }
 
+    const requestedData = new Map();
+    const dataRequests = [];
+    let dataSequence = 0;
+    function requestData(request, signals) {
+      if (!grants.has("data.http.read")) return Promise.reject(new Error("Reviewed HTTP access was not granted"));
+      const active = [...new Set(signals.filter(Boolean))];
+      const aborted = active.find(signal => signal.aborted);
+      if (aborted) return Promise.reject(aborted.reason ?? new Error("Operation aborted"));
+      if (requestedData.size >= 4 || dataSequence >= 64 || dataRequests.length >= 8) {
+        return Promise.reject(new RangeError("Reviewed HTTP request limit"));
+      }
+      return new Promise((resolve, reject) => {
+        const id = ++dataSequence;
+        const clear = () => active.forEach(signal => signal.removeEventListener("abort", abort));
+        const abort = () => {
+          if (!requestedData.delete(id)) return;
+          clear();
+          const queued = dataRequests.findIndex(command => command.id === id && command.kind === "fetch");
+          if (queued !== -1) dataRequests.splice(queued, 1);
+          else dataRequests.push({ kind: "cancel", id });
+          reject(active.find(signal => signal.aborted)?.reason ?? new Error("Operation aborted"));
+        };
+        for (const signal of active) signal.addEventListener("abort", abort, { once: true });
+        requestedData.set(id, { resolve, reject, clear });
+        dataRequests.push({ kind: "fetch", id, ...request });
+      });
+    }
+    function receiveData(value) {
+      const pending = requestedData.get(value.id);
+      if (!pending) return; // An abort may have won the race.
+      requestedData.delete(value.id);
+      pending.clear();
+      if (value.error) pending.reject(new Error("Reviewed HTTP request failed: " + value.error));
+      else pending.resolve(value);
+    }
+
     function snapshot() {
       if (error) throw error;
       const current = tree.children.find(page => page.props.active);
@@ -346,6 +389,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       };
       return {
         effects: effects.length ? effects.splice(0) : undefined,
+        dataRequests: dataRequests.length ? dataRequests.splice(0) : undefined,
         markdown: detail?.props.markdown ?? "",
         navigationTitle: detail?.props.navigationTitle,
         isLoading: detail?.props.isLoading ?? (!detail && !!fallback),
@@ -387,7 +431,8 @@ package enum MacOSReviewedRaycastViewAdapter {
     }
     function onEvent(event) {
       renderer.flushSyncFromReconciler(() => {
-        if (event.kind === "back") navigation.pop();
+        if (event.kind === "data") receiveData(event.data);
+        else if (event.kind === "back") navigation.pop();
         else if (event.kind === "confirm" || event.kind === "dismiss") {
           if (!alert) throw new Error("No pending confirmation");
           const pending = alert;
@@ -406,6 +451,6 @@ package enum MacOSReviewedRaycastViewAdapter {
     module.exports = { Action, ActionPanel, Detail, ActionPanelItem: Action, ActionPanelSection: ActionPanel.Section,
       ActionPanelSubmenu: ActionPanel.Submenu, PushAction: Action.Push, confirmAlert, Toast, ToastStyle: Toast.Style, showToast, render,
       PopToRootType, showHUD, closeMainWindow, clearSearchBar, popToRoot,
-      useNavigation: () => navigation, useActionPanel, useId: React.useId, start, onEvent };
+      useNavigation: () => navigation, useActionPanel, useId: React.useId, requestData, start, onEvent };
     """#
 }

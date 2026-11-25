@@ -5,7 +5,10 @@ import os
 /// native host events are sent to the guest, and only bounded view data returns.
 package enum MacOSReviewedViewSession {
     package static let capability = "view.render"
-    static let supported = MacOSNoViewCapabilities.navigation.union([capability, MacOSNoViewCapabilities.toast])
+    static let supported = MacOSNoViewCapabilities.navigation.union([
+        capability, MacOSNoViewCapabilities.toast, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
+        MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite, MacOSReviewedHTTP.capability
+    ])
 
     static func canRun(_ capabilities: Set<String>) -> Bool {
         capabilities.contains(capability) && capabilities.isSubset(of: supported)
@@ -23,8 +26,9 @@ package enum MacOSReviewedViewSession {
             self.publish = publish
         }
 
-        @MainActor func publishIfVisible(_ detail: Detail, _ revision: Int) -> Bool {
+        @MainActor func publishIfVisible(_ detail: Detail, _ revision: Int, commit: () throws -> Void) rethrows -> Bool {
             guard isActive() else { return false }
+            try commit()
             publish(detail, revision)
             return true
         }
@@ -103,10 +107,16 @@ package enum MacOSReviewedViewSession {
         package let markdown: String
         package let actions: [Action]
         let effects: [MacOSNoViewCapabilities.Effect]?
+        let dataRequests: [MacOSReviewedDataBroker.Command]?
+        var storageWrites = StorageWrites(cache: nil, localStorage: nil)
+
+        private enum CodingKeys: String, CodingKey {
+            case confirmation, toast, depth, navigationTitle, isLoading, markdown, actions, effects, dataRequests
+        }
     }
 
     package struct Event: Encodable, Sendable {
-        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search }
+        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data }
         private let kind: Kind
         private let actionID: String?
         private var query: String? = nil
@@ -116,6 +126,7 @@ package enum MacOSReviewedViewSession {
         package static let dismiss = Self(kind: .dismiss, actionID: nil)
         package static func toastAction(_ id: String) -> Self { .init(kind: .toastAction, actionID: id) }
         package static func search(_ id: String, query: String) -> Self { .init(kind: .search, actionID: id, query: query) }
+        static let data = Self(kind: .data, actionID: nil)
         package static let back = Self(kind: .back, actionID: nil)
 
         func allowed(in snapshot: Detail) -> Bool {
@@ -125,7 +136,7 @@ package enum MacOSReviewedViewSession {
             case .search:
                 guard let actionID, let query, query.utf8.count <= 256 else { return false }
                 return snapshot.actions.contains { $0.allowsSearch(actionID) }
-            case .confirm, .dismiss: return false
+            case .confirm, .dismiss, .data: return false
             case .action:
                 guard let actionID else { return false }
                 return snapshot.actions.contains { $0.allows(actionID) }
@@ -134,18 +145,46 @@ package enum MacOSReviewedViewSession {
         }
     }
 
+    struct StorageSeed: Encodable {
+        let cache: String?
+        let localStorage: String?
+    }
+
+    struct StorageWrites: Equatable, Sendable {
+        let cache: Data?
+        let localStorage: Data?
+
+        var requiredCapabilities: Set<String> {
+            var capabilities: Set<String> = []
+            if cache != nil { capabilities.insert(MacOSReviewedRaycastCache.capability) }
+            if localStorage != nil { capabilities.insert(MacOSReviewedRaycastLocalStorage.capability) }
+            return capabilities
+        }
+
+        func validate(capabilities: Set<String>) throws {
+            guard requiredCapabilities.isSubset(of: capabilities) else { throw Failure.invalidReply }
+            if let cache { try MacOSReviewedRaycastCache.validate(cache) }
+            if let localStorage { try MacOSReviewedRaycastLocalStorage.validate(localStorage) }
+        }
+    }
+
     private struct Request: Encodable {
         let session: UUID
         let sequence: Int
         let source: String?
         let capabilities: [String]?
+        let storage: StorageSeed?
+        let assets: [String: Data]?
         let event: Event?
+        let data: MacOSReviewedDataBroker.Reply?
     }
 
     private struct Reply: Decodable {
         let session: UUID
         let sequence: Int
         let snapshot: String
+        let cache: Data?
+        let localStorage: Data?
     }
 
     enum Failure: Error { case invalidReply, invalidEvent, retired }
@@ -180,19 +219,30 @@ package enum MacOSReviewedViewSession {
             }
         }
 
+        fileprivate func reserveDataFrame() -> Bool {
+            state.withLock {
+                guard $0.revision != nil, $0.selection == nil else { return false }
+                $0 = State()
+                return true
+            }
+        }
+
         fileprivate func close() { state.withLock { $0 = State() } }
     }
 
     static func run(helper: URL, source: String, process: MacOSOwnedHelperProcess, timeout: Duration,
-                    ownership: Int32? = nil, capabilities: Set<String> = [], mailbox: Mailbox, isCurrent: @escaping () -> Bool,
+                    ownership: Int32? = nil, capabilities: Set<String> = [], storage: StorageSeed? = nil, assets: [String: Data]? = nil,
+                    broker: MacOSReviewedDataBroker? = nil, mailbox: Mailbox, isCurrent: @escaping () -> Bool,
+                    canAdvance: @escaping (Int) -> Bool = { _ in true },
                     publish: @escaping (Detail, Int) throws -> Void) throws {
         let session = UUID()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         let decoder = JSONDecoder()
-        func message(sequence: Int, source: String? = nil, event: Event? = nil) throws -> Data {
+        func message(sequence: Int, source: String? = nil, event: Event? = nil,
+                     data: MacOSReviewedDataBroker.Reply? = nil) throws -> Data {
             var bytes = try encoder.encode(Request(session: session, sequence: sequence, source: source,
-                capabilities: source == nil ? nil : capabilities.sorted(), event: event))
+                capabilities: source == nil ? nil : capabilities.sorted(), storage: source == nil ? nil : storage, assets: source == nil ? nil : assets, event: event, data: data))
             bytes.append(10)
             return bytes
         }
@@ -201,14 +251,15 @@ package enum MacOSReviewedViewSession {
         defer { mailbox.close() }
         var sequence = 0
         var currentDetail: Detail?
+        var completedData: MacOSReviewedDataBroker.Reply?
         _ = try process.run(helper: helper, input: message(sequence: sequence, source: source),
-                            timeout: timeout, outputLimit: 96 * 1024, ownership: ownership,
+                            timeout: timeout, outputLimit: 192 * 1024, ownership: ownership, frameInputLimit: 128 * 1024,
                             arguments: ["--reviewed-view-session"], nextFrame: { data in
             guard isCurrent() else { throw Failure.retired }
             let reply = try decoder.decode(Reply.self, from: data)
             guard reply.session == session, reply.sequence == sequence,
                   reply.snapshot.utf8.count <= 32 * 1024 else { throw Failure.invalidReply }
-            let detail = try decoder.decode(Detail.self, from: Data(reply.snapshot.utf8))
+            var detail = try decoder.decode(Detail.self, from: Data(reply.snapshot.utf8))
             let toastActions = [detail.toast?.primary, detail.toast?.secondary].compactMap { $0 }
             let actions = detail.actions + toastActions
             var actionIDs = Set<String>()
@@ -221,6 +272,8 @@ package enum MacOSReviewedViewSession {
                   detail.toast.map({ !$0.title.isEmpty && $0.title.utf8.count <= 256 &&
                       ($0.message?.utf8.count ?? 0) <= 2048 }) ?? true,
                   actions.allSatisfy({ $0.collectIDs(&actionIDs) }) else { throw Failure.invalidReply }
+            detail.storageWrites = StorageWrites(cache: reply.cache, localStorage: reply.localStorage)
+            try detail.storageWrites.validate(capabilities: capabilities)
             currentDetail = detail
             mailbox.open(revision: sequence)
             // Publish callbacks enqueue work for the UI rather than awaiting user
@@ -229,7 +282,15 @@ package enum MacOSReviewedViewSession {
             return .wait
         }, pollFrame: {
             guard isCurrent() else { throw Failure.retired }
-            guard let selection = mailbox.take() else { return .wait }
+            guard canAdvance(sequence) else { return .wait }
+            guard let selection = mailbox.take() else {
+                if completedData == nil { completedData = broker?.take() }
+                guard let reply = completedData, mailbox.reserveDataFrame() else { return .wait }
+                guard sequence < 127 else { throw Failure.invalidEvent }
+                completedData = nil
+                sequence += 1
+                return .send(try message(sequence: sequence, event: .data, data: reply))
+            }
             switch selection {
             case .finish: return .finish
             case .action(let event):

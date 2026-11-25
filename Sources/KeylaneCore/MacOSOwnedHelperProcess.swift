@@ -8,13 +8,19 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
 
     private let lock = NSLock()
     private var cancelled = false
-    func cancel() { lock.withLock { cancelled = true } }
+    private var cancellationFailure: (any Error)?
+    func cancel(reporting failure: (any Error)? = nil) {
+        lock.withLock {
+            if !cancelled { cancellationFailure = failure }
+            cancelled = true
+        }
+    }
     private var isCancelled: Bool { lock.withLock { cancelled } }
-    func run(helper: URL, input: Data, timeout: Duration, outputLimit: Int, ownership: Int32? = nil,
+    func run(helper: URL, input: Data, timeout: Duration, outputLimit: Int, ownership: Int32? = nil, frameInputLimit: Int = 4096,
              arguments: [String] = [], nextFrame: ((Data) throws -> FrameStep)? = nil,
              pollFrame: (() throws -> FrameStep)? = nil) throws -> Data {
         guard !input.isEmpty else { throw Failure.transport }
-        if isCancelled { throw CancellationError() }
+        if isCancelled { throw lock.withLock { cancellationFailure } ?? CancellationError() }
         func pipePair() throws -> [Int32] {
             var pair: [Int32] = [0,0]
             guard pipe(&pair) == 0 else { throw Failure.transport }
@@ -64,7 +70,7 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
         func advance(_ step: FrameStep) throws {
             switch step {
             case .send(let data):
-                guard !data.isEmpty, data.count <= 4096, data.last == 10 else { throw Failure.transport }
+                guard !data.isEmpty, data.count <= frameInputLimit, data.last == 10 else { throw Failure.transport }
                 pending = data
                 position = 0
                 waitingForInput = false
@@ -152,7 +158,7 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
         }
         var status: Int32 = 0
         while waitpid(pid,&status,0) < 0 { if errno != EINTR { throw Failure.transport } }
-        if isCancelled { throw CancellationError() }
+        if isCancelled { throw lock.withLock { cancellationFailure } ?? CancellationError() }
         if let frameFailure { throw frameFailure }
         guard !bad, stoppedAt == nil, status == 0,
               nextFrame == nil || (!awaitingReply && !inputOpen && output.isEmpty) else { throw Failure.failed }

@@ -168,6 +168,11 @@ extension MacOSReviewedRaycastCache {
         return this.#parent + "/" + cacheName;
       }
 
+      // Hooks must read without restaging the storage snapshot on render.
+      __keylanePeek(key) {
+        return currentScope().entries.get(lookupKey(this.#namespace, key, this.#parent));
+      }
+
       get(key) {
         const cache = currentScope();
         const encoded = lookupKey(this.#namespace, key, this.#parent);

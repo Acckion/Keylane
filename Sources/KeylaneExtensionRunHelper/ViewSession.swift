@@ -3,18 +3,47 @@ import Foundation
 import JavaScriptCore
 
 /// One command evaluation per supervised process; subsequent frames provide
-/// typed event data to the same context. No native effects are exposed here.
+/// typed event data to the same context. Storage writes return as bounded data.
 enum ViewSession {
     private struct Request: Decodable {
         let session: UUID
         let sequence: Int
         let source: String?
         let capabilities: [String]?
+        let storage: StorageSeed?
+        let assets: [String: Data]?
         let event: Event?
+        let data: DataReply?
+    }
+
+    private struct DataReply: Decodable {
+        let id: Int
+        let status: Int?
+        let headers: [String: String]?
+        let body: Data?
+        let url: String?
+        let error: String?
+
+        var payload: [String: Any]? {
+            guard (1...64).contains(id) else { return nil }
+            if let error {
+                guard ["denied", "unavailable", "response", "limit", "timeout"].contains(error),
+                      status == nil, body == nil, headers == nil, url == nil else { return nil }
+                return ["id": id, "error": error]
+            }
+            guard let status, (200...599).contains(status), let body, body.count <= 64 * 1024,
+                  let headers, headers.count <= 4, let url, url.utf8.count <= 2048 else { return nil }
+            return ["id": id, "status": status, "headers": headers, "body": body.base64EncodedString(), "url": url]
+        }
+    }
+
+    private struct StorageSeed: Decodable {
+        let cache: String?
+        let localStorage: String?
     }
 
     private struct Event: Codable {
-        enum Kind: String, Codable { case action, back, confirm, dismiss, toastAction, search }
+        enum Kind: String, Codable { case action, back, confirm, dismiss, toastAction, search, data }
         let kind: Kind
         let actionID: String?
         let query: String?
@@ -24,6 +53,8 @@ enum ViewSession {
         let session: UUID
         let sequence: Int
         let snapshot: String
+        let cache: Data?
+        let localStorage: Data?
     }
 
     static func run() throws -> Bool {
@@ -44,12 +75,15 @@ enum ViewSession {
             })()
             """) else { return false }
         var receive: JSValue?
+        var dirtyCache: Data?
+        var dirtyStorage: Data?
+        installRuntimeTextEncoder(in: context)
         var bytes = [UInt8](repeating: 0, count: 16384)
         while true {
             let count = bytes.withUnsafeMutableBytes { Darwin.read(STDIN_FILENO, $0.baseAddress, $0.count) }
             if count < 0, errno == EINTR { continue }
             if count == 0 { break }
-            let limit = session == nil ? 8 * 1024 * 1024 : 4096
+            let limit = session == nil ? 8 * 1024 * 1024 : 128 * 1024
             guard count > 0, count <= limit - buffer.count else { return false }
             buffer.append(contentsOf: bytes.prefix(count))
             guard let newline = buffer.firstIndex(of: 10) else { continue }
@@ -61,24 +95,59 @@ enum ViewSession {
             // deadline and the lifetime FD even while waiting for input.
             alarm(5)
             let callback: JSValue
-            let event: [String: String]
+            let event: [String: Any]
             if let session {
-                guard session == request.session, request.source == nil, request.capabilities == nil, let input = request.event,
+                guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, let input = request.event,
                       let receive, ((input.kind == .action || input.kind == .toastAction || input.kind == .search) == (input.actionID != nil)),
                       (input.kind == .search) == (input.query != nil),
+                      (input.kind == .data) == (request.data != nil),
                       (input.query?.utf8.count ?? 0) <= 256,
                       input.actionID.map({ !$0.isEmpty && $0.utf8.count <= 96 }) ?? true else { return false }
                 callback = receive
-                var payload = ["kind": input.kind.rawValue]
+                var payload: [String: Any] = ["kind": input.kind.rawValue]
                 payload["actionID"] = input.actionID
                 payload["query"] = input.query
+                if let data = request.data {
+                    guard let value = data.payload else { return false }
+                    payload["data"] = value
+                }
                 event = payload
             } else {
-                guard request.event == nil, let source = request.source, !source.isEmpty,
+                guard request.event == nil, request.data == nil, let source = request.source, !source.isEmpty,
                       source.utf8.count <= 4 * 1024 * 1024 else { return false }
                 let capabilities = request.capabilities ?? []
-                guard capabilities.count <= 8, capabilities.allSatisfy({ $0.utf8.count <= 64 }) else { return false }
+                guard capabilities.count <= 12, capabilities.allSatisfy({ $0.utf8.count <= 64 }) else { return false }
+                guard let api = JSValue(newObjectIn: context) else { return false }
+                let decodeDataText: @convention(block) (JSValue) -> NSString? = { value in
+                    guard value.isString, let raw = value.toString(), raw.utf8.count <= 88 * 1024,
+                          let bytes = Data(base64Encoded: raw), bytes.count <= 64 * 1024 else { return nil }
+                    return String(decoding: bytes, as: UTF8.self) as NSString
+                }
+                api.setObject(decodeDataText, forKeyedSubscript: "decodeDataText" as NSString)
+                if let cache = request.storage?.cache {
+                    guard capabilities.contains("cache.write"),
+                          bindRuntimeStorage(.cache, seed: cache, to: api, record: { dirtyCache = $0 })
+                    else { return false }
+                }
+                if let local = request.storage?.localStorage {
+                    guard capabilities.contains("storage.request"),
+                          bindRuntimeStorage(.localStorage, seed: local, to: api, record: { dirtyStorage = $0 })
+                    else { return false }
+                }
+                if let assets = request.assets {
+                    guard capabilities.contains("files.assets.read"), assets.count <= 128,
+                          assets.values.reduce(0, { $0 + $1.count }) <= 512 * 1024 else { return false }
+                    let read: @convention(block) (JSValue, Bool) -> NSObject? = { path, text in
+                        guard path.isString, let key = path.toString(), let data = assets[key] else { return nil }
+                        if text { return String(decoding: data, as: UTF8.self) as NSString }
+                        return data.map { NSNumber(value: $0) } as NSArray
+                    }
+                    api.setObject(read, forKeyedSubscript: "readAsset" as NSString)
+                    if capabilities.contains("data.sqlite.read") { RuntimeSQLite.bind(to: api, assets: assets) }
+                }
                 session = request.session
+                context.setObject(api, forKeyedSubscript: "keylane" as NSString)
+                context.evaluateScript("Object.freeze(globalThis.keylane)")
                 context.setObject(capabilities, forKeyedSubscript: "__keylaneViewCapabilities" as NSString)
                 context.evaluateScript(source)
                 guard !failed, let exports = context.objectForKeyedSubscript("__keylaneCommandExports"),
@@ -95,8 +164,11 @@ enum ViewSession {
             guard let result = JSValue(object: finish, in: context) else { return false }
             dispatch.call(withArguments: [callback, event, result])
             guard !failed, let snapshot, snapshot.utf8.count <= 32 * 1024 else { return false }
-            var response = try JSONEncoder().encode(Reply(session: request.session, sequence: sequence, snapshot: snapshot))
-            guard response.count < 96 * 1024 else { return false }
+            var response = try JSONEncoder().encode(Reply(session: request.session, sequence: sequence, snapshot: snapshot,
+                cache: dirtyCache, localStorage: dirtyStorage))
+            dirtyCache = nil
+            dirtyStorage = nil
+            guard response.count < 192 * 1024 else { return false }
             response.append(10)
             try FileHandle.standardOutput.write(contentsOf: response)
             alarm(0)
