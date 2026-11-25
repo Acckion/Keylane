@@ -69,6 +69,7 @@ struct ExtensionPageIcon: View {
     let cache: ExtensionPageImageCache
     var fallback = "photo"
     var size: CGFloat = 20
+    var fill = false
     @State private var decoded: (String, NSImage)?
     @Environment(\.colorScheme) private var scheme
     private var source: String? { scheme == .dark ? artwork?.darkSource ?? artwork?.source : artwork?.source }
@@ -76,15 +77,17 @@ struct ExtensionPageIcon: View {
     var body: some View {
         Group {
             if let source, let (key, image) = decoded, key == source {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                Image(nsImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
             } else {
                 Image(systemName: Self.symbol(source) ?? Self.symbol(artwork?.fallback) ?? fallback)
-                    .font(.system(size: size * 0.73))
+                    .font(.system(size: (size.isFinite ? size : 42) * 0.73))
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: artwork?.mask == "circle" ? size / 2 : artwork?.mask == "roundedRectangle" ? 4 : 0))
+        .frame(width: size.isFinite ? size : nil, height: size.isFinite ? size : nil)
+        .frame(maxWidth: size.isFinite ? nil : .infinity, maxHeight: size.isFinite ? nil : .infinity)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: artwork?.mask == "circle" ? (size.isFinite ? size / 2 : 128) : artwork?.mask == "roundedRectangle" ? 4 : 0))
         .accessibilityHidden(true)
         .task(id: source) {
             guard let source, Self.symbol(source) == nil, let access else { return }

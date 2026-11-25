@@ -138,7 +138,7 @@
 | EXT-01 | 扩展发现、安装、启用、卸载与生命周期 | 部分实现；目录快照事务已随 #223 合入 | 固定真实扩展样本持续回归；#222 商店与 macOS 运行迁移见 EXT-01-a，安装版待验收 | [兼容范围](RAYCAST-COMPATIBILITY.md) |
 | EXT-01-a | 无 VM 的 macOS 扩展构建与运行迁移 | M0／M1首方签名验收通过；完整M1代码待合并 | 签名构建、Darwin依赖、schema2资源收据、受保护安装／更新／恢复完成；受限JSC，原Node仍blocked。M2已开始：无界面命令准入、真实签名 JavaScriptCore 进程与同宿主撤销已验证，签名测试宿主的统一调度和单配置互斥已验证，普通偏好、提示和文本复制的首方能力桥已验证，Launcher 与原生动作已接线，支持显式启用的传统钥匙串签名预览。扩展商店、首次配置确认和安装后命令登记已接线。正式签名配置、公开扩展安装与交互实测，以及跨宿主撤销转发待完成。M3–M5未开始，产品运行仍关闭，性能预算未验收 | [设计](MACOS-EXTENSION-RUNTIME.md)、[M1终审](MACOS-BUILD-M1.md) |
 | EXT-02 | no-view / view / menu-bar 三类命令 | 部分实现 | 按命令依赖验证，不能由一个样本推断全生态兼容 | [兼容范围](RAYCAST-COMPATIBILITY.md) |
-| EXT-03 | List / Grid / Detail / Form / Actions | 部分实现；第 05 批 List／Detail 待合并 | 列表与详情已有签名宿主证据，安装版输入与滚动待验收；Grid／Form 留第 06 批 | [API 表](RAYCAST-API-COVERAGE.csv)、[第 05 批](MACOS-RAYCAST-API-PLAN.md#第-05-批list-与-detail) |
+| EXT-03 | List / Grid / Detail / Form / Actions | 部分实现；第 05／06 批待合并 | 列表、详情、网格与表单已接入隔离运行路径；文件选择留第 08 批，安装版实机待验收 | [API 表](RAYCAST-API-COVERAGE.csv)、[第 05 批](MACOS-RAYCAST-API-PLAN.md#第-05-批list-与-detail) |
 | EXT-04 | 存储、网络、文件、系统工具和 Utilities | 部分实现 | 用公开契约和隔离运行证据缩小 partial 项 | [API 表](RAYCAST-API-COVERAGE.csv) |
 | EXT-05 | 扩展 AI / Tool API | 未实现 | 当前兼容说明列为待覆盖，单独核对授权与执行 | [API 说明](RAYCAST-API-COVERAGE.md) |
 | EXT-06 | OAuth 与依赖 OAuth 的命令 | 待确认范围 | 现有兼容目标明确列为例外，保留差异并在开发前确认范围 | [兼容目标](RAYCAST-COMPATIBILITY.md) |
@@ -386,3 +386,5 @@
 维护记录：2026-11-25，EXT-01-a / 第 04 批剩余五项已接入限定范围的宿主数据桥。受控 HTTP 支持二进制响应和在途取消，JSON 可分页消费，favicon 采用同源描述符，SQLite 仅在隔离进程读取签名资源。51 项签名样板回归通过。公网成功路径、商店和安装版仍待验收，未增授公开命令权限。见 [第 04 批收口](MACOS-RAYCAST-API-PLAN.md#第-04-批收口受控-http-与只读-sqlite)。
 
 维护记录：2026-11-25，EXT-01-a／EXT-03，第 05 批接通 List／Detail 的 23 项，包含原生筛选、分页、异步详情、元数据、受控图片和旧别名。固定 CHMOD Lookup 源码经临时签名验证，未增加商店授权。待合并、未替换安装版，IME、真实滚动和公网资源待复验。见 [第 05 批](MACOS-RAYCAST-API-PLAN.md#第-05-批list-与-detail)。
+
+维护记录：2026-11-25，EXT-01-a／EXT-03，第 06 批接通原生 Grid／Form、日期与提交动作、旧别名和 useForm。文件选择暂不开放，原生输入和滚动待实机验证。未新增商店授权，待合并。见 [第 06 批](MACOS-RAYCAST-API-PLAN.md#第-06-批grid-与-form)。

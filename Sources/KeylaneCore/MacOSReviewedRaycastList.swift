@@ -68,6 +68,8 @@ extension MacOSReviewedViewSession {
                 }
             }
             package let id: String
+            package let glyph: String?
+            package let color: String?
             package let title: String
             package let subtitle: String?
             package let keywords: [String]?
@@ -75,7 +77,7 @@ extension MacOSReviewedViewSession {
             package let accessories: [Accessory]?
             var valid: Bool {
                 bounded(id, 96, required: true) && bounded(title, 512, required: true)
-                    && bounded(subtitle, 512) && icon?.valid != false
+                    && bounded(subtitle, 512) && bounded(glyph, 128) && bounded(color, 32) && icon?.valid != false
                     && (keywords.map { $0.count <= 12 && $0.allSatisfy { bounded($0, 128) } } ?? true)
                     && (accessories.map { $0.count <= 4 && $0.allSatisfy(\.valid) } ?? true)
             }
@@ -84,7 +86,8 @@ extension MacOSReviewedViewSession {
             package let title: String?
             package let subtitle: String?
             package let rows: [Row]
-            var valid: Bool { bounded(title, 256) && bounded(subtitle, 256) && rows.allSatisfy(\.valid) }
+            package let grid: Grid?
+            var valid: Bool { bounded(title, 256) && bounded(subtitle, 256) && grid?.valid != false && rows.allSatisfy(\.valid) }
         }
         package struct Dropdown: Decodable, Equatable, Sendable {
             package struct Option: Decodable, Equatable, Sendable {
@@ -122,6 +125,17 @@ extension MacOSReviewedViewSession {
             var valid: Bool { bounded(title, 256) && bounded(description, 1024) && icon?.valid != false }
         }
 
+        package struct Grid: Decodable, Equatable, Sendable {
+            package let columns: Int
+            package let inset: String
+            package let fit: String
+            package let aspectRatio: Double
+            var valid: Bool {
+                (1...16).contains(columns) && ["zero", "sm", "md", "lg"].contains(inset)
+                    && ["contain", "fill"].contains(fit) && (0.25...4).contains(aspectRatio)
+            }
+        }
+        package let grid: Grid?
         package let sections: [Section]
         package let placeholder: String?
         package let searchText: String?
@@ -140,7 +154,7 @@ extension MacOSReviewedViewSession {
 
         var valid: Bool {
             let ids = rows.map(\.id)
-            return sections.count <= 64 && ids.count <= 180 && Set(ids).count == ids.count
+            return grid?.valid != false && (grid == nil || !showsDetail) && sections.count <= 64 && ids.count <= 180 && Set(ids).count == ids.count
                 && sections.allSatisfy(\.valid) && (selectedID.map(ids.contains) ?? true)
                 && bounded(requestedSelection, 96) && bounded(placeholder, 256) && bounded(searchText, 256)
                 && (pageSize.map { (1...30).contains($0) } ?? true)
@@ -238,7 +252,7 @@ extension MacOSReviewedViewSession.ListSnapshot {
                     }
                 }
             }
-            return rows.isEmpty ? nil : .init(title: section.title, subtitle: section.subtitle, rows: rows)
+            return rows.isEmpty ? nil : .init(title: section.title, subtitle: section.subtitle, rows: rows, grid: section.grid)
         }
     }
 }

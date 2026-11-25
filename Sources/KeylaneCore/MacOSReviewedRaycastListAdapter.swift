@@ -23,6 +23,24 @@ enum MacOSReviewedRaycastListAdapter {
     List.Dropdown.Item = component("option");
     List.Dropdown.Section = component("option-section");
 
+    const Grid = ({ children, actions, searchBarAccessory, ...props }) =>
+      h("grid", props, children, actions, searchBarAccessory);
+    Grid.Item = ({ content, title, actions, ...props }) => h("row", {
+      ...props, title: title ?? (typeof content === "string" ? content : undefined) ?? props.id ?? "Item",
+      gridContent: content,
+    }, actions);
+    Grid.Section = List.Section;
+    Grid.EmptyView = List.EmptyView;
+    Grid.Dropdown = List.Dropdown;
+    Grid.Fit = Object.freeze({ Contain: "contain", Fill: "fill" });
+    Grid.Inset = Object.freeze({ Zero: "zero", Small: "sm", Medium: "md", Large: "lg" });
+    Grid.ItemSize = Object.freeze({ Small: "small", Medium: "medium", Large: "large" });
+    function gridMedia(content) {
+      const value = content?.value ?? content;
+      if (typeof value === "string" && !/[/.:-]/.test(value)) return { glyph: value };
+      if (typeof value?.color === "string") return { color: value.color };
+      return { icon: artwork(value) };
+    }
     const visible = node => node.children.filter(child => !child.hidden);
     function separate(node, allowed) {
       const grouped = new Map();
@@ -85,6 +103,8 @@ enum MacOSReviewedRaycastListAdapter {
       : undefined;
     function listProjection(list, pageID, depth) {
       const props = list.props;
+      const grid = list.type === "grid" ? { columns: props.columns ?? ({small:8, medium:5, large:3})[props.itemSize] ?? 5,
+        inset: props.inset ?? "md", fit: props.fit ?? "contain", aspectRatio: props.aspectRatio ?? 1 } : undefined;
       const local = listState.get(pageID) ?? {};
       listState.set(pageID, local);
       const rows = new Map();
@@ -97,8 +117,8 @@ enum MacOSReviewedRaycastListAdapter {
         const id = p.id ?? (row.key == null ? "row:" + path : String(row.key));
         if (rows.has(id)) throw new Error("Duplicate list ID");
         rows.set(id, row);
-        return { id, title: richText(p.title), subtitle: richText(p.subtitle), keywords: p.keywords,
-          icon: artwork(p.icon), accessories: (p.accessories ?? []).map(a =>
+        return { ...(list.type === "grid" ? gridMedia(p.gridContent) : {}), id, title: richText(p.title), subtitle: richText(p.subtitle), keywords: p.keywords,
+          ...(p.icon !== undefined ? { icon: artwork(p.icon) } : {}), accessories: (p.accessories ?? []).map(a =>
             ({ text: richText(a.tag ?? a.text ?? a.date), color: a.tag?.color ?? a.text?.color,
                icon: artwork(a.icon), tooltip: a.tooltip })) };
       };
@@ -110,6 +130,8 @@ enum MacOSReviewedRaycastListAdapter {
             continue;
           case "list-section":
             sections.push({ title: child.props.title, subtitle: child.props.subtitle,
+              grid: grid && { columns: child.props.columns ?? grid.columns, inset: child.props.inset ?? grid.inset,
+                fit: child.props.fit ?? grid.fit, aspectRatio: child.props.aspectRatio ?? grid.aspectRatio },
               rows: visible(child).map((row, j) => projectRow(row, index + ":" + j)) });
             break;
           case "dropdown": if (dropdownNode) throw new Error("Duplicate dropdown"); dropdownNode = child; break;
@@ -187,7 +209,7 @@ enum MacOSReviewedRaycastListAdapter {
         icon: artwork(emptyNode.props.icon) };
       return {
         activePanel,
-        list: { sections, selectedID: selected, requestedSelection: props.selectedItemId,
+        list: { sections, grid, selectedID: selected, requestedSelection: props.selectedItemId,
           placeholder: props.searchBarPlaceholder, searchText: props.searchText,
           filtering: filters, observesQuery: typeof props.onSearchTextChange === "function", throttle: props.throttle,
           dropdown, empty, hasMore, pageSize: props.pagination?.pageSize == null ? undefined :

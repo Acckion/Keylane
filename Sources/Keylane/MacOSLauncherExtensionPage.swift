@@ -12,6 +12,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
 
     @Published private var frame: Frame?
     @Published private var failed = false
+    typealias FieldValue = MacOSReviewedViewSession.FieldValue
+    @Published private var draft: [String: FieldValue] = [:]
+    @Published private var picking: Snapshot.Action?
+    private var fieldEvents: [(id: String, value: FieldValue, blur: Bool)] = []
+    private var submitID: String?
+    private var formEditTask: Task<Void, Never>?
     @Published private var list: ListState?
     private var savedLists: [Int: ListState] = [:]
     private var artwork: MacOSReviewedViewSession.ArtworkAccess?
@@ -84,6 +90,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         result.typeFilterVisible = { self.frame?.detail.confirmation == nil && self.frame?.detail.list?.dropdown?.options.isEmpty == false }
         result.typeFilter = { AnyView(self.dropdown(open: $0)) }
         result.move = { self.move($0) }
+        result.moveHorizontal = { self.move($0, vertical: false) }
+        result.navigateWhileTyping = true
         result.actionSelectionID = { self.list?.selected }
         result.back = { self.back() }
         result.parent = .root
@@ -97,6 +105,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             self.savedLists.removeAll()
             self.artwork = nil
             self.images.reset()
+            self.clearForm()
             self.visit = nil
             self.frame = nil
         }
@@ -147,6 +156,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 self.frame = nil
                 self.list = nil
                 self.images.reset()
+                self.clearForm()
                 self.failed = true
             }
         }
@@ -156,6 +166,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private func back() {
+        if picking != nil { picking = nil; return }
         if let frame {
             if frame.detail.confirmation != nil { send(.dismiss, frame: frame); return }
             if (frame.detail.depth ?? 0) > 0 { send(.back, frame: frame); return }
@@ -211,7 +222,13 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             shortcut: descriptor.shortcut.flatMap(Self.keyboardShortcut), submenu: submenu, group: descriptor.group ?? 0,
             destructive: descriptor.style == .destructive, perform: {
                 guard self.frame?.revision == frame.revision, self.actionsReady(frame) else { return }
-                self.send(.action(descriptor.id), frame: frame)
+                if descriptor.submitsForm == true {
+                    self.submitID = descriptor.id
+                    self.formEditTask?.cancel()
+                    self.formEditTask = nil
+                    self.flushForm()
+                } else if descriptor.date != nil { self.picking = descriptor }
+                else { self.send(.action(descriptor.id), frame: frame) }
             })
     }
 
@@ -237,6 +254,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         let current = frame
         let pageID = newFrame.detail.pageID
         if pageID != current?.detail.pageID {
+            clearForm()
             listQueryTask?.cancel()
             listQueryTask = nil
             if var previous = list {
@@ -254,6 +272,20 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             }
         }
         frame = newFrame
+        if let date = picking {
+            func contains(_ action: Snapshot.Action) -> Bool {
+                action == date || action.children?.contains(where: contains) == true
+            }
+            if !newFrame.detail.actions.contains(where: contains) { picking = nil }
+        }
+        if let form = newFrame.detail.form {
+            draft = Dictionary(uniqueKeysWithValues: form.fields.filter(\.input).map { field in
+                let existing = draft[field.id]
+                let isPending = fieldEvents.contains { $0.id == field.id && !$0.blur }
+                return (field.id, (field.kind == .password || isPending) ? existing ?? field.initial : field.initial)
+            })
+            flushForm()
+        } else if !draft.isEmpty { clearForm() }
         guard let snapshot = newFrame.detail.list, let pageID else { list = nil; return }
         var next = (list?.id == pageID ? list : savedLists.removeValue(forKey: pageID)) ?? ListState(id: pageID)
         if next.controlledQuery != snapshot.searchText {
@@ -316,9 +348,33 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         flushList()
     }
 
-    private func move(_ delta: Int) {
+    private let gridInsets: [String: CGFloat] = ["zero": 0, "sm": 4, "md": 8, "lg": 16]
+
+    private func gridSections(_ list: ListState) -> [ResultGridSection<List.Row>] {
+        list.sections.enumerated().map { index, section in
+            .init(id: String(index), title: section.title ?? "", items: section.rows, columns: section.grid?.columns,
+                  inset: section.grid.flatMap { gridInsets[$0.inset] }, aspectRatio: section.grid.map { CGFloat($0.aspectRatio) })
+        }
+    }
+
+    private func gridSelection(_ list: ListState, sections: [ResultGridSection<List.Row>]) -> ResultGridSelection<String>? {
+        guard let row = list.selected, let section = sections.first(where: { $0.items.contains { $0.id == row } }) else { return nil }
+        return .init(sectionID: section.id, itemID: row)
+    }
+
+    private func move(_ delta: Int, vertical: Bool = true) {
         guard frame?.detail.confirmation == nil, let list,
               let id = list.selected, let i = list.rowIDs.firstIndex(of: id) else { return }
+        if let grid = frame?.detail.list?.grid {
+            let sections = gridSections(list)
+            if let selection = gridSelection(list, sections: sections) {
+                let target = selection.moving(delta, vertical: vertical, columns: grid.columns, in: sections)
+                if target != selection { select(target.itemID) }
+                else if delta > 0, i == list.rowIDs.count - 1 { loadMore(endingAt: id) }
+            }
+            return
+        }
+        guard vertical else { return }
         let index = NavigationBounds.move(i, by: delta, count: list.rowIDs.count)
         if index != i { select(list.rowIDs[index]) }
         if i == list.rowIDs.count - 1, delta > 0 { loadMore(endingAt: id) }
@@ -404,6 +460,59 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         return true
     }
 
+    private func clearForm() {
+        formEditTask?.cancel()
+        formEditTask = nil
+        draft.removeAll()
+        fieldEvents.removeAll()
+        submitID = nil
+        picking = nil
+    }
+
+    private func editForm(_ id: String, value: FieldValue, blur: Bool = false) {
+        guard let frame, frame.detail.confirmation == nil, let field = frame.detail.form?.fields.first(where: { $0.id == id }) else { return }
+        if field.kind == .password {
+            if !blur, value.text.utf8.count <= 1024 { draft[id] = value }
+            return
+        }
+        let event = Event.formEdit(id, value: value, blur: blur)
+        guard event.allowed(in: frame.detail) else { return }
+        if !blur {
+            draft[id] = value
+            fieldEvents.removeAll { $0.id == id }
+        }
+        if blur { fieldEvents.removeAll { $0.id == id && $0.blur } }
+        fieldEvents.append((id, value, blur))
+        formEditTask?.cancel()
+        formEditTask = nil
+        if !blur, submitID == nil, field.kind == .text || field.kind == .area {
+            formEditTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
+                guard let self else { return }
+                self.formEditTask = nil
+                self.flushForm()
+            }
+        } else { flushForm() }
+    }
+
+    private func flushForm() {
+        guard formEditTask == nil, let frame, let form = frame.detail.form, frame.detail.confirmation == nil else { return }
+        while let first = fieldEvents.first {
+            let event = Event.formEdit(first.id, value: first.value, blur: first.blur)
+            if !event.allowed(in: frame.detail) { fieldEvents.removeFirst(); continue }
+            if frame.mailbox.submit(.action(event), revision: frame.revision) { fieldEvents.removeFirst() }
+            return
+        }
+        if let id = submitID {
+            let event = Event.formSubmit(id, values: draft)
+            guard event.allowed(in: frame.detail) else { submitID = nil; return }
+            if frame.mailbox.submit(.action(event), revision: frame.revision) {
+                submitID = nil
+                for field in form.fields where field.kind == .password { draft[field.id] = .text("") }
+            }
+        }
+    }
+
     private struct Content: View {
         @ObservedObject var state: MacOSLauncherExtensionPage
 
@@ -423,6 +532,11 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                                 }
                             }.accessibilityAddTraits(.isModal)
                         }
+                    } else if let form = frame.detail.form {
+                        MacOSLauncherExtensionForm(form: form, values: state.draft,
+                            change: { state.editForm($0, value: $1) }, blur: { state.editForm($0, value: $1, blur: true) },
+                            open: { _ = state.openLink($0, frame: frame) }, submit: { state.primary?.invoke() })
+                        .id(frame.detail.pageID)
                     } else if let snapshot = frame.detail.list, let list = state.list {
                         listContent(snapshot, list: list, frame: frame).id(list.id)
                     } else {
@@ -438,6 +552,15 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .popover(isPresented: Binding(get: { state.picking != nil }, set: { if !$0 { state.picking = nil } })) {
+                if let action = state.picking, let date = action.date, let frame = state.frame {
+                    ExtensionDatePopover(date: date, title: action.title, submit: { value in
+                        let event = Event.pickDate(action.id, value: value)
+                        if event.allowed(in: frame.detail) { state.send(event, frame: frame) }
+                        state.picking = nil
+                    }, cancel: { state.picking = nil })
+                }
+            }
         }
 
         private func reading<Body: View>(@ViewBuilder _ body: () -> Body) -> some View {
@@ -449,7 +572,9 @@ final class MacOSLauncherExtensionPage: ObservableObject {
 
         private func listContent(_ snapshot: List, list: ListState, frame: Frame) -> some View {
             VStack(spacing: 0) {
-                if snapshot.showsDetail, !list.rowIDs.isEmpty {
+                if let grid = snapshot.grid {
+                    gridContent(grid, snapshot: snapshot, list: list)
+                } else if snapshot.showsDetail, !list.rowIDs.isEmpty {
                     ResultDetailLayout(hasResults: true, results: {
                         rows(snapshot, list: list)
                     }, detail: {
@@ -468,6 +593,33 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                         .padding(.bottom, VisualStyle.launcherBottomInset)
                 }
             }
+        }
+
+        private func gridContent(_ grid: List.Grid, snapshot: List, list: ListState) -> some View {
+            let sections = state.gridSections(list)
+            let fits = Dictionary(uniqueKeysWithValues: list.sections.flatMap { section in
+                section.rows.map { ($0.id, section.grid?.fit ?? grid.fit) }
+            })
+            return ResultGrid(sections: sections,
+                selection: Binding(get: { state.gridSelection(list, sections: sections) },
+                                   set: { if let id = $0?.itemID { state.select(id) } }),
+                columnCount: grid.columns, showsCounts: false, contentInset: state.gridInsets[grid.inset] ?? 8,
+                tileAspectRatio: grid.aspectRatio, reachedEnd: { state.loadMore(endingAt: $0.id) },
+                caption: { $0.title }, itemTitle: { $0.subtitle ?? $0.title }) { row in
+                    if let glyph = row.glyph { Text(glyph).font(.system(size: 36)) }
+                    else if let color = ExtensionPageIcon.color(row.color) { Rectangle().fill(color) }
+                    else {
+                        ExtensionPageIcon(artwork: row.icon, access: state.artwork, cache: state.images, size: .infinity,
+                                          fill: fits[row.id] == "fill")
+                    }
+                } emptyState: {
+                    if state.frame?.detail.isLoading == true { ProgressView().controlSize(.small).padding(30) }
+                    else {
+                        ResultDetailEmptyState(title: snapshot.empty?.title ?? "没有匹配结果",
+                            customIcon: snapshot.empty?.icon.map { AnyView(art($0, size: 52)) },
+                            message: snapshot.empty?.description).padding(.top, 50)
+                    }
+                }
         }
 
         private func rows(_ snapshot: List, list: ListState) -> some View {

@@ -95,7 +95,7 @@ def bundle_react_fixture(task, archive_directory):
                     '--outfile=Batch03React.js'], cwd=task, check=True, capture_output=True, timeout=15)
 
 
-def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source):
+def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batch06):
     # The previous fixture has no Raycast adapter yet. Use a separate project
     # for the exact production adapter so the two @raycast/api modules cannot mix.
     view = task/'view-adapter'
@@ -107,6 +107,8 @@ def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source):
     fixtures = ['Batch03NativeView', 'Batch03LegacyRender', 'Batch03ViewEffects']
     if batch04:
         fixtures.extend(['Batch04DataHooks', 'Batch04DataAccess'])
+    if batch06:
+        fixtures.append("Batch06GridForm")
     if batch05:
         fixtures.extend(['Batch05List', 'Batch05DropdownStorage'])
     if chmod_source:
@@ -144,7 +146,10 @@ def main():
     parser.add_argument('--batch-04', action='store_true', help='Also exercise reviewed view data hooks')
     parser.add_argument('--batch-05', action='store_true', help='Exercise reviewed native list and detail frames')
     parser.add_argument('--batch-05-chmod-source', type=Path, help='Pinned public files from CHMOD Lookup')
+    parser.add_argument("--batch-06", action="store_true")
     args = parser.parse_args()
+    if args.batch_06 and not args.batch_03_react_archives:
+        parser.error("--batch-06 requires --batch-03-react-archives")
     if args.batch_05 and not args.batch_03_react_archives:
         parser.error('--batch-05 requires --batch-03-react-archives')
     if args.batch_05_chmod_source and not args.batch_05:
@@ -232,7 +237,7 @@ def main():
                 fixture.execute('INSERT INTO records VALUES (?, ?, ?)', (1, '测试', bytes([0, 128, 255])))
         if args.batch_03_react_archives:
             bundle_react_fixture(task, args.batch_03_react_archives)
-            bundle_native_view_fixtures(host, task, args.batch_04, args.batch_05, args.batch_05_chmod_source)
+            bundle_native_view_fixtures(host, task, args.batch_04, args.batch_05, args.batch_05_chmod_source, args.batch_06)
             modes = ['view-session-react', 'view-session-react-group-denied',
                          'view-production-confirm', 'view-production-decline', 'view-production-legacy',
                          'view-production-revoked', 'view-production-no-grant', 'view-production-no-presentation',
@@ -246,6 +251,8 @@ def main():
                               'view-production-b05-persist', 'view-production-b05-persist-denied'])
             if args.batch_05_chmod_source:
                 modes.append('view-production-b05-chmod')
+            if args.batch_06:
+                modes.extend(["view-production-b06-grid-form", "view-production-b06-file-denied"])
             for mode in modes:
                 result = subprocess.run([str(host), mode, str(task)], timeout=10, capture_output=True, text=True)
                 if result.returncode:

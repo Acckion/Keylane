@@ -1,0 +1,144 @@
+import Foundation
+
+extension MacOSReviewedViewSession {
+    package enum FieldValue: Codable, Equatable, Sendable {
+        case text(String), toggle(Bool), tags([String])
+
+        package init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let flag = try? value.decode(Bool.self) { self = .toggle(flag) }
+            else if let text = try? value.decode(String.self) { self = .text(text) }
+            else { self = .tags(try value.decode([String].self)) }
+        }
+
+        package func encode(to encoder: Encoder) throws {
+            var value = encoder.singleValueContainer()
+            switch self {
+            case .text(let text): try value.encode(text)
+            case .toggle(let flag): try value.encode(flag)
+            case .tags(let tags): try value.encode(tags)
+            }
+        }
+
+        var bytes: Int {
+            switch self {
+            case .text(let value): value.utf8.count
+            case .toggle: 1
+            case .tags(let ids): ids.reduce(0) { $0 + $1.utf8.count }
+            }
+        }
+
+        package var text: String { if case .text(let text) = self { text } else { "" } }
+    }
+
+    package struct DateField: Decodable, Equatable, Sendable {
+        package let type: String
+        package let min: String?
+        package let max: String?
+        package var dayOnly: Bool { type == "date" }
+        package func parse(_ value: String) -> Date? {
+            guard value.utf8.count <= 32 else { return nil }
+            if dayOnly {
+                let formatter = DateFormatter()
+                formatter.locale = .init(identifier: "en_US_POSIX")
+                formatter.calendar = .init(identifier: .gregorian)
+                formatter.timeZone = .gmt
+                formatter.dateFormat = "yyyy-MM-dd"
+                guard let date = formatter.date(from: value), formatter.string(from: date) == value else { return nil }
+                return date
+            }
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = formatter.date(from: value) { return date }
+            formatter.formatOptions = [.withInternetDateTime]
+            return formatter.date(from: value)
+        }
+        package func string(_ date: Date) -> String {
+            let formatter = ISO8601DateFormatter()
+            if dayOnly { formatter.formatOptions = [.withFullDate] }
+            return formatter.string(from: date)
+        }
+        var valid: Bool {
+            guard ["date", "date_time"].contains(type), min == nil || min.flatMap(parse) != nil,
+                  max == nil || max.flatMap(parse) != nil else { return false }
+            return (min.flatMap(parse) ?? .distantPast) <= (max.flatMap(parse) ?? .distantFuture)
+        }
+        func accepts(_ value: String) -> Bool {
+            if value.isEmpty { return true }
+            guard let date = parse(value) else { return false }
+            return date >= (min.flatMap(parse) ?? .distantPast) && date <= (max.flatMap(parse) ?? .distantFuture)
+        }
+    }
+
+    package struct FormSnapshot: Decodable, Equatable, Sendable {
+        package struct Field: Decodable, Equatable, Identifiable, Sendable {
+            package enum Kind: String, Decodable, Sendable {
+                case text, area, password, checkbox, dropdown, tags, date, file, description, separator
+            }
+
+            package struct Option: Decodable, Equatable, Identifiable, Sendable {
+                package var id: String { value }
+                package let value: String
+                package let title: String
+                package let group: String?
+            }
+
+            package let id: String
+            package let kind: Kind
+            package let title: String?
+            package let placeholder: String?
+            package let info: String?
+            package let error: String?
+            package let autoFocus: Bool?
+            package let value: FieldValue?
+            package let options: [Option]?
+            package let date: DateField?
+            package let link: String?
+            package let linkText: String?
+            package let observesChange: Bool
+            package let observesBlur: Bool
+
+            package var input: Bool { ![.file, .description, .separator].contains(kind) }
+            package var initial: FieldValue {
+                value ?? (kind == .checkbox ? .toggle(false) : kind == .tags ? .tags([]) : .text(""))
+            }
+
+            func accepts(_ value: FieldValue) -> Bool {
+                switch (kind, value) {
+                case (.checkbox, .toggle): return true
+                case (.tags, .tags(let ids)):
+                    return ids.count <= 16 && Set(ids).count == ids.count && ids.allSatisfy { id in
+                        id.utf8.count <= 128 && options?.contains { $0.value == id } == true
+                    }
+                case (.dropdown, .text(let option)):
+                    return option.isEmpty || options?.contains { $0.value == option } == true
+                case (.date, .text(let text)): return date?.accepts(text) == true
+                case (.text, .text(let text)), (.area, .text(let text)), (.password, .text(let text)):
+                    return text.utf8.count <= (kind == .area ? 4096 : 1024)
+                default: return false
+                }
+            }
+
+            var valid: Bool {
+                let choices = options ?? []
+                return !id.isEmpty && id.utf8.count <= 96 && (title?.utf8.count ?? 0) <= 256
+                    && (placeholder?.utf8.count ?? 0) <= 256 && (info?.utf8.count ?? 0) <= 4096
+                    && (error?.utf8.count ?? 0) <= 1024 && (link?.utf8.count ?? 0) <= 2048
+                    && (linkText?.utf8.count ?? 0) <= 256 && (kind != .password || value == nil)
+                    && (kind == .date ? date?.valid == true : date == nil)
+                    && (value.map(accepts) ?? true) && choices.count <= 80 && Set(choices.map(\.value)).count == choices.count
+                    && choices.allSatisfy {
+                        !$0.value.isEmpty && $0.value.utf8.count <= 128 && $0.title.utf8.count <= 256 && ($0.group?.utf8.count ?? 0) <= 256
+                    }
+            }
+        }
+        package let fields: [Field]
+        var valid: Bool {
+            fields.count <= 48 && Set(fields.map(\.id)).count == fields.count && fields.allSatisfy(\.valid)
+        }
+        func accepts(_ values: [String: FieldValue]) -> Bool {
+            let input = fields.filter(\.input)
+            return values.count == input.count && values.values.reduce(0, { $0 + $1.bytes }) <= 16 * 1024 && input.allSatisfy { field in values[field.id].map(field.accepts) == true }
+        }
+    }
+}

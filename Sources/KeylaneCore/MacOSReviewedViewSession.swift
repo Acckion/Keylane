@@ -51,6 +51,13 @@ package enum MacOSReviewedViewSession {
             package let searchable: Bool?
             package let group: Int?
             package let shortcut: Shortcut?
+            package let submitsForm: Bool?
+            package let date: DateField?
+
+            func leaf(_ key: String) -> Action? {
+                if let children { return children.lazy.compactMap { $0.leaf(key) }.first }
+                return id == key ? self : nil
+            }
 
             package struct Shortcut: Decodable, Equatable, Sendable {
                 package let key: String
@@ -75,14 +82,16 @@ package enum MacOSReviewedViewSession {
 
             func allows(_ actionID: String) -> Bool {
                 if let children { return children.contains { $0.allows(actionID) } }
-                return id == actionID
+                return id == actionID && submitsForm != true && date == nil
             }
 
             func collectIDs(_ ids: inout Set<String>, depth: Int = 0) -> Bool {
                 guard depth <= 3, ids.count < 32, !id.isEmpty, id.utf8.count <= 96,
                       !title.isEmpty, title.utf8.count <= 256, ids.insert(id).inserted,
                       (0...31).contains(group ?? 0), shortcut?.isValid ?? true,
-                      searchable != true || children != nil else { return false }
+                      searchable != true || children != nil,
+                      date?.valid != false, (submitsForm != true || date == nil),
+                      (date == nil && submitsForm != true || children == nil) else { return false }
                 guard let children else { return true }
                 return (searchable == true || !children.isEmpty) && children.allSatisfy { $0.collectIDs(&ids, depth: depth + 1) }
             }
@@ -112,6 +121,7 @@ package enum MacOSReviewedViewSession {
         package let markdown: String
         package let metadata: [Metadata]?
         package let list: ListSnapshot?
+        package let form: FormSnapshot?
         package let pageID: Int?
         package let actions: [Action]
         let effects: [MacOSNoViewCapabilities.Effect]?
@@ -119,15 +129,16 @@ package enum MacOSReviewedViewSession {
         var storageWrites = StorageWrites(cache: nil, localStorage: nil)
 
         private enum CodingKeys: String, CodingKey {
-            case confirmation, toast, depth, navigationTitle, isLoading, markdown, actions, effects, dataRequests, metadata, list, pageID
+            case confirmation, toast, depth, navigationTitle, isLoading, markdown, actions, effects, dataRequests, metadata, list, form, pageID
         }
     }
 
     package struct Event: Encodable, Sendable {
-        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag }
+        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formSubmit, pickDate }
         private let kind: Kind
         private let actionID: String?
         private var query: String? = nil
+        private var values: [String: FieldValue]? = nil
 
         package static func action(_ id: String) -> Self { .init(kind: .action, actionID: id) }
         package static let confirm = Self(kind: .confirm, actionID: nil)
@@ -140,10 +151,19 @@ package enum MacOSReviewedViewSession {
         package static func listDropdownQuery(_ query: String) -> Self { .init(kind: .listDropdownQuery, actionID: nil, query: query) }
         package static let listMore = Self(kind: .listMore, actionID: nil)
         package static func tag(_ id: String) -> Self { .init(kind: .tag, actionID: id) }
+        package static func formEdit(_ id: String, value: FieldValue, blur: Bool = false) -> Self {
+            .init(kind: blur ? .formBlur : .formEdit, actionID: id, values: [id: value])
+        }
+        package static func formSubmit(_ id: String, values: [String: FieldValue]) -> Self {
+            .init(kind: .formSubmit, actionID: id, values: values)
+        }
+        package static func pickDate(_ id: String, value: String) -> Self {
+            .init(kind: .pickDate, actionID: id, values: ["date": .text(value)])
+        }
         static let data = Self(kind: .data, actionID: nil)
         package static let back = Self(kind: .back, actionID: nil)
 
-        func allowed(in snapshot: Detail) -> Bool {
+        package func allowed(in snapshot: Detail) -> Bool {
             if snapshot.confirmation != nil { return kind == .confirm || kind == .dismiss }
             switch kind {
             case .back: return true
@@ -163,6 +183,19 @@ package enum MacOSReviewedViewSession {
             case .tag:
                 let metadata = snapshot.list == nil ? snapshot.metadata : snapshot.list?.detail?.metadata
                 return metadata?.contains { $0.tags?.contains { $0.actionID == actionID && actionID != nil } == true } == true
+            case .formEdit, .formBlur:
+                guard let actionID, let values, values.count == 1, let value = values[actionID],
+                      let field = snapshot.form?.fields.first(where: { $0.id == actionID }), field.kind != .password else { return false }
+                return (kind != .formBlur || field.observesBlur) && field.accepts(value)
+            case .formSubmit:
+                guard let actionID, let values,
+                      snapshot.actions.contains(where: { $0.leaf(actionID)?.submitsForm == true }),
+                      snapshot.form?.fields.allSatisfy({ $0.kind == .password || $0.error == nil }) == true else { return false }
+                return snapshot.form?.accepts(values) == true
+            case .pickDate:
+                guard let actionID, let values, values.count == 1, case let .text(value)? = values["date"],
+                      let date = snapshot.actions.lazy.compactMap({ $0.leaf(actionID)?.date }).first else { return false }
+                return date.accepts(value)
             case .confirm, .dismiss, .data: return false
             case .action:
                 guard let actionID else { return false }
@@ -293,7 +326,8 @@ package enum MacOSReviewedViewSession {
             guard (0...15).contains(detail.depth ?? 0), (detail.navigationTitle?.utf8.count ?? 0) <= 256, detail.markdown.utf8.count <= 24 * 1024, detail.actions.count <= 32,
                   (detail.pageID.map { (1...128).contains($0) } ?? true),
                   detail.metadata.map(Document.validMetadata) ?? true,
-                  detail.list?.valid != false,
+                  detail.list?.valid != false, detail.form?.valid != false,
+                  (detail.form == nil || (detail.pageID != nil && detail.markdown.isEmpty && detail.metadata == nil && detail.list == nil)),
                   (detail.list == nil || (detail.pageID != nil && detail.markdown.isEmpty && detail.metadata == nil)),
                   toastActions.allSatisfy({ $0.children == nil }),
                   detail.confirmation.map({ !$0.title.isEmpty && $0.title.utf8.count <= 256 &&

@@ -27,7 +27,7 @@ import os
                     try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try file.body.write(to: path, options: .withoutOverwriting)
                 }
-                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage"] {
+                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm"] {
                     try MacOSReviewedRaycastViewAdapter.wrapper(command: name + ".tsx")
                         .write(to: scratch.appendingPathComponent(name + "Entry.mjs"), options: .withoutOverwriting)
                 }
@@ -688,6 +688,72 @@ import os
         }
     }
 
+    private static func exerciseGridForm(denied: Bool, admission: MacOSExtensionRunAdmission,
+                                         context: RaycastStoreInstallCoordinator.RunContext, profileID: UUID,
+                                         seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver) async throws {
+        let mailbox = MacOSReviewedViewSession.Mailbox()
+        var failed = false
+        var ended = false
+        let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox) { frame, revision in
+            func send(_ event: MacOSReviewedViewSession.Event) {
+                if !mailbox.submit(.action(event), revision: revision) { failed = true }
+            }
+            let save = frame.actions.first?.id ?? ""
+            let input: [String: MacOSReviewedViewSession.FieldValue] = [
+                "name": .text("中文"), "note": .text("A\nB"), "accepted": .toggle(true),
+                "kind": .text("b"), "tags": .tags(["one"]), "day": .text("2026-11-23"), "secret": .text("abc"),
+            ]
+            switch revision {
+            case 0:
+                guard frame.list?.grid?.columns == 4, frame.list?.grid?.aspectRatio == 1.5, frame.list?.sections.first?.grid?.columns == 3,
+                      frame.list?.rows.first?.glyph == "🚀", frame.list?.rows.last?.color == "#123456",
+                      frame.list?.matchingSections("火箭").flatMap(\.rows).count == 1,
+                      frame.list?.dropdown?.sections.first?.title == "Sections", let pick = frame.actions.last else { break }
+                send(.pickDate(pick.id, value: "2026-11-23T12:00:00Z")); return
+            case 1:
+                guard frame.navigationTitle == "2026-11-23T12:00:00.000Z" else { break }
+                send(.listQuery("火箭")); return
+            case 2:
+                guard frame.list?.searchText == "火箭", !save.isEmpty else { break }
+                send(.action(save)); return
+            case 3:
+                guard let form = frame.form, form.fields.count == 10,
+                      form.fields.first(where: { $0.id == "secret" })?.value == nil,
+                      form.fields.first(where: { $0.id == "name" })?.link == "https://example.com/help" else { break }
+                if denied { send(.formEdit("file", value: .tags(["/private/tmp/not-a-real-file"]))); return }
+                var invalid = input
+                invalid["name"] = .text("")
+                send(.formSubmit(save, values: invalid)); return
+            case 4:
+                guard frame.form?.fields.first(where: { $0.id == "name" })?.error != nil else { break }
+                send(.formEdit("name", value: .text("中文"))); return
+            case 5:
+                guard frame.navigationTitle == "Editor:中文", frame.form?.fields.allSatisfy({ $0.error == nil }) == true else { break }
+                send(.formSubmit(save, values: input)); return
+            case 6:
+                guard frame.markdown == "中文|A\nB|true|b|one|2026-11-23T00:00:00.000Z|accepted" else { break }
+                send(.back); return
+            case 7:
+                guard frame.form != nil else { break }
+                send(.back); return
+            case 8:
+                ended = frame.list?.searchText == "火箭" && frame.list?.grid != nil
+                mailbox.submit(.finish, revision: revision)
+                return
+            default: break
+            }
+            failed = true
+            FileHandle.standardError.write(Data("Unexpected batch 06 frame \(revision) \(frame.navigationTitle ?? "-")\n".utf8))
+            mailbox.submit(.finish, revision: revision)
+        }
+        do {
+            try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
+                try await admission.start(context, profileID: profileID, seal: seal, driver: driver)
+            }
+        } catch MacOSReviewedViewSession.Failure.invalidEvent where denied && !failed { return }
+        guard !failed, ended, !denied else { throw CocoaError(.fileReadCorruptFile) }
+    }
+
     private static func exerciseDropdownPersistence(allowed: Bool, admission: MacOSExtensionRunAdmission,
                                                     context: RaycastStoreInstallCoordinator.RunContext, profileID: UUID,
                                                     seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver) async throws {
@@ -934,6 +1000,7 @@ import os
                 else if viewMode.hasPrefix("view-production-b04-") { "Batch04DataHooks.js" }
                 else if viewMode == "view-production-b05-chmod" { "Batch05Chmod.js" }
                 else if viewMode.hasPrefix("view-production-b05-persist") { "Batch05DropdownStorage.js" }
+                else if viewMode.hasPrefix("view-production-b06-") { "Batch06GridForm.js" }
                 else if viewMode.hasPrefix("view-production-b05-") { "Batch05List.js" }
                 else { "Batch03NativeView.js" }
             bytes = try Data(contentsOf: scratch.appendingPathComponent(file))
@@ -1008,6 +1075,11 @@ import os
                                                     commandID: command, capabilities: [])
         let context = RaycastStoreInstallCoordinator.RunContext(installation: installed, commandID: command,
                                                                  artifact: artifact, registry: registry)
+        if let viewMode, viewMode.hasPrefix("view-production-b06-") {
+            try await exerciseGridForm(denied: viewMode.hasSuffix("denied"), admission: admission,
+                                       context: context, profileID: id, seal: seal, driver: driver)
+            return
+        }
         if let viewMode, viewMode.hasPrefix("view-production-b05-persist") {
             try await exerciseDropdownPersistence(allowed: viewMode == "view-production-b05-persist", admission: admission,
                                                   context: context, profileID: id, seal: seal, driver: driver)

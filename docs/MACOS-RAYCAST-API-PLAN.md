@@ -190,3 +190,18 @@ python3 scripts/verify-macos-run-m2.py --products "$PRODUCTS" \
 [签名报告](evidence/macos-runtime-m2/batch-05-list-detail-signed-runtime.json) · [23 项逐项证据](evidence/macos-runtime-m2/batch-05-interface-evidence.csv) · [Raycast List](https://developers.raycast.com/api-reference/user-interface/list) · [Raycast Detail](https://developers.raycast.com/api-reference/user-interface/detail) · [CHMOD Lookup 固定源码](https://github.com/raycast/extensions/tree/d1e3f6e498147698d981c6a1d5be848b80a6c744/extensions/chmod-lookup)
 
 签名复跑在第 04 批命令上加 `--batch-05 --batch-05-chmod-source "$PINNED_CHMOD_FILES"`。
+
+## 第 06 批：Grid 与 Form
+
+2026-11-25 · EXT-01-a／EXT-03 · 从第 05 批 `f2575c02` 续接，前序 [#252](https://github.com/Acckion/Keylane/pull/252)，构建底座 [#241](https://github.com/Acckion/Keylane/pull/241)。本批 65 条旧清单中，64 条已接入当前隔离子集，`Form.FilePicker` 仅有占位和拒绝路径，等待第 08 批的文件授权与句柄。原有兼容状态未改写。
+
+- Grid 复用原生 `ResultGrid` 与列表的搜索、筛选、选中项、下拉、分页和动作快照。支持分组覆盖列数、内距、比例、适应方式，以及文字、颜色、签名或受控 HTTP 图像。跨组上下移动保留列位置，落到较短行时取最后一项。
+- Form 支持普通及多行文本、开关、下拉、标签、日期、密码、Markdown 说明、分隔线及原生网页链接。字段事件和提交都校验当前帧、字段类型和选择范围。普通文本合并快速输入；密码只在显式提交时传给命令，不回显到宿主帧，提交、离页后清除宿主草稿。不复用本机钥匙串或全盘访问。
+- `Action.SubmitForm`、`Action.PickDate` 与旧别名共用同一入口。纯日期用 UTC 日历日表示，日期时间使用 ISO 8601 时间点；宿主验证有效日期和上下界。`useForm` 支持初值、受控字段、校验、重置、设置值/错误、聚焦指示和提交。
+- 仍不声称与 Raycast 完全等价。文件选择未开放，密码不支持来宾预填或逐键回调，日期时间控件为分钟级，网格高级装饰和外观、焦点与 IME 的实机行为仍需验收。没有新增公开商店权限或替换安装版。
+
+本轮通过 583 项核心测试，另有 1 项可选的公网测试按默认设置跳过。59 项 Apple Development 签名运行检查与 81 项发布脚本测试通过。第 06 批签名样板验证网格分组覆盖、筛选及返回、校验失败后重试、日期与表单提交、文件输入拒绝。
+
+[签名报告](evidence/macos-runtime-m2/batch-06-grid-form-signed-runtime.json) · [逐项记录](evidence/macos-runtime-m2/batch-06-interface-evidence.csv) · [Grid 契约](https://developers.raycast.com/api-reference/user-interface/grid) · [Form 契约](https://developers.raycast.com/api-reference/user-interface/form) · [useForm 契约](https://developers.raycast.com/utilities/react-hooks/useform)
+
+签名复跑在第 05 批参数后追加 `--batch-06`。

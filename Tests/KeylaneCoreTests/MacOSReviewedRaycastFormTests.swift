@@ -1,0 +1,54 @@
+import Foundation
+import XCTest
+@testable import KeylaneCore
+
+final class MacOSReviewedRaycastFormTests: XCTestCase {
+    typealias Session = MacOSReviewedViewSession
+
+    private func decode(_ source: String) throws -> Session.Detail {
+        try JSONDecoder().decode(Session.Detail.self, from: Data(source.utf8))
+    }
+
+    private let fixture = """
+    {"pageID":1,"markdown":"","actions":[{"id":"save","title":"Save","style":"regular","submitsForm":true},
+    {"id":"pick","title":"Pick","style":"regular","date":{"type":"date","min":"2026-11-01","max":"2026-11-30"}}],
+    "form":{"fields":[
+      {"id":"title","kind":"text","value":"Draft","observesChange":true,"observesBlur":true},
+      {"id":"secret","kind":"password","observesChange":true,"observesBlur":true},
+      {"id":"pick","kind":"date","date":{"type":"date","min":"2026-11-01","max":"2026-11-30"},"observesChange":true,"observesBlur":false},
+      {"id":"file","kind":"file","observesChange":true,"observesBlur":false}
+    ]}}
+    """
+
+    func testOnlyCurrentTypedFormActionsCanDeliverValues() throws {
+        let frame = try decode(fixture)
+        XCTAssertTrue(frame.form?.valid == true)
+        let values: [String: Session.FieldValue] = ["title": .text("中文"), "secret": .text("pass"), "pick": .text("2026-11-01")]
+        XCTAssertTrue(Session.Event.formSubmit("save", values: values).allowed(in: frame))
+        XCTAssertFalse(Session.Event.formSubmit("stale", values: values).allowed(in: frame))
+        XCTAssertFalse(Session.Event.action("save").allowed(in: frame))
+        XCTAssertFalse(Session.Event.action("pick").allowed(in: frame))
+        XCTAssertFalse(Session.Event.formEdit("secret", value: .text("pass")).allowed(in: frame))
+        XCTAssertFalse(Session.Event.formEdit("file", value: .tags(["invalid"])).allowed(in: frame))
+        XCTAssertTrue(Session.Event.formEdit("title", value: .text("中文"), blur: true).allowed(in: frame))
+        XCTAssertFalse(Session.Event.formEdit("title", value: .toggle(true)).allowed(in: frame))
+        XCTAssertFalse(Session.Event.formSubmit("save", values: values.merging(["file": .tags(["invalid"])]) { _, new in new }).allowed(in: frame))
+    }
+
+    func testDateOnlyBoundsAndValidGregorianDays() throws {
+        let frame = try decode(fixture)
+        XCTAssertTrue(Session.Event.pickDate("pick", value: "2026-11-01").allowed(in: frame))
+        XCTAssertTrue(Session.Event.pickDate("pick", value: "2026-11-30").allowed(in: frame))
+        for wrong in ["2026-10-31", "2026-11-31", "2026-11-05T00:00:00Z", "2026-11-1"] {
+            XCTAssertFalse(Session.Event.pickDate("pick", value: wrong).allowed(in: frame))
+        }
+        let date = try XCTUnwrap(frame.actions.last?.date)
+        let parsed = try XCTUnwrap(date.parse("2026-11-23"))
+        XCTAssertEqual(date.string(parsed), "2026-11-23")
+    }
+
+    func testPasswordValueIsNotAcceptedFromGuestSnapshot() throws {
+        let invalid = fixture.replacingOccurrences(of: #""kind":"password""#, with: #""kind":"password","value":"should-never-return""#)
+        XCTAssertFalse(try decode(invalid).form?.valid == true)
+    }
+}

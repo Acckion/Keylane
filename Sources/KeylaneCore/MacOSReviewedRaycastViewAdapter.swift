@@ -14,7 +14,7 @@ package enum MacOSReviewedRaycastViewAdapter {
                           MacOSReviewedRaycastLocalStorage.source, api].joined(separator: "\n").utf8)),
         .init(path: "node_modules/@raycast/api/package.json",
               body: Data(#"{"name":"@raycast/api","type":"module","main":"index.js"}"#.utf8)),
-        .init(path: "node_modules/@raycast/utils/index.js", body: Data([utils, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataHooks.source, MacOSReviewedRaycastDataAPI.source, MacOSReviewedRaycastDataAPI.view]
+        .init(path: "node_modules/@raycast/utils/index.js", body: Data([utils, MacOSReviewedRaycastFormAdapter.utils, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataHooks.source, MacOSReviewedRaycastDataAPI.source, MacOSReviewedRaycastDataAPI.view]
                     .joined(separator: "\n").utf8)),
         .init(path: "node_modules/@raycast/utils/package.json",
               body: Data(#"{"name":"@raycast/utils","type":"module","main":"index.js"}"#.utf8)),
@@ -87,10 +87,12 @@ package enum MacOSReviewedRaycastViewAdapter {
     private static let api = #"""
     import runtime from "@keylane/reviewed-view";
     export { Cache, __keylaneReadCacheIndex } from "@keylane/reviewed-view/cache.js";
-    export const { Action, ActionPanel, Detail, List, ListItem, ListSection, ActionPanelItem, ActionPanelSection,
+    export const { Action, ActionPanel, Detail, List, Grid, Form, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
       ActionPanelSubmenu, PushAction, confirmAlert, Toast, ToastStyle, showToast, render,
       showHUD, closeMainWindow, clearSearchBar, popToRoot,
       useNavigation, useActionPanel, useId } = runtime;
+    export const { FormCheckbox, FormDatePicker, FormDropdown, FormDropdownItem, FormDropdownSection,
+      FormSeparator, FormTagPicker, FormTagPickerItem, FormTextArea, FormTextField } = runtime;
     """#
 
     package static func wrapper(command module: String) -> Data {
@@ -219,6 +221,7 @@ package enum MacOSReviewedRaycastViewAdapter {
         const leaving = stack.pop();
         panels.delete(leaving.id);
         listState.delete(leaving.id);
+        formValues.delete(leaving.id);
         update();
         leaving.onPop?.();
       },
@@ -243,11 +246,16 @@ package enum MacOSReviewedRaycastViewAdapter {
         effect("clipboard.write", "copy", content);
         return onCopy?.(content);
       } });
+    Action.SubmitForm = ({ onSubmit, title = "Submit", ...props }) => h("submit-form", { ...props, title, onSubmit });
+    Action.PickDate = props => h(ActionDate, props);
     const ActionPanel = ({ children, ...props }) => h("panel", props, children);
     ActionPanel.Item = Action;
     ActionPanel.Section = ({ children }) => h("section", {}, children);
     ActionPanel.Submenu = ({ children, ...props }) => h("submenu", props, children);
     \#(MacOSReviewedRaycastListAdapter.source)
+    \#(MacOSReviewedRaycastFormAdapter.source)
+    Action.PickDate.Type = DateType;
+    Action.PickDate.isFullDay = isFullDay;
     function confirmAlert(options) {
       if (alert || options.rememberUserChoice) throw new Error("Unsupported confirmation");
       return new Promise(resolve => { alert = { options: { ...options }, resolve }; });
@@ -337,6 +345,16 @@ package enum MacOSReviewedRaycastViewAdapter {
           if (onSearchTextChange) bind("search:" + id, query => onSearchTextChange(query));
           return [{ ...data, children: actions(item, id, depth + 1), searchable: !!onSearchTextChange }];
         }
+        if (item.type === "submit-form") {
+          if (!activeFields) throw new Error("SubmitForm needs a Form");
+          bind("submit:" + id, value => submitForm(item.props.onSubmit, value));
+          return [{ ...data, submitsForm: true }];
+        }
+        if (item.type === "pick-date") {
+          const date = dateSchema(item.props);
+          bind("pick:" + id, value => onChangeDate(item, date, value));
+          return [{ ...data, date }];
+        }
         if (item.type !== "action") throw new Error("Unsupported action node");
         bind(id, onAction);
         return [data];
@@ -379,18 +397,21 @@ package enum MacOSReviewedRaycastViewAdapter {
       else pending.resolve(value);
     }
 
+    function onChangeDate(item, date, value) { return item.props.onChange?.(dateFrom(value, date)); }
     const afterProjection = [];
     function snapshot() {
       if (error) throw error;
       const current = tree.children.find(page => page.props.active);
       const page = current?.children[0];
-      if ((!page && !fallback && stack.length) || (page && (!["detail", "list"].includes(page.type) || current.children.length > 2)))
+      if ((!page && !fallback && stack.length) || (page && (!["detail", "list", "grid", "form"].includes(page.type) || current.children.length > 2)))
         throw new Error("Expected one reviewed page");
       handlers = new Map();
       afterProjection.length = 0;
-      const projected = page?.type === "list" ? listProjection(page, current.props.id, stack.length - 1) : undefined;
+      const projected = ["list", "grid"].includes(page?.type) ? listProjection(page, current.props.id, stack.length - 1) : undefined;
+      activeFields = undefined;
+      const form = page?.type === "form" ? formProjection(page, current.props.id) : undefined;
       const doc = page?.type === "detail" ? document(page, "doc-tag") : undefined;
-      const panel = current?.children[1] ?? projected?.activePanel ??
+      const panel = current?.children[1] ?? projected?.activePanel ?? form?.panel ??
         (doc && separate(page, ["panel", "metadata"]).get("panel"));
       if (panel && panel.type !== "panel") throw new Error("Invalid ActionPanel");
       const toastAction = (id, action) => {
@@ -399,7 +420,7 @@ package enum MacOSReviewedRaycastViewAdapter {
         return { id, title: action.title, style: action.style === "destructive" ? "destructive" : "regular" };
       };
       return {
-        markdown: doc?.markdown ?? "", metadata: doc?.metadata, list: projected?.list, pageID: current?.props.id,
+        markdown: doc?.markdown ?? "", metadata: doc?.metadata, list: projected?.list, form: form?.form, pageID: current?.props.id,
         navigationTitle: page?.props.navigationTitle,
         isLoading: page?.props.isLoading ?? (!page && !!fallback),
         depth: Math.max(0, stack.length - 1),
@@ -458,6 +479,11 @@ package enum MacOSReviewedRaycastViewAdapter {
           pending.resolve(accepted);
         } else if (["listSelect", "listQuery", "listDropdown", "listDropdownQuery", "listMore"].includes(event.kind)) {
           observe(handlers.get(event.kind)?.(event.query ?? event.actionID));
+        } else if (event.kind === "formEdit" || event.kind === "formBlur") {
+          observe(handlers.get((event.kind === "formEdit" ? "edit:" : "blur:") + event.actionID)?.(event.values[event.actionID]));
+        } else if (event.kind === "formSubmit" || event.kind === "pickDate") {
+          observe(handlers.get((event.kind === "formSubmit" ? "submit:" : "pick:") + event.actionID)?.(
+            event.kind === "formSubmit" ? event.values : event.values.date));
         } else if (event.kind === "tag") {
           observe(handlers.get("tag:" + event.actionID)?.());
         } else if (event.kind === "search") {
@@ -468,7 +494,11 @@ package enum MacOSReviewedRaycastViewAdapter {
       });
       return settle();
     }
-    module.exports = { Action, ActionPanel, Detail, List, ListItem: List.Item, ListSection: List.Section, ActionPanelItem: Action, ActionPanelSection: ActionPanel.Section,
+    module.exports = { Action, ActionPanel, Detail, List, Grid, Form, SubmitFormAction: Action.SubmitForm,
+      FormCheckbox: Form.Checkbox, FormDatePicker: Form.DatePicker, FormDropdown: Form.Dropdown,
+      FormDropdownItem: Form.Dropdown.Item, FormDropdownSection: Form.Dropdown.Section,
+      FormSeparator: Form.Separator, FormTagPicker: Form.TagPicker, FormTagPickerItem: Form.TagPicker.Item,
+      FormTextArea: Form.TextArea, FormTextField: Form.TextField, ListItem: List.Item, ListSection: List.Section, ActionPanelItem: Action, ActionPanelSection: ActionPanel.Section,
       ActionPanelSubmenu: ActionPanel.Submenu, PushAction: Action.Push, confirmAlert, Toast, ToastStyle: Toast.Style, showToast, render,
       PopToRootType, showHUD, closeMainWindow, clearSearchBar, popToRoot,
       useNavigation: () => navigation, useActionPanel, useId: React.useId, requestData, start, onEvent };

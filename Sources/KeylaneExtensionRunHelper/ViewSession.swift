@@ -43,10 +43,36 @@ enum ViewSession {
     }
 
     private struct Event: Codable {
-        enum Kind: String, Codable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag }
+        enum Kind: String, Codable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formSubmit, pickDate }
         let kind: Kind
         let actionID: String?
         let query: String?
+        let values: [String: Value]?
+
+        enum Value: Codable {
+            case plain(String), flag(Bool), tags([String])
+            init(from decoder: Decoder) throws {
+                let c = try decoder.singleValueContainer()
+                if let value = try? c.decode(Bool.self) { self = .flag(value) }
+                else if let value = try? c.decode(String.self) { self = .plain(value) }
+                else { self = .tags(try c.decode([String].self)) }
+            }
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.singleValueContainer()
+                switch self {
+                case .plain(let value): try c.encode(value)
+                case .flag(let value): try c.encode(value)
+                case .tags(let value): try c.encode(value)
+                }
+            }
+            var content: Any {
+                switch self {
+                case .plain(let value): value
+                case .flag(let value): value
+                case .tags(let value): value
+                }
+            }
+        }
     }
 
     private struct Reply: Encodable {
@@ -98,8 +124,10 @@ enum ViewSession {
             let event: [String: Any]
             if let session {
                 guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, let input = request.event,
-                      let receive, (input.kind == .listSelect || ([Event.Kind.action, .toastAction, .search, .listDropdown, .tag].contains(input.kind) == (input.actionID != nil))),
+                      let receive, (input.kind == .listSelect || ([Event.Kind.action, .toastAction, .search, .listDropdown, .tag, .formEdit, .formBlur, .formSubmit, .pickDate].contains(input.kind) == (input.actionID != nil))),
                       ([Event.Kind.search, .listQuery, .listDropdownQuery].contains(input.kind) == (input.query != nil)),
+                      ([Event.Kind.formEdit, .formBlur, .formSubmit, .pickDate].contains(input.kind) == (input.values != nil)),
+                      (input.values?.count ?? 0) <= 48,
                       (input.kind == .data) == (request.data != nil),
                       (input.query?.utf8.count ?? 0) <= 256,
                       input.actionID.map({ !$0.isEmpty && $0.utf8.count <= 96 }) ?? true else { return false }
@@ -107,6 +135,7 @@ enum ViewSession {
                 var payload: [String: Any] = ["kind": input.kind.rawValue]
                 payload["actionID"] = input.actionID
                 payload["query"] = input.query
+                payload["values"] = input.values?.mapValues(\.content)
                 if let data = request.data {
                     guard let value = data.payload else { return false }
                     payload["data"] = value
