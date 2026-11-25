@@ -1,0 +1,24 @@
+interface,evidence_grade,verification,current_behavior,remaining
+Detail,签名原生协议,view-production-b05-list,独立 Markdown 与元数据、子页面返回,安装版排版与媒体、完整 Markdown 差异
+Detail.Metadata,签名原生协议,view-production-b05-list;view-production-b05-chmod,共享元数据组件和原生投影,未验收安装版
+Detail.Metadata.Label,签名原生协议,view-production-b05-list;view-production-b05-chmod,标题、值和可选图标,未验收安装版
+Detail.Metadata.Link,签名原生协议,view-production-b05-list;MacOSReviewedRaycastListTests,投影 HTTP(S) 链接并校验本机点击目标,实际浏览器导航待验，文件链接第 08 批
+Detail.Metadata.Separator,签名原生协议,view-production-b05-list;view-production-b05-chmod,元数据分隔线、顺序不变,未验收安装版
+Detail.Metadata.TagList,签名原生协议,view-production-b05-list,有界标签组,未验收安装版
+Detail.Metadata.TagList.Item,签名原生协议,view-production-b05-list,色值、图标与当前标签动作,完整色彩与安装版未验收
+List,签名原生协议,view-production-b05-list;view-production-b05-chmod,分组、查询及下拉、选中项、分页和跨层返回,安装版键盘与 IME、滚动，Raycast 排序差异
+List.Dropdown,签名原生协议,view-production-b05-persist;view-production-b05-persist-denied,动态搜索、选择、授权后重开恢复,原生菜单按键与细节
+List.Dropdown.Item,签名原生协议,view-production-b05-list;view-production-b05-persist,标题、值和有界图标描述符,非符号下拉项图片、完整色彩与媒体
+List.Dropdown.Section,签名原生协议,view-production-b05-list,标题与分组,未验收安装版
+List.EmptyView,签名原生协议,view-production-b05-list,空状态描述、自有动作和重置,未验收安装版
+List.Item,签名原生协议,view-production-b05-list;view-production-b05-chmod,稳定 ID、文本、关键词、附件、独立动作,完整富文本与原生高亮待验收
+List.Item.Detail,签名原生协议,view-production-b05-list;view-production-b05-chmod,选中项详情、异步更新和元数据,未验收安装版
+List.Item.Detail.Metadata,签名原生协议,view-production-b05-list;view-production-b05-chmod,共享元数据组件和原生投影,未验收安装版
+List.Item.Detail.Metadata.Label,签名原生协议,view-production-b05-list;view-production-b05-chmod,标题、值和可选图标,未验收安装版
+List.Item.Detail.Metadata.Link,签名原生协议,view-production-b05-list;MacOSReviewedRaycastListTests,投影 HTTP(S) 链接并校验本机点击目标,实际浏览器导航待验，文件链接第 08 批
+List.Item.Detail.Metadata.Separator,签名原生协议,view-production-b05-list;view-production-b05-chmod,元数据分隔线、顺序不变,未验收安装版
+List.Item.Detail.Metadata.TagList,签名原生协议,view-production-b05-list,有界标签组,未验收安装版
+List.Item.Detail.Metadata.TagList.Item,签名原生协议,view-production-b05-list,色值、图标与当前标签动作,完整色彩与安装版未验收
+List.Section,签名原生协议,view-production-b05-list;view-production-b05-chmod,标题、副标题、行分组,未验收安装版
+ListItem,签名原生协议,view-production-b05-list,旧别名与 List.Item 对象相同，样板用其建行,继承 List.Item 差异
+ListSection,签名原生协议,view-production-b05-list,旧别名与 List.Section 对象相同，样板用其分组,继承 List.Section 差异

@@ -31,13 +31,17 @@ struct ResultListScrollView<Content: View>: View {
 struct ResultListSection<Content: View>: View {
     let title: String
     var isFirst = false
+    var subtitle: String? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         Section {
             content()
         } header: {
-            Text(title)
+            HStack(spacing: 6) {
+                Text(title)
+                if let subtitle { Text(subtitle).font(.caption).lineLimit(1) }
+            }
                 .font(VisualStyle.sectionText)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, ResultListRowLayout.standard.horizontalInset)

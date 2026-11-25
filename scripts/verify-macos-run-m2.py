@@ -95,7 +95,7 @@ def bundle_react_fixture(task, archive_directory):
                     '--outfile=Batch03React.js'], cwd=task, check=True, capture_output=True, timeout=15)
 
 
-def bundle_native_view_fixtures(host, task, batch04):
+def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source):
     # The previous fixture has no Raycast adapter yet. Use a separate project
     # for the exact production adapter so the two @raycast/api modules cannot mix.
     view = task/'view-adapter'
@@ -107,8 +107,25 @@ def bundle_native_view_fixtures(host, task, batch04):
     fixtures = ['Batch03NativeView', 'Batch03LegacyRender', 'Batch03ViewEffects']
     if batch04:
         fixtures.extend(['Batch04DataHooks', 'Batch04DataAccess'])
+    if batch05:
+        fixtures.extend(['Batch05List', 'Batch05DropdownStorage'])
+    if chmod_source:
+        for name, digest in (
+            ('chmod.tsx', '0c996ac57110b5898b3abd52ad8ee9690afc4561372aea9c0e576a10e8db4ba2'),
+            ('permissions.ts', 'b3ed6d29108df134b8dcf485f63ffee71db9688f4da149a00eeefe2d9ac931f6'),
+        ):
+            with (chmod_source/name).open('rb') as stream:
+                source = stream.read(64 * 1024 + 1)
+            if len(source) > 64 * 1024 or hashlib.sha256(source).hexdigest() != digest:
+                raise ValueError('Unexpected pinned CHMOD Lookup source: ' + name)
+            (view/name).write_bytes(source)
+    if chmod_source:
+        fixtures.append('Batch05Chmod')
     for name in fixtures:
-        shutil.copyfile(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2'/f'{name}.tsx', view/f'{name}.tsx')
+        if name == 'Batch05Chmod':
+            shutil.copyfile(view/'chmod.tsx', view/f'{name}.tsx')
+        else:
+            shutil.copyfile(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2'/f'{name}.tsx', view/f'{name}.tsx')
         subprocess.run([str(task/'fixture-esbuild'), f'{name}Entry.mjs', '--bundle', '--platform=neutral',
                         '--format=iife', '--global-name=__keylaneCommandExports', '--jsx=automatic', '--main-fields=module,main',
                         '--define:process.env.NODE_ENV="production"', '--legal-comments=inline',
@@ -125,7 +142,13 @@ def main():
     parser.add_argument('--batch-03', type=Path, metavar='COMPILER_ARCHIVE')
     parser.add_argument('--batch-03-react-archives', type=Path)
     parser.add_argument('--batch-04', action='store_true', help='Also exercise reviewed view data hooks')
+    parser.add_argument('--batch-05', action='store_true', help='Exercise reviewed native list and detail frames')
+    parser.add_argument('--batch-05-chmod-source', type=Path, help='Pinned public files from CHMOD Lookup')
     args = parser.parse_args()
+    if args.batch_05 and not args.batch_03_react_archives:
+        parser.error('--batch-05 requires --batch-03-react-archives')
+    if args.batch_05_chmod_source and not args.batch_05:
+        parser.error('--batch-05-chmod-source requires --batch-05')
     if args.batch_04 and not args.batch_03_react_archives:
         parser.error('--batch-04 requires --batch-03-react-archives')
     if args.batch_03_react_archives and not args.batch_03:
@@ -209,7 +232,7 @@ def main():
                 fixture.execute('INSERT INTO records VALUES (?, ?, ?)', (1, '测试', bytes([0, 128, 255])))
         if args.batch_03_react_archives:
             bundle_react_fixture(task, args.batch_03_react_archives)
-            bundle_native_view_fixtures(host, task, args.batch_04)
+            bundle_native_view_fixtures(host, task, args.batch_04, args.batch_05, args.batch_05_chmod_source)
             modes = ['view-session-react', 'view-session-react-group-denied',
                          'view-production-confirm', 'view-production-decline', 'view-production-legacy',
                          'view-production-revoked', 'view-production-no-grant', 'view-production-no-presentation',
@@ -218,6 +241,11 @@ def main():
                 modes.extend(['view-production-b04-storage', 'view-production-b04-denied', 'view-production-b04-hidden',
                               'view-production-b04-data-allowed', 'view-production-b04-data-denied',
                               'view-production-b04-data-close'])
+            if args.batch_05:
+                modes.extend(['view-production-b05-list', 'view-production-b05-stale', 'view-production-b05-denied',
+                              'view-production-b05-persist', 'view-production-b05-persist-denied'])
+            if args.batch_05_chmod_source:
+                modes.append('view-production-b05-chmod')
             for mode in modes:
                 result = subprocess.run([str(host), mode, str(task)], timeout=10, capture_output=True, text=True)
                 if result.returncode:

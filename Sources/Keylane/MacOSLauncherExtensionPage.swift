@@ -12,6 +12,30 @@ final class MacOSLauncherExtensionPage: ObservableObject {
 
     @Published private var frame: Frame?
     @Published private var failed = false
+    @Published private var list: ListState?
+    private var savedLists: [Int: ListState] = [:]
+    private var artwork: MacOSReviewedViewSession.ArtworkAccess?
+    private let images = ExtensionPageImageCache()
+    private var listQueryTask: Task<Void, Never>?
+
+    private struct ListState {
+        var id: Int
+        var query = ""
+        var controlledQuery: String?
+        var sections: [SnapshotSection] = []
+        var rowIDs: [String] = []
+        var selected: String?
+        var currentDropdown: String?
+        var queuedQuery: String?
+        var queuedDropdown: String?
+        var queuedDropdownQuery: String?
+        var queuedMore = false
+        var selectionPending = false
+        var lastPaginationEnd: String?
+        var paginationStartCount: Int?
+    }
+    private typealias List = MacOSReviewedViewSession.ListSnapshot
+    private typealias SnapshotSection = List.Section
     private struct Frame {
         let detail: Snapshot
         let revision: Int
@@ -49,15 +73,30 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     var page: LauncherPage {
         var result = LauncherPage(id: id, placeholder: "")
         result.badge = (command.title, "puzzlepiece.extension")
-        result.contentPlacement = .readingDetail
+        result.contentPlacement = .underChrome
         result.content = { AnyView(Content(state: self)) }
         result.headerInput = .none
+        result.searchInput = {
+            guard self.frame?.detail.confirmation == nil, let list = self.frame?.detail.list else { return nil }
+            return .init(text: Binding(get: { self.list?.query ?? "" }, set: { self.changeQuery($0) }),
+                         placeholder: list.placeholder ?? "搜索…")
+        }
+        result.typeFilterVisible = { self.frame?.detail.confirmation == nil && self.frame?.detail.list?.dropdown?.options.isEmpty == false }
+        result.typeFilter = { AnyView(self.dropdown(open: $0)) }
+        result.move = { self.move($0) }
+        result.actionSelectionID = { self.list?.selected }
         result.back = { self.back() }
         result.parent = .root
         result.leave = {
             self.searchTask?.cancel()
             self.searchTask = nil
             self.pendingSearch = nil
+            self.listQueryTask?.cancel()
+            self.listQueryTask = nil
+            self.list = nil
+            self.savedLists.removeAll()
+            self.artwork = nil
+            self.images.reset()
             self.visit = nil
             self.frame = nil
         }
@@ -89,9 +128,10 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, isActive: { [weak self] in
             guard let self, let delegate = self.delegate else { return false }
             return self.visit == id && delegate.model.pageID == self.id && delegate.window?.isVisible == true
-        }) { [weak self] detail, revision in
+        }, artwork: { [weak self] artwork in self?.artwork = artwork }) { [weak self] detail, revision in
             guard let self else { return }
-            self.frame = .init(detail: detail, revision: revision, id: id, mailbox: mailbox)
+            let frame = Frame(detail: detail, revision: revision, id: id, mailbox: mailbox)
+            self.receive(frame)
             if let pending = self.pendingSearch, self.searchTask == nil { self.flushSearch(pending) }
         }
         let task = Task { @MainActor [weak self] in
@@ -105,6 +145,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             } catch {
                 guard self.visit == id else { return }
                 self.frame = nil
+                self.list = nil
+                self.images.reset()
                 self.failed = true
             }
         }
@@ -123,12 +165,16 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private func send(_ event: Event, frame: Frame) {
-        guard visit == frame.id else { return }
+        guard visit == frame.id, self.frame?.revision == frame.revision else { return }
         frame.mailbox.submit(.action(event), revision: frame.revision)
     }
 
     private var actions: [LauncherAction] {
         guard let frame, frame.detail.confirmation == nil else { return [] }
+        if let snapshot = frame.detail.list {
+            guard let list, snapshot.selectedID == list.selected, !list.selectionPending, list.queuedQuery == nil,
+                  list.queuedDropdown == nil else { return [] }
+        }
         return frame.detail.actions.map { action($0, frame: frame) }
     }
 
@@ -163,7 +209,10 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         return LauncherAction(id: "extension-action:" + descriptor.id + (submenu == nil ? ":r\(frame.revision)" : ""), title: descriptor.title,
             icon: submenu == nil ? "arrow.turn.down.left" : "list.bullet",
             shortcut: descriptor.shortcut.flatMap(Self.keyboardShortcut), submenu: submenu, group: descriptor.group ?? 0,
-            destructive: descriptor.style == .destructive, perform: { self.send(.action(descriptor.id), frame: frame) })
+            destructive: descriptor.style == .destructive, perform: {
+                guard self.frame?.revision == frame.revision, self.actionsReady(frame) else { return }
+                self.send(.action(descriptor.id), frame: frame)
+            })
     }
 
     private static func keyboardShortcut(_ value: Snapshot.Action.Shortcut) -> KeyboardShortcut? {
@@ -178,59 +227,396 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         return .init(key, modifiers: value.modifiers.reduce(into: []) { if let modifier = modifiers[$1] { $0.insert(modifier) } })
     }
 
+    private func actionsReady(_ frame: Frame) -> Bool {
+        guard let snapshot = frame.detail.list else { return true }
+        guard let list else { return false }
+        return snapshot.selectedID == list.selected && !list.selectionPending && list.queuedQuery == nil && list.queuedDropdown == nil
+    }
+
+    private func receive(_ newFrame: Frame) {
+        let current = frame
+        let pageID = newFrame.detail.pageID
+        if pageID != current?.detail.pageID {
+            listQueryTask?.cancel()
+            listQueryTask = nil
+            if var previous = list {
+                previous.queuedQuery = nil
+                previous.queuedDropdown = nil
+                previous.queuedDropdownQuery = nil
+                previous.queuedMore = false
+                previous.paginationStartCount = nil
+                previous.selectionPending = false
+                savedLists[previous.id] = previous
+            }
+            // IDs are monotonic on push; a returned-to page keeps its query.
+            if let pageID, (newFrame.detail.depth ?? 0) < (current?.detail.depth ?? 0) {
+                savedLists = savedLists.filter { $0.key <= pageID }
+            }
+        }
+        frame = newFrame
+        guard let snapshot = newFrame.detail.list, let pageID else { list = nil; return }
+        var next = (list?.id == pageID ? list : savedLists.removeValue(forKey: pageID)) ?? ListState(id: pageID)
+        if next.controlledQuery != snapshot.searchText {
+            next.controlledQuery = snapshot.searchText
+            if let requested = snapshot.searchText, next.queuedQuery == nil { next.query = requested }
+        }
+        if current?.detail.list?.sections != snapshot.sections || current?.detail.list?.filtering != snapshot.filtering ||
+            current?.detail.pageID != pageID || next.query != list?.query {
+            filter(snapshot, state: &next)
+        }
+        let requested = current?.detail.pageID == pageID && current?.detail.list?.requestedSelection != snapshot.requestedSelection
+            ? snapshot.requestedSelection : nil
+        if let requested, next.rowIDs.contains(requested) { next.selected = requested }
+        if !next.selectionPending || !next.rowIDs.contains(next.selected ?? "") {
+            next.selected = snapshot.selectedID.flatMap { next.rowIDs.contains($0) ? $0 : nil } ?? next.rowIDs.first
+        }
+        if next.currentDropdown == nil || next.queuedDropdown == nil { next.currentDropdown = snapshot.dropdown?.value }
+        if !snapshot.hasMore || next.paginationStartCount != next.rowIDs.count { next.paginationStartCount = nil }
+        list = next
+        flushList()
+    }
+
+    private func filter(_ snapshot: List, state: inout ListState) {
+        state.sections = snapshot.matchingSections(state.query)
+        state.rowIDs = state.sections.flatMap { $0.rows.map(\.id) }
+    }
+
+    private func changeQuery(_ query: String) {
+        guard let frame, let snapshot = frame.detail.list, var next = list, query != next.query,
+              query.utf8.count <= 256 else { return }
+        next.query = query
+        next.lastPaginationEnd = nil
+        next.paginationStartCount = nil
+        next.queuedMore = false
+        filter(snapshot, state: &next)
+        if !next.rowIDs.contains(next.selected ?? "") { next.selected = next.rowIDs.first }
+        next.selectionPending = next.selected != snapshot.selectedID
+        if snapshot.observesQuery {
+            next.queuedQuery = query
+            listQueryTask?.cancel()
+            listQueryTask = nil
+            if snapshot.throttle == true {
+                listQueryTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+                    guard let self, self.visit == frame.id else { return }
+                    self.listQueryTask = nil
+                    self.flushList()
+                }
+            }
+        }
+        list = next
+        flushList()
+    }
+
+    private func select(_ id: String) {
+        guard var next = list, next.rowIDs.contains(id), next.selected != id else { return }
+        next.selected = id
+        next.selectionPending = true
+        list = next
+        flushList()
+    }
+
+    private func move(_ delta: Int) {
+        guard frame?.detail.confirmation == nil, let list,
+              let id = list.selected, let i = list.rowIDs.firstIndex(of: id) else { return }
+        let index = NavigationBounds.move(i, by: delta, count: list.rowIDs.count)
+        if index != i { select(list.rowIDs[index]) }
+        if i == list.rowIDs.count - 1, delta > 0 { loadMore(endingAt: id) }
+    }
+
+    private func loadMore(endingAt id: String) {
+        guard let frame, frame.detail.list?.hasMore == true, var next = list,
+              next.rowIDs.last == id, next.lastPaginationEnd != id else { return }
+        next.queuedMore = true
+        list = next
+        flushList()
+    }
+
+    private func flushList() {
+        guard let frame, frame.detail.confirmation == nil, let snapshot = frame.detail.list, var next = list else { return }
+        let event: Event
+        if let option = next.queuedDropdown {
+            guard snapshot.dropdown?.options.contains(where: { $0.value == option }) == true else {
+                next.queuedDropdown = nil; list = next; return
+            }
+            event = .listDropdown(option)
+            next.queuedDropdown = nil
+        } else if let query = next.queuedQuery {
+            guard listQueryTask == nil else { return }
+            event = .listQuery(query)
+            next.queuedQuery = nil
+        } else if let query = next.queuedDropdownQuery, snapshot.dropdown?.observesQuery == true {
+            event = .listDropdownQuery(query)
+            next.queuedDropdownQuery = nil
+        } else if next.selected != snapshot.selectedID {
+            event = .listSelect(next.selected)
+            // Keep the optimistic selection until the guest acknowledges it.
+            next.selectionPending = true
+        } else if next.queuedMore, snapshot.hasMore, frame.detail.isLoading != true,
+                  let last = next.rowIDs.last, next.lastPaginationEnd != last {
+            event = .listMore
+            next.lastPaginationEnd = last
+            next.paginationStartCount = next.rowIDs.count
+            next.queuedMore = false
+        } else {
+            if next.selectionPending { next.selectionPending = false; list = next }
+            return
+        }
+        if frame.mailbox.submit(.action(event), revision: frame.revision) { list = next }
+    }
+
+    @ViewBuilder private func dropdown(open: Binding<Bool>) -> some View {
+        if let dropdown = frame?.detail.list?.dropdown {
+            let options = dropdown.sections.flatMap { section in
+                section.options.map { option in
+                    ResultFilterOption(id: option.value, title: option.title,
+                        symbol: ExtensionPageIcon.symbol(option.icon?.source) ?? "line.3.horizontal.decrease",
+                        keywords: section.title.map { [$0] } ?? [],
+                        sectionTitle: section.title)
+                }
+            }
+            ResultTypeFilter(selection: Binding(get: { self.list?.currentDropdown ?? "" }, set: { value in
+                guard var next = self.list, value != next.currentDropdown else { return }
+                next.queuedDropdown = value
+                next.currentDropdown = value
+                next.lastPaginationEnd = nil
+                next.paginationStartCount = nil
+                next.queuedMore = false
+                self.list = next
+                self.flushList()
+            }), options: options, open: open, navigation: delegate?.model.navigation ?? "arrows",
+            searchPlaceholder: dropdown.placeholder ?? "搜索选项…", shortcut: "p",
+            filtersLocally: dropdown.filtering != false, showsProgress: dropdown.isLoading == true,
+            onQueryChanged: { query in
+                guard dropdown.observesQuery == true, query.utf8.count <= 256, var next = self.list else { return }
+                next.queuedDropdownQuery = query
+                self.list = next
+                self.flushList()
+            })
+            .help(dropdown.tooltip ?? "筛选")
+        }
+    }
+
+    private func openLink(_ target: String, frame: Frame) -> Bool {
+        guard visit == frame.id, self.frame?.revision == frame.revision, self.frame?.detail.confirmation == nil,
+              actionsReady(frame), delegate?.window?.isVisible == true, let url = artwork?.link(target) else { return false }
+        NSWorkspace.shared.open(url)
+        return true
+    }
+
     private struct Content: View {
         @ObservedObject var state: MacOSLauncherExtensionPage
 
         var body: some View {
             Group {
                 if let frame = state.frame {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if let confirm = frame.detail.confirmation {
+                    if let confirmation = frame.detail.confirmation {
+                        reading {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text(confirm.title).font(.headline)
-                                if let message = confirm.message { Text(message).foregroundStyle(.secondary) }
+                                Text(confirmation.title).font(.headline)
+                                if let message = confirmation.message { Text(message).foregroundStyle(.secondary) }
                                 HStack {
-                                    Button(confirm.cancelTitle ?? "取消") { state.send(.dismiss, frame: frame) }
-                                    Button(confirm.acceptTitle, role: confirm.destructive == true ? .destructive : nil) { state.send(.confirm, frame: frame) }
-                                        .buttonStyle(.borderedProminent)
+                                    Button(confirmation.cancelTitle ?? "取消") { state.send(.dismiss, frame: frame) }
+                                    Button(confirmation.acceptTitle, role: confirmation.destructive == true ? .destructive : nil) {
+                                        state.send(.confirm, frame: frame)
+                                    }.buttonStyle(.borderedProminent)
                                 }
-                            }
-                            .accessibilityAddTraits(.isModal)
-                        } else {
-                            if frame.detail.isLoading == true { ProgressView().controlSize(.small) }
-                            if !frame.detail.markdown.isEmpty {
-                                AIConversationMarkdownBody(text: frame.detail.markdown, allowsLinks: false)
-                            }
-                            if let toast = frame.detail.toast {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack(spacing: 8) {
-                                        if toast.style == .animated { ProgressView().controlSize(.small) }
-                                        if toast.style == .success { Image(systemName: "checkmark.circle").foregroundStyle(.green) }
-                                        if toast.style == .failure { Image(systemName: "exclamationmark.circle").foregroundStyle(.red) }
-                                        Text(toast.title).font(.headline)
-                                    }
-                                    if let message = toast.message { Text(message).foregroundStyle(.secondary) }
-                                    HStack {
-                                        if let primary = toast.primary {
-                                            Button(primary.title) { state.send(.toastAction(primary.id), frame: frame) }
-                                        }
-                                        if let secondary = toast.secondary {
-                                            Button(secondary.title) { state.send(.toastAction(secondary.id), frame: frame) }
-                                        }
-                                    }
-                                }
-                                .padding(12)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-                            }
+                            }.accessibilityAddTraits(.isModal)
                         }
+                    } else if let snapshot = frame.detail.list, let list = state.list {
+                        listContent(snapshot, list: list, frame: frame).id(list.id)
+                    } else {
+                        document(markdown: frame.detail.markdown, metadata: frame.detail.metadata ?? [],
+                                 loading: frame.detail.isLoading == true, frame: frame)
+                            .id(frame.detail.pageID)
                     }
-                } else if state.failed {
-                    Text("扩展页面未能完成。").foregroundStyle(.secondary)
                 } else {
-                    ProgressView().controlSize(.small)
+                    reading {
+                        if state.failed { Text("扩展页面未能完成。").foregroundStyle(.secondary) }
+                        else { ProgressView().controlSize(.small) }
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+
+        private func reading<Body: View>(@ViewBuilder _ body: () -> Body) -> some View {
+            ScrollView {
+                body().frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20).padding(.bottom, VisualStyle.launcherEdgeInset)
+            }.launcherScrollInsets().launcherScrollEdgeFade()
+        }
+
+        private func listContent(_ snapshot: List, list: ListState, frame: Frame) -> some View {
+            VStack(spacing: 0) {
+                if snapshot.showsDetail, !list.rowIDs.isEmpty {
+                    ResultDetailLayout(hasResults: true, results: {
+                        rows(snapshot, list: list)
+                    }, detail: {
+                        if let detail = snapshot.detail, state.actionsReady(frame) {
+                            document(markdown: detail.markdown, metadata: detail.metadata,
+                                     loading: detail.isLoading == true, frame: frame)
+                                .id(list.selected)
+                        }
+                    }, emptyState: { EmptyView() })
+                } else { rows(snapshot, list: list) }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let toast = frame.detail.toast {
+                    toastView(toast, frame: frame)
+                        .padding(.trailing, VisualStyle.launcherEdgeInset)
+                        .padding(.bottom, VisualStyle.launcherBottomInset)
+                }
+            }
+        }
+
+        private func rows(_ snapshot: List, list: ListState) -> some View {
+            SelectableResultList(selection: list.selected, query: list.query, firstResult: list.rowIDs.first,
+                                 revealInitialSelection: true) {
+                if state.frame?.detail.isLoading == true { ProgressView().controlSize(.small).padding(8) }
+                if list.rowIDs.isEmpty, state.frame?.detail.isLoading != true {
+                    let empty = snapshot.empty
+                    ResultDetailEmptyState(title: empty?.title ?? "没有匹配结果",
+                        customIcon: empty?.icon.map { icon in AnyView(art(icon, fallback: "magnifyingglass", size: 52)) },
+                        message: empty?.description)
+                        .frame(maxWidth: .infinity).padding(.top, 50)
+                }
+                ForEach(Array(list.sections.enumerated()), id: \.offset) { index, section in
+                    if let title = section.title {
+                        ResultListSection(title: title, isFirst: index == 0, subtitle: section.subtitle) { rowViews(section.rows, list: list) }
+                    } else { rowViews(section.rows, list: list) }
+                }
+                if list.paginationStartCount != nil, state.frame?.detail.isLoading == true {
+                    ForEach(0..<min(snapshot.pageSize ?? 1, 6), id: \.self) { _ in
+                        ResultListRow(selected: false, icon: {
+                            Image(systemName: "doc.text").foregroundStyle(.tertiary)
+                        }, content: {
+                            Text("载入中").font(VisualStyle.rowText).redacted(reason: .placeholder)
+                        }).accessibilityHidden(true)
+                    }
+                }
+            }
+        }
+
+        private func rowViews(_ rows: [List.Row], list: ListState) -> some View {
+            ForEach(rows) { row in
+                ResultListButton(id: row.id, action: { state.select(row.id) }) {
+                    ResultListRow(selected: row.id == list.selected, icon: {
+                        art(row.icon, fallback: "doc.text")
+                    }, content: {
+                        HStack(spacing: 8) {
+                            Text(row.title).font(VisualStyle.rowText).lineLimit(1)
+                            if let subtitle = row.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                            Spacer(minLength: 2)
+                            ForEach(Array((row.accessories ?? []).enumerated()), id: \.offset) { _, item in
+                                HStack(spacing: 3) {
+                                    if let icon = item.icon { art(icon, size: 14) }
+                                    if let text = item.text {
+                                        Text(text).font(.caption).lineLimit(1)
+                                            .foregroundStyle(ExtensionPageIcon.color(item.color) ?? .secondary)
+                                    }
+                                }.help(item.tooltip ?? item.text ?? "")
+                            }
+                        }
+                    })
+                }
+                .onAppear { if list.rowIDs.last == row.id { state.loadMore(endingAt: row.id) } }
+            }
+        }
+
+        private func art(_ image: MacOSReviewedViewSession.Artwork?, fallback: String = "photo", size: CGFloat = 20) -> some View {
+            ExtensionPageIcon(artwork: image, access: state.artwork, cache: state.images, fallback: fallback, size: size)
+        }
+
+        private func document(markdown: String, metadata: [MacOSReviewedViewSession.Metadata],
+                              loading: Bool, frame: Frame) -> some View {
+            let body = reading {
+                VStack(alignment: .leading, spacing: 12) {
+                    if loading { ProgressView().controlSize(.small) }
+                    if !markdown.isEmpty {
+                        ExtensionPageMarkdown(markdown: markdown, access: state.artwork, cache: state.images,
+                                              link: { state.openLink($0.absoluteString, frame: frame) })
+                    }
+                    if frame.detail.list == nil, let toast = frame.detail.toast { toastView(toast, frame: frame) }
+                }
+            }
+            return Group {
+                if metadata.isEmpty { body }
+                else if markdown.isEmpty { reading { metadataRows(metadata, frame: frame) } }
+                else {
+                    ResultDetailLayout(hasResults: true, results: { body }, detail: {
+                        reading { metadataRows(metadata, frame: frame) }
+                    }, emptyState: { EmptyView() }, resultsFraction: 0.62)
+                }
+            }
+        }
+
+        private func metadataRows(_ rows: [MacOSReviewedViewSession.Metadata], frame: Frame) -> some View {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    if row.kind == .separator { Divider() }
+                    else {
+                        VStack(alignment: .leading, spacing: 5) {
+                            if let title = row.title { Text(title).font(VisualStyle.sectionText).foregroundStyle(.secondary) }
+                            switch row.kind {
+                            case .label:
+                                HStack(spacing: 4) {
+                                    if let icon = row.icon { art(icon, size: 16) }
+                                    if let text = row.text { Text(text).textSelection(.enabled) }
+                                }
+                            case .link:
+                                if let target = row.target {
+                                    if MacOSReviewedViewSession.ArtworkAccess.webLink(target) != nil {
+                                        Button(row.text ?? target) { _ = state.openLink(target, frame: frame) }
+                                            .buttonStyle(.link).help(target)
+                                    } else { Text(row.text ?? target).foregroundStyle(.secondary) }
+                                }
+                            case .tags:
+                                ViewThatFits(in: .horizontal) {
+                                    HStack { tags(row.tags ?? [], frame: frame) }
+                                    VStack(alignment: .leading) { tags(row.tags ?? [], frame: frame) }
+                                }
+                            case .separator: EmptyView()
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+        }
+
+        private func tags(_ tags: [MacOSReviewedViewSession.Metadata.Tag], frame: Frame) -> some View {
+            ForEach(Array(tags.enumerated()), id: \.offset) { _, tag in
+                let color = ExtensionPageIcon.color(tag.color) ?? .secondary
+                let label = HStack(spacing: 3) {
+                    if let icon = tag.icon { art(icon, size: 14) }
+                    Text(tag.text).font(.caption)
+                }.padding(.horizontal, 6).padding(.vertical, 3)
+                    .foregroundStyle(color).background(color.opacity(0.12), in: Capsule())
+                if let id = tag.actionID {
+                    Button { if state.actionsReady(frame) { state.send(.tag(id), frame: frame) } } label: { label }
+                        .buttonStyle(.plain)
+                } else { label }
+            }
+        }
+
+        private func toastView(_ toast: Snapshot.Toast, frame: Frame) -> some View {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    if toast.style == .animated { ProgressView().controlSize(.small) }
+                    if toast.style == .success { Image(systemName: "checkmark.circle").foregroundStyle(.green) }
+                    if toast.style == .failure { Image(systemName: "exclamationmark.circle").foregroundStyle(.red) }
+                    Text(toast.title).font(.headline)
+                }
+                if let message = toast.message { Text(message).foregroundStyle(.secondary) }
+                HStack {
+                    if let primary = toast.primary {
+                        Button(primary.title) { state.send(.toastAction(primary.id), frame: frame) }
+                    }
+                    if let secondary = toast.secondary {
+                        Button(secondary.title) { state.send(.toastAction(secondary.id), frame: frame) }
+                    }
+                }
+            }.padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
         }
     }
 }

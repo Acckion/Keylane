@@ -174,3 +174,19 @@ python3 scripts/verify-macos-run-m2.py --products "$PRODUCTS" \
 - 使用生产会话、原生协议、Apple Development 签名辅助进程复验。HTTP 的离线样板覆盖二进制、重定向重新校验、查询替换取消、关闭取消与无授权不发请求。SQLite 以合成数据库复验读取及对写入、附加库、多语句和非资源路径的拒绝。118 项 Swift 核心测试、51 项签名检查和 81 项打包脚本检查通过。默认跳过 1 项需联网的测例，单独试测结果见下。
 - 真实公网 TLS 成功路径仍待验收。对公开 `example.com` 的试测中，本机 DNS 返回 `198.18.0.0/15` 的保留地址，宿主在连接前正确拒绝。没有放宽规则或更改本机网络。尚未用公开商店扩展或实际安装版验收。
 - [签名报告](evidence/macos-runtime-m2/batch-04-data-access-signed-runtime.json) · [useFetch](https://developers.raycast.com/utilities/react-hooks/usefetch) · [useStreamJSON](https://developers.raycast.com/utilities/react-hooks/usestreamjson) · [getFavicon](https://developers.raycast.com/utilities/icons/getfavicon) · [executeSQL](https://developers.raycast.com/utilities/functions/executesql) · [useSQL](https://developers.raycast.com/utilities/react-hooks/usesql)
+
+## 第 05 批：List 与 Detail
+
+2026-11-25 · EXT-01-a／EXT-03 · 从第 04 批 `95ef522d` 续接，前序 [#252](https://github.com/Acckion/Keylane/pull/252)，构建底座 [#241](https://github.com/Acckion/Keylane/pull/241)。23 个条目都接到现有签名 view 会话，逐项证据单独登记，不改旧 CSV 的兼容状态。
+
+- 主列表、搜索框、行、分组、筛选、空状态和详情分栏复用 Launcher 控件。行 ID、查询、下拉选择、翻页和标签都使用带版本的宿主事件。列表支持受控搜索、默认模糊匹配、分组、关键词、附件与异步详情。原生选中项先高亮，动作和详情等当前帧确认选中项后才可使用。加载更多由列表尾部进入视口或键盘继续向下触发，每个列表尾只请求一次。
+- `List.Dropdown` 复用搜索式筛选菜单和 ⌘P，支持分组、默认或受控选择以及扩展自己的查询回调。显式启用 `storeValue` 时只在获现有 Cache 权限的安装持久化，禁止持久化时本次选择仍然有效。
+- 主详情与选中行详情共用 Markdown 和元数据，包括标签、标签动作、链接与分隔线。HTTP(S) 链接仅在当前页面上由用户点击后打开，文件和自定义协议均拒绝。图标、独立 Markdown 图片与 favicon 仅使用当前运行票据授权的签名资源或第 04 批受控 HTTP，加载有并发和大小上限，退回符号图标时不会加载本机文件。当前原生位图支持 PNG、JPEG、GIF 首帧和 ICO。
+- 固定公开样本 CHMOD Lookup `d1e3f6e498147698d981c6a1d5be848b80a6c744` 的两个源文件逐一核对 SHA-256，由同一适配器重新构建，经签名安装记录和运行助手验证 8 条样例、搜索框受控更新、`755` 的分栏结果、无效输入和文本复制意图。剪贴板由样板拦截，公开样本未加入商店授权清单。
+- 能力边界：32 KiB 页面帧、最多 180 行和 100 个筛选选项（同时受帧预算限制）。不承诺 Raycast 模糊排序、富媒体 Markdown 和颜色规则完全等价。文件链接留给第 08 批。未替换 Keylane 安装版，中文 IME 实际输入、原生指针/滚动和窗口内渲染，以及公网图片成功路径需要另行实机验证。首方验证覆盖的是签名运行与原生宿主协议，不能据此宣称商店已开放。
+
+完整核心回归 581 项，580 项通过、1 项联网专用测试按默认配置跳过；81 项发布脚本测试与本批 57 项 Apple Development 签名检查通过，其中 6 项为本批新增。Keylane 本机 Debug 构建通过。
+
+[签名报告](evidence/macos-runtime-m2/batch-05-list-detail-signed-runtime.json) · [23 项逐项证据](evidence/macos-runtime-m2/batch-05-interface-evidence.csv) · [Raycast List](https://developers.raycast.com/api-reference/user-interface/list) · [Raycast Detail](https://developers.raycast.com/api-reference/user-interface/detail) · [CHMOD Lookup 固定源码](https://github.com/raycast/extensions/tree/d1e3f6e498147698d981c6a1d5be848b80a6c744/extensions/chmod-lookup)
+
+签名复跑在第 04 批命令上加 `--batch-05 --batch-05-chmod-source "$PINNED_CHMOD_FILES"`。

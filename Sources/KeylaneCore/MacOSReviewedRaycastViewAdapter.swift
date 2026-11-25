@@ -9,7 +9,8 @@ package enum MacOSReviewedRaycastViewAdapter {
         .init(path: modulePath, body: Data(source.utf8)),
         .init(path: "node_modules/@keylane/reviewed-view/package.json",
               body: Data(#"{"name":"@keylane/reviewed-view","main":"index.cjs"}"#.utf8)),
-        .init(path: "node_modules/@raycast/api/index.js", body: Data([MacOSReviewedRaycastValues.pureSource, MacOSReviewedRaycastCache.source,
+        .init(path: "node_modules/@keylane/reviewed-view/cache.js", body: Data(MacOSReviewedRaycastCache.source.utf8)),
+        .init(path: "node_modules/@raycast/api/index.js", body: Data([MacOSReviewedRaycastValues.pureSource,
                           MacOSReviewedRaycastLocalStorage.source, api].joined(separator: "\n").utf8)),
         .init(path: "node_modules/@raycast/api/package.json",
               body: Data(#"{"name":"@raycast/api","type":"module","main":"index.js"}"#.utf8)),
@@ -85,7 +86,8 @@ package enum MacOSReviewedRaycastViewAdapter {
 
     private static let api = #"""
     import runtime from "@keylane/reviewed-view";
-    export const { Action, ActionPanel, Detail, ActionPanelItem, ActionPanelSection,
+    export { Cache, __keylaneReadCacheIndex } from "@keylane/reviewed-view/cache.js";
+    export const { Action, ActionPanel, Detail, List, ListItem, ListSection, ActionPanelItem, ActionPanelSection,
       ActionPanelSubmenu, PushAction, confirmAlert, Toast, ToastStyle, showToast, render,
       showHUD, closeMainWindow, clearSearchBar, popToRoot,
       useNavigation, useActionPanel, useId } = runtime;
@@ -133,7 +135,7 @@ package enum MacOSReviewedRaycastViewAdapter {
 
     const noop = () => {};
     const empty = Object.freeze({});
-    const create = (type, props) => ({ type, props, children: [] });
+    const create = (type, props, _root, _context, handle) => ({ type, props, key: handle?.return?.key, children: [] });
     const remove = (parent, child) => {
       const index = parent.children.indexOf(child);
       if (index !== -1) parent.children.splice(index, 1);
@@ -204,7 +206,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     const update = () => {
       renderer.updateContainerSync(stack.map(({ node, id }, index) =>
         h(Page.Provider, { key: id, value: id },
-          h("page", { active: index === stack.length - 1 }, node, panels.get(id)))), root, null);
+          h("page", { id, active: index === stack.length - 1 }, node, panels.get(id)))), root, null);
     };
     let nextPage = 0;
     const navigation = Object.freeze({
@@ -216,6 +218,7 @@ package enum MacOSReviewedRaycastViewAdapter {
         if (stack.length <= 1) return;
         const leaving = stack.pop();
         panels.delete(leaving.id);
+        listState.delete(leaving.id);
         update();
         leaving.onPop?.();
       },
@@ -234,13 +237,17 @@ package enum MacOSReviewedRaycastViewAdapter {
     Action.Style = Object.freeze({ Regular: "regular", Destructive: "destructive" });
     Action.Push = ({ target, onPush, onPop, ...props }) =>
       h(Action, { ...props, onAction: () => { navigation.push(target, onPop); onPush?.(); } });
+    Action.CopyToClipboard = ({ content, title = "Copy to Clipboard", onCopy, ...props }) =>
+      h(Action, { ...props, title, onAction: () => {
+        if (typeof content !== "string") throw new TypeError("Expected clipboard text");
+        effect("clipboard.write", "copy", content);
+        return onCopy?.(content);
+      } });
     const ActionPanel = ({ children, ...props }) => h("panel", props, children);
     ActionPanel.Item = Action;
     ActionPanel.Section = ({ children }) => h("section", {}, children);
     ActionPanel.Submenu = ({ children, ...props }) => h("submenu", props, children);
-    function Detail({ markdown = "", actions, navigationTitle, isLoading }) {
-      return h("detail", { markdown, navigationTitle, isLoading }, actions);
-    }
+    \#(MacOSReviewedRaycastListAdapter.source)
     function confirmAlert(options) {
       if (alert || options.rememberUserChoice) throw new Error("Unsupported confirmation");
       return new Promise(resolve => { alert = { options: { ...options }, resolve }; });
@@ -325,7 +332,7 @@ package enum MacOSReviewedRaycastViewAdapter {
         const id = prefix + "-" + index;
         if (item.type === "section") return actions(item, id, depth + 1, ++registry.next, registry);
         const { title, style, shortcut, onAction, onSearchTextChange } = item.props;
-        const data = { id, title, style: style ?? "regular", shortcut, group };
+        const data = { id, title, style: style ?? "regular", shortcut: shortcut?.macOS ?? shortcut, group };
         if (item.type === "submenu") {
           if (onSearchTextChange) bind("search:" + id, query => onSearchTextChange(query));
           return [{ ...data, children: actions(item, id, depth + 1), searchable: !!onSearchTextChange }];
@@ -372,29 +379,31 @@ package enum MacOSReviewedRaycastViewAdapter {
       else pending.resolve(value);
     }
 
+    const afterProjection = [];
     function snapshot() {
       if (error) throw error;
       const current = tree.children.find(page => page.props.active);
-      const detail = current?.children[0];
-      if ((!detail && !fallback && stack.length) || (detail && (detail.type !== "detail" || current.children.length > 2)))
-        throw new Error("Only a single Detail is supported per page");
-      const actionPanel = current?.children[1] ?? detail?.children[0];
-      if (actionPanel && (actionPanel.type !== "panel" || (detail?.children.length ?? 0) > 1))
-        throw new Error("Invalid ActionPanel");
+      const page = current?.children[0];
+      if ((!page && !fallback && stack.length) || (page && (!["detail", "list"].includes(page.type) || current.children.length > 2)))
+        throw new Error("Expected one reviewed page");
       handlers = new Map();
+      afterProjection.length = 0;
+      const projected = page?.type === "list" ? listProjection(page, current.props.id, stack.length - 1) : undefined;
+      const doc = page?.type === "detail" ? document(page, "doc-tag") : undefined;
+      const panel = current?.children[1] ?? projected?.activePanel ??
+        (doc && separate(page, ["panel", "metadata"]).get("panel"));
+      if (panel && panel.type !== "panel") throw new Error("Invalid ActionPanel");
       const toastAction = (id, action) => {
         if (!action) return undefined;
         bind(id, action.onAction);
         return { id, title: action.title, style: action.style === "destructive" ? "destructive" : "regular" };
       };
       return {
-        effects: effects.length ? effects.splice(0) : undefined,
-        dataRequests: dataRequests.length ? dataRequests.splice(0) : undefined,
-        markdown: detail?.props.markdown ?? "",
-        navigationTitle: detail?.props.navigationTitle,
-        isLoading: detail?.props.isLoading ?? (!detail && !!fallback),
+        markdown: doc?.markdown ?? "", metadata: doc?.metadata, list: projected?.list, pageID: current?.props.id,
+        navigationTitle: page?.props.navigationTitle,
+        isLoading: page?.props.isLoading ?? (!page && !!fallback),
         depth: Math.max(0, stack.length - 1),
-        actions: actionPanel ? actions(actionPanel, "a") : [],
+        actions: panel ? actions(panel, "a") : [],
         confirmation: alert && { title: alert.options.title, message: alert.options.message,
           acceptTitle: alert.options.primaryAction?.title ?? "OK", cancelTitle: alert.options.dismissAction?.title,
           destructive: alert.options.primaryAction?.style === "destructive" },
@@ -407,14 +416,21 @@ package enum MacOSReviewedRaycastViewAdapter {
     async function settle() {
       // Allow chained resolved promises and React commits before projecting the
       // next frame. Unresolved promises (e.g. confirmation) never block input.
-      for (let turn = 0; turn < 8; turn++) {
-        await Promise.resolve();
-        renderer.flushSyncWork();
-        renderer.flushPassiveEffects();
-        const callbacks = [...scheduled.entries()];
-        for (const [id, run] of callbacks) if (scheduled.delete(id)) run();
+      for (let pass = 0; pass < 4; pass++) {
+        for (let turn = 0; turn < 8; turn++) {
+          await Promise.resolve();
+          renderer.flushSyncWork();
+          renderer.flushPassiveEffects();
+          const callbacks = [...scheduled.entries()];
+          for (const [id, run] of callbacks) if (scheduled.delete(id)) run();
+        }
+        const value = snapshot();
+        if (!afterProjection.length) return { ...value,
+          effects: effects.length ? effects.splice(0) : undefined,
+          dataRequests: dataRequests.length ? dataRequests.splice(0) : undefined };
+        renderer.flushSyncFromReconciler(() => afterProjection.forEach(run => observe(run())));
       }
-      return snapshot();
+      throw new Error("Unstable list selection");
     }
     function start(Command) {
       if (stack.length) return settle();
@@ -440,6 +456,10 @@ package enum MacOSReviewedRaycastViewAdapter {
           const accepted = event.kind === "confirm";
           observe((accepted ? pending.options.primaryAction : pending.options.dismissAction)?.onAction?.());
           pending.resolve(accepted);
+        } else if (["listSelect", "listQuery", "listDropdown", "listDropdownQuery", "listMore"].includes(event.kind)) {
+          observe(handlers.get(event.kind)?.(event.query ?? event.actionID));
+        } else if (event.kind === "tag") {
+          observe(handlers.get("tag:" + event.actionID)?.());
         } else if (event.kind === "search") {
           observe(handlers.get("search:" + event.actionID)?.(event.query));
         } else if (event.kind === "action" || event.kind === "toastAction") {
@@ -448,7 +468,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       });
       return settle();
     }
-    module.exports = { Action, ActionPanel, Detail, ActionPanelItem: Action, ActionPanelSection: ActionPanel.Section,
+    module.exports = { Action, ActionPanel, Detail, List, ListItem: List.Item, ListSection: List.Section, ActionPanelItem: Action, ActionPanelSection: ActionPanel.Section,
       ActionPanelSubmenu: ActionPanel.Submenu, PushAction: Action.Push, confirmAlert, Toast, ToastStyle: Toast.Style, showToast, render,
       PopToRootType, showHUD, closeMainWindow, clearSearchBar, popToRoot,
       useNavigation: () => navigation, useActionPanel, useId: React.useId, requestData, start, onEvent };

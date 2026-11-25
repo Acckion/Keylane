@@ -6,7 +6,7 @@ import os
 package enum MacOSReviewedViewSession {
     package static let capability = "view.render"
     static let supported = MacOSNoViewCapabilities.navigation.union([
-        capability, MacOSNoViewCapabilities.toast, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
+        capability, MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
         MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite, MacOSReviewedHTTP.capability
     ])
 
@@ -17,14 +17,19 @@ package enum MacOSReviewedViewSession {
     package struct Presentation: Sendable {
         package let mailbox: Mailbox
         private let isActive: @MainActor @Sendable () -> Bool
+        private let artwork: @MainActor @Sendable (ArtworkAccess) -> Void
         private let publish: @MainActor @Sendable (Detail, Int) -> Void
 
         package init(mailbox: Mailbox, isActive: @escaping @MainActor @Sendable () -> Bool = { true },
+                     artwork: @escaping @MainActor @Sendable (ArtworkAccess) -> Void = { _ in },
                      publish: @escaping @MainActor @Sendable (Detail, Int) -> Void) {
             self.mailbox = mailbox
             self.isActive = isActive
             self.publish = publish
+            self.artwork = artwork
         }
+
+        @MainActor func publishArtwork(_ access: ArtworkAccess) { if isActive() { artwork(access) } }
 
         @MainActor func publishIfVisible(_ detail: Detail, _ revision: Int, commit: () throws -> Void) rethrows -> Bool {
             guard isActive() else { return false }
@@ -105,18 +110,21 @@ package enum MacOSReviewedViewSession {
         package let navigationTitle: String?
         package let isLoading: Bool?
         package let markdown: String
+        package let metadata: [Metadata]?
+        package let list: ListSnapshot?
+        package let pageID: Int?
         package let actions: [Action]
         let effects: [MacOSNoViewCapabilities.Effect]?
         let dataRequests: [MacOSReviewedDataBroker.Command]?
         var storageWrites = StorageWrites(cache: nil, localStorage: nil)
 
         private enum CodingKeys: String, CodingKey {
-            case confirmation, toast, depth, navigationTitle, isLoading, markdown, actions, effects, dataRequests
+            case confirmation, toast, depth, navigationTitle, isLoading, markdown, actions, effects, dataRequests, metadata, list, pageID
         }
     }
 
     package struct Event: Encodable, Sendable {
-        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data }
+        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag }
         private let kind: Kind
         private let actionID: String?
         private var query: String? = nil
@@ -126,6 +134,12 @@ package enum MacOSReviewedViewSession {
         package static let dismiss = Self(kind: .dismiss, actionID: nil)
         package static func toastAction(_ id: String) -> Self { .init(kind: .toastAction, actionID: id) }
         package static func search(_ id: String, query: String) -> Self { .init(kind: .search, actionID: id, query: query) }
+        package static func listSelect(_ id: String?) -> Self { .init(kind: .listSelect, actionID: id) }
+        package static func listQuery(_ query: String) -> Self { .init(kind: .listQuery, actionID: nil, query: query) }
+        package static func listDropdown(_ id: String) -> Self { .init(kind: .listDropdown, actionID: id) }
+        package static func listDropdownQuery(_ query: String) -> Self { .init(kind: .listDropdownQuery, actionID: nil, query: query) }
+        package static let listMore = Self(kind: .listMore, actionID: nil)
+        package static func tag(_ id: String) -> Self { .init(kind: .tag, actionID: id) }
         static let data = Self(kind: .data, actionID: nil)
         package static let back = Self(kind: .back, actionID: nil)
 
@@ -136,6 +150,19 @@ package enum MacOSReviewedViewSession {
             case .search:
                 guard let actionID, let query, query.utf8.count <= 256 else { return false }
                 return snapshot.actions.contains { $0.allowsSearch(actionID) }
+            case .listSelect:
+                return snapshot.list.map { list in actionID.map { id in list.rows.contains { $0.id == id } } ?? true } == true
+            case .listDropdown:
+                return snapshot.list?.dropdown?.options.contains { $0.value == actionID } == true
+            case .listQuery:
+                return snapshot.list?.observesQuery == true && (query?.utf8.count ?? Int.max) <= 256
+            case .listDropdownQuery:
+                return snapshot.list?.dropdown?.observesQuery == true && (query?.utf8.count ?? Int.max) <= 256
+            case .listMore:
+                return snapshot.list?.hasMore == true && snapshot.isLoading != true
+            case .tag:
+                let metadata = snapshot.list == nil ? snapshot.metadata : snapshot.list?.detail?.metadata
+                return metadata?.contains { $0.tags?.contains { $0.actionID == actionID && actionID != nil } == true } == true
             case .confirm, .dismiss, .data: return false
             case .action:
                 guard let actionID else { return false }
@@ -264,6 +291,10 @@ package enum MacOSReviewedViewSession {
             let actions = detail.actions + toastActions
             var actionIDs = Set<String>()
             guard (0...15).contains(detail.depth ?? 0), (detail.navigationTitle?.utf8.count ?? 0) <= 256, detail.markdown.utf8.count <= 24 * 1024, detail.actions.count <= 32,
+                  (detail.pageID.map { (1...128).contains($0) } ?? true),
+                  detail.metadata.map(Document.validMetadata) ?? true,
+                  detail.list?.valid != false,
+                  (detail.list == nil || (detail.pageID != nil && detail.markdown.isEmpty && detail.metadata == nil)),
                   toastActions.allSatisfy({ $0.children == nil }),
                   detail.confirmation.map({ !$0.title.isEmpty && $0.title.utf8.count <= 256 &&
                       !$0.acceptTitle.isEmpty && $0.acceptTitle.utf8.count <= 128 &&

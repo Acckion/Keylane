@@ -741,7 +741,7 @@ struct Launcher: View {
         model.goBackInLauncher()
     }
 
-    private var showsTypeFilter: Bool { showsFileResults || page?.typeFilter != nil }
+    private var showsTypeFilter: Bool { showsFileResults || (page?.typeFilter != nil && page?.typeFilterVisible?() != false) }
 
     private func launcherSearchBar(compactSurface: Bool) -> some View {
         let split = compactSurface && model.isCompact
@@ -766,11 +766,12 @@ struct Launcher: View {
                     LauncherBackButton(action: goBack)
                 }
                 if model.pageID == .root { Image(systemName: "magnifyingglass").font(.system(size: 19, weight: .regular)).foregroundStyle(.secondary) }
-                switch showsReadingDetail ? .none : (page?.headerInput ?? .searchField) {
+                let searchInput = page?.searchInput?()
+                switch showsReadingDetail ? .none : (searchInput != nil ? .searchField : (page?.headerInput ?? .searchField)) {
                 case let .custom(display):
                     display().frame(maxWidth: .infinity, alignment: .leading)
                 case .searchField:
-                    SearchField(text: Binding(get: { model.query }, set: { model.query = $0 }), placeholder: model.pageID == .root ? "搜索应用、文件和命令…" : moduleTitle, focusToken: focusToken, wantsFocus: !actions && !appMenu && !filterOpen && inlineEmojiTarget == nil, navigation: model.navigation, submit: { run() }, move: moveSelection, escape: escape,
+                    SearchField(text: searchInput?.text ?? Binding(get: { model.query }, set: { model.query = $0 }), placeholder: searchInput?.placeholder ?? (model.pageID == .root ? "搜索应用、文件和命令…" : moduleTitle), focusToken: focusToken, wantsFocus: !actions && !appMenu && !filterOpen && inlineEmojiTarget == nil, navigation: model.navigation, submit: { run() }, move: moveSelection, escape: escape,
                                 back: page?.moveHorizontal.map { move in { move(-1) } },
                                 forward: page?.moveHorizontal.map { move in { move(1) } },
                                 navigateWhileTyping: page?.navigateWhileTyping ?? false,
@@ -844,7 +845,7 @@ struct Launcher: View {
                 }
                 ResultTypeFilter(selection: $fileType, options: ResultFilterOption.files, open: filterBinding, navigation: model.navigation)
             }
-        } else if let filter = page?.typeFilter { filter(filterBinding) }
+        } else if showsTypeFilter, let filter = page?.typeFilter { filter(filterBinding) }
     }
     private func commandList(_ results: [Entry], selectedIndex: Int?) -> some View {
         SelectableResultList(selection: selectedIndex.map { results[$0].commandID },

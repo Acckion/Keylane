@@ -169,6 +169,11 @@ struct LauncherPage {
         case custom(() -> AnyView)
         case none
     }
+    struct SearchInput {
+        var text: Binding<String>
+        var placeholder: String
+    }
+    var searchInput: (() -> SearchInput?)?
     var headerInput: HeaderInput = .searchField
     var enter: ((String) -> String?)?
     var entryDraft: (() -> String)?
@@ -176,6 +181,7 @@ struct LauncherPage {
     var resume: (() -> Void)?
     var moveHorizontal: ((Int) -> Void)?
     var navigateWhileTyping = false
+    var typeFilterVisible: (() -> Bool)?
     var typeFilterWidth: CGFloat?
     var typeFilter: ((Binding<Bool>) -> AnyView)?
     var badgeTitle: (() -> String)?

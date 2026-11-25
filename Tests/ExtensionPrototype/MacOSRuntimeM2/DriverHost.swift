@@ -27,7 +27,7 @@ import os
                     try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try file.body.write(to: path, options: .withoutOverwriting)
                 }
-                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess"] {
+                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage"] {
                     try MacOSReviewedRaycastViewAdapter.wrapper(command: name + ".tsx")
                         .write(to: scratch.appendingPathComponent(name + "Entry.mjs"), options: .withoutOverwriting)
                 }
@@ -50,12 +50,12 @@ import os
         }
         let observed = ObservedEffects()
         let dataProbe = FixtureDataHTTP()
-        let network = mode.hasPrefix("view-production-b04-data-") ? dataProbe.transport() : nil
+        let network = mode.hasPrefix("view-production-b04-data-") || mode.hasPrefix("view-production-b05-") ? dataProbe.transport() : nil
         let driver = MacOSRestrictedNoViewDriver(application: .main, expectedDigest: mode == "helper-digest" ? "" : FixtureSigning.digest,
                                                  signingRequirement: FixtureSigning.requirement, ownership: ownership,
                                                  deliver: { observed.record($0) },
                                                  storage: mode.hasPrefix("batch-02-") || mode.hasPrefix("view-production-b04-")
-                                                    || mode.hasPrefix("batch-04-cache-") ? .init(root: scratch) : nil,
+                                                    || mode.hasPrefix("batch-04-cache-") || mode.hasPrefix("view-production-b05-persist") ? .init(root: scratch) : nil,
                                                  network: network)
         if mode.hasPrefix("batch-04-sqlite-") {
             do {
@@ -138,8 +138,11 @@ import os
                     let trace = await dataProbe.events()
                     guard trace.isEmpty else { exit(1) }
                 }
-                let expected = mode == "view-production-effects"
-                    ? ["clear:false", "close:false:suspended", "View HUD", "root:true", "close:false"] : []
+                let expected = switch mode {
+                case "view-production-effects": ["clear:false", "close:false:suspended", "View HUD", "root:true", "close:false"]
+                case "view-production-b05-chmod": ["chmod 755"]
+                default: [String]()
+                }
                 if observed.history != expected {
                     FileHandle.standardError.write(Data(String(describing: observed.history).utf8))
                     exit(1)
@@ -685,6 +688,156 @@ import os
         }
     }
 
+    private static func exerciseDropdownPersistence(allowed: Bool, admission: MacOSExtensionRunAdmission,
+                                                    context: RaycastStoreInstallCoordinator.RunContext, profileID: UUID,
+                                                    seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver) async throws {
+        for launch in 0...1 {
+            let mailbox = MacOSReviewedViewSession.Mailbox()
+            var results: [String] = []
+            var values: [[String]] = []
+            let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox) { frame, revision in
+                results.append(frame.list?.rows.first?.title ?? "-")
+                values.append(frame.list?.dropdown?.options.map(\.value) ?? [])
+                if launch == 1 { mailbox.submit(.finish, revision: revision); return }
+                switch revision {
+                case 0: mailbox.submit(.action(.listDropdownQuery("other")), revision: revision)
+                case 1: mailbox.submit(.action(.listDropdown("other")), revision: revision)
+                default: mailbox.submit(.finish, revision: revision)
+                }
+            }
+            try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
+                try await admission.start(context, profileID: profileID, seal: seal, driver: driver)
+            }
+            let expected = launch == 0 ? ["all:", "all:other", "other:other"] : [allowed ? "other:" : "all:"]
+            let expectedOptions = launch == 0 ? [["all", "other"], ["other"], ["other"]] : [["all", "other"]]
+            guard results == expected, values == expectedOptions else {
+                FileHandle.standardError.write(Data("Dropdown \(launch), \(results) \(values)\n".utf8))
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+    }
+
+    private static func exerciseList(mode: String, admission: MacOSExtensionRunAdmission,
+                                     context: RaycastStoreInstallCoordinator.RunContext, profileID: UUID,
+                                     seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver) async throws {
+        let allowed = mode == "view-production-b05-list"
+        let stale = mode == "view-production-b05-stale"
+        let chmod = mode == "view-production-b05-chmod"
+        let mailbox = MacOSReviewedViewSession.Mailbox()
+        var step = 0
+        var artwork: MacOSReviewedViewSession.ArtworkAccess?
+        var mismatch = ""
+        var imageTask: Task<Bool, Never>?
+        let finish: (Int) -> Void = { mailbox.submit(.finish, revision: $0) }
+        let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, artwork: { artwork = $0 }) { snapshot, revision in
+            func expect(_ condition: Bool, _ label: String) -> Bool {
+                guard condition else { mismatch = label + " [step \(step)] " + String(describing: snapshot.list?.detail?.markdown); finish(revision); return false }
+                return true
+            }
+            func send(_ event: MacOSReviewedViewSession.Event) {
+                if mailbox.submit(.action(event), revision: revision) { step += 1 }
+            }
+            func action(titled title: String) {
+                guard let id = snapshot.actions.first(where: { $0.title == title })?.id else {
+                    mismatch = "Missing " + title; finish(revision); return
+                }
+                send(.action(id))
+            }
+            if chmod {
+                let list = snapshot.list
+                switch step {
+                case 0:
+                    if expect(list?.rows.map(\.id) == ["755", "rwxrwx---", "4755", "drwxr-xr-x", "lrwxrwxrwx", "120777", "6", "rw-"], "pinned examples") {
+                        action(titled: "Use Example")
+                    }
+                case 1:
+                    if expect(list?.searchText == "755" && list?.detail?.markdown.contains("rwxr-xr-x") == true &&
+                        list?.detail?.metadata.compactMap(\.title).contains("Owner") == true, "conversion") {
+                        action(titled: "Copy Chmod Command")
+                    }
+                case 2: send(.listQuery("invalid"))
+                case 3:
+                    if expect(list?.rows.first?.subtitle == "Not a valid mode", "invalid input") { finish(revision) }
+                default: finish(revision)
+                }
+                return
+            }
+            let list = snapshot.list
+            switch step {
+            case 0:
+                guard expect(list?.rows.map(\.id) == ["first", "second"] && list?.selectedID == "first" &&
+                    list?.detail?.markdown.hasPrefix("first|first|0|") == true &&
+                    list?.sections.first?.subtitle == "本机" && list?.dropdown?.sections.first?.title == "分类" &&
+                    list?.rows.first?.accessories?.first?.text == "已就绪" &&
+                    list?.matchingSections("cafe 文稿").flatMap(\.rows).map(\.id) == ["first"] &&
+                    list?.matchingSections("prjt").flatMap(\.rows).map(\.id) == ["second"], "initial projection") else { return }
+                if let source = list?.rows.first?.icon?.source, let artwork {
+                    imageTask = Task {
+                        let schemeRejected = artwork.link("file:///etc/hosts") == nil
+                        let publicLink = artwork.link("https://example.com/fixture") != nil
+                        let remote = await artwork.image(source)
+                        let local = await artwork.image("pixel.png")
+                        let localURI = await artwork.image("file:///assets/pixel.png")
+                        let invalid = await artwork.image("../pixel.png")
+                        return schemeRejected && publicLink && invalid == nil &&
+                            (allowed ? remote == Data([0, 128, 255]) && local != nil && local == localURI : remote == nil && local == nil)
+                    }
+                }
+                if stale { send(.listSelect("missing")); return }
+                if !allowed {
+                    // Keep the signed lease alive until the denied artwork probe finishes.
+                    Task { @MainActor in _ = await imageTask?.value; finish(revision) }
+                    return
+                }
+                send(.listQuery("第二"))
+            case 1:
+                if expect(list?.searchText == "第二", "query callback") { send(.listSelect("second")) }
+            case 2:
+                if expect(list?.selectedID == "second" && list?.detail?.metadata.count == 4, "selected row metadata"),
+                   let tag = list?.detail?.metadata.compactMap(\.tags).first?.first?.actionID {
+                    guard expect(!mailbox.submit(.action(.listMore), revision: revision - 1), "stale revision") else { return }
+                    send(.tag(tag))
+                } else { finish(revision) }
+            case 3:
+                if expect(list?.detail?.markdown.contains("second|second|1|") == true, "tag callback") { send(.listMore) }
+            case 4:
+                if expect(list?.rows.last?.id == "third" && list?.hasMore == false, "pagination") { action(titled: "打开 second") }
+            case 5:
+                if expect(snapshot.list == nil && snapshot.navigationTitle == "子页面" && snapshot.markdown.contains("pixel.png")
+                    && snapshot.metadata?.first?.title == "来源", "pushed document") { send(.back) }
+            case 6:
+                if expect(list?.selectedID == "second" && list?.searchText == "第二", "return preserves state") { send(.listDropdown("none")) }
+            case 7:
+                if expect(list?.rows.isEmpty == true && list?.empty?.title == "没有文稿" && list?.dropdown?.value == "none", "dropdown and empty") {
+                    action(titled: "Reset")
+                }
+            case 8:
+                if expect(list?.rows.count == 2 && list?.searchText == "", "empty fallback action") { send(.listSelect("second")) }
+            case 9:
+                guard expect(list?.selectedID == "second", "selection after reset") else { return }
+                if list?.detail?.markdown == "second|second|1|second" {
+                    Task { @MainActor in _ = await imageTask?.value; finish(revision) }
+                }
+            default: finish(revision)
+            }
+        }
+        do {
+            try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
+                try await admission.start(context, profileID: profileID, seal: seal, driver: driver)
+            }
+        } catch MacOSReviewedViewSession.Failure.invalidEvent where stale && step == 1 && mismatch.isEmpty { return }
+        catch {
+            FileHandle.standardError.write(Data("List step \(step), \(mismatch): \(error)\n".utf8))
+            throw error
+        }
+        let imageOK = await imageTask?.value
+        guard mismatch.isEmpty, chmod ? step == 3 : !stale && (allowed ? step == 9 && imageOK == true : imageOK == true),
+              artwork?.isCurrent == false else {
+            FileHandle.standardError.write(Data("List step \(step), artwork \(String(describing: imageOK)), \(mismatch)\n".utf8))
+            throw CocoaError(.fileReadCorruptFile)
+        }
+    }
+
     private static func exerciseBatch04(mode: String, admission: MacOSExtensionRunAdmission,
                                         context: RaycastStoreInstallCoordinator.RunContext, profileID: UUID,
                                         seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver) async throws {
@@ -779,6 +932,9 @@ import os
                 else if viewMode.contains("effects") { "Batch03ViewEffects.js" }
                 else if viewMode.hasPrefix("view-production-b04-data-") { "Batch04DataAccess.js" }
                 else if viewMode.hasPrefix("view-production-b04-") { "Batch04DataHooks.js" }
+                else if viewMode == "view-production-b05-chmod" { "Batch05Chmod.js" }
+                else if viewMode.hasPrefix("view-production-b05-persist") { "Batch05DropdownStorage.js" }
+                else if viewMode.hasPrefix("view-production-b05-") { "Batch05List.js" }
                 else { "Batch03NativeView.js" }
             bytes = try Data(contentsOf: scratch.appendingPathComponent(file))
         } else {
@@ -792,6 +948,12 @@ import os
                      MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite])
             } else if viewMode == "view-production-b04-storage" || viewMode == "view-production-b04-hidden" {
                 Set([MacOSReviewedViewSession.capability, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability])
+            } else if viewMode == "view-production-b05-list" {
+                Set([MacOSReviewedViewSession.capability, MacOSReviewedHTTP.capability, MacOSReviewedRaycastAssets.capability])
+            } else if viewMode == "view-production-b05-persist" {
+                Set([MacOSReviewedViewSession.capability, MacOSReviewedRaycastCache.capability])
+            } else if viewMode == "view-production-b05-chmod" {
+                Set([MacOSReviewedViewSession.capability, MacOSNoViewCapabilities.clipboard])
             } else if viewMode != nil { Set([MacOSReviewedViewSession.capability]) }
             else { withCapabilities ? feedbackFixtureCapabilities : [] }
         let original = Data(#"{"name":"m2-fixture","title":"First party","author":"fixture","platforms":["macOS"],"commands":[{"name":"main","title":"Main","mode":"no-view"}]}"#.utf8)
@@ -806,11 +968,15 @@ import os
             files["assets/sample.sqlite"] = try Data(contentsOf: scratch.appendingPathComponent("batch-04-fixture.sqlite"))
             files["assets/rows.json"] = Data(#"{"records":[{"score":-1},{"score":1},{"score":2}]}"#.utf8)
         }
+        if viewMode == "view-production-b05-list" || viewMode == "view-production-b05-denied" {
+            files["assets/pixel.png"] = Data(base64Encoded:
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=")!
+        }
         let tree = files.map { path, data -> [String: Any] in
             let blob = Data("blob \(data.count)\0".utf8) + data
             let digest = Insecure.SHA1.hash(data: blob).map { String(format: "%02x", $0) }.joined()
             return ["path": path, "sha": digest, "size": data.count, "mode": "100644", "type": "blob"]
-        } + (hasData ? ["src", "assets"] : ["src"]).map { ["path":$0,"sha":revision,"mode":"040000","type":"tree"] }
+        } + (files.keys.contains { $0.hasPrefix("assets/") } ? ["src", "assets"] : ["src"]).map { ["path":$0,"sha":revision,"mode":"040000","type":"tree"] }
         let snapshot = try RaycastStoreSnapshot(source: source, treeSHA: revision,
             recursiveTreeJSON: JSONSerialization.data(withJSONObject: ["sha":revision,"truncated":false,"tree":tree]))
         let project = try RaycastStoreBuildProject(source: .init(snapshot: snapshot, files: files),
@@ -842,6 +1008,15 @@ import os
                                                     commandID: command, capabilities: [])
         let context = RaycastStoreInstallCoordinator.RunContext(installation: installed, commandID: command,
                                                                  artifact: artifact, registry: registry)
+        if let viewMode, viewMode.hasPrefix("view-production-b05-persist") {
+            try await exerciseDropdownPersistence(allowed: viewMode == "view-production-b05-persist", admission: admission,
+                                                  context: context, profileID: id, seal: seal, driver: driver)
+            return
+        }
+        if let viewMode, viewMode.hasPrefix("view-production-b05-") {
+            try await exerciseList(mode: viewMode, admission: admission, context: context, profileID: id, seal: seal, driver: driver)
+            return
+        }
         if let viewMode, viewMode.hasPrefix("view-production-b04-data-") {
             try await exerciseDataAccess(mode: viewMode, admission: admission, context: context, profileID: id, seal: seal, driver: driver)
             return

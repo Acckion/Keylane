@@ -43,7 +43,7 @@ enum ViewSession {
     }
 
     private struct Event: Codable {
-        enum Kind: String, Codable { case action, back, confirm, dismiss, toastAction, search, data }
+        enum Kind: String, Codable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag }
         let kind: Kind
         let actionID: String?
         let query: String?
@@ -98,8 +98,8 @@ enum ViewSession {
             let event: [String: Any]
             if let session {
                 guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, let input = request.event,
-                      let receive, ((input.kind == .action || input.kind == .toastAction || input.kind == .search) == (input.actionID != nil)),
-                      (input.kind == .search) == (input.query != nil),
+                      let receive, (input.kind == .listSelect || ([Event.Kind.action, .toastAction, .search, .listDropdown, .tag].contains(input.kind) == (input.actionID != nil))),
+                      ([Event.Kind.search, .listQuery, .listDropdownQuery].contains(input.kind) == (input.query != nil)),
                       (input.kind == .data) == (request.data != nil),
                       (input.query?.utf8.count ?? 0) <= 256,
                       input.actionID.map({ !$0.isEmpty && $0.utf8.count <= 96 }) ?? true else { return false }

@@ -146,6 +146,7 @@ struct ReleaseNotesBody: View {
     let notes: String?
     var textScale: Double? = nil
     var allowsLinks = true
+    var openLink: ((URL) -> Bool)? = nil
 
     var body: some View {
         let body = notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -170,7 +171,9 @@ struct ReleaseNotesBody: View {
         }
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
-            allowsLinks && ["https", "http"].contains(url.scheme?.lowercased()) ? .systemAction : .discarded
+            guard allowsLinks && ["https", "http"].contains(url.scheme?.lowercased()) else { return .discarded }
+            if let openLink { return openLink(url) ? .handled : .discarded }
+            return .systemAction
         })
     }
 

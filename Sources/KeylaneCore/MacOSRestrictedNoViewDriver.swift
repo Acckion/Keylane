@@ -65,6 +65,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         let hosts = MacOSReviewedRaycastCommand.entry(forCommandID: ticket.commandID)?.networkHosts ?? []
         let transport: MacOSReviewedHTTP? = ticket.capabilities.contains(MacOSReviewedHTTP.capability)
             ? network ?? (hosts.isEmpty ? nil : .init(hosts: hosts)) : nil
+        let artwork = MacOSReviewedViewSession.ArtworkAccess(ticket: ticket, network: transport)
         let broker = MacOSReviewedDataBroker(transport: transport) { ticket.allowsEffect(MacOSReviewedHTTP.capability) }
         defer { broker.stop() }
         let process = MacOSOwnedHelperProcess()
@@ -97,6 +98,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                     try storage.write(cache: writes.cache, localStorage: writes.localStorage, for: ticket)
                                                 }
                                                 try broker.accept(requests)
+                                                if revision == 0 { presentation.publishArtwork(artwork) }
                                             }) else { process.cancel(); return }
                                             MacOSNoViewCapabilities.$navigationCommitted.withValue(true) {
                                                 for effect in outputs { deliver?(effect) }
