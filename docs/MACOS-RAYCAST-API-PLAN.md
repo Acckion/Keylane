@@ -205,3 +205,20 @@ python3 scripts/verify-macos-run-m2.py --products "$PRODUCTS" \
 [签名报告](evidence/macos-runtime-m2/batch-06-grid-form-signed-runtime.json) · [逐项记录](evidence/macos-runtime-m2/batch-06-interface-evidence.csv) · [Grid 契约](https://developers.raycast.com/api-reference/user-interface/grid) · [Form 契约](https://developers.raycast.com/api-reference/user-interface/form) · [useForm 契约](https://developers.raycast.com/utilities/react-hooks/useform)
 
 签名复跑在第 05 批参数后追加 `--batch-06`。
+
+## 第 07 批：菜单栏、命令生命周期与深链
+
+2026-11-25 · EXT-01-a／EXT-02 · 续接第 06 批 `acf628eb`，保持前序 [#252](https://github.com/Acckion/Keylane/pull/252) 的提交独立。本批九条清单已接到受限运行器，其中基本菜单、启动类型和 JSON 上下文有签名运行证据。旧兼容状态不改写。
+
+- 菜单栏使用 AppKit 的 `MenuBarRegistry`。打开或到期刷新时由助手生成有界快照，显示静态快照时没有常驻扩展进程。异步菜单加载结束才更新快照。点击重新执行短会话，只有当前菜单树与点击时一致才回放有效叶动作。支持子菜单、分组、分隔线和字符快捷键。
+- 显式激活一次后才定时刷新，遵循清单间隔且最短为一分钟。禁用和退出撤销任务；睡眠暂停，唤醒不补跑错过的周期。无界面定时命令只支持不要求启动参数的条目。设置与目录仍以同一已安装代次为准。
+- `launchCommand` 需要单独授权，支持同一安装的有效兄弟命令、一次转发、有限 JSON 上下文和 fallbackText。后台运行不能再次转发或提出前台动作。宿主重新核对注册状态和安装代次。暂不支持跨扩展或同一安装混合运行模式的构建；返回的 Promise 确认请求已排入当前帧，不能用来判断目标已经启动。
+- `updateCommandMetadata` 可替换或清除命令副标题，按安装代次隔离，只保留于本次应用进程。外部 `keylane://extensions/<owner>/<extension>/<command>` 链接仅走现有命令目录，用户确认后重新核对。保留既有 Raycast URL 生成语义，不注册 `raycast://`。Launcher 用户主动选为回退命令时可传入查询文字。
+- 固定公开源码 Work Time Countdown `72ab63313b0e2f0afbeb8eae9a6b48435583037e` 和其锁定的 date-fns 2.29.3 进入临时签名样板。样板使用合成偏好，未加入默认商店审核清单。本批未替换 Mac 安装版，实际菜单打开、睡眠／唤醒、冷启动、空闲能耗与外部链接确认仍需实机复验。
+- 第 06 批剩余的 `Form.FilePicker` 继续留到第 08 批，与文件授权和临时句柄一起交付。
+
+Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚本测试通过。核心测试另外有 1 项可选公网用例按默认设置跳过。签名覆盖异步菜单、菜单拒绝、固定 Countdown、前后台上下文、转发许可及不存在目标时不提交任何效果。
+
+[签名报告](evidence/macos-runtime-m2/batch-07-lifecycle-signed-runtime.json) · [逐项证据](evidence/macos-runtime-m2/batch-07-interface-evidence.csv) · [菜单栏契约](https://developers.raycast.com/api-reference/menu-bar-commands) · [命令契约](https://developers.raycast.com/api-reference/command) · [Work Time Countdown 固定源码](https://github.com/raycast/extensions/tree/72ab63313b0e2f0afbeb8eae9a6b48435583037e/extensions/work-time-countdown)
+
+签名复跑基于第 06 批参数，追加 `--batch-07 --batch-07-countdown "$PINNED_COUNTDOWN_SOURCE" "$PINNED_DATE_FNS_ARCHIVE"`。

@@ -50,7 +50,7 @@ package enum MacOSReviewedRaycastViewAdapter {
                              version: String?) -> [RaycastStoreDependencyPlan.Node] {
         guard target == .macOSArm64, let version,
               let entries = try? MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: version),
-              !entries.isEmpty, entries.allSatisfy({ $0.mode == .view && MacOSReviewedViewSession.canRun($0.capabilities) })
+              !entries.isEmpty, entries.allSatisfy({ ($0.mode == .view || $0.mode == .menuBar) && MacOSReviewedViewSession.canRun($0.capabilities) })
         else { return [] }
         return dependencies
     }
@@ -87,7 +87,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     private static let api = #"""
     import runtime from "@keylane/reviewed-view";
     export { Cache, __keylaneReadCacheIndex } from "@keylane/reviewed-view/cache.js";
-    export const { Action, ActionPanel, Detail, List, Grid, Form, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
+    export const { Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
       ActionPanelSubmenu, PushAction, confirmAlert, Toast, ToastStyle, showToast, render,
       showHUD, closeMainWindow, clearSearchBar, popToRoot,
       useNavigation, useActionPanel, useId } = runtime;
@@ -254,6 +254,23 @@ package enum MacOSReviewedRaycastViewAdapter {
     ActionPanel.Submenu = ({ children, ...props }) => h("submenu", props, children);
     \#(MacOSReviewedRaycastListAdapter.source)
     \#(MacOSReviewedRaycastFormAdapter.source)
+    \#(MacOSReviewedMenuAdapter.source)
+    \#(MacOSReviewedCommandLifecycle.javascript)
+    const host = globalThis.__keylaneInvocation ?? {};
+    delete globalThis.__keylaneInvocation;
+    const context = host.context == null ? undefined : JSON.parse(host.context);
+    const launchProps = Object.freeze({ arguments: Object.freeze(host.arguments ?? {}), launchType: host.type ?? "userInitiated",
+      launchContext: context, fallbackText: host.fallbackText });
+    const environment = Object.freeze({ ...host.identity, commandName: host.identity?.entryPointName,
+      entryPointMode: host.mode ?? "view", commandMode: host.mode ?? "view", entryPointType: "command",
+      launchType: launchProps.launchType, launchContext: context, isDevelopment: false });
+    function getPreferenceValues() {
+      if (!grants.has("preferences.read")) throw new Error("Preferences are unavailable");
+      return JSON.parse(host.preferencesJSON ?? "{}");
+    }
+    async function openCommandPreferences() { effect("preferences.open", "openPreferences", "command"); }
+    const { launchCommand, updateCommandMetadata } = reviewedLifecycle((kind, value) =>
+      effect(kind === "launchCommand" ? "command.launch" : "command.metadata", kind, value));
     Action.PickDate.Type = DateType;
     Action.PickDate.isFullDay = isFullDay;
     function confirmAlert(options) {
@@ -403,13 +420,16 @@ package enum MacOSReviewedRaycastViewAdapter {
       if (error) throw error;
       const current = tree.children.find(page => page.props.active);
       const page = current?.children[0];
-      if ((!page && !fallback && stack.length) || (page && (!["detail", "list", "grid", "form"].includes(page.type) || current.children.length > 2)))
+      const isMenu = host.mode === "menu-bar";
+      if ((!page && !fallback && stack.length && !isMenu) || (page &&
+          (!(isMenu ? ["menu"] : ["detail", "list", "grid", "form"]).includes(page.type) || current.children.length > (isMenu ? 1 : 2))))
         throw new Error("Expected one reviewed page");
       handlers = new Map();
       afterProjection.length = 0;
       const projected = ["list", "grid"].includes(page?.type) ? listProjection(page, current.props.id, stack.length - 1) : undefined;
       activeFields = undefined;
       const form = page?.type === "form" ? formProjection(page, current.props.id) : undefined;
+      const menu = isMenu ? menuProjection(page) : undefined;
       const doc = page?.type === "detail" ? document(page, "doc-tag") : undefined;
       const panel = current?.children[1] ?? projected?.activePanel ?? form?.panel ??
         (doc && separate(page, ["panel", "metadata"]).get("panel"));
@@ -420,7 +440,7 @@ package enum MacOSReviewedRaycastViewAdapter {
         return { id, title: action.title, style: action.style === "destructive" ? "destructive" : "regular" };
       };
       return {
-        markdown: doc?.markdown ?? "", metadata: doc?.metadata, list: projected?.list, form: form?.form, pageID: current?.props.id,
+        markdown: doc?.markdown ?? "", metadata: doc?.metadata, menu, list: projected?.list, form: form?.form, pageID: current?.props.id,
         navigationTitle: page?.props.navigationTitle,
         isLoading: page?.props.isLoading ?? (!page && !!fallback),
         depth: Math.max(0, stack.length - 1),
@@ -460,9 +480,9 @@ package enum MacOSReviewedRaycastViewAdapter {
       // render() entry can be a plain async command.
       if (Command.constructor?.name === "AsyncFunction") {
         fallback = true;
-        observe(Command({}));
+        observe(Command(launchProps));
       } else {
-        render(h(Command, {}));
+        render(h(Command, launchProps));
       }
       return settle();
     }
@@ -484,6 +504,8 @@ package enum MacOSReviewedRaycastViewAdapter {
         } else if (event.kind === "formSubmit" || event.kind === "pickDate") {
           observe(handlers.get((event.kind === "formSubmit" ? "submit:" : "pick:") + event.actionID)?.(
             event.kind === "formSubmit" ? event.values : event.values.date));
+        } else if (event.kind === "menuAction") {
+          observe(handlers.get("menu:" + event.actionID)?.());
         } else if (event.kind === "tag") {
           observe(handlers.get("tag:" + event.actionID)?.());
         } else if (event.kind === "search") {
@@ -494,7 +516,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       });
       return settle();
     }
-    module.exports = { Action, ActionPanel, Detail, List, Grid, Form, SubmitFormAction: Action.SubmitForm,
+    module.exports = { Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
       FormCheckbox: Form.Checkbox, FormDatePicker: Form.DatePicker, FormDropdown: Form.Dropdown,
       FormDropdownItem: Form.Dropdown.Item, FormDropdownSection: Form.Dropdown.Section,
       FormSeparator: Form.Separator, FormTagPicker: Form.TagPicker, FormTagPickerItem: Form.TagPicker.Item,

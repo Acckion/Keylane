@@ -56,6 +56,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private var visit: UUID?
     private var pendingSearch: (id: String, query: String)?
     private var searchTask: Task<Void, Never>?
+    private var invocation = MacOSReviewedCommandLifecycle.Input()
     private var parent: PageID = .root
 
     init(installation: RaycastStoreInstallation, command: RaycastExtensionManifest.Command,
@@ -72,6 +73,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
 
     func open(origin: LauncherCommandOrigin) {
         guard let model = delegate?.model, model.pageID != id else { return }
+        invocation = MacOSExtensionInvocation.input
         parent = model.pageID
         model.openPage(id, origin: origin)
     }
@@ -143,11 +145,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             self.receive(frame)
             if let pending = self.pendingSearch, self.searchTask == nil { self.flushSearch(pending) }
         }
+        let input = invocation
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
-                    try await self.backend.launch(self.installation, commandID: self.command.id)
+                    try await MacOSExtensionInvocation.run(self.backend, installation: self.installation, commandID: self.command.id, input: input)
                 }
             } catch is CancellationError {
                 return

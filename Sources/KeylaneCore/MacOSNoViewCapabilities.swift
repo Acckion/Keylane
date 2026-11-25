@@ -14,6 +14,9 @@ package enum MacOSNoViewCapabilities {
     static let popToRoot = "navigation.popToRoot"
     static let openPreferences = "preferences.open"
     static let diagnostics = "diagnostics.capture"
+    static let commandLaunch = "command.launch"
+    static let commandMetadata = "command.metadata"
+    static let lifecycle: Set<String> = [commandLaunch, commandMetadata]
     static let navigation: Set<String> = [closeWindow, clearSearch, popToRoot]
     @TaskLocal package static var navigationCommitted = false
     @TaskLocal package static var allowsNavigation: (@MainActor @Sendable () -> Bool)?
@@ -30,7 +33,7 @@ package enum MacOSNoViewCapabilities {
     }
 
     @TaskLocal package static var displayPreferences: DisplayPreferences?
-    static let supported = navigation.union([preferences, selectedPreferences, secretPreferences, toast, clipboard, openPreferences, diagnostics, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
+    static let supported = navigation.union(lifecycle).union([preferences, selectedPreferences, secretPreferences, toast, clipboard, openPreferences, diagnostics, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
                                              MacOSReviewedRaycastLocalStorage.capability, sqlite])
 
     struct Request: Encodable {
@@ -51,6 +54,9 @@ package enum MacOSNoViewCapabilities {
         let popToRoot: Bool
         let openPreferences: Bool
         let diagnostics: Bool
+        var invocation: MacOSReviewedCommandLifecycle.Input? = nil
+        var commandLaunch: Bool? = nil
+        var commandMetadata: Bool? = nil
     }
 
     struct Response: Decodable {
@@ -96,7 +102,7 @@ package enum MacOSNoViewCapabilities {
     }
 
     struct Effect: Decodable, Equatable, Sendable {
-        enum Kind: String, Decodable, Sendable { case toast, copy, close, clearSearch, popToRoot, openPreferences }
+        enum Kind: String, Decodable, Sendable { case toast, copy, close, clearSearch, popToRoot, openPreferences, launchCommand, commandMetadata }
         let kind: Kind
         let value: String
     }
@@ -108,6 +114,8 @@ package enum MacOSNoViewCapabilities {
     package enum Presentation: Sendable {
         case toast(RaycastStoreToastState.Presentation)
         case copy(String)
+        case launchCommand(installationID: String, generation: UInt64, source: String, launch: MacOSReviewedCommandLifecycle.Launch)
+        case commandMetadata(installationID: String, generation: UInt64, commandID: String, metadata: MacOSReviewedCommandLifecycle.Metadata)
         case closeWindow(clearSearch: Bool, behavior: CloseBehavior)
         case clearSearch(forceScrollToTop: Bool)
         case popToRoot(clearSearch: Bool)
@@ -166,6 +174,21 @@ package enum MacOSNoViewCapabilities {
                 needed.insert(openPreferences)
                 presentations.append(.openPreferences(installationID: ticket.installation.id, generation: ticket.installation.generation,
                     commandID: effect.value == "command" ? ticket.commandID : nil))
+            case .launchCommand:
+                let prefix = ticket.commandID.split(separator: "/").dropLast().joined(separator: "/") + "/"
+                guard ticket.launchContext.invocation.type == .userInitiated, ticket.launchContext.invocation.depth == 0,
+                      effect.value.utf8.count <= 8192, !presentations.contains(where: { if case .launchCommand = $0 { true } else { false } }),
+                      let launch = try? JSONDecoder().decode(MacOSReviewedCommandLifecycle.Launch.self, from: Data(effect.value.utf8)),
+                      launch.valid, ticket.launchContext.destinations.contains(prefix + launch.command), prefix + launch.command != ticket.commandID else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+                needed.insert(commandLaunch)
+                presentations.append(.launchCommand(installationID: ticket.installation.id, generation: ticket.installation.generation,
+                                                     source: ticket.commandID, launch: launch))
+            case .commandMetadata:
+                guard effect.value.utf8.count <= 2048,
+                      let metadata = try? JSONDecoder().decode(MacOSReviewedCommandLifecycle.Metadata.self, from: Data(effect.value.utf8)),
+                      metadata.valid else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+                needed.insert(commandMetadata)
+                presentations.append(.commandMetadata(installationID: ticket.installation.id, generation: ticket.installation.generation, commandID: ticket.commandID, metadata: metadata))
             case .copy:
                 needed.insert(clipboard)
                 guard !effect.value.isEmpty, effect.value.utf8.count <= 4096, !effect.value.contains("\0") else {
@@ -174,7 +197,8 @@ package enum MacOSNoViewCapabilities {
                 presentations.append(.copy(effect.value))
             }
         }
-        guard needed.isSubset(of: ticket.capabilities) else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+        guard needed.isSubset(of: ticket.capabilities),
+              ticket.launchContext.invocation.type != .background || needed.isSubset(of: [commandMetadata]) else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
         return (presentations, needed)
     }
 }

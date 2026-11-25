@@ -12,8 +12,19 @@ enum ViewSession {
         let capabilities: [String]?
         let storage: StorageSeed?
         let assets: [String: Data]?
+        let mode: String?
+        let invocation: Invocation?
+        let arguments: [String: String]?
+        let identity: [String: String]?
+        let preferencesJSON: String?
         let event: Event?
         let data: DataReply?
+    }
+
+    private struct Invocation: Decodable {
+        let type: String
+        let context: String?
+        let fallbackText: String?
     }
 
     private struct DataReply: Decodable {
@@ -43,7 +54,7 @@ enum ViewSession {
     }
 
     private struct Event: Codable {
-        enum Kind: String, Codable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formSubmit, pickDate }
+        enum Kind: String, Codable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formSubmit, pickDate, menuAction }
         let kind: Kind
         let actionID: String?
         let query: String?
@@ -123,8 +134,8 @@ enum ViewSession {
             let callback: JSValue
             let event: [String: Any]
             if let session {
-                guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, let input = request.event,
-                      let receive, (input.kind == .listSelect || ([Event.Kind.action, .toastAction, .search, .listDropdown, .tag, .formEdit, .formBlur, .formSubmit, .pickDate].contains(input.kind) == (input.actionID != nil))),
+                guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, request.mode == nil, request.invocation == nil, request.arguments == nil, request.identity == nil, request.preferencesJSON == nil, let input = request.event,
+                      let receive, (input.kind == .listSelect || ([Event.Kind.action, .toastAction, .search, .listDropdown, .tag, .formEdit, .formBlur, .formSubmit, .pickDate, .menuAction].contains(input.kind) == (input.actionID != nil))),
                       ([Event.Kind.search, .listQuery, .listDropdownQuery].contains(input.kind) == (input.query != nil)),
                       ([Event.Kind.formEdit, .formBlur, .formSubmit, .pickDate].contains(input.kind) == (input.values != nil)),
                       (input.values?.count ?? 0) <= 48,
@@ -178,6 +189,15 @@ enum ViewSession {
                 context.setObject(api, forKeyedSubscript: "keylane" as NSString)
                 context.evaluateScript("Object.freeze(globalThis.keylane)")
                 context.setObject(capabilities, forKeyedSubscript: "__keylaneViewCapabilities" as NSString)
+                var launch: [String: Any] = ["mode": request.mode ?? "view", "type": request.invocation?.type ?? "userInitiated",
+                                             "arguments": request.arguments ?? [:], "identity": request.identity ?? [:]]
+                if let preferences = request.preferencesJSON {
+                    guard capabilities.contains("preferences.read"), preferences.utf8.count <= 32 * 1024 else { return false }
+                    launch["preferencesJSON"] = preferences
+                }
+                launch["context"] = request.invocation?.context
+                launch["fallbackText"] = request.invocation?.fallbackText
+                context.setObject(launch, forKeyedSubscript: "__keylaneInvocation" as NSString)
                 context.evaluateScript(source)
                 guard !failed, let exports = context.objectForKeyedSubscript("__keylaneCommandExports"),
                       let root = exports.objectForKeyedSubscript("default"), !root.isUndefined,

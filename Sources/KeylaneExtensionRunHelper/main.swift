@@ -62,6 +62,8 @@ private func evaluate() throws -> Bool {
     } else {
         environment = [:]
     }
+    let invocation = request["invocation"] as? [String: Any] ?? [:]
+    guard let invocationObject = try frozenRecord(invocation) else { return false }
     let preferenceFields = request["preferenceFields"] ?? []
     guard let fields = preferenceFields as? [[String: Any]], fields.count <= 32,
           let fieldsObject = try frozenRecord(fields),
@@ -69,6 +71,7 @@ private func evaluate() throws -> Bool {
           let api = JSValue(newObjectIn: context),
           let preferenceObject = try frozenRecord(preferences),
           let argumentObject = try frozenRecord(arguments) else { return false }
+    api.setObject(invocationObject, forKeyedSubscript: "invocation" as NSString)
     api.setObject(environmentObject, forKeyedSubscript: "environment" as NSString)
     api.setObject(preferenceObject, forKeyedSubscript: "preferences" as NSString)
     api.setObject(fieldsObject, forKeyedSubscript: "preferenceFields" as NSString)
@@ -176,6 +179,9 @@ private func evaluate() throws -> Bool {
             if allowed { api.setObject(enqueue(kind, kind == "openPreferences" ? 9 : 5), forKeyedSubscript: kind as NSString) }
         }
     }
+    for (kind, limit) in [("launchCommand", 8192), ("commandMetadata", 2048)] {
+        if request[kind == "launchCommand" ? "commandLaunch" : kind] as? Bool == true { api.setObject(enqueue(kind, limit), forKeyedSubscript: kind as NSString) }
+    }
     var diagnosticSamples: [[String: Any]] = []
     if let supplied = request["diagnostics"] {
         guard let allowed = supplied as? Bool else { return false }
@@ -234,7 +240,7 @@ private func evaluate() throws -> Bool {
             const freeze = Object.freeze;
             const resolve = Promise.resolve.bind(Promise);
             const then = Function.prototype.call.bind(Promise.prototype.then);
-            return (exports, args, expectsCommand, finish) => {
+            return (exports, args, host, expectsCommand, finish) => {
                 if (exports == null || !hasOwn(exports, "default")) {
                     finish(!expectsCommand);
                     return;
@@ -244,7 +250,7 @@ private func evaluate() throws -> Bool {
                     finish(false);
                     return;
                 }
-                then(resolve(command(freeze({ arguments: args, launchType: "userInitiated" }))), () => finish(true), () => finish(false));
+                then(resolve(command(freeze({ arguments: args, launchType: host.type ?? "userInitiated", launchContext: host.context == null ? undefined : JSON.parse(host.context), fallbackText: host.fallbackText }))), () => finish(true), () => finish(false));
             };
         })()
         """)
@@ -254,7 +260,7 @@ private func evaluate() throws -> Bool {
     var completed = false
     let finish: @convention(block) (Bool) -> Void = { success in completed = success }
     guard let callback = JSValue(object: finish, in: context) else { return false }
-    invokeCommand.call(withArguments: [namespace, argumentObject, !arguments.isEmpty, callback])
+    invokeCommand.call(withArguments: [namespace, argumentObject, invocationObject, !arguments.isEmpty, callback])
     guard !failed, completed else { return false }
     var response: [String: Any] = ["effects": effects]
     if !diagnosticSamples.isEmpty { response["diagnostics"] = diagnosticSamples }

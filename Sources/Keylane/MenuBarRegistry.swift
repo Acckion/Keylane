@@ -15,6 +15,7 @@ struct MenuBarCommand {
     var checked = false
     var children: [MenuBarCommand] = []
     var keyEquivalent = ""
+    var keyModifiers: NSEvent.ModifierFlags = .command
     var iconColor: NSColor? = nil
     var isSectionHeader = false
     var isSeparator = false
@@ -33,6 +34,8 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
         var presentation: MenuBarPresentation
         var commands: () -> [MenuBarCommand]
         var item: NSStatusItem?
+        var enabledChanged: ((Bool) -> Void)?
+        var opened: (() -> Void)?
         var dropTypes: [NSPasteboard.PasteboardType] = []
         var dropHandler: ((NSPasteboard) -> Bool)?
         init(_ descriptor: Descriptor, defaultVisible: Bool, presentation: MenuBarPresentation, commands: @escaping () -> [MenuBarCommand]) {
@@ -74,10 +77,13 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
     func isEnabled(_ id: String) -> Bool {
         (preferences.object(forKey: "menuBar.visible." + id) as? Bool) ?? registrations[id]?.defaultVisible ?? false
     }
+    func observeEnabled(id: String, _ changed: @escaping (Bool) -> Void) { registrations[id]?.enabledChanged = changed }
+    func observeOpening(id: String, _ opened: @escaping () -> Void) { registrations[id]?.opened = opened }
     func setEnabled(_ id: String, _ enabled: Bool) {
         precondition(Thread.isMainThread)
-        guard registrations[id] != nil else { return }
+        guard let registration = registrations[id], isEnabled(id) != enabled else { return }
         objectWillChange.send(); preferences.set(enabled, forKey: "menuBar.visible." + id); reconcile(id)
+        registration.enabledChanged?(enabled)
     }
     func update(id: String, presentation: MenuBarPresentation) {
         precondition(Thread.isMainThread)
@@ -121,6 +127,10 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
         item.menu?.cancelTracking(); item.menu?.delegate = nil; item.menu?.removeAllItems(); item.menu = nil
         NSStatusBar.system.removeStatusItem(item); entry.item = nil
     }
+    func menuWillOpen(_ menu: NSMenu) {
+        guard let id = menu.identifier?.rawValue else { return }
+        registrations[id]?.opened?()
+    }
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let id = menu.identifier?.rawValue, let entry = registrations[id] else { return }
         menu.removeAllItems()
@@ -132,6 +142,7 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
             if command.isSeparator { menu.addItem(.separator()); continue }
             if command.isSectionHeader { menu.addItem(.sectionHeader(title: command.title)); continue }
             let item = NSMenuItem(title: command.title, action: nil, keyEquivalent: command.keyEquivalent)
+            item.keyEquivalentModifierMask = command.keyModifiers
             item.isEnabled = command.enabled; item.state = command.checked ? .on : .off
             if let symbol = command.symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
                 if let color = command.iconColor {

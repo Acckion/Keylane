@@ -27,7 +27,7 @@ import os
                     try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try file.body.write(to: path, options: .withoutOverwriting)
                 }
-                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm"] {
+                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch07Menu", "Batch07Countdown"] {
                     try MacOSReviewedRaycastViewAdapter.wrapper(command: name + ".tsx")
                         .write(to: scratch.appendingPathComponent(name + "Entry.mjs"), options: .withoutOverwriting)
                 }
@@ -50,13 +50,41 @@ import os
         }
         let observed = ObservedEffects()
         let dataProbe = FixtureDataHTTP()
-        let network = mode.hasPrefix("view-production-b04-data-") || mode.hasPrefix("view-production-b05-") ? dataProbe.transport() : nil
+        let network = mode.hasPrefix("view-production-b04-data-") || mode.hasPrefix("view-production-b05-") || mode.hasPrefix("view-production-b07-") ? dataProbe.transport() : nil
         let driver = MacOSRestrictedNoViewDriver(application: .main, expectedDigest: mode == "helper-digest" ? "" : FixtureSigning.digest,
                                                  signingRequirement: FixtureSigning.requirement, ownership: ownership,
                                                  deliver: { observed.record($0) },
                                                  storage: mode.hasPrefix("batch-02-") || mode.hasPrefix("view-production-b04-")
                                                     || mode.hasPrefix("batch-04-cache-") || mode.hasPrefix("view-production-b05-persist") ? .init(root: scratch) : nil,
                                                  network: network)
+        if mode.hasPrefix("batch-07-no-view-") {
+            do {
+                let denied = mode.hasSuffix("denied")
+                let isBackground = mode.hasSuffix("background")
+                let bytes = try Data(contentsOf: scratch.appendingPathComponent("Batch07Lifecycle.js"))
+                let installation = StoreRuntimeBridge.Installation(id: UUID().uuidString, generation: 1)
+                let receipt = StoreRuntimeBridge.Receipt(provenance: .init(installation: installation,
+                    entry: "src/main.js", projectDigest: "", runtimeDigest: ""), artifactDigest: MacOSExtensionBuild.hash(bytes))
+                let lease = OSAllocatedUnfairLock(initialState: true)
+                let commandID = "extension:raycast:fixture/lifecycle/source"
+                var launch = StoreGuestLaunchContext()
+                launch.invocation = .init(type: isBackground ? .background : .userInitiated, context: #"{"scope":"fixture"}"#,
+                                          fallbackText: "中文")
+                launch.destinations = denied ? [] : ["extension:raycast:fixture/lifecycle/target"]
+                let ticket = StoreGuestRunTicket(id: UUID(), profileID: UUID(), installation: installation, receipt: receipt,
+                    commandID: commandID, capabilities: MacOSNoViewCapabilities.lifecycle,
+                    launchContext: launch, macOSLease: lease, liveLease: { lease.withLock { $0 } })
+                do {
+                    try await driver.run(bytes: bytes, ticket: ticket)
+                } catch MacOSRestrictedNoViewDriver.Failure.rejected where denied && observed.history.isEmpty { exit(0) }
+                guard !denied, observed.history == (isBackground ? ["metadata:background"] : ["metadata:userInitiated", "launch:target"]),
+                      isBackground || observed.launches.first?.input == .init(type: .background, context: #"{"result":"test"}"#,
+                                                                    fallbackText: "fallback", forwarded: true) else { exit(1) }
+                exit(0)
+            } catch {
+                FileHandle.standardError.write(Data(String(describing: error).utf8)); exit(1)
+            }
+        }
         if mode.hasPrefix("batch-04-sqlite-") {
             do {
                 let allowed = mode.hasSuffix("allowed")
@@ -138,8 +166,16 @@ import os
                     let trace = await dataProbe.events()
                     guard trace.isEmpty else { exit(1) }
                 }
+                if mode == "view-production-b07-countdown" {
+                    guard observed.history.first?.hasPrefix("metadata:") == true,
+                          observed.history.last?.hasSuffix("/main") == true else {
+                        FileHandle.standardError.write(Data(String(describing: observed.history).utf8)); exit(1)
+                    }
+                    exit(0)
+                }
                 let expected = switch mode {
                 case "view-production-effects": ["clear:false", "close:false:suspended", "View HUD", "root:true", "close:false"]
+                case "view-production-b07-menu": ["metadata:Clicked"]
                 case "view-production-b05-chmod": ["chmod 755"]
                 default: [String]()
                 }
@@ -487,8 +523,12 @@ import os
     @MainActor private final class ObservedEffects {
         var history: [String] = []
         var diagnostics: [MacOSNoViewCapabilities.Diagnostic] = []
+        var launches: [MacOSReviewedCommandLifecycle.Launch] = []
         func record(_ effect: MacOSNoViewCapabilities.Presentation) {
             switch effect {
+            case .launchCommand(_, _, _, let launch):
+                launches.append(launch); history.append("launch:" + launch.command)
+            case .commandMetadata(_, _, _, let metadata): history.append("metadata:" + (metadata.subtitle ?? ""))
             case .diagnostics(_, _, let samples): diagnostics.append(contentsOf: samples)
             case .openPreferences(_, _, let command): history.append(command ?? "extension preferences")
             case .clearSearch(let scroll): history.append("clear:" + String(scroll))
@@ -686,6 +726,50 @@ import os
             FileHandle.standardError.write(Data(String(describing: frames).utf8))
             throw CocoaError(.fileReadCorruptFile)
         }
+    }
+
+    private static func exerciseMenu(mode: String, admission: MacOSExtensionRunAdmission,
+                                     context: RaycastStoreInstallCoordinator.RunContext, profileID: UUID,
+                                     seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver) async throws {
+        let mailbox = MacOSReviewedViewSession.Mailbox()
+        let isPublic = mode.hasSuffix("countdown")
+        let background = mode.hasSuffix("background")
+        let invalid = mode.hasSuffix("invalid")
+        let input = MacOSReviewedCommandLifecycle.Input(type: background ? .background : .userInitiated,
+            context: #"{"label":"测试"}"#, fallbackText: "fallback")
+        let context = RaycastStoreInstallCoordinator.RunContext(installation: context.installation, commandID: context.commandID,
+            artifact: context.artifact, registry: context.registry, input: input)
+        var clicked = false
+        var loading = false
+        var completed = false
+        let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox) { frame, revision in
+            if frame.isLoading == true { loading = true; return }
+            guard let menu = frame.menu, menu.visible else { mailbox.submit(.finish, revision: revision); return }
+            if isPublic {
+                guard let config = menu.items.first, config.enabled == true, config.title == "Configure Command",
+                      config.shortcut?.key == "," else { mailbox.submit(.finish, revision: revision); return }
+                if !clicked { clicked = mailbox.submit(.action(.menuAction(config.id)), revision: revision) }
+                else { completed = true; mailbox.submit(.finish, revision: revision) }
+                return
+            }
+            guard menu.title == "menu", menu.tooltip == (background ? "background" : "userInitiated"),
+                  let section = menu.items.first, let items = section.children?.first?.children,
+                  items.count == 3, items[1].kind == .separator, items[0].shortcut?.modifiers == ["cmd", "shift"] else {
+                mailbox.submit(.finish, revision: revision); return
+            }
+            if background || clicked {
+                completed = true
+                mailbox.submit(.finish, revision: revision)
+            } else {
+                clicked = mailbox.submit(.action(.menuAction(invalid ? items[2].id : items[0].id)), revision: revision)
+            }
+        }
+        do {
+            try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
+                try await admission.start(context, profileID: profileID, seal: seal, driver: driver)
+            }
+        } catch MacOSReviewedViewSession.Failure.invalidEvent where invalid && loading && clicked { return }
+        guard completed, !invalid, isPublic || loading, clicked != background else { throw CocoaError(.fileReadCorruptFile) }
     }
 
     private static func exerciseGridForm(denied: Bool, admission: MacOSExtensionRunAdmission,
@@ -1000,6 +1084,8 @@ import os
                 else if viewMode.hasPrefix("view-production-b04-") { "Batch04DataHooks.js" }
                 else if viewMode == "view-production-b05-chmod" { "Batch05Chmod.js" }
                 else if viewMode.hasPrefix("view-production-b05-persist") { "Batch05DropdownStorage.js" }
+                else if viewMode == "view-production-b07-countdown" { "Batch07Countdown.js" }
+                else if viewMode.hasPrefix("view-production-b07-") { "Batch07Menu.js" }
                 else if viewMode.hasPrefix("view-production-b06-") { "Batch06GridForm.js" }
                 else if viewMode.hasPrefix("view-production-b05-") { "Batch05List.js" }
                 else { "Batch03NativeView.js" }
@@ -1015,6 +1101,11 @@ import os
                      MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite])
             } else if viewMode == "view-production-b04-storage" || viewMode == "view-production-b04-hidden" {
                 Set([MacOSReviewedViewSession.capability, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability])
+            } else if viewMode == "view-production-b07-countdown" {
+                Set([MacOSReviewedViewSession.capability, MacOSNoViewCapabilities.preferences,
+                     MacOSNoViewCapabilities.openPreferences, MacOSNoViewCapabilities.commandMetadata])
+            } else if viewMode?.hasPrefix("view-production-b07-") == true {
+                Set([MacOSReviewedViewSession.capability, MacOSReviewedHTTP.capability, MacOSNoViewCapabilities.commandMetadata])
             } else if viewMode == "view-production-b05-list" {
                 Set([MacOSReviewedViewSession.capability, MacOSReviewedHTTP.capability, MacOSReviewedRaycastAssets.capability])
             } else if viewMode == "view-production-b05-persist" {
@@ -1027,6 +1118,17 @@ import os
         var metadata = try JSONSerialization.jsonObject(with: original) as! [String: Any]
         if viewMode != nil {
             metadata["commands"] = [["name": "main", "title": "Main", "mode": "view"]]
+        }
+        if viewMode?.hasPrefix("view-production-b07-") == true {
+            var command: [String: Any] = ["name": "main", "title": "Main", "mode": "menu-bar", "interval": "1m"]
+            if viewMode == "view-production-b07-countdown" {
+                command["preferences"] = [
+                    ["name": "startHour", "type": "textfield", "title": "Start", "default": "00:00"],
+                    ["name": "endHour", "type": "textfield", "title": "End", "default": "23:59"],
+                    ["name": "includeWeekends", "type": "checkbox", "title": "Include", "default": true],
+                ]
+            }
+            metadata["commands"] = [command]
         }
         if withCapabilities { metadata["preferences"] = [["name":"label","title":"Label","type":"textfield","required":true]] }
         var files = [entry: bytes, "package.json": try JSONSerialization.data(withJSONObject: metadata)]
@@ -1075,6 +1177,10 @@ import os
                                                     commandID: command, capabilities: [])
         let context = RaycastStoreInstallCoordinator.RunContext(installation: installed, commandID: command,
                                                                  artifact: artifact, registry: registry)
+        if let viewMode, viewMode.hasPrefix("view-production-b07-") {
+            try await exerciseMenu(mode: viewMode, admission: admission, context: context, profileID: id, seal: seal, driver: driver)
+            return
+        }
         if let viewMode, viewMode.hasPrefix("view-production-b06-") {
             try await exerciseGridForm(denied: viewMode.hasSuffix("denied"), admission: admission,
                                        context: context, profileID: id, seal: seal, driver: driver)

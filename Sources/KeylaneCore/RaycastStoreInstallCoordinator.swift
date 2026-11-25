@@ -40,14 +40,16 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         public let artifact: RaycastStoreDiskRegistry.LaunchArtifact
         let registry: RaycastStoreDiskRegistry
         let arguments: [String: String]
+        let input: MacOSReviewedCommandLifecycle.Input
 
         init(installation: RaycastStoreInstallation, commandID: String, artifact: RaycastStoreDiskRegistry.LaunchArtifact,
-             registry: RaycastStoreDiskRegistry, arguments: [String: String] = [:]) {
+             registry: RaycastStoreDiskRegistry, arguments: [String: String] = [:], input: MacOSReviewedCommandLifecycle.Input = .init()) {
             self.installation = installation
             self.commandID = commandID
             self.artifact = artifact
             self.registry = registry
             self.arguments = arguments
+            self.input = input
         }
     }
 
@@ -201,11 +203,12 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
 
     /// Invoke the generation represented by the Launcher declaration. An update
     /// must never turn a shortcut for an old declaration into a different run.
-    package func launch(_ installation: RaycastStoreInstallation, commandID: String, arguments: [String: String] = [:]) async throws {
+    package func launch(_ installation: RaycastStoreInstallation, commandID: String, arguments: [String: String] = [:],
+                        input: MacOSReviewedCommandLifecycle.Input = .init()) async throws {
         let artifact = try await registry.validate(installationID: installation.id, generation: installation.generation,
                                                    commandID: commandID, capabilities: [])
         try Task.checkCancellation()
-        try await service.runCurrent(.init(installation: installation, commandID: commandID, artifact: artifact, registry: registry, arguments: arguments))
+        try await service.runCurrent(.init(installation: installation, commandID: commandID, artifact: artifact, registry: registry, arguments: arguments, input: input))
     }
 
     private func installation(id: UUID) async throws -> RaycastStoreInstallation {

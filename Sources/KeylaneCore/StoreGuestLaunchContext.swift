@@ -22,6 +22,9 @@ public struct StoreGuestLaunchContext: Sendable {
     public enum Rejection: Error { case bounds }
     public let arguments: [String: String]
     var passwordValues: [String: String] = [:]
+    var invocation = MacOSReviewedCommandLifecycle.Input()
+    var destinations: Set<String> = []
+    var mode: RaycastExtensionManifest.Mode = .noView
     var packagedAssets: [String: Data]?
     let preferenceFields: [RaycastExtensionManifest.Field]
     public let ordinaryPreferences: [String: OrdinaryPreference]

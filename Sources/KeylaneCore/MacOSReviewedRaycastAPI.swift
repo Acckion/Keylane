@@ -189,6 +189,11 @@ package enum MacOSReviewedRaycastAPI {
     export const ToastStyle = Object.freeze({ Success: "SUCCESS", Failure: "FAILURE", Animated: "ANIMATED" });
 
     const invocation = globalThis.keylane.environment;
+    const launchContext = globalThis.keylane.invocation;
+    \#(MacOSReviewedCommandLifecycle.javascript)
+    export const { launchCommand, updateCommandMetadata } = reviewedLifecycle((kind, data) => {
+      if (!globalThis.keylane[kind]?.(data)) throw new Error("Unavailable command capability");
+    });
     export const environment = Object.freeze({
       ownerOrAuthorName: invocation.ownerOrAuthorName,
       extensionName: invocation.extensionName,
@@ -200,7 +205,8 @@ package enum MacOSReviewedRaycastAPI {
       appearance: invocation.appearance,
       theme: invocation.appearance,
       textSize: invocation.textSize,
-      launchType: LaunchType.UserInitiated,
+      launchType: launchContext.type ?? LaunchType.UserInitiated,
+      launchContext: launchContext.context == null ? undefined : JSON.parse(launchContext.context),
       isDevelopment: false,
       // This field describes the running host, independently of the SDK version.
       raycastVersion: invocation.raycastVersion ?? "0.0.0",

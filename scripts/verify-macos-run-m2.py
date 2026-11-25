@@ -95,7 +95,7 @@ def bundle_react_fixture(task, archive_directory):
                     '--outfile=Batch03React.js'], cwd=task, check=True, capture_output=True, timeout=15)
 
 
-def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batch06):
+def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batch06, batch07, countdown):
     # The previous fixture has no Raycast adapter yet. Use a separate project
     # for the exact production adapter so the two @raycast/api modules cannot mix.
     view = task/'view-adapter'
@@ -107,6 +107,40 @@ def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batc
     fixtures = ['Batch03NativeView', 'Batch03LegacyRender', 'Batch03ViewEffects']
     if batch04:
         fixtures.extend(['Batch04DataHooks', 'Batch04DataAccess'])
+    if batch07:
+        fixtures.append("Batch07Menu")
+    if countdown:
+        folder, dependency = countdown
+        for name, digest in (
+            ("index.tsx", "70c9f96a94937f89796d1c416675ba5a7838ec782418bd1fa58ac822d68a9d93"),
+            ("utils/time.ts", "6e578a075ee61e472c6196b20e67b1140874a085eafdb46e4c28fdd82aeb791c"),
+        ):
+            with (folder/name).open("rb") as stream:
+                blob = stream.read(64 * 1024 + 1)
+            if hashlib.sha256(blob).hexdigest() != digest:
+                raise ValueError("Unexpected pinned countdown source")
+            target = view/("Batch07Countdown.tsx" if name == "index.tsx" else name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(blob)
+        with dependency.open("rb") as stream:
+            payload = stream.read(1024 * 1024)
+        if hashlib.sha512(payload).hexdigest() != (
+            "7430a7c87d969e72aeb2abd967afa30353b9d486edf193113640d97720322b861f6"
+            "c3c1afdc126bb3b731b9a64ea1aa5a7d69204f61c8ce964b6ab9a846c0678"
+        ):
+            raise ValueError("Unexpected pinned date-fns archive")
+        total = 0
+        with tarfile.open(fileobj=io.BytesIO(payload)) as tar:
+            for member in tar:
+                parts = Path(member.name).parts
+                total += member.size
+                if not member.isfile() or len(parts) < 2 or parts[0] != "package" or ".." in parts or total > 20 * 1024 * 1024:
+                    raise ValueError("Out-of-scope package entry")
+                target = view/"node_modules"/"date-fns"/Path(*parts[1:])
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("xb") as output:
+                    output.write(tar.extractfile(member).read())
+        fixtures.append("Batch07Countdown")
     if batch06:
         fixtures.append("Batch06GridForm")
     if batch05:
@@ -126,7 +160,7 @@ def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batc
     for name in fixtures:
         if name == 'Batch05Chmod':
             shutil.copyfile(view/'chmod.tsx', view/f'{name}.tsx')
-        else:
+        elif name != 'Batch07Countdown':
             shutil.copyfile(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2'/f'{name}.tsx', view/f'{name}.tsx')
         subprocess.run([str(task/'fixture-esbuild'), f'{name}Entry.mjs', '--bundle', '--platform=neutral',
                         '--format=iife', '--global-name=__keylaneCommandExports', '--jsx=automatic', '--main-fields=module,main',
@@ -147,7 +181,13 @@ def main():
     parser.add_argument('--batch-05', action='store_true', help='Exercise reviewed native list and detail frames')
     parser.add_argument('--batch-05-chmod-source', type=Path, help='Pinned public files from CHMOD Lookup')
     parser.add_argument("--batch-06", action="store_true")
+    parser.add_argument("--batch-07", action="store_true")
+    parser.add_argument("--batch-07-countdown", nargs=2, type=Path, metavar=("SOURCES", "DATE_FNS_ARCHIVE"))
     args = parser.parse_args()
+    if args.batch_07 and not (args.batch_03 and args.batch_03_react_archives):
+        parser.error("--batch-07 requires --batch-03-react-archives")
+    if args.batch_07_countdown and not args.batch_07:
+        parser.error("--batch-07-countdown requires --batch-07")
     if args.batch_06 and not args.batch_03_react_archives:
         parser.error("--batch-06 requires --batch-03-react-archives")
     if args.batch_05 and not args.batch_03_react_archives:
@@ -237,7 +277,7 @@ def main():
                 fixture.execute('INSERT INTO records VALUES (?, ?, ?)', (1, '测试', bytes([0, 128, 255])))
         if args.batch_03_react_archives:
             bundle_react_fixture(task, args.batch_03_react_archives)
-            bundle_native_view_fixtures(host, task, args.batch_04, args.batch_05, args.batch_05_chmod_source, args.batch_06)
+            bundle_native_view_fixtures(host, task, args.batch_04, args.batch_05, args.batch_05_chmod_source, args.batch_06, args.batch_07, args.batch_07_countdown)
             modes = ['view-session-react', 'view-session-react-group-denied',
                          'view-production-confirm', 'view-production-decline', 'view-production-legacy',
                          'view-production-revoked', 'view-production-no-grant', 'view-production-no-presentation',
@@ -253,6 +293,10 @@ def main():
                 modes.append('view-production-b05-chmod')
             if args.batch_06:
                 modes.extend(["view-production-b06-grid-form", "view-production-b06-file-denied"])
+            if args.batch_07:
+                modes.extend(["view-production-b07-menu", "view-production-b07-background", "view-production-b07-invalid"])
+            if args.batch_07_countdown:
+                modes.append("view-production-b07-countdown")
             for mode in modes:
                 result = subprocess.run([str(host), mode, str(task)], timeout=10, capture_output=True, text=True)
                 if result.returncode:
@@ -263,6 +307,13 @@ def main():
                 bundle_reviewed_fixture(host, task, args.batch_03, source)
             for mode in ['batch-04-cache-write', 'batch-04-cache-reopen', 'batch-04-cache-denied',
                          'batch-04-sqlite-allowed', 'batch-04-sqlite-denied']:
+                result = subprocess.run([str(host), mode, str(task)], timeout=10, capture_output=True, text=True)
+                if result.returncode:
+                    print(f'{mode}: {result.stderr}')
+                cases[mode] = result.returncode == 0 and not broker.helper_pids(helper)
+        if args.batch_07:
+            bundle_reviewed_fixture(host, task, args.batch_03, "Batch07Lifecycle")
+            for mode in ["batch-07-no-view-forward", "batch-07-no-view-background", "batch-07-no-view-denied"]:
                 result = subprocess.run([str(host), mode, str(task)], timeout=10, capture_output=True, text=True)
                 if result.returncode:
                     print(f'{mode}: {result.stderr}')

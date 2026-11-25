@@ -5,8 +5,8 @@ import os
 /// native host events are sent to the guest, and only bounded view data returns.
 package enum MacOSReviewedViewSession {
     package static let capability = "view.render"
-    static let supported = MacOSNoViewCapabilities.navigation.union([
-        capability, MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
+    static let supported = MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union([
+        capability, MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.preferences, MacOSNoViewCapabilities.openPreferences, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
         MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite, MacOSReviewedHTTP.capability
     ])
 
@@ -122,6 +122,7 @@ package enum MacOSReviewedViewSession {
         package let metadata: [Metadata]?
         package let list: ListSnapshot?
         package let form: FormSnapshot?
+        package let menu: Menu?
         package let pageID: Int?
         package let actions: [Action]
         let effects: [MacOSNoViewCapabilities.Effect]?
@@ -129,12 +130,12 @@ package enum MacOSReviewedViewSession {
         var storageWrites = StorageWrites(cache: nil, localStorage: nil)
 
         private enum CodingKeys: String, CodingKey {
-            case confirmation, toast, depth, navigationTitle, isLoading, markdown, actions, effects, dataRequests, metadata, list, form, pageID
+            case confirmation, toast, depth, navigationTitle, isLoading, markdown, actions, effects, dataRequests, metadata, list, form, menu, pageID
         }
     }
 
     package struct Event: Encodable, Sendable {
-        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formSubmit, pickDate }
+        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formSubmit, pickDate, menuAction }
         private let kind: Kind
         private let actionID: String?
         private var query: String? = nil
@@ -160,6 +161,7 @@ package enum MacOSReviewedViewSession {
         package static func pickDate(_ id: String, value: String) -> Self {
             .init(kind: .pickDate, actionID: id, values: ["date": .text(value)])
         }
+        package static func menuAction(_ id: String) -> Self { .init(kind: .menuAction, actionID: id) }
         static let data = Self(kind: .data, actionID: nil)
         package static let back = Self(kind: .back, actionID: nil)
 
@@ -196,6 +198,7 @@ package enum MacOSReviewedViewSession {
                 guard let actionID, let values, values.count == 1, case let .text(value)? = values["date"],
                       let date = snapshot.actions.lazy.compactMap({ $0.leaf(actionID)?.date }).first else { return false }
                 return date.accepts(value)
+            case .menuAction: return actionID.map { snapshot.menu?.contains($0) == true } == true
             case .confirm, .dismiss, .data: return false
             case .action:
                 guard let actionID else { return false }
@@ -235,6 +238,11 @@ package enum MacOSReviewedViewSession {
         let capabilities: [String]?
         let storage: StorageSeed?
         let assets: [String: Data]?
+        let mode: String?
+        let invocation: MacOSReviewedCommandLifecycle.Input?
+        let arguments: [String: String]?
+        let identity: [String: String]?
+        let preferencesJSON: String?
         let event: Event?
         let data: MacOSReviewedDataBroker.Reply?
     }
@@ -292,6 +300,7 @@ package enum MacOSReviewedViewSession {
 
     static func run(helper: URL, source: String, process: MacOSOwnedHelperProcess, timeout: Duration,
                     ownership: Int32? = nil, capabilities: Set<String> = [], storage: StorageSeed? = nil, assets: [String: Data]? = nil,
+                    launch: StoreGuestLaunchContext = .init(), identity: [String: String] = [:], preferencesJSON: String? = nil,
                     broker: MacOSReviewedDataBroker? = nil, mailbox: Mailbox, isCurrent: @escaping () -> Bool,
                     canAdvance: @escaping (Int) -> Bool = { _ in true },
                     publish: @escaping (Detail, Int) throws -> Void) throws {
@@ -302,7 +311,10 @@ package enum MacOSReviewedViewSession {
         func message(sequence: Int, source: String? = nil, event: Event? = nil,
                      data: MacOSReviewedDataBroker.Reply? = nil) throws -> Data {
             var bytes = try encoder.encode(Request(session: session, sequence: sequence, source: source,
-                capabilities: source == nil ? nil : capabilities.sorted(), storage: source == nil ? nil : storage, assets: source == nil ? nil : assets, event: event, data: data))
+                capabilities: source == nil ? nil : capabilities.sorted(), storage: source == nil ? nil : storage, assets: source == nil ? nil : assets,
+                mode: source == nil ? nil : launch.mode == .noView ? "view" : launch.mode.rawValue,
+                invocation: source == nil ? nil : launch.invocation, arguments: source == nil ? nil : launch.arguments,
+                identity: source == nil ? nil : identity, preferencesJSON: source == nil ? nil : preferencesJSON, event: event, data: data))
             bytes.append(10)
             return bytes
         }
@@ -327,6 +339,9 @@ package enum MacOSReviewedViewSession {
                   (detail.pageID.map { (1...128).contains($0) } ?? true),
                   detail.metadata.map(Document.validMetadata) ?? true,
                   detail.list?.valid != false, detail.form?.valid != false,
+                  (launch.mode == .menuBar) == (detail.menu != nil), detail.menu?.valid != false,
+                  (detail.menu == nil || (detail.list == nil && detail.form == nil && detail.actions.isEmpty
+                     && detail.confirmation == nil && detail.toast == nil && detail.markdown.isEmpty && detail.metadata == nil)),
                   (detail.form == nil || (detail.pageID != nil && detail.markdown.isEmpty && detail.metadata == nil && detail.list == nil)),
                   (detail.list == nil || (detail.pageID != nil && detail.markdown.isEmpty && detail.metadata == nil)),
                   toastActions.allSatisfy({ $0.children == nil }),

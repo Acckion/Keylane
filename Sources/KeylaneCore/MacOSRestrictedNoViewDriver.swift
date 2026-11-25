@@ -43,7 +43,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
     }
 
     func canDeliver(capabilities: Set<String>) -> Bool {
-        deliver != nil || capabilities.isDisjoint(with: MacOSNoViewCapabilities.navigation.union([MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.openPreferences]))
+        deliver != nil || capabilities.isDisjoint(with: MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union([MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.openPreferences]))
     }
 
     package func runView(bytes: Data, ticket: StoreGuestRunTicket,
@@ -62,6 +62,10 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         } else {
             storageSeed = nil
         }
+        let preferencesJSON: String?
+        if ticket.capabilities.contains(MacOSNoViewCapabilities.preferences) {
+            preferencesJSON = try String(decoding: JSONEncoder().encode(ticket.launchContext.macOSPreferences(includeSecrets: false)), as: UTF8.self)
+        } else { preferencesJSON = nil }
         let hosts = MacOSReviewedRaycastCommand.entry(forCommandID: ticket.commandID)?.networkHosts ?? []
         let transport: MacOSReviewedHTTP? = ticket.capabilities.contains(MacOSReviewedHTTP.capability)
             ? network ?? (hosts.isEmpty ? nil : .init(hosts: hosts)) : nil
@@ -78,8 +82,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                         let helper = try verifiedHelper()
                         guard ticket.consumeForStart() else { throw Failure.rejected }
                         try MacOSReviewedViewSession.run(helper: helper, source: source, process: process,
-                            timeout: .seconds(180), ownership: ownership?.descriptor, capabilities: ticket.capabilities,
-                            storage: storageSeed, assets: ticket.launchContext.packagedAssets, broker: broker, mailbox: presentation.mailbox, isCurrent: { ticket.isCurrent() },
+                            timeout: ticket.launchContext.mode == .menuBar ? .seconds(12) : .seconds(180), ownership: ownership?.descriptor, capabilities: ticket.capabilities,
+                            storage: storageSeed, assets: ticket.launchContext.packagedAssets, launch: ticket.launchContext, identity: environment(for: ticket), preferencesJSON: preferencesJSON, broker: broker, mailbox: presentation.mailbox, isCurrent: { ticket.isCurrent() },
                             canAdvance: { index in committedFrame.withLock { $0 == index } },
                             publish: { snapshot, revision in
                                 let writes = snapshot.storageWrites
@@ -120,6 +124,24 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         try Task.checkCancellation()
     }
 
+    private func environment(for ticket: StoreGuestRunTicket) -> [String: String] {
+        var environment: [String: String] = [:]
+        let prefix = "extension:raycast:"
+        if ticket.commandID.hasPrefix(prefix) {
+            let parts = ticket.commandID.dropFirst(prefix.count).split(separator: "/")
+            if parts.count == 3 {
+                environment = ["ownerOrAuthorName": String(parts[0]), "extensionName": String(parts[1]),
+                               "entryPointName": String(parts[2])]
+            }
+        }
+        environment["raycastVersion"] = hostVersion
+        if let display = MacOSNoViewCapabilities.displayPreferences {
+            environment["appearance"] = display.appearance.rawValue
+            environment["textSize"] = display.textSize.rawValue
+        }
+        return environment
+    }
+
     package func run(bytes: Data, ticket: StoreGuestRunTicket) async throws {
         guard !bytes.isEmpty, bytes.count <= 4 * 1024 * 1024,
               MacOSExtensionBuild.hash(bytes) == ticket.receipt.artifactDigest else { throw Failure.invalidArtifact }
@@ -137,20 +159,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                !ticket.capabilities.contains(MacOSNoViewCapabilities.selectedPreferences) { return field.name }
             return nil
         })
-        var environment: [String: String] = [:]
-        let prefix = "extension:raycast:"
-        if ticket.commandID.hasPrefix(prefix) {
-            let parts = ticket.commandID.dropFirst(prefix.count).split(separator: "/")
-            if parts.count == 3 {
-                environment = ["ownerOrAuthorName": String(parts[0]), "extensionName": String(parts[1]),
-                               "entryPointName": String(parts[2])]
-            }
-        }
-        environment["raycastVersion"] = hostVersion
-        if let display = MacOSNoViewCapabilities.displayPreferences {
-            environment["appearance"] = display.appearance.rawValue
-            environment["textSize"] = display.textSize.rawValue
-        }
+        let environment = environment(for: ticket)
         let canUseCache = ticket.capabilities.contains(MacOSReviewedRaycastCache.capability)
         let canUseStorage = ticket.capabilities.contains(MacOSReviewedRaycastLocalStorage.capability)
         let canUseSupport = ticket.capabilities.contains(MacOSReviewedRaycastAssets.supportCapability)
@@ -175,7 +184,10 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             clearSearch: ticket.capabilities.contains(MacOSNoViewCapabilities.clearSearch),
             popToRoot: ticket.capabilities.contains(MacOSNoViewCapabilities.popToRoot),
             openPreferences: ticket.capabilities.contains(MacOSNoViewCapabilities.openPreferences),
-            diagnostics: ticket.capabilities.contains(MacOSNoViewCapabilities.diagnostics)))
+            diagnostics: ticket.capabilities.contains(MacOSNoViewCapabilities.diagnostics),
+            invocation: ticket.launchContext.invocation,
+            commandLaunch: ticket.capabilities.contains(MacOSNoViewCapabilities.commandLaunch),
+            commandMetadata: ticket.capabilities.contains(MacOSNoViewCapabilities.commandMetadata)))
         guard request.count <= 8 * 1024 * 1024 else { throw Failure.rejected }
         let process = MacOSOwnedHelperProcess()
         let output = try await withTaskCancellationHandler {

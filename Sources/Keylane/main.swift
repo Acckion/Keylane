@@ -1288,6 +1288,10 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             model.themeStudio.open(url: themeURL)
             return
         }
+        if let link = urls.compactMap(MacOSReviewedCommandLifecycle.Link.parse).first {
+            openMacOSExtensionLink(link)
+            return
+        }
         guard let id = urls.compactMap(AIChatLink.parse).first else { return }
         model.openAIChatLink?(id)
     }

@@ -59,6 +59,35 @@ final class ExtensionStoreController: ObservableObject {
         installed[slug].flatMap { diagnosticsByInstallation[$0.id] } ?? []
     }
 
+    let metadataUpdates = PassthroughSubject<UUID, Never>()
+    private var commandMetadata: [String: (installationID: String, generation: UInt64, subtitle: String)] = [:]
+
+    func activeInstallation(commandID: String, id: String? = nil, generation: UInt64? = nil) -> RaycastStoreInstallation? {
+        installed.values.first { installation in
+            installation.enabled && (id == nil || id == installation.id.uuidString) &&
+              (generation == nil || generation == installation.generation) &&
+              installation.manifest.commands.contains { $0.id == commandID && !$0.disabledByDefault }
+        }
+    }
+
+    func recordMetadata(installationID: String, generation: UInt64, commandID: String, metadata: MacOSReviewedCommandLifecycle.Metadata) {
+        guard let installation = activeInstallation(commandID: commandID, id: installationID, generation: generation),
+              metadataSubtitle(commandID, installation: installation) != metadata.subtitle else { return }
+        if let subtitle = metadata.subtitle { commandMetadata[commandID] = (installationID, generation, subtitle) }
+        else { commandMetadata.removeValue(forKey: commandID) }
+        metadataUpdates.send(installation.id)
+    }
+
+    func discardMetadata(installationID: UUID) {
+        commandMetadata = commandMetadata.filter { $0.value.installationID != installationID.uuidString }
+    }
+
+    func metadataSubtitle(_ command: String, installation: RaycastStoreInstallation) -> String? {
+        guard let value = commandMetadata[command], value.installationID == installation.id.uuidString,
+              value.generation == installation.generation else { return nil }
+        return value.subtitle
+    }
+
     var launcherModules: [UUID: (generation: UInt64, installed: Bool)] = [:]
 
     @MainActor func attach(_ backend: RaycastStoreInstallCoordinator) {

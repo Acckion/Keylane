@@ -1,0 +1,183 @@
+import AppKit
+import Combine
+import KeylaneCore
+
+/// A cached native menu, not a persistent guest. Refresh and click each use one
+/// bounded admission. A click is accepted only if the rebuilt menu agrees.
+@MainActor
+final class MacOSExtensionMenuBarCommand {
+    typealias Menu = MacOSReviewedViewSession.Menu
+    private let installation: RaycastStoreInstallation
+    private let command: RaycastExtensionManifest.Command
+    private let backend: RaycastStoreInstallCoordinator
+    private weak var delegate: Delegate?
+    private var job: Task<Void, Never>?
+    private var timer: Task<Void, Never>?
+    private var queued: (String, Menu)?
+    private var active = false
+    private var sleeping = false
+    private var snapshot: Menu?
+    private var observers: Set<AnyCancellable> = []
+
+    init(installation: RaycastStoreInstallation, command: RaycastExtensionManifest.Command,
+         backend: RaycastStoreInstallCoordinator, delegate: Delegate) {
+        self.installation = installation; self.command = command
+        self.backend = backend; self.delegate = delegate
+    }
+
+    private var id: String { "store-menu:" + command.id }
+    private var owner: String { id + ":" + installation.id.uuidString }
+    private var preference: String { id + ".activated" }
+
+    func restore() {
+        guard UserDefaults.standard.bool(forKey: preference) else { return }
+        activate(input: .init(type: .background))
+    }
+
+    func activate(input: MacOSReviewedCommandLifecycle.Input = .init()) {
+        guard let delegate else { return }
+        if input.type == .userInitiated {
+            UserDefaults.standard.set(true, forKey: preference)
+        }
+        if !active {
+            active = true
+            delegate.model.menuBar.register(id: id, owner: owner, title: command.title, defaultVisible: true,
+                presentation: .init(toolTip: command.title, isVisible: false), commands: { [weak self] in
+                    self?.commands(self?.snapshot?.items ?? []) ?? []
+                })
+            delegate.model.menuBar.observeOpening(id: id) { [weak self] in
+                self?.fetch(input: .init(type: .background))
+            }
+            delegate.model.menuBar.observeEnabled(id: id) { [weak self] enabled in
+                if enabled { Task { @MainActor [weak self] in self?.resume() } } else { self?.suspend() }
+            }
+            let notifications = NSWorkspace.shared.notificationCenter
+            notifications.publisher(for: NSWorkspace.willSleepNotification).receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.sleeping = true; self?.suspend() }.store(in: &observers)
+            notifications.publisher(for: NSWorkspace.didWakeNotification).receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.sleeping = false; self?.resume() }.store(in: &observers)
+            delegate.model.launcherModules?.availabilityChanges.sink { [weak self] _ in
+                guard let self else { return }
+                if self.isCurrent { self.resume() } else { self.suspend(); self.publish(nil) }
+            }.store(in: &observers)
+        }
+        if input.type == .userInitiated, !delegate.model.menuBar.isEnabled(id) {
+            delegate.model.menuBar.setEnabled(id, true)
+        }
+        fetch(input: input)
+        schedule()
+    }
+
+    private var isCurrent: Bool {
+        guard active, !sleeping, let delegate else { return false }
+        return delegate.model.menuBar.isEnabled(id)
+            && delegate.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: command.id)) == true
+    }
+
+    func stop() {
+        active = false
+        observers.removeAll()
+        suspend()
+        snapshot = nil
+        delegate?.model.menuBar.unregister(owner: owner)
+    }
+
+    private func suspend() {
+        timer?.cancel(); timer = nil
+        queued = nil
+        job?.cancel()
+    }
+
+    private func resume() {
+        guard isCurrent else { return }
+        fetch(input: .init(type: .background))
+        schedule()
+    }
+
+    private func schedule() {
+        guard isCurrent, timer == nil, let interval = command.backgroundIntervalSeconds else { return }
+        timer = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(max(60, interval)), tolerance: .seconds(10)) }
+                catch { return }
+                guard let self, self.isCurrent else { return }
+                self.fetch(input: .init(type: .background))
+            }
+        }
+    }
+
+    private func fetch(input: MacOSReviewedCommandLifecycle.Input, action: String? = nil, expected: Menu? = nil) {
+        guard isCurrent else { return }
+        if job != nil {
+            if let action, let expected { queued = (action, expected) }
+            return
+        }
+        job = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.job = nil
+                if let queued = self.queued {
+                    self.queued = nil
+                    if self.snapshot?.items == queued.1.items { self.fetch(input: .init(), action: queued.0, expected: queued.1) }
+                }
+            }
+            let mailbox = MacOSReviewedViewSession.Mailbox()
+            var next: Menu?
+            var delivered = false
+            let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, isActive: { [weak self] in
+                self?.isCurrent == true && !Task.isCancelled
+            }) { frame, revision in
+                guard let menu = frame.menu, frame.isLoading != true else { return }
+                if let action, !delivered {
+                    guard expected?.items == menu.items else {
+                        mailbox.submit(.finish, revision: revision)
+                        next = menu
+                        return
+                    }
+                    delivered = mailbox.submit(.action(.menuAction(action)), revision: revision)
+                } else {
+                    next = menu
+                    mailbox.submit(.finish, revision: revision)
+                }
+            }
+            do {
+                try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
+                    try await MacOSExtensionInvocation.run(self.backend, installation: self.installation, commandID: self.command.id, input: input)
+                }
+                if !Task.isCancelled, self.isCurrent, let next { self.publish(next) }
+            } catch {}
+        }
+    }
+
+    private func publish(_ value: Menu?) {
+        snapshot = value
+        let icon = ExtensionPageIcon.symbol(value?.icon) ?? (value?.title?.isEmpty != false ? "puzzlepiece.extension" : nil)
+        delegate?.model.menuBar.update(id: id, presentation: .init(title: value?.title ?? "", symbol: icon,
+            toolTip: value?.tooltip ?? command.title, isVisible: value?.visible == true))
+    }
+
+    private func commands(_ items: [Menu.Item]) -> [MenuBarCommand] {
+        items.flatMap { item -> [MenuBarCommand] in
+            switch item.kind {
+            case .separator: return [.separator]
+            case .section:
+                let title = item.title.flatMap { $0.isEmpty ? nil : $0 }
+                return (title.map { [.heading($0)] } ?? []) + commands(item.children ?? [])
+            case .submenu: return [.init(title: item.title ?? "", symbol: ExtensionPageIcon.symbol(item.icon),
+                                          children: commands(item.children ?? []))]
+            case .item:
+                let expected = snapshot
+                let key = item.shortcut?.key ?? ""
+                let masks: [String: NSEvent.ModifierFlags] = ["cmd": .command, "ctrl": .control, "opt": .option, "shift": .shift]
+                let modifiers: NSEvent.ModifierFlags = (item.shortcut?.modifiers ?? []).reduce(into: []) {
+                    if let flag = masks[$1] { $0.insert(flag) }
+                }
+                return [.init(title: item.title ?? "", symbol: ExtensionPageIcon.symbol(item.icon), enabled: item.enabled == true,
+                    checked: item.checked == true, keyEquivalent: key.count == 1 ? key : "", keyModifiers: modifiers, action: { [weak self] in
+                        guard let self, self.snapshot?.items == expected?.items, item.enabled == true else { return }
+                        self.fetch(input: .init(), action: item.id, expected: expected)
+                    })]
+            }
+        }
+    }
+}

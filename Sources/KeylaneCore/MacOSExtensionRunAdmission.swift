@@ -62,8 +62,12 @@ package final class MacOSExtensionRunAdmission: Sendable {
                 throw Failure.unsupportedCommand
             }
             let presentation = MacOSReviewedViewSession.presentation
-            guard command.mode != .view || presentation != nil else { throw Failure.unsupportedCommand }
+            guard context.input.valid, command.mode == .noView || presentation != nil,
+                  context.input.type != .background || command.mode != .view else { throw Failure.unsupportedCommand }
             var launchContext = try Self.launchContext(commandID: context.commandID, trusted: trusted, snapshot: snapshot, arguments: context.arguments)
+            launchContext.invocation = context.input
+            launchContext.mode = command.mode
+            launchContext.destinations = Set(trusted.manifest.commands.filter { !$0.disabledByDefault }.map(\.id))
             let artifact = try seal.open(context.artifact, installation: installation, commandID: context.commandID)
             if trusted.requiredCapabilities.contains(MacOSReviewedRaycastAssets.capability) {
                 launchContext.packagedAssets = try MacOSReviewedRaycastAssets.contents(artifact.resources)
@@ -72,7 +76,7 @@ package final class MacOSExtensionRunAdmission: Sendable {
                                   generation: installation.generation, commandID: context.commandID,
                                   receipt: artifact.receipt, capabilities: trusted.requiredCapabilities,
                                   launchContext: launchContext) { ticket in
-                if command.mode == .view, let presentation {
+                if command.mode != .noView, let presentation {
                     try await driver.runView(bytes: artifact.bytes, ticket: ticket, presentation: presentation)
                 } else {
                     try await driver.run(bytes: artifact.bytes, ticket: ticket)
@@ -92,13 +96,15 @@ package final class MacOSExtensionRunAdmission: Sendable {
         if capabilities.contains(MacOSNoViewCapabilities.sqlite) && !capabilities.contains(MacOSReviewedRaycastAssets.capability) {
             return false
         }
-        if command.mode == .view {
+        if command.mode == .view || command.mode == .menuBar {
             return MacOSReviewedViewSession.canRun(capabilities)
-                && !command.disabledByDefault && command.backgroundIntervalSeconds == nil && command.arguments.isEmpty
-                && (try? RaycastStorePreferenceSchema(manifest: manifest, commandID: command.id).entries.isEmpty) == true
+                && !command.disabledByDefault && (command.mode == .menuBar || command.backgroundIntervalSeconds == nil) && command.arguments.isEmpty
+                && (try? RaycastStorePreferenceSchema(manifest: manifest, commandID: command.id).entries.allSatisfy {
+                    command.mode == .menuBar && capabilities.contains(MacOSNoViewCapabilities.preferences)
+                        && ["checkbox", "dropdown", "textfield"].contains($0.field.type)
+                }) == true
         }
         guard command.mode == .noView, command.arguments.isEmpty || MacOSReviewedRaycastCommand.entry(forCommandID: command.id)?.argument != nil,
-              command.backgroundIntervalSeconds == nil,
               !command.disabledByDefault, capabilities.isSubset(of: MacOSNoViewCapabilities.supported),
               let schema = try? RaycastStorePreferenceSchema(manifest: manifest, commandID: command.id) else { return false }
         return schema.entries.isEmpty || (capabilities.contains(MacOSNoViewCapabilities.preferences)
