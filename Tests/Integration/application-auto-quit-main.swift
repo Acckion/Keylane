@@ -83,6 +83,7 @@ struct ApplicationAutoQuitChecks {
         let releaseProbe = DispatchSemaphore(value: 0)
         let lock = NSLock()
         var firstProbe = true
+        var recording = false
         var clock = 129.0
         var clockReads = 0
         let controller = ApplicationAutoQuit(defaults: defaults, uptime: {
@@ -98,7 +99,7 @@ struct ApplicationAutoQuitChecks {
                 probeStarted.signal()
                 _ = releaseProbe.wait(timeout: .now() + 10)
             }
-            return .init()
+            return lock.withLock { .init(recording: recording) }
         })
         defer {
             controller.stop()
@@ -139,17 +140,36 @@ struct ApplicationAutoQuitChecks {
         try wait(for: "The media check result did not reach the main thread") { clockReads > 0 }
         print("PASS idle clock starts at tick 131 after the blocked media check finishes")
 
-        clock = 190
-        let previousReads = clockReads
-        controller.check()
-        try wait(for: "The 59-second check did not finish") { clockReads > previousReads }
+        func check(at time: TimeInterval) throws {
+            clock = time
+            let previousReads = clockReads
+            controller.check()
+            try wait(for: "The media check did not finish") { clockReads > previousReads }
+        }
+
+        lock.withLock { recording = true }
+        try check(at: 191)
+        guard !helper.isTerminated, controller.testHasScheduledCheck else {
+            throw CheckFailure("Recording did not protect a due candidate")
+        }
+        lock.withLock { recording = false }
+        try check(at: 200)
+        print("PASS recording protects a due candidate and restarts the full idle interval")
+
+        try check(at: 259)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
         guard !helper.isTerminated else { throw CheckFailure("The fixture exited before 60 seconds of inactivity") }
         print("PASS fixture remains running at 59 seconds of inactivity")
 
-        clock = 191
-        controller.check()
-        try wait(for: "The fixture did not exit at 60 seconds of inactivity") { helper.isTerminated }
-        print("PASS fixture exits normally at 60 seconds of inactivity")
+        // The one-second deadline is shorter than the five-second protection cadence.
+        clock = 260
+        let started = ProcessInfo.processInfo.systemUptime
+        try wait(for: "The fixture did not exit when the deadline timer fired") { helper.isTerminated }
+        guard ProcessInfo.processInfo.systemUptime - started < 4 else {
+            throw CheckFailure("The fixture waited for a polling tick instead of the deadline")
+        }
+        try wait(for: "The last candidate left a timer scheduled") { !controller.testHasScheduledCheck }
+        guard controller.rules.count == 1 else { throw CheckFailure("The saved rule was unexpectedly removed") }
+        print("PASS deadline timer exits the fixture and no timer remains with only a saved rule")
     }
 }

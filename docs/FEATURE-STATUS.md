@@ -48,6 +48,8 @@
 | APP-02 | 应用正常退出、卸载与残留预览 | 部分实现 | 应用差异、拒绝权限及残留范围逐项验收 | [卸载](UNINSTALL-PREVIEW.md) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
 | FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；动态元数据调度待合并，按卷启动恢复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[Raycast](https://manual.raycast.com/file-search) |
+| APP-03 | 按应用闲置自动退出 | 部分实现 | 无待退出应用时不再定时唤醒（待合并，AppKit 夹具）；各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
+| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复和正文队列拆分已合入，查询调度待合并，安装版长期能耗待复验 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/file-search) |
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
 | FILE-02-a | 文件列表拖出复制（文件搜索、剪贴板、下载） | 已实现，待合并 | 原生手势和临时文件隔离验证；安装版拖到 Finder 待验收 | [实现与验证](LIST-FILE-DRAG.md) |
 | CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | 真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
@@ -345,3 +347,4 @@
 维护记录：2026-11-30，EXTRA-01 / `fix/drop-shelf-double-click`：浮动暂存架支持双击用默认应用打开文件，收起态多项双击展开，功能待合并。合成 AppKit 夹具验证列表、网格及收起态的点击路由和拖动取消打开；未覆盖安装或启动默认应用实测。
 
 维护记录：2026-11-30，EXTRA-01 / `feat/drop-shelf-context-menu`：浮动暂存架内容新增文件右键菜单，移除只处理对应暂存记录，待合并。
+- 2026-11-26（APP-03，`fix/auto-quit-deadline`，待合并）：自动退出按最近截止时间或媒体保护检查调度，无待退出应用时不保留定时器。AppKit 合成应用回归覆盖录制保护、正常退出与退出后撤销调度。安装版能耗待复测。
