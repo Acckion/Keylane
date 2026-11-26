@@ -1,0 +1,228 @@
+import CoreServices
+import Darwin
+import Foundation
+
+/// A history position belongs to one authorized root on one device stream.
+public struct FileIndexVolumeHistory: Equatable, Sendable {
+    public struct Identity: Codable, Equatable, Sendable {
+        public let path: String
+        public let relativePath: String
+        public let historyUUID: UUID
+        public let inode: UInt64
+    }
+
+    public struct Checkpoint: Codable, Equatable, Sendable {
+        public let identity: Identity
+        public let configuration: String
+        public let eventID: UInt64
+    }
+
+    public let identity: Identity
+    public let device: Int32
+    private let mount: String
+
+    /// Resolve the real object first. In particular, an APFS firmlink such as
+    /// /Users is not lexically under /System/Volumes/Data.
+    public init?(authorizedRoot: String) {
+        guard authorizedRoot.hasPrefix("/"),
+              !authorizedRoot.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+                .contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }),
+              let physical = realpath(authorizedRoot, nil) else { return nil }
+        defer { free(physical) }
+        let resolved = String(cString: physical)
+        var root = stat()
+        var fs = statfs()
+        guard lstat(authorizedRoot, &root) == 0, root.st_mode & S_IFMT == S_IFDIR,
+              statfs(authorizedRoot, &fs) == 0, let streamUUID = FSEventsCopyUUIDForDevice(root.st_dev),
+              let historyUUID = UUID(uuidString: CFUUIDCreateString(nil, streamUUID) as String) else { return nil }
+        let mount = withUnsafeBytes(of: &fs.f_mntonname) { String(cString: $0.baseAddress!.assumingMemoryBound(to: CChar.self)) }
+        let prefix = mount == "/" ? "/" : mount + "/"
+        let relative = resolved.hasPrefix(prefix) ? String(resolved.dropFirst(prefix.count)) : String(resolved.dropFirst())
+        // Never widen the subscription to the volume, even if the locator
+        // encounters a firmlink or a root that is itself a mount point.
+        guard !relative.isEmpty, resolved != mount else { return nil }
+        var translated = stat()
+        guard lstat(prefix + relative, &translated) == 0,
+              translated.st_dev == root.st_dev, translated.st_ino == root.st_ino else { return nil }
+        self.mount = mount
+        device = root.st_dev
+        identity = .init(path: authorizedRoot, relativePath: relative, historyUUID: historyUUID, inode: root.st_ino)
+    }
+
+    public func replayPosition(_ checkpoint: Checkpoint?, configuration: String, upperEventID: UInt64) -> UInt64? {
+        guard let checkpoint, checkpoint.identity == identity,
+              checkpoint.configuration == configuration, checkpoint.eventID > 0,
+              checkpoint.eventID != kFSEventStreamEventIdSinceNow, checkpoint.eventID <= upperEventID else { return nil }
+        return checkpoint.eventID
+    }
+
+    public func currentEventID() -> UInt64 {
+        FSEventsGetLastEventIdForDeviceBeforeTime(device, CFAbsoluteTimeGetCurrent())
+    }
+
+    /// Accept only exact root-relative members, then map back to the path used
+    /// by database rows and grants. Do not standardize away a traversal.
+    public func authorizedPath(for eventPath: String) -> String? {
+        let path = eventPath.hasPrefix("/") ? String(eventPath.dropFirst()) : eventPath
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
+        if path == identity.relativePath { return identity.path }
+        guard path.hasPrefix(identity.relativePath + "/") else { return nil }
+        return identity.path + path.dropFirst(identity.relativePath.count)
+    }
+
+    public func isCurrent() -> Bool {
+        Self(authorizedRoot: identity.path).map {
+            $0.identity == identity && $0.device == device && $0.mount == mount
+        } ?? false
+    }
+}
+
+/// A bounded replay barrier. A cursor may be proposed only after the caller
+/// applies all delivered changes and confirms that the stream is still current.
+public struct FileIndexVolumeReplay {
+    public struct Event: Equatable, Sendable {
+        public let path: String
+        public let flags: UInt32
+        public let id: UInt64
+    }
+
+    public enum Delivery: Equatable {
+        case waiting
+        case reconcile
+        case apply([Event], Ticket)
+    }
+
+    public struct Ticket: Equatable, Sendable {
+        public let eventID: UInt64
+        fileprivate let nonce: UUID
+    }
+
+    private let volume: FileIndexVolumeHistory
+    private let configuration: String
+    private let start: UInt64
+    private let limit: Int
+    private var buffered: [Event] = []
+    private var high: UInt64
+    private var delivered: Ticket?
+    private var historyBarrierPending = false
+    private var ready: Bool = false
+    private var failed: Bool = false
+
+    public init(volume: FileIndexVolumeHistory, since: UInt64, configuration: String, limit: Int = 4096) {
+        self.volume = volume
+        self.start = since
+        self.configuration = configuration
+        self.high = since
+        self.limit = max(0, limit)
+    }
+
+    public mutating func receive(_ batch: [Event]) -> Delivery {
+        guard !failed else { return .reconcile }
+        for event in batch {
+            let flags = event.flags
+            let lost = UInt32(kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped |
+                kFSEventStreamEventFlagEventIdsWrapped | kFSEventStreamEventFlagRootChanged |
+                kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount | kFSEventStreamEventFlagMustScanSubDirs)
+            if flags & lost != 0 { return invalidate() }
+            if flags & UInt32(kFSEventStreamEventFlagHistoryDone) != 0 {
+                if !ready { historyBarrierPending = true }
+                ready = true
+                continue
+            }
+            guard let path = volume.authorizedPath(for: event.path), event.id >= start,
+                  event.id != kFSEventStreamEventIdSinceNow, buffered.count < limit else { return invalidate() }
+            buffered.append(.init(path: path, flags: flags, id: event.id))
+            // File events in one delivery need not be sorted by ID.
+            high = max(high, event.id)
+        }
+        return takeReady()
+    }
+
+    /// Called after the writer has applied and cleaned up the entire delivery.
+    /// A failed or stale write never produces a checkpoint.
+    public mutating func finish(_ ticket: Ticket, committed: Bool) -> FileIndexVolumeHistory.Checkpoint? {
+        guard !failed, delivered == ticket else { return nil }
+        delivered = nil
+        guard committed, volume.isCurrent() else { _ = invalidate(); return nil }
+        return .init(identity: volume.identity, configuration: configuration, eventID: ticket.eventID)
+    }
+
+    public mutating func takeReady() -> Delivery {
+        guard !failed else { return .reconcile }
+        guard ready, delivered == nil else { return .waiting }
+        guard historyBarrierPending || !buffered.isEmpty else { return .waiting }
+        historyBarrierPending = false
+        let ticket = Ticket(eventID: high, nonce: UUID())
+        delivered = ticket
+        let events = buffered
+        buffered = []
+        return .apply(events, ticket)
+    }
+
+    @discardableResult
+    public mutating func invalidate() -> Delivery {
+        failed = true
+        buffered = []
+        delivered = nil
+        return .reconcile
+    }
+}
+
+/// One subscription per authorized directory, including disjoint roots on the
+/// same volume. The queue owns delivery and lifecycle.
+public final class FileIndexDeviceEventStream {
+    private final class Receiver {
+        let receive: ([FileIndexVolumeReplay.Event]) -> Void
+        init(_ receive: @escaping ([FileIndexVolumeReplay.Event]) -> Void) { self.receive = receive }
+    }
+
+    private var stream: FSEventStreamRef?
+
+    public init?(volume: FileIndexVolumeHistory, since: UInt64, queue: DispatchQueue,
+                 receive: @escaping ([FileIndexVolumeReplay.Event]) -> Void) {
+        guard volume.isCurrent() else { return nil }
+        let receiver = Receiver(receive)
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(receiver).toOpaque(),
+            retain: { ptr in
+                guard let ptr else { return nil }
+                let receiver = Unmanaged<Receiver>.fromOpaque(ptr)
+                _ = receiver.retain()
+                return UnsafeRawPointer(receiver.toOpaque())
+            }, release: { ptr in
+                if let ptr { Unmanaged<Receiver>.fromOpaque(ptr).release() }
+            }, copyDescription: nil)
+        let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents |
+            kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagNoDefer)
+        guard let stream = FSEventStreamCreateRelativeToDevice(nil, { _, context, count, paths, flags, ids in
+            guard let context else { return }
+            let receiver = Unmanaged<Receiver>.fromOpaque(context).takeUnretainedValue()
+            let names = paths.assumingMemoryBound(to: UnsafePointer<CChar>.self)
+            // Do not materialize an unbounded callback before enforcing a cap.
+            guard count <= 4096 else {
+                receiver.receive([.init(path: "", flags: UInt32(kFSEventStreamEventFlagUserDropped), id: 0)])
+                return
+            }
+            receiver.receive((0..<count).map {
+                .init(path: String(cString: names[$0]), flags: flags[$0], id: ids[$0])
+            })
+        }, &context, volume.device, [volume.identity.relativePath] as CFArray, since, 0.2, flags) else { return nil }
+        FSEventStreamSetDispatchQueue(stream, queue)
+        guard FSEventStreamStart(stream) else {
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            return nil
+        }
+        self.stream = stream
+    }
+
+    public func stop() {
+        guard let stream else { return }
+        self.stream = nil
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+    }
+
+    deinit { stop() }
+}

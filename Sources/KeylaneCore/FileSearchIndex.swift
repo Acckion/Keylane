@@ -67,6 +67,7 @@ public final class FileSearchIndex {
     private var contentStatements: [String: OpaquePointer] = [:]
     private var transientSeenEpoch: String?
     private var activeRecoveryScan: UUID?
+    private var activeVolumeRecoveryScans: [String: UUID] = [:]
     public let url: URL
     public init(url: URL) throws {
         self.url = url
@@ -89,6 +90,8 @@ public final class FileSearchIndex {
                 CREATE INDEX IF NOT EXISTS file_content_ready ON file_content_queue(ready);
                 CREATE TRIGGER IF NOT EXISTS file_content_delete AFTER DELETE ON files BEGIN DELETE FROM file_content_queue WHERE path=old.path; END;
                 CREATE TABLE IF NOT EXISTS file_recovery(id INTEGER PRIMARY KEY CHECK(id=1),state TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS file_volume_recovery(root TEXT PRIMARY KEY,state TEXT NOT NULL);
+
 
                 """)
             let triggerQuery = try statement("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='file_au'")
@@ -540,7 +543,12 @@ public final class FileSearchIndex {
             }
         }
     }
-    public func removeScope(_ root: String) throws { try write("DELETE FROM files WHERE root=?",[root]) }
+    public func removeScope(_ root: String) throws {
+        try transaction {
+            try invalidateVolumeRecovery(root: root)
+            try write("DELETE FROM files WHERE root=?", [root])
+        }
+    }
     public func removeUnavailableVolumes() throws {
         let s = try statement("SELECT DISTINCT volume FROM files"); var volumes: [String] = []
         while sqlite3_step(s) == SQLITE_ROW { volumes.append(text(s,0)) }; sqlite3_finalize(s)
@@ -555,7 +563,8 @@ public final class FileSearchIndex {
     public func clear() throws {
         try transaction {
             try invalidateRecoveryPoint()
-            try exec("DELETE FROM files; DELETE FROM file_seen; DELETE FROM file_content_queue")
+            activeVolumeRecoveryScans.removeAll()
+            try exec("DELETE FROM file_volume_recovery; DELETE FROM files; DELETE FROM file_seen; DELETE FROM file_content_queue")
         }
         try exec("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
     }
@@ -727,6 +736,100 @@ public final class FileSearchIndex {
             matched = true
         }
         return matched
+    }
+
+    public struct VolumeRecoveryRecord: Codable, Equatable, Sendable {
+        public let point: FileIndexVolumeHistory.Checkpoint
+        public let retryPaths: Set<String>
+
+        public init(point: FileIndexVolumeHistory.Checkpoint, retryPaths: Set<String> = []) {
+            self.point = point
+            self.retryPaths = retryPaths
+        }
+    }
+
+    public func volumeRecovery(root: String) throws -> VolumeRecoveryRecord? {
+        let s = try statement("SELECT state FROM file_volume_recovery WHERE root=?", [root])
+        defer { sqlite3_finalize(s) }
+        let status = sqlite3_step(s)
+        if status == SQLITE_DONE { return nil }
+        guard status == SQLITE_ROW else { throw FileIndexError.database }
+        guard let record = try? JSONDecoder().decode(VolumeRecoveryRecord.self, from: Data(text(s, 0).utf8)),
+              record.point.identity.path == root else { return nil }
+        return record
+    }
+
+    private func invalidateVolumeRecovery(root: String) throws {
+        activeVolumeRecoveryScans.removeValue(forKey: root)
+        try write("DELETE FROM file_volume_recovery WHERE root=?", [root])
+    }
+
+    public struct VolumeRecoveryScan {
+        fileprivate let root: String
+        fileprivate let id: UUID
+        fileprivate let owner: ObjectIdentifier
+        fileprivate let dataVersion: Int64
+        fileprivate let prior: VolumeRecoveryRecord?
+    }
+
+    private func prepareVolumeRecoveryProtection() throws {
+        try exec("""
+                CREATE TRIGGER IF NOT EXISTS file_volume_recovery_insert AFTER INSERT ON files
+                    WHEN EXISTS(SELECT 1 FROM file_volume_recovery WHERE root=new.root)
+                    BEGIN DELETE FROM file_volume_recovery WHERE root=new.root; END;
+                CREATE TRIGGER IF NOT EXISTS file_volume_recovery_update AFTER UPDATE ON files
+                    WHEN (old.rowid IS NOT new.rowid OR old.path IS NOT new.path OR old.name IS NOT new.name OR
+                          old.root IS NOT new.root OR old.volume IS NOT new.volume OR old.modified IS NOT new.modified OR
+                          old.directory IS NOT new.directory OR old.symlink IS NOT new.symlink OR
+                          old.external IS NOT new.external OR old.epoch IS NOT new.epoch)
+                          AND EXISTS(SELECT 1 FROM file_volume_recovery WHERE root IN (old.root,new.root))
+                    BEGIN DELETE FROM file_volume_recovery WHERE root IN (old.root,new.root); END;
+                CREATE TRIGGER IF NOT EXISTS file_volume_recovery_delete AFTER DELETE ON files
+                    WHEN EXISTS(SELECT 1 FROM file_volume_recovery WHERE root=old.root)
+                    BEGIN DELETE FROM file_volume_recovery WHERE root=old.root; END;
+                """)
+    }
+
+    /// Drop only this root's proof before posting any non-atomic index changes.
+    /// A crash cannot leave a partial scan looking complete.
+    public func beginVolumeRecovery(root: String, requiring prior: VolumeRecoveryRecord? = nil) throws -> VolumeRecoveryScan? {
+        guard activeVolumeRecoveryScans[root] == nil else { return nil }
+        var scan: VolumeRecoveryScan?
+        try transaction {
+            if let prior, try volumeRecovery(root: root) != prior { return }
+            try prepareVolumeRecoveryProtection()
+            try invalidateVolumeRecovery(root: root)
+            scan = .init(root: root, id: UUID(), owner: ObjectIdentifier(self), dataVersion: try dataVersion(), prior: prior)
+        }
+        activeVolumeRecoveryScans[root] = scan?.id
+        return scan
+    }
+
+    public func abandonVolumeRecovery(_ scan: VolumeRecoveryScan) {
+        if scan.owner == ObjectIdentifier(self), scan.id == activeVolumeRecoveryScans[scan.root] { activeVolumeRecoveryScans.removeValue(forKey: scan.root) }
+    }
+
+    /// Publish only after the writer finishes the entire scan / replay and its
+    /// cleanup. Other connections or a retired generation cannot bless its work.
+    public func completeVolumeRecovery(_ scan: VolumeRecoveryScan, record: VolumeRecoveryRecord,
+                                       whileCurrent isCurrent: () -> Bool) throws -> Bool {
+        guard scan.owner == ObjectIdentifier(self), scan.id == activeVolumeRecoveryScans[scan.root] else { return false }
+        defer { activeVolumeRecoveryScans.removeValue(forKey: scan.root) }
+        let point = record.point
+        guard point.identity.path == scan.root, point.eventID > 0, point.eventID < UInt64.max,
+              record.retryPaths.allSatisfy({ FileSearchLocation.contains($0, in: scan.root) }) else { return false }
+        if let prior = scan.prior {
+            guard prior.point.identity == point.identity, prior.point.configuration == point.configuration,
+                  point.eventID >= prior.point.eventID else { return false }
+        }
+        var saved = false
+        try transaction {
+            guard isCurrent(), try dataVersion() == scan.dataVersion, isCurrent() else { return }
+            let json = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
+            try write("INSERT INTO file_volume_recovery(root,state) VALUES(?,?) ON CONFLICT(root) DO UPDATE SET state=excluded.state", [scan.root, json])
+            saved = true
+        }
+        return saved
     }
 
     private func dataVersion() throws -> Int64 {
