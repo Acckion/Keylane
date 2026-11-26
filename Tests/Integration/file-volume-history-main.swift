@@ -31,6 +31,19 @@ struct HistoryCheck {
         }
         var image = stat()
         try require(stat(b, &image) == 0 && first.device != image.st_dev, "Fixture roots must be on different devices")
+        let fixture = URL(fileURLWithPath: a).deletingLastPathComponent().path
+        let fakeLibrary = a + "/Library"
+        let cloud = fakeLibrary + "/cloud"
+        let nested = a + "/ordinary/nested"
+        try FileManager.default.createDirectory(atPath: cloud, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: nested, withIntermediateDirectories: true)
+        try require(FileIndexVolumeHistory.eligibleRoots([a, cloud], skippedLibrary: fakeLibrary).count == 2,
+                    "Explicit Library subtree was not separated from the home scope")
+        try require(FileIndexVolumeHistory.eligibleRoots([a, nested], skippedLibrary: fakeLibrary).isEmpty,
+                    "Overlapping ordinary paths were certified independently")
+        try require(FileIndexVolumeHistory.eligibleRoots([fixture], skippedLibrary: fakeLibrary).isEmpty,
+                    "Root enclosing an actual foreign mount was certified by one journal")
+        print("PASS explicit Library boundary, ordinary nested exclusions, and a real mounted subtree")
         let other = FileIndexVolumeHistory(authorizedRoot: b)
         if let other {
             try require(first.identity.historyUUID != other.identity.historyUUID, "Image reused the Data volume history domain")

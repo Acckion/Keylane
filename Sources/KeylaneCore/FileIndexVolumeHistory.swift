@@ -11,10 +11,28 @@ public struct FileIndexVolumeHistory: Equatable, Sendable {
         public let inode: UInt64
     }
 
+    public struct Anchor: Codable, Equatable, Sendable {
+        public let eventID: UInt64
+        public let path: String
+
+        public init(eventID: UInt64, path: String) {
+            self.eventID = eventID
+            self.path = path
+        }
+    }
+
     public struct Checkpoint: Codable, Equatable, Sendable {
         public let identity: Identity
         public let configuration: String
         public let eventID: UInt64
+        public let anchors: [Anchor]?
+
+        public init(identity: Identity, configuration: String, eventID: UInt64, anchors: [Anchor]? = nil) {
+            self.identity = identity
+            self.configuration = configuration
+            self.eventID = eventID
+            self.anchors = anchors
+        }
     }
 
     public let identity: Identity
@@ -54,6 +72,53 @@ public struct FileIndexVolumeHistory: Equatable, Sendable {
               checkpoint.configuration == configuration, checkpoint.eventID > 0,
               checkpoint.eventID != kFSEventStreamEventIdSinceNow, checkpoint.eventID <= upperEventID else { return nil }
         return checkpoint.eventID
+    }
+
+    /// Roots spanning multiple devices cannot be certified by one journal.
+    /// Respect the hard home-Library boundary that is also used by the scanner.
+    public static func eligibleRoots(_ roots: [String], skippedLibrary: String) -> [String: Self] {
+        var mounts: UnsafeMutablePointer<statfs>?
+        let count = getmntinfo_r_np(&mounts, MNT_NOWAIT)
+        guard count > 0, let mounts else { return [:] }
+        defer { free(mounts) }
+        let mountPaths = (0..<Int(count)).map { index -> String in
+            var name = mounts[index].f_mntonname
+            return withUnsafeBytes(of: &name) {
+                String(cString: $0.baseAddress!.assumingMemoryBound(to: CChar.self))
+            }
+        }
+        func beneath(_ path: String, _ root: String) -> Bool { path.hasPrefix(root + "/") }
+        func libraryBoundary(_ nested: String, _ outer: String) -> Bool {
+            outer != skippedLibrary && beneath(skippedLibrary, outer)
+                && (nested == skippedLibrary || beneath(nested, skippedLibrary))
+        }
+        var volumes: [String: Self] = [:]
+        var physical: [String: String] = [:]
+        for root in roots {
+            if let resolved = realpath(root, nil) {
+                physical[root] = String(cString: resolved)
+                free(resolved)
+            }
+            volumes[root] = Self(authorizedRoot: root)
+        }
+        return volumes.filter { root, volume in
+            guard let path = physical[root] else { return false }
+            let mountedPath = (volume.mount == "/" ? "" : volume.mount) + "/" + volume.identity.relativePath
+            guard !mountPaths.contains(where: { beneath($0, root) || beneath($0, path) || beneath($0, mountedPath) }) else {
+                return false
+            }
+            return !roots.contains { other in
+                guard other != root else { return false }
+                if beneath(other, root) { return !libraryBoundary(other, root) }
+                if beneath(root, other) { return !libraryBoundary(root, other) }
+                guard let otherPhysical = physical[other] else { return false }
+                if path == otherPhysical || beneath(path, otherPhysical) || beneath(otherPhysical, path) { return true }
+                // System aliases may resolve on the same device to the same relative subtree.
+                guard let peer = volumes[other], peer.device == volume.device else { return false }
+                let a = volume.identity.relativePath, b = peer.identity.relativePath
+                return a == b || beneath(a, b) || beneath(b, a)
+            }
+        }
     }
 
     public func currentEventID() -> UInt64 {

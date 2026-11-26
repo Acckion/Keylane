@@ -29,6 +29,7 @@ func cpuSeconds() -> Double {
 }
 let coldCPU = cpuSeconds()
 var controller = FileSearchController(directory: store, preferences: prefs)
+controller.testDisableVolumeRecovery = true
 controller.search("fixture", standalone: false)
 func require(_ value: Bool, _ message: String) { precondition(value, message) }
 func pump(_ seconds: Double) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
@@ -57,6 +58,7 @@ for i in 0..<140 { try Data().write(to: build.appendingPathComponent("history-fi
 pump(3)
 let restartCPU = cpuSeconds()
 controller = FileSearchController(directory: store, preferences: prefs)
+controller.testDisableVolumeRecovery = true
 controller.search("fixture", standalone: false)
 try wait("Offline add/delete/rename reconciliation") {
     try controller.testFullIndexScans == 1 && !controller.indexing && contains(added.lastPathComponent) && contains(renamed.lastPathComponent)
@@ -77,6 +79,7 @@ controller.stopRuntime(); pump(0.3)
 options.ignorePatterns.append("offline-added.txt")
 prefs.set(try JSONEncoder().encode(options), forKey: "fileSearchOptions")
 controller = FileSearchController(directory: store, preferences: prefs)
+controller.testDisableVolumeRecovery = true
 controller.search("fixture", standalone: false)
 try wait("Changed rules fallback") { controller.testFullIndexScans == 1 && !controller.indexing }
 require(try !contains(added.lastPathComponent), "Changed exclusions retained stale row")
@@ -85,11 +88,13 @@ controller.stopRuntime(); pump(0.3)
 // Losing authorization changes the fingerprint even when saved options do not.
 prefs.set([scope.path], forKey: "fileSearchSelectedScopes")
 controller = FileSearchController(directory: store, preferences: prefs)
+controller.testDisableVolumeRecovery = true
 controller.search("fixture", standalone: false)
 try wait("Authorization change baseline") { controller.testFullIndexScans == 1 && !controller.indexing }
 controller.stopRuntime(); pump(0.3)
 prefs.set(options.roots, forKey: "fileSearchSelectedScopes")
 controller = FileSearchController(directory: store, preferences: prefs)
+controller.testDisableVolumeRecovery = true
 controller.search("fixture", standalone: false)
 try wait("Authorization reenable baseline") { controller.testFullIndexScans == 1 && !controller.indexing }
 print("PASS authorization changes cannot reuse a stale baseline")
@@ -106,6 +111,7 @@ require(try contains(lockedFile.lastPathComponent), "Unreadable subtree lost its
 require(controller.testFullIndexScans == 1, "Unreadable subtree caused a second full scan")
 controller.stopRuntime(); pump(0.3)
 controller = FileSearchController(directory: store, preferences: prefs)
+controller.testDisableVolumeRecovery = true
 controller.search("fixture", standalone: false)
 try wait("Restart reconciles with unreadable subtree") { controller.testFullIndexScans == 1 && !controller.indexing }
 pump(6)

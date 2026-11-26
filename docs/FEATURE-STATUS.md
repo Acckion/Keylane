@@ -47,7 +47,7 @@
 | APP-01 | 应用发现、拼音搜索、收藏及刷新 | 部分实现 | 外置/网络卷、扫描深度和失效路径继续验收 | [应用生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/applications) |
 | APP-02 | 应用正常退出、卸载与残留预览 | 部分实现 | 应用差异、拒绝权限及残留范围逐项验收 | [卸载](UNINSTALL-PREVIEW.md) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
-| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；动态元数据调度待合并，按卷恢复基础待合并及宿主接入，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[Raycast](https://manual.raycast.com/file-search) |
+| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；动态元数据调度待合并，按卷启动恢复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[Raycast](https://manual.raycast.com/file-search) |
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
 | CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | 真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
 | SHOT-01 | 截图/录屏管理、OCR、搜索与文件动作 | 部分实现 | 跨应用分享、粘贴、云盘和权限验收 | [截图](SCREENSHOTS.md)、[Raycast](https://manual.raycast.com/screenshots) |
@@ -330,3 +330,5 @@
 维护记录：2026-11-26，FILE-01 / BASE-11：PR #247 全量对账标记改为写连接的临时行 ID，真实变更才写正式 WAL，原检查点和权限/正文凭据边界保留。3 万无变化记录的隔离 Release 对照从 5,174,752 字节 WAL 降至 0，待合并与安装版复测。见 [临时扫描标记](INDEX-TRANSIENT-SEEN.md)。
 
 维护记录：2026-11-26，FILE-01：按卷监听、历史回放屏障及分根 SQLite 游标在独立分支 `fix/file-index-volume-recovery` 实现（待合并）。本机 Data 卷回放与无历史 APFS 镜像回退分开验证，生产启动接入和长期能耗均待验收。详见 [重启恢复](FILE-INDEX-RESTART.md)。
+
+维护记录：2026-11-26，FILE-01：`fix/file-index-volume-recovery` 将可验证的原生设备历史接到首次文件搜索，按授权根选择增量回放或局部对账；检查真实设备锚点、嵌套范围与根内挂载，兼顾缓存文件名和正文可见性。待合并及安装版长时能耗复验。详见 [重启恢复](FILE-INDEX-RESTART.md)。
