@@ -43,6 +43,26 @@ final class IncomingFilesTests: XCTestCase {
         XCTAssertNil(tracker.nextRescanDelay(now: now.addingTimeInterval(3), settleFor: settle))
     }
 
+    func testPendingOnlyProbeDoesNotDiscardTheBaselineOrDiscoverUnrelatedFiles() {
+        let now = Date(timeIntervalSince1970: 100)
+        let old = IncomingFile(url: URL(fileURLWithPath: "/tmp/old.png"), modified: now, size: 1)
+        let first = IncomingFile(url: URL(fileURLWithPath: "/tmp/first.png"), modified: now, size: 2)
+        let removed = IncomingFile(url: URL(fileURLWithPath: "/tmp/removed.png"), modified: now, size: 3)
+        let new = IncomingFile(url: URL(fileURLWithPath: "/tmp/new.png"), modified: now, size: 4)
+        let settle: (IncomingFile) -> TimeInterval = { _ in 0.35 }
+        var tracker = IncomingFileTracker()
+        _ = tracker.update([old], now: now, settleFor: settle)
+        _ = tracker.update([old, first, removed], now: now, settleFor: settle)
+        XCTAssertEqual(tracker.pendingFiles, [first, removed])
+        let modifiedTime = now.addingTimeInterval(0.30)
+        let rewritten = IncomingFile(url: first.url, modified: modifiedTime, size: 5)
+        XCTAssertTrue(tracker.recheckPending([rewritten, new], now: modifiedTime, settleFor: settle).isEmpty)
+        XCTAssertEqual(tracker.pendingFiles, [rewritten])
+        XCTAssertEqual(tracker.recheckPending([rewritten], now: now.addingTimeInterval(0.66), settleFor: settle), [rewritten])
+        XCTAssertTrue(tracker.update([old, rewritten, new], now: now.addingTimeInterval(1), settleFor: settle).isEmpty)
+        XCTAssertEqual(tracker.pendingFiles, [new])
+    }
+
     func testCatalogExcludesTemporaryAndSymbolicLinks() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

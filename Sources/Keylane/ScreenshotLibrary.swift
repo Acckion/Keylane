@@ -153,7 +153,7 @@ final class ScreenshotLibrary: ObservableObject {
     @Published private(set) var unavailableScopePaths: [String] = []
     @Published private(set) var skippedOCR = 0
 
-    private let watcher = FolderChangeWatcher(latency: 0.2)
+    private let watcher = FolderChangeWatcher(latency: 0.1)
     private var pageActive = false
     private var needsRefresh = false
     private var scopeAccess: [URL] = []
@@ -399,9 +399,10 @@ final class ScreenshotLibrary: ObservableObject {
         UTType(filenameExtension: file.url.pathExtension)?.conforms(to: .image) == true ? 0.35 : 2
     }
 
-    private func receiveNewCaptures(_ candidates: [IncomingFile], complete: Bool) {
+    private func receiveNewCaptures(_ candidates: [IncomingFile], complete: Bool, pendingOnly: Bool = false) {
         guard autoShelf, enabled, complete else { return }
-        let ready = incomingTracker.update(candidates, settleFor: Self.settleTime)
+        let ready = pendingOnly ? incomingTracker.recheckPending(candidates, settleFor: Self.settleTime)
+            : incomingTracker.update(candidates, settleFor: Self.settleTime)
         if !ready.isEmpty {
             let access = scopes.compactMap(\.accessibleURL).filter { $0.startAccessingSecurityScopedResource() }
             defer { access.forEach { $0.stopAccessingSecurityScopedResource() } }
@@ -410,9 +411,36 @@ final class ScreenshotLibrary: ObservableObject {
         incomingTimer?.cancel(); incomingTimer = nil
         if let delay = incomingTracker.nextRescanDelay(settleFor: Self.settleTime) {
             incomingTimer = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .seconds(min(2.1, delay + 0.05))) } catch { return }
+                do { try await Task.sleep(for: .seconds(min(2.1, delay + 0.015))) } catch { return }
                 guard let self, self.enabled, self.autoShelf else { return }
                 self.incomingTimer = nil
+                self.recheckPendingCaptures()
+            }
+        }
+    }
+
+    private func recheckPendingCaptures() {
+        // A full scan in flight also checks stability. Do not queue another enumeration.
+        guard scanTask == nil else { return }
+        let folders = scopes.compactMap(\.accessibleURL)
+        guard folders.count == scopes.count else {
+            checkFolders()
+            return
+        }
+        let candidates = incomingTracker.pendingFiles
+        scanTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let result = Result { try ScreenshotCatalog.recheckIncoming(candidates, in: folders) }
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                self.scanTask = nil
+                self.checkFolders()
+                guard self.unavailableScopePaths.isEmpty else { return }
+                if case .success(let snapshot) = result {
+                    self.receiveNewCaptures(snapshot, complete: true, pendingOnly: true)
+                    if !self.needsRefresh { return }
+                }
+                // Root/read errors or intervening events require normal reconciliation.
+                self.needsRefresh = false
                 self.scanAfterFolderChange()
             }
         }

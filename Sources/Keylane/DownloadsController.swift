@@ -12,7 +12,8 @@ final class DownloadsController: ObservableObject {
     @Published private(set) var folder: ScreenshotScope?
     @Published var autoShelf: Bool { didSet { defaults.set(autoShelf, forKey: "downloads.autoShelf"); tracker.reset(); refresh() } }
     private let defaults: UserDefaults
-    private let watcher = FolderChangeWatcher()
+    private static let settleTime: TimeInterval = 2
+    private let watcher = FolderChangeWatcher(latency: 0.15)
     private var enabled = false
     private var task: Task<Void, Never>?
     private var retry: Task<Void, Never>?
@@ -94,16 +95,16 @@ final class DownloadsController: ObservableObject {
             self.task = nil
             switch outcome {
             case .success(let snapshot):
-                self.scanError = ""; self.files = snapshot; self.reconcileSelection()
-                let ready = self.tracker.update(snapshot)
-                if self.autoShelf, !ready.isEmpty {
-                    // Directories are browsable but their recursive contents may still be downloading.
-                    let urls = ready.filter { !$0.directory }.map(\.url)
-                    if !urls.isEmpty, self.addAutomaticallyToShelf?(urls) != true { self.scanError = "自动加入失败，请先启用暂存架。文件仍保留在下载目录。" }
+                self.scanError = ""
+                // Directories are browsable but their recursive contents may still be downloading.
+                let ready = self.autoShelf ? self.tracker.update(snapshot.filter { !$0.directory }, settle: Self.settleTime) : []
+                if !ready.isEmpty {
+                    if self.addAutomaticallyToShelf?(ready.map(\.url)) != true { self.scanError = "自动加入失败，请先启用暂存架。文件仍保留在下载目录。" }
                 }
-                if self.tracker.needsRescan {
+                self.files = snapshot; self.reconcileSelection()
+                if let delay = self.tracker.nextRescanDelay(settleFor: { _ in Self.settleTime }) {
                     self.retry = Task { @MainActor [weak self] in
-                        do { try await Task.sleep(for: .milliseconds(2100)) } catch { return }
+                        do { try await Task.sleep(for: .seconds(min(2.1, delay + 0.015))) } catch { return }
                         self?.refresh()
                     }
                 }
