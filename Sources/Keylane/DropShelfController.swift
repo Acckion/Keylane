@@ -549,6 +549,9 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     private let status = NSTextField(wrappingLabelWithString: "拖入文件、文件夹、图片、链接或文字")
     private var batches: [UUID: DropShelfImport] = [:]
     private var rows: [DropShelfStore.Item] = []
+    var openFileURL: (URL, @escaping (Error?) -> Void) -> Void = { url, completion in
+        NSWorkspace.shared.open(url, configuration: .init()) { _, error in completion(error) }
+    }
     private var heldAccess: [URL] = []
     private var dragItems: [UUID] = []
     private(set) var receivedDrop = false
@@ -655,6 +658,11 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         preview.receive = { [weak self] in self?.receive($0, isDrag: true) ?? false }
         preview.unregisterDraggedTypes()
         preview.dragActivity = { [weak self] in self?.receivingDrag = $0 }
+        preview.doubleClicked = { [weak self] in
+            guard let self else { return }
+            if self.rows.count > 1 { self.toggleDetails() }
+            else if let item = self.rows.first { self.openFileItem(item.id) }
+        }
         preview.begin = { [weak self] in self?.beginCompactDrag($0) ?? [] }
         preview.ended = { [weak self] in self?.finishDrag($0) }
         preview.operations = { [weak controller] in controller?.copyByDefault == true ? .copy : [.copy, .move] }
@@ -664,6 +672,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         table.autoresizingMask = [.width]
         table.headerView = nil; table.rowHeight = 35; table.style = .fullWidth; table.backgroundColor = .clear
         table.allowsMultipleSelection = true; table.dataSource = self; table.delegate = self
+        table.target = self; table.doubleAction = #selector(openClickedListItem(_:))
         table.registerForDraggedTypes(DropShelfController.types + [DropShelfController.marker])
         table.setAccessibilityLabel("暂存内容，可拖出到其他应用")
         table.shortcut = { [weak self] event in self?.key(event) ?? false }
@@ -942,6 +951,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
                 guard let self, let index = self.rows.firstIndex(where: { $0.id == item.id }) else { return }
                 self.table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: event.modifierFlags.contains(.command))
             }
+            icon.doubleClicked = { [weak self] in self?.openFileItem(item.id) }
             icon.receive = { [weak self] in self?.receive($0, isDrag: true) ?? false }
             icon.dragActivity = { [weak self] in self?.receivingDrag = $0 }
             icon.operations = { [weak self] in self?.controller?.copyByDefault == true ? .copy : [.copy, .move] }
@@ -1136,6 +1146,29 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
             do { try self.store.rename(self.shelfID, title: field.stringValue); self.refresh() } catch { self.message(error.localizedDescription, failed: true) }
         }
     }
+    @objc private func openClickedListItem(_ sender: NSTableView) {
+        guard sender === table, rows.indices.contains(sender.clickedRow) else { return }
+        openFileItem(rows[sender.clickedRow].id)
+    }
+
+    private func openFileItem(_ id: UUID) {
+        guard let item = store.shelf(shelfID)?.items.first(where: { $0.id == id }),
+              item.kind == .file || item.asset != nil else { return }
+        do {
+            guard let url = try store.resolve(item), url.isFileURL else { throw DropShelfStore.Failure.unavailable }
+            let access = DropShelfFileAccess(url)
+            guard FileManager.default.isReadableFile(atPath: url.path) else { throw DropShelfStore.Failure.unavailable }
+            openFileURL(url) { [weak self, access] error in
+                withExtendedLifetime(access) {
+                    guard let error else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.message("无法打开：\(error.localizedDescription)", failed: true)
+                    }
+                }
+            }
+        } catch { message("无法打开：\(error.localizedDescription)", failed: true) }
+    }
+
     @objc private func revealInFinder() { revealItemsInFinder(selectedItems) }
 
     @objc private func revealListItem(_ sender: NSButton) {

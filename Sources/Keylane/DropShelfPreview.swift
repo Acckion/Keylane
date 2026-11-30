@@ -497,6 +497,8 @@ final class DropShelfPreview: DropShelfDropView, NSDraggingSource {
         layer?.backgroundColor = selected ? NSColor.controlAccentColor.withAlphaComponent(0.12).cgColor : NSColor.clear.cgColor
     }
     var selected: ((NSEvent) -> Void)?
+    var doubleClicked: (() -> Void)?
+    private var pendingDoubleClick: NSPoint?
     var begin: ((NSEvent) -> [NSDraggingItem])?
     var ended: ((NSDragOperation) -> Void)?
     var operations: () -> NSDragOperation = { [.copy, .move] }
@@ -537,8 +539,18 @@ final class DropShelfPreview: DropShelfDropView, NSDraggingSource {
         let windowPoint = superview?.convert(point, to: nil) ?? point
         return containsImage(at: windowPoint) ? self : nil
     }
-    override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self); selected?(event) }
+    override func mouseDown(with event: NSEvent) {
+        pendingDoubleClick = event.clickCount == 2 ? event.locationInWindow : nil
+        window?.makeFirstResponder(self); selected?(event)
+    }
+    override func mouseUp(with event: NSEvent) {
+        defer { pendingDoubleClick = nil }
+        guard let start = pendingDoubleClick,
+              hypot(start.x - event.locationInWindow.x, start.y - event.locationInWindow.y) < 4 else { return }
+        doubleClicked?()
+    }
     override func mouseDragged(with event: NSEvent) {
+        pendingDoubleClick = nil
         guard let items = begin?(event), !items.isEmpty else { return }
         let session = beginDraggingSession(with: items, event: event, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = true
