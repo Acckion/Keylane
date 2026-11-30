@@ -323,6 +323,22 @@ expect(window.dropOverlay.primaryMouseTarget(at: midpointInWindow(firstListItem.
 expect(window.dropOverlay.primaryMouseTarget(at: midpointInWindow(firstListItem.arrangedSubviews[2])) == nil,
        "empty space beside a list filename moves the shelf")
 
+func fileClick(_ type: NSEvent.EventType, at point: NSPoint, on shelf: DropShelfWindow, count: Int = 2) -> NSEvent {
+    NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                      windowNumber: shelf.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)!
+}
+func clickFile(at point: NSPoint, on shelf: DropShelfWindow, count: Int = 2) {
+    shelf.dropOverlay.mouseDown(with: fileClick(.leftMouseDown, at: point, on: shelf, count: count))
+    shelf.dropOverlay.mouseUp(with: fileClick(.leftMouseUp, at: point, on: shelf, count: count))
+}
+var listOpened: [URL] = []
+window.openFileURL = { url, complete in listOpened.append(url); complete(nil) }
+window.table.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
+let listClickPoint = midpointInWindow(firstListItem.arrangedSubviews[1])
+NSApp.postEvent(fileClick(.leftMouseUp, at: listClickPoint, on: window), atStart: true)
+clickFile(at: listClickPoint, on: window)
+expect(listOpened.map(\.lastPathComponent) == [source.lastPathComponent], "list double-click opens the clicked file, not a previous selection")
+
 gridMode.performClick(nil)
 expect(gridMode.state == .on && listMode.state == .off, "switching back activates only the grid segment")
 func hoverShelfButton(_ button: NSButton) {
@@ -652,6 +668,42 @@ expect(hasScreenshotAspectRatio(), "an expanded PNG file tile loads the image th
 let screenshotPoint = midpointInWindow(screenshotPreview.imageView)
 expect(screenshotShelf.dropOverlay.primaryMouseTarget(at: screenshotPoint) === screenshotPreview,
        "dragging the visible screenshot uses the file drag source")
+var gridOpened: [URL] = []
+screenshotShelf.openFileURL = { url, complete in gridOpened.append(url); complete(nil) }
+let previewTile = screenshotRow.arrangedSubviews[0] as! DropShelfTile
+let screenshotLabel = midpointInWindow(previewTile.arrangedSubviews[1])
+clickFile(at: screenshotLabel, on: screenshotShelf, count: 1)
+expect(gridOpened.isEmpty, "a single grid click selects without opening")
+clickFile(at: screenshotLabel, on: screenshotShelf)
+expect(gridOpened.map(\.lastPathComponent) == ["Screenshot-1.png"], "grid filename double-click opens only its own file")
+clickFile(at: screenshotPoint, on: screenshotShelf)
+expect(gridOpened.count == 2, "the grid thumbnail is also an open target")
+
+let compactOpenShelf = shelves.create()!
+try shelves.store!.addFile(source, to: compactOpenShelf.shelfID)
+compactOpenShelf.refresh(); drain(0.25)
+compactOpenShelf.contentView!.layoutSubtreeIfNeeded()
+let compactFilePreview = descendantViews(compactOpenShelf.contentView!).compactMap { $0 as? DropShelfPreview }.first!
+let compactOpenPoint = midpointInWindow(compactFilePreview.imageView)
+var compactOpened: [URL] = []
+compactOpenShelf.openFileURL = { url, complete in compactOpened.append(url); complete(nil) }
+clickFile(at: compactOpenPoint, on: compactOpenShelf)
+expect(compactOpened.map(\.lastPathComponent) == [source.lastPathComponent], "compact single file opens from its thumbnail")
+let originalBegin = compactFilePreview.begin
+compactFilePreview.begin = { _ in [] }
+compactOpenShelf.dropOverlay.mouseDown(with: fileClick(.leftMouseDown, at: compactOpenPoint, on: compactOpenShelf))
+compactOpenShelf.dropOverlay.mouseDragged(with: fileClick(.leftMouseDragged, at: compactOpenPoint, on: compactOpenShelf))
+compactOpenShelf.dropOverlay.mouseUp(with: fileClick(.leftMouseUp, at: compactOpenPoint, on: compactOpenShelf))
+expect(compactOpened.count == 1, "a second click that becomes a drag never opens the file")
+compactFilePreview.begin = originalBegin
+try shelves.store!.addFile(imageURL, to: compactOpenShelf.shelfID)
+compactOpenShelf.refresh()
+compactOpenShelf.contentView!.layoutSubtreeIfNeeded()
+clickFile(at: midpointInWindow(compactFilePreview.imageView), on: compactOpenShelf)
+drain(0.25)
+expect(compactOpenShelf.frame.width > DropShelfWindow.compactSize.width && compactOpened.count == 1,
+       "double-clicking a compact stack opens details rather than launching multiple files")
+compactOpenShelf.close()
 let screenshotTile = screenshotRow.arrangedSubviews[0]
 let gridPadding = screenshotTile.convert(NSPoint(x: screenshotTile.bounds.minX + 2, y: screenshotTile.bounds.midY), to: nil)
 expect(screenshotShelf.dropOverlay.primaryMouseTarget(at: gridPadding) == nil,
