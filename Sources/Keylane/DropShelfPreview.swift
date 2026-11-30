@@ -136,6 +136,7 @@ final class DropShelfCaptureOverlay: DropShelfDropView {
     weak var underlying: NSView?
     var willMoveShelf: (() -> Void)?
     var backgroundClick: ((NSPoint) -> Void)?
+    var contextMenuAt: ((NSPoint) -> NSMenu?)?
     private weak var mouseTarget: NSView?
     private var windowDrag: (mouse: NSPoint, origin: NSPoint)?
     private var didMoveWindow = false
@@ -370,6 +371,10 @@ final class DropShelfCaptureOverlay: DropShelfDropView {
         cancelDockAnimation()
         windowDrag = nil
         didMoveWindow = false
+        if event.modifierFlags.contains(.control), showContextMenu(for: event) {
+            mouseTarget = nil
+            return
+        }
         let target = primaryMouseTarget(at: event.locationInWindow)
         updateHover(target as? DropShelfHoverButton)
         mouseTarget = target
@@ -417,7 +422,15 @@ final class DropShelfCaptureOverlay: DropShelfDropView {
         mouseTarget?.mouseUp(with: event)
         mouseTarget = nil
     }
-    override func rightMouseDown(with event: NSEvent) { target(event)?.rightMouseDown(with: event) }
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenuAt?(event.locationInWindow) }
+    private func showContextMenu(for event: NSEvent) -> Bool {
+        guard let menu = menu(for: event) else { return false }
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+        return true
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        if !showContextMenu(for: event) { target(event)?.rightMouseDown(with: event) }
+    }
     override func scrollWheel(with event: NSEvent) { target(event)?.scrollWheel(with: event) }
 }
 
@@ -498,6 +511,7 @@ final class DropShelfPreview: DropShelfDropView, NSDraggingSource {
     }
     var selected: ((NSEvent) -> Void)?
     var doubleClicked: (() -> Void)?
+    var itemContextMenu: (() -> NSMenu?)?
     private var pendingDoubleClick: NSPoint?
     var begin: ((NSEvent) -> [NSDraggingItem])?
     var ended: ((NSDragOperation) -> Void)?

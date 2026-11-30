@@ -331,6 +331,13 @@ func clickFile(at point: NSPoint, on shelf: DropShelfWindow, count: Int = 2) {
     shelf.dropOverlay.mouseDown(with: fileClick(.leftMouseDown, at: point, on: shelf, count: count))
     shelf.dropOverlay.mouseUp(with: fileClick(.leftMouseUp, at: point, on: shelf, count: count))
 }
+func contextMenu(at point: NSPoint, on shelf: DropShelfWindow) -> NSMenu? {
+    shelf.dropOverlay.menu(for: fileClick(.rightMouseDown, at: point, on: shelf, count: 1))
+}
+func contextTitles(_ menu: NSMenu?) -> [String] {
+    menu?.items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
+}
+let expectedFileOptions = ["打开", "快速查看", "在 Finder 中显示", "复制", "从暂存架移除"]
 var listOpened: [URL] = []
 window.openFileURL = { url, complete in listOpened.append(url); complete(nil) }
 window.table.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
@@ -338,6 +345,13 @@ let listClickPoint = midpointInWindow(firstListItem.arrangedSubviews[1])
 NSApp.postEvent(fileClick(.leftMouseUp, at: listClickPoint, on: window), atStart: true)
 clickFile(at: listClickPoint, on: window)
 expect(listOpened.map(\.lastPathComponent) == [source.lastPathComponent], "list double-click opens the clicked file, not a previous selection")
+let listContext = contextMenu(at: listClickPoint, on: window)
+expect(contextTitles(listContext) == expectedFileOptions, "list file context menu offers Finder-style file actions")
+expect(contextMenu(at: midpointInWindow(firstListItem.arrangedSubviews[2]), on: window) == nil, "blank list space does not target a file")
+window.table.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
+listContext?.performActionForItem(at: 0)
+expect(listOpened.map(\.lastPathComponent) == [source.lastPathComponent, source.lastPathComponent],
+       "context menu opens its original file even if selection changes")
 
 gridMode.performClick(nil)
 expect(gridMode.state == .on && listMode.state == .off, "switching back activates only the grid segment")
@@ -678,6 +692,8 @@ clickFile(at: screenshotLabel, on: screenshotShelf)
 expect(gridOpened.map(\.lastPathComponent) == ["Screenshot-1.png"], "grid filename double-click opens only its own file")
 clickFile(at: screenshotPoint, on: screenshotShelf)
 expect(gridOpened.count == 2, "the grid thumbnail is also an open target")
+expect(contextTitles(contextMenu(at: screenshotLabel, on: screenshotShelf)) == expectedFileOptions,
+       "grid file name routes to the item context menu")
 
 let compactOpenShelf = shelves.create()!
 try shelves.store!.addFile(source, to: compactOpenShelf.shelfID)
@@ -689,6 +705,8 @@ var compactOpened: [URL] = []
 compactOpenShelf.openFileURL = { url, complete in compactOpened.append(url); complete(nil) }
 clickFile(at: compactOpenPoint, on: compactOpenShelf)
 expect(compactOpened.map(\.lastPathComponent) == [source.lastPathComponent], "compact single file opens from its thumbnail")
+expect(contextTitles(contextMenu(at: compactOpenPoint, on: compactOpenShelf)) == expectedFileOptions,
+       "compact single file has a context menu")
 let originalBegin = compactFilePreview.begin
 compactFilePreview.begin = { _ in [] }
 compactOpenShelf.dropOverlay.mouseDown(with: fileClick(.leftMouseDown, at: compactOpenPoint, on: compactOpenShelf))
@@ -699,7 +717,10 @@ compactFilePreview.begin = originalBegin
 try shelves.store!.addFile(imageURL, to: compactOpenShelf.shelfID)
 compactOpenShelf.refresh()
 compactOpenShelf.contentView!.layoutSubtreeIfNeeded()
-clickFile(at: midpointInWindow(compactFilePreview.imageView), on: compactOpenShelf)
+let compactStackPoint = midpointInWindow(compactFilePreview.imageView)
+expect(contextTitles(contextMenu(at: compactStackPoint, on: compactOpenShelf)) == ["展开暂存内容"],
+       "stack context menu expands rather than targeting an ambiguous item")
+clickFile(at: compactStackPoint, on: compactOpenShelf)
 drain(0.25)
 expect(compactOpenShelf.frame.width > DropShelfWindow.compactSize.width && compactOpened.count == 1,
        "double-clicking a compact stack opens details rather than launching multiple files")
@@ -727,6 +748,15 @@ let rebuiltScreenshotPreview = (rebuiltScreenshotRow.arrangedSubviews[0] as! Dro
 let rebuiltSize = rebuiltScreenshotPreview.imageView.image!.size
 expect(abs(rebuiltSize.width / rebuiltSize.height - 1.6) < 0.03, "reference polling keeps a decoded screenshot visible immediately after the grid is rebuilt")
 
+let currentGridRow = screenshotGrid.view(atColumn: 0, row: 0, makeIfNecessary: true) as! NSStackView
+currentGridRow.layoutSubtreeIfNeeded()
+let currentTile = currentGridRow.arrangedSubviews[0] as! DropShelfTile
+let removalMenu = contextMenu(at: midpointInWindow(currentTile.arrangedSubviews[1]), on: screenshotShelf)!
+let removalIndex = removalMenu.items.firstIndex { $0.title == "从暂存架移除" }!
+removalMenu.performActionForItem(at: removalIndex)
+expect(shelves.store!.shelf(screenshotShelf.shelfID)!.items.count == 3
+       && FileManager.default.fileExists(atPath: fixtures.appendingPathComponent("Screenshot-1.png").path),
+       "context removal affects only the clicked shelf record and leaves the source file")
 screenshotShelf.close()
 let collisionWindow = shelves.create()!
 let collisionProviders = [
