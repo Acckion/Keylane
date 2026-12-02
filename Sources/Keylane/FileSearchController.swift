@@ -81,6 +81,20 @@ final class FileSearchController: ObservableObject {
     private let contentQueue = DispatchQueue(label: "org.keylane.files.content", qos: .utility)
     private var contentLifetime = FileScanCancellation()
     private var contentBusy = false
+    // Confined to the serial writer. Only the bounded batch currently being
+    // extracted can carry recovery evidence to its eventual result commit.
+    private final class ContentBatch {
+        let token: FileScanCancellation
+        let jobs: [FileSearchIndex.ContentJob]
+        var permissionRecovery: [String: FileScanCancellation] = [:]
+
+        init(token: FileScanCancellation, jobs: [FileSearchIndex.ContentJob]) {
+            self.token = token
+            self.jobs = jobs
+        }
+    }
+    private var activeContentBatch: ContentBatch?
+
     private var contentFailure: String?
     private var contentRetryAfter = Date.distantPast
     private var pendingContentDrain: DispatchWorkItem?
@@ -1088,6 +1102,9 @@ final class FileSearchController: ObservableObject {
         contentBusy = true
         let config = eventConfiguration
         let contentRoots = contentAuthorizedRoots
+        #if KEYLANE_FILE_EVENT_TESTING
+        let beforeCommit = testBeforeContentBatchCommit
+        #endif
         writer.async { [weak self] in
             guard let self else { return }
             do {
@@ -1111,6 +1128,8 @@ final class FileSearchController: ObservableObject {
                     }
                     return
                 }
+                let batch = ContentBatch(token: token, jobs: jobs)
+                self.activeContentBatch = batch
                 DispatchQueue.main.async {
                     if !token.cancelled, !self.contentIndexing {
                         self.contentFailure = nil
@@ -1145,12 +1164,25 @@ final class FileSearchController: ObservableObject {
                         }
                     }
                     let completed = updates
+                    #if KEYLANE_FILE_EVENT_TESTING
+                    beforeCommit?(completed)
+                    #endif
                     self.writer.async {
+                        if self.activeContentBatch === batch { self.activeContentBatch = nil }
                         var applied = false
                         var retryDelay = 0.025
                         if !token.cancelled, let db = self.writeDB {
                             do {
-                                applied = try db.applyContent(completed, isCancelled: { token.cancelled })
+                                // The row is still eligible. Ignore only its
+                                // stale permission failure; a fresh batch will
+                                // recheck the owner and proof before any read.
+                                let current = completed.filter { update in
+                                    !(update.body == nil && update.failure == .permission
+                                      && batch.permissionRecovery[update.job.path]?.cancelled == false)
+                                }
+                                if !current.isEmpty {
+                                    applied = try db.applyContent(current, isCancelled: { token.cancelled })
+                                }
                                 db.releaseCachedPages()
                             } catch {
                                 retryDelay = 60
@@ -2372,6 +2404,8 @@ final class FileSearchController: ObservableObject {
     var testBeforeLocalQuery: ((String) -> Void)?
     var testBeforeScanDirectory: ((String) -> Void)?
     var testBeforeEnumeratingDirectory: ((String) -> Void)?
+    var testBeforeContentBatchCommit: (([FileSearchIndex.ContentUpdate]) -> Void)?
+    var testAfterPermissionWake: (() -> Void)?
     var testBeforeCommitMetadata: ((String) -> Void)?
     var testEventsIdle: Bool { !processingEvents && pendingEvents.isEmpty && pendingRefresh == nil && !indexing }
     var testQueryDiagnostics: LatestWorkQueue.Diagnostics { queryWork.diagnostics }
@@ -2394,6 +2428,9 @@ final class FileSearchController: ObservableObject {
         let token = contentLifetime
         let roots = contentAuthorizedRoots
         let config = eventConfiguration
+        #if KEYLANE_FILE_EVENT_TESTING
+        let afterWake = testAfterPermissionWake
+        #endif
         // Access checks run off the writer and metadata scans. The content
         // worker rechecks the exact owner, ignore policy, file proof and token
         // before reading, even if permissions change again before the retry.
@@ -2410,12 +2447,26 @@ final class FileSearchController: ObservableObject {
             self.writer.async {
                 guard !token.cancelled, !watcher.cancelled, let db = self.writeDB else { return }
                 do {
+                    if let batch = self.activeContentBatch, batch.token === token {
+                        for job in batch.jobs where roots.contains(job.root) {
+                            if allowed.contains(where: { directory in
+                                directory != job.path
+                                    && Self.ownsScanPath(directory, root: job.root, homeLibrary: homeLibrary)
+                                    && FileSearchLocation.contains(job.path, in: directory)
+                            }) {
+                                batch.permissionRecovery[job.path] = watcher
+                            }
+                        }
+                    }
                     var woke = false
                     for path in allowed {
                         for root in roots where Self.ownsScanPath(path, root: root, homeLibrary: homeLibrary) {
                             if try db.wakePermissionContent(under: path, ownedBy: root) { woke = true }
                         }
                     }
+                    #if KEYLANE_FILE_EVENT_TESTING
+                    afterWake?()
+                    #endif
                     if woke {
                         DispatchQueue.main.async {
                             guard !token.cancelled, !watcher.cancelled else { return }

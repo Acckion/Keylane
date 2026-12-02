@@ -83,4 +83,33 @@ precondition(sqlite3_prepare_v2(raw, "SELECT count(*) FROM body_changes", -1, &q
 precondition(sqlite3_step(q) == SQLITE_ROW && sqlite3_column_int(q,0) == 0, "Equal body must never be cleared then rewritten")
 sqlite3_finalize(q)
 print("PASS \(quiet ? "injected" : "real") modification event hides stale matches and reuses equal body without body changes")
+// Hold the actual failed extraction result before its writer dispatch.
+let oldFailureGate = DispatchSemaphore(value: 0)
+var bufferedFailure = false, processedRecovery = false
+controller.testBeforeContentBatchCommit = { updates in
+    guard updates.contains(where: { $0.job.path == file.path && $0.body == nil && $0.failure == .permission }) else { return }
+    lock.lock()
+    let first = !bufferedFailure
+    bufferedFailure = true
+    lock.unlock()
+    if first { precondition(oldFailureGate.wait(timeout: .now() + 20) == .success) }
+}
+controller.testAfterPermissionWake = {
+    lock.lock(); processedRecovery = true; lock.unlock()
+}
+lock.lock(); permitted = false; lock.unlock()
+try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(10)], ofItemAtPath: file.path)
+controller.testIndexEvents(paths: [file.path], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified)])
+try wait("old certified permission failure is buffered") { lock.withLock { bufferedFailure } }
+precondition(try! db.nextContentJob()?.path == file.path, "The failed job must still be eligible before its old result commits")
+lock.lock(); permitted = true; lock.unlock()
+// A positive assertion on writer work, not a timer or idle-state guess.
+controller.testIndexEvents(paths: [parent.path], flags: [permission])
+try wait("recovery reached writer before old failure") { lock.withLock { processedRecovery } }
+oldFailureGate.signal()
+try wait("fresh authorized retry after older result is submitted") {
+    try !db.search("reusablebody", options: options).isEmpty && db.nextContentJob() == nil
+}
+precondition(try! !db.hasEventDeferredContent(), "The old permission failure parked the recovered job")
+print("PASS buffered old permission failure cannot park a job after scoped recovery; fresh retry publishes verified body")
 controller.stopRuntime()
