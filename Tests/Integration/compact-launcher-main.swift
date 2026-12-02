@@ -89,9 +89,16 @@ for theme in [ThemeDefinition.builtins[0], ThemeDefinition.builtins[1], ThemeDef
             .keylaneTheme(store: store, backgroundOpacity: 0)
             .environment(\.colorScheme, scheme)
         let image = bitmap(view, height: 61)
-        for gap in [CGPoint(x: 557, y: 8), CGPoint(x: 626, y: 8), CGPoint(x: 695, y: 8)] {
-            precondition(color(image, gap.x, gap.y).alphaComponent < 0.05,
-                         "Compact gap became opaque: \(theme.name), \(gap)")
+        let geometry = CompactLauncherButtonGeometry.self
+        let midline = geometry.diameter / 2
+        let halfGap = (geometry.pitch - geometry.diameter) / 2
+        for index in CompactLauncherShortcut.allCases.indices {
+            let x = geometry.offset(for: index) - halfGap
+            // The closest edges meet at the midline, where a glass bridge is most visible.
+            for y: CGFloat in [8, midline] {
+                precondition(color(image, x, y).alphaComponent < 0.05,
+                             "Compact gap became opaque: \(theme.name), (\(x), \(y))")
+            }
         }
         if !theme.usesSystemMaterial {
             for x: CGFloat in [150, 591.5, 660.5, 729.5] {
