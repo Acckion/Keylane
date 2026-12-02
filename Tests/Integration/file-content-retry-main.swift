@@ -6,8 +6,14 @@ setbuf(stdout, nil)
 let base = URL(fileURLWithPath: ProcessInfo.processInfo.environment["KEYLANE_FILE_TEST_ROOT"]!)
 let scope = base.appendingPathComponent("scope")
 try FileManager.default.createDirectory(at: scope, withIntermediateDirectories: true)
-let file = scope.appendingPathComponent("document.txt")
+let parent = scope.appendingPathComponent("parent")
+let nested = parent.appendingPathComponent("nested")
+let neighbor = scope.appendingPathComponent("parent-sibling")
+for directory in [nested, neighbor] { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+let file = nested.appendingPathComponent("document.txt")
+let unrelated = neighbor.appendingPathComponent("other.txt")
 try Data("reusablebody fixture".utf8).write(to: file)
+try Data("unrelatedbody fixture".utf8).write(to: unrelated)
 let suite = "org.keylane.content-retry." + UUID().uuidString
 let prefs = UserDefaults(suiteName: suite)!
 defer { prefs.removePersistentDomain(forName: suite) }
@@ -33,7 +39,10 @@ func wait(_ label: String, _ condition: () throws -> Bool) throws {
 if quiet { controller.testQuietIndexEventID = 42 }
 controller.startRuntime()
 controller.search("document")
-try wait("permission blocks") { try db.hasEventDeferredContent() && !controller.indexing }
+try wait("both permission waits persist") {
+    lock.lock(); let ready = calls >= 2; lock.unlock()
+    return try ready && db.hasEventDeferredContent() && db.nextContentJob() == nil && !controller.indexing
+}
 precondition(quiet || controller.testHasNativeFileWatcher, "Native FSEvents unavailable in this runner; notification and reuse stages were not exercised")
 lock.lock(); let blockedCalls = calls; lock.unlock()
 RunLoop.current.run(until: Date().addingTimeInterval(2))
@@ -41,9 +50,22 @@ lock.lock(); let stable = calls == blockedCalls; lock.unlock()
 precondition(stable && (try! db.nextContentRetry()) == nil, "Permission failures must not continuously retry")
 print("PASS permission failure persists without periodic extraction or retry deadline")
 lock.lock(); permitted = true; lock.unlock()
-controller.testIndexEvents(paths: [file.path], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemInodeMetaMod)])
-try wait("permission notification wakes extraction") { try !db.search("reusablebody", options: options).isEmpty }
-print("PASS permission metadata notification immediately wakes and validates body")
+let ordinary = FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemCreated)
+let permission = FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemInodeMetaMod)
+controller.testIndexEvents(paths: [parent.path], flags: [ordinary])
+try wait("ordinary recursive scan settled") { controller.testEventsIdle }
+lock.lock(); let unchanged = calls == blockedCalls; lock.unlock()
+precondition(unchanged, "An unrelated recursive scan woke permission waiters")
+controller.testIndexEvents(paths: [parent.path], flags: [permission])
+try wait("parent permission notification wakes nested extraction") { try !db.search("reusablebody", options: options).isEmpty }
+precondition(try! db.search("unrelatedbody", options: options).isEmpty)
+precondition(try! db.hasEventDeferredContent(), "Neighboring permission wait must remain parked")
+print("PASS scoped parent permission notification wakes its nested file but not the adjacent path; ordinary scans do not wake")
+controller.testIndexEvents(paths: [unrelated.path], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemInodeMetaMod)])
+try wait("direct file notification still wakes a permission wait") {
+    try !db.search("unrelatedbody", options: options).isEmpty
+}
+print("PASS direct file permission notification still wakes and validates body")
 var raw: OpaquePointer?
 precondition(sqlite3_open(base.appendingPathComponent("index/index.sqlite").path, &raw) == SQLITE_OK)
 defer { sqlite3_close(raw) }

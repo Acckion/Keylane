@@ -116,6 +116,16 @@ if mode == nil {
             let newOwnerResult = try db.search("new-volume-root", options: options)
             precondition(newOwnerResult.count == 1)
         }
+        if mode == "quiet" {
+            let original = try db.volumeRecovery(root: first.path)!
+            try write(first, "native-live-after-recovery.txt")
+            try eventually("Native live incremental update completed") {
+                try controller.testEventsIdle && db.search("native-live-after-recovery", options: options).count == 1
+            }
+            let retained = try db.volumeRecovery(root: first.path)
+            precondition(retained?.point == original.point, "Native incremental change threw away or advanced the proved cursor")
+            print("PASS native incremental write retains the original device cursor")
+        }
         controller.stopRuntime()
         print("PASS \(mode!): no crawl of known root; processed appropriate fallback paths")
     }

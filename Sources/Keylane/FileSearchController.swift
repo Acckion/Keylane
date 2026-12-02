@@ -1323,6 +1323,7 @@ final class FileSearchController: ObservableObject {
             }
             if !streams.isEmpty { Self.waitForVolumeReplay(group, token: token, watcher: watcher, seconds: 3) }
             var paths = Set(roots), recursive = Set(roots)
+            var permissionWakeDirectories = Set<String>()
             var replayed = 0
             for (root, stream) in streams {
                 let (volume, prior, replay, source) = stream
@@ -1339,6 +1340,7 @@ final class FileSearchController: ObservableObject {
                                             date: Date(), eventID: high, historical: true)
                 guard let classified = Self.classifyEvents([batch], configuration: snapshot, churn: [:], lifetime: token),
                       !classified.requiresFullScan else { continue }
+                permissionWakeDirectories.formUnion(classified.permissionWakeDirectories.intersection(classified.paths))
                 paths.remove(root); recursive.remove(root)
                 paths.formUnion(classified.paths.filter { $0 != root || classified.recursivePaths.contains(root) })
                 let retries = prior.retryPaths.filter { Self.ownsScanPath($0, root: root, homeLibrary: library) }
@@ -1356,6 +1358,7 @@ final class FileSearchController: ObservableObject {
                 seeds.merge(Self.seedVolumeBaselines(fallback, token: token, watcher: watcher, homeLibrary: library)) { current, _ in current }
             }
             let targets = paths, descendants = recursive, startupSeeds = seeds, proven = replayed
+            let permissionWakes = permissionWakeDirectories
             DispatchQueue.main.async {
                 guard self.cancellation === token, !token.cancelled, self.watchLifetime === watcher, !watcher.cancelled else { return }
                 let latest = self.eventConfiguration
@@ -1365,6 +1368,7 @@ final class FileSearchController: ObservableObject {
                     self.scanIndex(reason: "volume-baseline", startupVolumes: startupSeeds)
                 } else {
                     self.scanIndex(paths: targets, recursivePaths: descendants, reason: "volume-recovery", startupVolumes: startupSeeds)
+                    self.wakePermissionContent(in: permissionWakes, watcher: watcher)
                 }
             }
         }
@@ -1387,7 +1391,8 @@ final class FileSearchController: ObservableObject {
         #endif
         didStart = true; cancellation.cancel(); let token = FileScanCancellation(); cancellation = token
         let config = authorizedOptions; let automatic = automaticExclusions.map(\.path)
-        let seedNativeBaseline = usesNativeVolumeRecovery && paths == nil && startupVolumes == nil
+        let usesNativeVolumeRecoveryForScan = usesNativeVolumeRecovery
+        let seedNativeBaseline = usesNativeVolumeRecoveryForScan && paths == nil && startupVolumes == nil
         let exclusions = config.excludedPaths + automatic; let restored = restored
         let historyDomain = durableHistoryDomain
         let eventID = historyDomain == nil ? 0 : (paths == nil ? freshIndexEventID() : acceptedEventID)
@@ -1451,6 +1456,19 @@ final class FileSearchController: ObservableObject {
                 let eligible = FileIndexVolumeHistory.eligibleRoots(config.roots, skippedLibrary: homeLibrary)
                 seeds = Self.seedVolumeBaselines(eligible, token: token, watcher: lifetime, homeLibrary: homeLibrary)
             }
+            let retainingNativeCursor = startupVolumes == nil && paths != nil && reason == "file-events"
+                && usesNativeVolumeRecoveryForScan && !force
+            if retainingNativeCursor, let paths, let lifetime, !lifetime.cancelled,
+               let fingerprint = try? Self.nativeRecoveryConfiguration(options: config, restored: restored, exclusions: automatic) {
+                for root in config.roots where paths.contains(where: { Self.ownsScanPath($0, root: root, homeLibrary: homeLibrary) }) {
+                    guard let prior = try? write({ try $0.volumeRecovery(root: root) }),
+                          prior.point.configuration == fingerprint, let anchors = prior.point.anchors, !anchors.isEmpty,
+                          let volume = FileIndexVolumeHistory(authorizedRoot: root), volume.identity == prior.point.identity else { continue }
+                    // Replay may revisit our changes. Do not advance to a
+                    // host event ID or invent proof for an unverified scope.
+                    seeds[root] = .init(volume: volume, eventID: prior.point.eventID, anchors: anchors, prior: prior)
+                }
+            }
             var nativeScans: [(VolumeScanSeed, FileSearchIndex.VolumeRecoveryScan)] = []
             defer {
                 self.writer.sync {
@@ -1461,7 +1479,7 @@ final class FileSearchController: ObservableObject {
                 for (root, seed) in seeds {
                     if let scan = try write({ try $0.beginVolumeRecovery(root: root, requiring: seed.prior) }) {
                         nativeScans.append((seed, scan))
-                    } else if seed.prior != nil {
+                    } else if seed.prior != nil && !retainingNativeCursor {
                         DispatchQueue.main.async {
                             guard self.cancellation === token, !token.cancelled else { return }
                             self.startIndex(reason: "volume-checkpoint-changed")
@@ -2070,6 +2088,7 @@ final class FileSearchController: ObservableObject {
         var paths = Set<String>()
         var recursivePaths = Set<String>()
         var repairWakePaths = Set<String>()
+        var permissionWakeDirectories = Set<String>()
         var urgentPaths = Set<String>()
         var requiresFullScan = false
     }
@@ -2370,6 +2389,48 @@ final class FileSearchController: ObservableObject {
 
     private var churn: [String: (Date, Int)] = [:]
 
+    private func wakePermissionContent(in directories: Set<String>, watcher: FileScanCancellation) {
+        guard !directories.isEmpty, options.contentSearch, !indexPaused else { return }
+        let token = contentLifetime
+        let roots = contentAuthorizedRoots
+        let config = eventConfiguration
+        // Access checks run off the writer and metadata scans. The content
+        // worker rechecks the exact owner, ignore policy, file proof and token
+        // before reading, even if permissions change again before the retry.
+        eventQueue.async { [weak self] in
+            guard let self, !token.cancelled, !watcher.cancelled else { return }
+            var location = FileSearchLocation(options: config.options, automaticExclusions: config.exclusions.map(\.path),
+                                              restored: config.restored)
+            let allowed = directories.filter { path in
+                !token.cancelled && !watcher.cancelled && Darwin.access(path, R_OK | X_OK) == 0
+                    && (roots.contains(path) || location.includesIndexChange(at: path, directory: true))
+            }
+            guard !allowed.isEmpty else { return }
+            let homeLibrary = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library").path
+            self.writer.async {
+                guard !token.cancelled, !watcher.cancelled, let db = self.writeDB else { return }
+                do {
+                    var woke = false
+                    for path in allowed {
+                        for root in roots where Self.ownsScanPath(path, root: root, homeLibrary: homeLibrary) {
+                            if try db.wakePermissionContent(under: path, ownedBy: root) { woke = true }
+                        }
+                    }
+                    if woke {
+                        DispatchQueue.main.async {
+                            guard !token.cancelled, !watcher.cancelled else { return }
+                            self.pendingContentDrain?.cancel()
+                            self.pendingContentDrain = nil
+                            self.drainContent()
+                        }
+                    }
+                } catch {
+                    DispatchQueue.main.async { if !token.cancelled { self.reportContentFailure(error) } }
+                }
+            }
+        }
+    }
+
     private func processPendingEvents() {
         guard let lifetime = watchLifetime, !processingEvents, !localBacklogPending else { return }
         guard !pendingEvents.isEmpty else { return }
@@ -2410,6 +2471,7 @@ final class FileSearchController: ObservableObject {
                         return
                     }
                     var paths = result.paths
+                    self.wakePermissionContent(in: result.permissionWakeDirectories.intersection(paths), watcher: lifetime)
                     var recursive = result.recursivePaths.intersection(paths)
                     // A normal directory modification (e.g. adding a sibling)
                     // cannot make a different inaccessible subtree readable.
@@ -2539,6 +2601,11 @@ final class FileSearchController: ObservableObject {
                     | kFSEventStreamEventFlagItemChangeOwner)
                 let inodeChange = flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemInodeMetaMod) != 0
                 let possibleDirectory = flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile) == 0
+                let directoryPermission = FSEventStreamEventFlags(kFSEventStreamEventFlagItemInodeMetaMod | kFSEventStreamEventFlagItemChangeOwner)
+                if target == path, flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir) != 0,
+                   flags & directoryPermission != 0 {
+                    result.permissionWakeDirectories.insert(path)
+                }
                 if possibleDirectory, inodeChange || flags & structuralChange != 0 {
                     // Inode notifications alone are common during cloud sync.
                     // They can wake saved repairs without expanding a healthy directory.

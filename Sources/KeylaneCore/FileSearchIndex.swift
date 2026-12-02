@@ -381,6 +381,20 @@ public final class FileSearchIndex {
         return Date(timeIntervalSince1970: sqlite3_column_double(s, 0))
     }
 
+    /// Permission recovery is not a generic retry. Keep the current proof,
+    /// token and owner, and fence any in-flight result with a new revision.
+    public func wakePermissionContent(under directory: String, ownedBy root: String) throws -> Bool {
+        guard FileSearchLocation.contains(directory, in: root) else { return false }
+        let lower = directory == "/" ? "/" : directory + "/"
+        let upper = String(lower.dropLast()) + "0"
+        try writeContent("""
+            UPDATE file_content_queue
+            SET ready=0, attempts=0, failure='', revision=revision+1
+            WHERE path>=? AND path<? AND root=? AND failure='permission' AND ready<0 AND proof IS NOT NULL
+            """, [lower, upper, root])
+        return sqlite3_changes(db) > 0
+    }
+
     public enum ContentFailure: String, Sendable { case transient, permission, missing, changed, unsafePath, exhausted, cancelled }
     public func hasEventDeferredContent() throws -> Bool {
         let q = try statement("SELECT 1 FROM file_content_queue WHERE ready<0 LIMIT 1")
