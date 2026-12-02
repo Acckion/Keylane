@@ -20,10 +20,20 @@ extension RaycastStoreArtifactTrust {
 public struct RaycastStoreTrustedDescription: Sendable {
     public let extensionID: String
     public let manifest: RaycastExtensionManifest
+    /// Aggregate only, used to verify the persisted installation grant.
     public let requiredCapabilities: Set<String>
+    private let commandCapabilities: [String: Set<String>]?
+
+    func capabilities(for commandID: String) -> Set<String> {
+        guard manifest.commands.contains(where: { $0.id == commandID }) else { return [] }
+        if let commandCapabilities { return commandCapabilities[commandID] ?? [] }
+        return requiredCapabilities
+    }
     // Core verifier factory owns creation; tests use @testable controlled fixtures.
-    init(extensionID: String, manifest: RaycastExtensionManifest, requiredCapabilities: Set<String>) {
+    init(extensionID: String, manifest: RaycastExtensionManifest, requiredCapabilities: Set<String>,
+         commandCapabilities: [String: Set<String>]? = nil) {
         self.extensionID = extensionID; self.manifest = manifest; self.requiredCapabilities = requiredCapabilities
+        self.commandCapabilities = commandCapabilities
     }
 }
 
@@ -506,7 +516,7 @@ public actor RaycastStoreDiskRegistry {
         let secrets = try secrets(for: record)
         var snapshot = RaycastStorePreferenceSnapshot(values: try preferenceValues(record, manifest: trusted.manifest),
                                                        storedSecretKeys: Set(secrets.keys))
-        if includeSecrets, record.grants.contains(MacOSNoViewCapabilities.secretPreferences) {
+        if includeSecrets, trusted.capabilities(for: context.commandID).contains(MacOSNoViewCapabilities.secretPreferences) {
             snapshot.launchSecrets = secrets.filter { $0.key.scope == .extensionWide || $0.key.scope == .command(context.commandID) }
         }
         return try body(try receipt(record), trusted, snapshot)

@@ -176,7 +176,7 @@ def main():
             if args.batch_02_file_build:
                 required.add('signedVirtualFileImportsBuilt')
             if args.batch_03_view_build:
-                required |= {'signedReactViewBuilt', 'builtReactPreservesMITNotice'}
+                required |= {'signedReactViewBuilt', 'builtReactPreservesMITNotice', 'signedMixedModesBuilt'}
             if args.official_uuid:
                 official_cases = {'officialUUIDInstalledAndRan', 'officialUUIDMissingArgumentRejected',
                                   'officialUUIDRestartAndUninstall'}

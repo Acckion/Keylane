@@ -25,26 +25,24 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
         guard project.source == source, project.target == .macOSArm64,
               project.runtimeAPIVersion.map(sealAPIVersions.contains) ?? true,
               let manifestBytes = project.files.first(where: { $0.path == "package.json" })?.body else { throw MacOSExtensionBuild.Failure.project }
-        let manifest = try MacOSReviewedRaycastCommand.manifest(
+        let declared = try MacOSReviewedRaycastCommand.manifest(
             data: manifestBytes, files: Set(project.files.map(\.path)), source: source, apiVersion: project.runtimeAPIVersion)
-        guard manifest.name == source.slug else { throw MacOSExtensionBuild.Failure.project }
-        let capabilities = try project.runtimeAPIVersion.flatMap {
-            try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: $0).first?.capabilities
+        guard declared.name == source.slug else { throw MacOSExtensionBuild.Failure.project }
+        let reviewed = try project.runtimeAPIVersion.map {
+            try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: $0)
         } ?? []
-        if capabilities.contains(MacOSNoViewCapabilities.secretPreferences), profile.preferenceVault == nil {
-            throw RaycastStoreInstaller.Failure.noRunnableCommands
+        let policy = Dictionary(uniqueKeysWithValues: reviewed.map { ($0.commandID, $0.capabilities) })
+        let eligible = declared.commands.filter { command in
+            let grants = policy[command.id] ?? []
+            guard !grants.contains(MacOSNoViewCapabilities.secretPreferences) || profile.preferenceVault != nil else { return false }
+            return profile.configuration.runHelperSHA256 == nil ||
+                MacOSExtensionRunAdmission.supports(command: command, manifest: declared, capabilities: grants)
         }
-        if profile.configuration.runHelperSHA256 != nil,
-           !manifest.commands.contains(where: { MacOSExtensionRunAdmission.supports(command: $0, manifest: manifest, capabilities: capabilities) }) {
-            throw RaycastStoreInstaller.Failure.noRunnableCommands
-        }
-        let planFiles = project.files.map { MacOSExtensionBuild.File(path: $0.path, body: $0.body) }
-        let entries = manifest.commands.map(\.entry)
-        let plan = if MacOSReviewedViewSession.canRun(capabilities) {
-            try MacOSReviewedRaycastViewAdapter.plan(files: planFiles, entries: entries)
-        } else {
-            try MacOSExtensionBuild.Plan(files: planFiles, entries: entries)
-        }
+        guard !eligible.isEmpty else { throw RaycastStoreInstaller.Failure.noRunnableCommands }
+        let manifest = try declared.selectingStoreEntries(Set(eligible.map(\.entry)))
+        let commandGrants = Dictionary(uniqueKeysWithValues: manifest.commands.map { ($0.id, policy[$0.id] ?? []) })
+        let capabilities = Set(commandGrants.values.flatMap { $0 })
+        let plan = try MacOSReviewedRaycastViewAdapter.installationPlan(project: project, manifest: manifest, commandGrants: commandGrants)
         let artifact: MacOSExtensionBuild.Artifact
         do {
             artifact = try await coordinator.build(plan) { [profile] in try profile.verify(); return true }
@@ -62,7 +60,7 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
                 entry: file.path, projectDigest: projectDigest, runtimeDigest: recipe.runtimeDigest), artifactDigest: MacOSExtensionBuild.hash(file.body)), artifact: file.body)
         }
         return try seal.issue(source: source, installationID: installationID, project: project, built: built,
-                                    capabilities: capabilities, buildArtifact: artifact, sign: { [profile] in try profile.sign($0) })
+                                    capabilities: capabilities, commandCapabilities: commandGrants, buildArtifact: artifact, sign: { [profile] in try profile.sign($0) })
     }
     package func verify(bytes: Data, source: RaycastStoreSource, installationID: UUID) throws -> RaycastStoreTrustedDescription {
         try profile.verify(); return try seal.verify(bytes: bytes, source: source, installationID: installationID)
@@ -91,7 +89,7 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
             } catch MacOSExtensionRunAdmission.Failure.unsupportedCommand {
                 return .capabilityDenied
             }
-            guard driver.canDeliver(capabilities: trusted.requiredCapabilities) else { return .capabilityDenied }
+            guard driver.canDeliver(capabilities: trusted.capabilities(for: context.commandID)) else { return .capabilityDenied }
             _ = try driver.verifiedHelper()
             return .ready
         }

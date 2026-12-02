@@ -69,12 +69,13 @@ package final class MacOSExtensionRunAdmission: Sendable {
             launchContext.mode = command.mode
             launchContext.destinations = Set(trusted.manifest.commands.filter { !$0.disabledByDefault }.map(\.id))
             let artifact = try seal.open(context.artifact, installation: installation, commandID: context.commandID)
-            if trusted.requiredCapabilities.contains(MacOSReviewedRaycastAssets.capability) {
+            let grants = trusted.capabilities(for: context.commandID)
+            if grants.contains(MacOSReviewedRaycastAssets.capability) {
                 launchContext.packagedAssets = try MacOSReviewedRaycastAssets.contents(artifact.resources)
             }
             return try self.admit(profileID: profileID, installationID: installation.id,
                                   generation: installation.generation, commandID: context.commandID,
-                                  receipt: artifact.receipt, capabilities: trusted.requiredCapabilities,
+                                  receipt: artifact.receipt, capabilities: grants,
                                   launchContext: launchContext) { ticket in
                 if command.mode != .noView, let presentation {
                     try await driver.runView(bytes: artifact.bytes, ticket: ticket, presentation: presentation)
@@ -88,7 +89,7 @@ package final class MacOSExtensionRunAdmission: Sendable {
 
     static func supports(commandID: String, trusted: RaycastStoreTrustedDescription) -> Bool {
         guard let command = trusted.manifest.commands.first(where: { $0.id == commandID }) else { return false }
-        return supports(command: command, manifest: trusted.manifest, capabilities: trusted.requiredCapabilities)
+        return supports(command: command, manifest: trusted.manifest, capabilities: trusted.capabilities(for: commandID))
     }
 
     static func supports(command: RaycastExtensionManifest.Command, manifest: RaycastExtensionManifest,

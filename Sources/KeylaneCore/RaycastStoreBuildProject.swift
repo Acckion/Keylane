@@ -61,7 +61,8 @@ public struct RaycastStoreBuildProject: Sendable {
             guard let bytes = tarballs[node.path] else { throw Failure.archiveSetMismatch }
             let archive = try RaycastStoreDependencyArchive(tarball: bytes, node: node, target: target)
             if target == .macOSArm64,
-               ["node_modules/@keylane/reviewed-assets", "node_modules/@keylane/reviewed-view"]
+               ["node_modules/@keylane/reviewed-assets", "node_modules/@keylane/reviewed-view",
+                "node_modules/@keylane/view-api", "node_modules/@keylane/view-utils"]
                 .contains(archive.installationPath.lowercased()) {
                 throw Failure.conflictingPath
             }
@@ -71,18 +72,16 @@ public struct RaycastStoreBuildProject: Sendable {
         }
         if target == .macOSArm64, let version = selection.runtimeAPIVersion {
             let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: version)
-            if let capabilities = reviewed.first?.capabilities,
-               !capabilities.isDisjoint(with: [MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability, "files.selection.read"]) {
+            let capabilities = Set(reviewed.flatMap(\.capabilities))
+            if !capabilities.isDisjoint(with: [MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability, "files.selection.read"]) {
                 for file in MacOSReviewedRaycastAssets.files { try append(file.path, body: file.body) }
             }
-            let adapterFiles: [File]
-            if !staging.usesRenderer {
-                adapterFiles = MacOSReviewedRaycastAPI.files
-            } else {
+            var adapterFiles = MacOSReviewedRaycastAPI.files
+            if staging.usesRenderer {
                 guard let license = entries.first(where: { $0.path == "node_modules/react/LICENSE" })?.body else {
                     throw RaycastStoreDependencyArchive.Failure.integrity
                 }
-                adapterFiles = try MacOSReviewedRaycastViewAdapter.files(retainingLicense: license)
+                adapterFiles += try MacOSReviewedRaycastViewAdapter.stagedFiles(retainingLicense: license)
             }
             for file in adapterFiles {
                 try append(file.path, body: file.body)

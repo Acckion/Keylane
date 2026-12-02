@@ -203,8 +203,21 @@ import KeylaneCore
                   let javascript = String(data: artifact.commands[0].body, encoding: .utf8) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
+            let viewFiles = try MacOSReviewedRaycastViewAdapter.stagedFiles(retainingLicense: license)
+            var mixedFiles = files.filter { file in !MacOSReviewedRaycastViewAdapter.files.contains(where: { $0.path == file.path }) }
+            mixedFiles += (MacOSReviewedRaycastAPI.files + viewFiles).map { .init(path: $0.path, body: $0.body) }
+            let noView = "src/run.ts"
+            mixedFiles.append(.init(path: noView, body: Data(#"import { environment } from "@raycast/api"; export default () => environment.commandMode;"#.utf8)))
+            let menu = "src/menu.tsx"
+            mixedFiles.append(.init(path: menu, body: Data(#"import { MenuBarExtra } from "@raycast/api"; export default () => <MenuBarExtra title="Fixture"/>;"#.utf8)))
+            let mixed = try MacOSReviewedRaycastViewAdapter.plan(files: mixedFiles, entries: [entry, noView, menu],
+                wrapped: [entry, menu], perEntryAdapter: true)
+            let mixedArtifact = try await builder.build(mixed) { true }
+            let bundles = Dictionary(uniqueKeysWithValues: mixedArtifact.commands.map { ($0.path, String(decoding: $0.body, as: UTF8.self)) })
             emit(["signedReactViewBuilt": javascript.contains("__keylaneCommandExports") && javascript.contains("onEvent"),
-                  "builtReactPreservesMITNotice": javascript.contains("Permission is hereby granted, free of charge")])
+                  "builtReactPreservesMITNotice": javascript.contains("Permission is hereby granted, free of charge"),
+                  "signedMixedModesBuilt": bundles.count == 3 && bundles[entry]?.contains("onEvent") == true &&
+                    bundles[menu]?.contains("onEvent") == true && bundles[noView]?.contains("react-reconciler") == false])
             return
         }
         if mode == "hold-build-lock" {
@@ -398,7 +411,7 @@ import KeylaneCore
             id: profileID, application: .main, hostIdentifier: hostID,
             deliver: { presentation in
                 switch presentation {
-                case .diagnostics, .openPreferences, .clearSearch, .popToRoot, .closeWindow: break
+                case .diagnostics, .desktop, .launchCommand, .commandMetadata, .openPreferences, .clearSearch, .popToRoot, .closeWindow: break
                 case .copy(let text): clipboardEffects.append(text)
                 case .toast(let toast): toastEffects.append(toast.title)
                 }
@@ -453,7 +466,7 @@ import KeylaneCore
             id: profileID, application: .main, hostIdentifier: hostID,
             deliver: { effect in
                 switch effect {
-                case .diagnostics, .openPreferences, .clearSearch, .popToRoot, .closeWindow: break
+                case .diagnostics, .desktop, .launchCommand, .commandMetadata, .openPreferences, .clearSearch, .popToRoot, .closeWindow: break
                 case .copy(let text): copies.append(text)
                 case .toast(let toast): titles.append(toast.title)
                 }
@@ -475,7 +488,7 @@ import KeylaneCore
         var effects: [String] = []
         let deliver: MacOSNoViewCapabilities.Presenter = { effect in
                 switch effect {
-                case .diagnostics, .openPreferences, .clearSearch, .popToRoot: break
+                case .diagnostics, .desktop, .launchCommand, .commandMetadata, .openPreferences, .clearSearch, .popToRoot: break
                 case .closeWindow(let clear, _): effects.append("close:" + String(clear))
                 case .copy(let text): effects.append(text)
                 case .toast(let toast): effects.append(toast.title)

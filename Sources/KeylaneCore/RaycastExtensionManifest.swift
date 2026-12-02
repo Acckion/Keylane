@@ -111,6 +111,15 @@ public struct RaycastExtensionManifest: Encodable, Sendable {
     public let preferences: [Field]
     public let commands: [Command]
 
+    /// A signed installation only advertises commands present in its built artifact.
+    func selectingStoreEntries(_ entries: Set<String>) throws -> Self {
+        let selected = commands.filter { entries.contains($0.entry) }
+        guard !selected.isEmpty, selected.count == entries.count, Set(selected.map(\.entry)) == entries
+        else { throw RaycastStoreArtifactSeal.Failure.command }
+        return .init(author: author, name: name, title: title, description: description, icon: icon,
+                     platforms: platforms, preferences: preferences, commands: selected)
+    }
+
     public enum InvalidSource: LocalizedError {
         case missingDirectory
         case invalidManifestFile

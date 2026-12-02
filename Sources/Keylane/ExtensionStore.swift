@@ -144,6 +144,9 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     func isInstalled(_ slug: String) -> Bool { installed[slug] != nil }
+    func installedCommandNames(_ slug: String) -> Set<String>? {
+        installed[slug].map { Set($0.manifest.commands.map(\.name)) }
+    }
 
     func installationStatus(_ slug: String) -> String? {
         if let message = presentation.installationMessages[slug] { return message }
@@ -590,6 +593,7 @@ private struct ExtensionStoreView: View {
 
     private func details(_ slug: String) -> some View {
         let info = store.metadata[slug]
+        let installedCommandNames = store.installedCommandNames(slug)
         return ResultListScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
@@ -655,6 +659,9 @@ private struct ExtensionStoreView: View {
                             HStack {
                                 Text(command.title)
                                 Spacer()
+                                if let installedCommandNames, !installedCommandNames.contains(command.name) {
+                                    Text("未纳入本次安装").foregroundStyle(.secondary)
+                                }
                                 Text(command.mode).foregroundStyle(.secondary)
                             }
                         }

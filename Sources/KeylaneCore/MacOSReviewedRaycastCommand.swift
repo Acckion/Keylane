@@ -94,9 +94,7 @@ package enum MacOSReviewedRaycastCommand {
 
     static func buildEntries(for source: RaycastStoreSource, apiVersion: String) throws -> [Entry] {
         let reviewed = entries.filter { $0.slug == source.slug && $0.revision == source.revision }
-        guard let first = reviewed.first, reviewed.allSatisfy({
-            $0.apiVersion == apiVersion && $0.capabilities == first.capabilities
-        }) else { throw RaycastStoreBuildDependencies.Failure.unsupportedRuntimeAPI(apiVersion) }
+        guard !reviewed.isEmpty, reviewed.allSatisfy({ $0.apiVersion == apiVersion }) else { throw RaycastStoreBuildDependencies.Failure.unsupportedRuntimeAPI(apiVersion) }
         return reviewed
     }
 

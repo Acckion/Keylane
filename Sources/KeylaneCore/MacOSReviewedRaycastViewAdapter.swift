@@ -39,6 +39,17 @@ package enum MacOSReviewedRaycastViewAdapter {
         return files.map { $0.path == modulePath ? .init(path: $0.path, body: header + $0.body) : $0 }
     }
 
+    package static func stagedFiles(retainingLicense license: Data) throws -> [RaycastStoreBuildProject.File] {
+        try files(retainingLicense: license).compactMap { file in
+            switch file.path {
+            case "node_modules/@raycast/api/index.js": return .init(path: MacOSExtensionBuild.viewAPIAdapterPath, body: file.body)
+            case "node_modules/@raycast/utils/index.js": return .init(path: MacOSExtensionBuild.viewUtilsAdapterPath, body: file.body)
+            case "node_modules/@raycast/api/package.json", "node_modules/@raycast/utils/package.json": return nil
+            default: return file
+            }
+        }
+    }
+
     private static func node(_ name: String, _ version: String, _ digest: String,
                              edges: [RaycastStoreDependencyPlan.Edge] = []) -> RaycastStoreDependencyPlan.Node {
         .init(path: "node_modules/" + name, name: name, version: version, dev: false, optional: false, devOptional: false,
@@ -50,7 +61,7 @@ package enum MacOSReviewedRaycastViewAdapter {
                              version: String?) -> [RaycastStoreDependencyPlan.Node] {
         guard target == .macOSArm64, let version,
               let entries = try? MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: version),
-              !entries.isEmpty, entries.allSatisfy({ ($0.mode == .view || $0.mode == .menuBar) && MacOSReviewedViewSession.canRun($0.capabilities) })
+              entries.contains(where: { ($0.mode == .view || $0.mode == .menuBar) && MacOSReviewedViewSession.canRun($0.capabilities) })
         else { return [] }
         return dependencies
     }
@@ -71,17 +82,31 @@ package enum MacOSReviewedRaycastViewAdapter {
     }
 
     package static func plan(files: [MacOSExtensionBuild.File], entries: [String]) throws -> MacOSExtensionBuild.Plan {
-        let reviewed = Set(entries)
+        try plan(files: files, entries: entries, wrapped: Set(entries), perEntryAdapter: false)
+    }
+
+    static func installationPlan(project: RaycastStoreBuildProject, manifest: RaycastExtensionManifest,
+                                 commandGrants: [String: Set<String>]) throws -> MacOSExtensionBuild.Plan {
+        let files = project.files.map { MacOSExtensionBuild.File(path: $0.path, body: $0.body) }
+        let entries = manifest.commands.map(\.entry)
+        let views = Set(manifest.commands.filter {
+            $0.mode != .noView && MacOSReviewedViewSession.canRun(commandGrants[$0.id] ?? [])
+        }.map(\.entry))
+        return try plan(files: files, entries: entries, wrapped: views, perEntryAdapter: true)
+    }
+
+    package static func plan(files: [MacOSExtensionBuild.File], entries: [String], wrapped: Set<String>,
+                             perEntryAdapter: Bool) throws -> MacOSExtensionBuild.Plan {
         var staged: [MacOSExtensionBuild.File] = []
         for file in files {
-            guard reviewed.contains(file.path) else { staged.append(file); continue }
+            guard wrapped.contains(file.path) else { staged.append(file); continue }
             let path = file.path as NSString
             let original = "__keylane-view-" + path.lastPathComponent
             let sibling = path.deletingLastPathComponent + "/" + original
             staged.append(.init(path: file.path, body: wrapper(command: original)))
             staged.append(.init(path: sibling, body: file.body))
         }
-        return try .init(files: staged, entries: entries)
+        return try .init(files: staged, entries: entries, viewEntries: perEntryAdapter && !wrapped.isEmpty ? Array(wrapped) : nil)
     }
 
     private static let api = #"""
