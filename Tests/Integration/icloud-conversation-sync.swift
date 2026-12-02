@@ -191,3 +191,169 @@ func verifyConversationSync(defaults: UserDefaults) throws {
 private func bReservationImport(_ url: URL, id: UUID, data: Data) throws {
     try AIConversationRepository(url: url).apply(id: id.uuidString, data: data)
 }
+
+func verifyReadOnlyChatExit(defaults: UserDefaults) throws {
+    let files = FileManager.default
+    for switchChat in [false, true] {
+        for remoteDelete in [false, true] {
+            for localEdit in [false, true] {
+                let root = files.temporaryDirectory.appendingPathComponent("keylane-sync-chat-exit-" + UUID().uuidString)
+                defer { try? files.removeItem(at: root) }
+                let a = AIConversationRepository(url: root.appendingPathComponent("A/history.sqlite"))
+                let b = AIConversationRepository(url: root.appendingPathComponent("B/history.sqlite"))
+                let transport = try SyncDriveTransport(directory: root.appendingPathComponent("cloud"))
+                let la = root.appendingPathComponent("A/Sync"), lb = root.appendingPathComponent("B/Sync")
+                func run(_ store: AIConversationRepository, _ local: URL) throws {
+                    _ = try SyncEngine.run(local: local, transport: transport, participants: [store], name: "Synthetic")
+                }
+                let id = UUID(), otherID = UUID()
+                var turn = AIConversationTurn(question: "Synthetic exit question")
+                turn.answer = "Base answer"; turn.complete = true; turn.progress = .init()
+                let content = AIChatRecord.Content(model: .init(syncedModel: "fixture"), turns: [turn])
+                try a.save(.init(id: id, content: content), title: "Synthetic", projectID: nil)
+                try a.save(.init(id: otherID, content: content), title: "Other", projectID: nil)
+                try run(a, la); try run(b, lb)
+                let session = AIConversationSession(configuration: AIConfiguration(preferences: defaults), runtime: AIRuntime(), history: a,
+                                                    observesDefaultConnection: false, readKey: { _ in throw SyncFixtureFailure(line: #line) })
+                session.beginChat()
+                session.openChat(id)
+                try spin { session.chatID == id && !session.loadingChat }
+                let original = try a.current(id: id.uuidString)
+                if remoteDelete { try b.remove(id) }
+                else {
+                    var next = turn; next.answer = "Remote answer"
+                    var addition = AIConversationTurn(question: "Remote new question"); addition.answer = "Remote new answer"; addition.complete = true
+                    try b.save(.init(id: id, content: .init(model: content.model, turns: [next, addition])), title: "Synthetic", projectID: nil)
+                }
+                try run(b, lb)
+                try deferred { try run(a, la) }
+                if localEdit { session.chatInstructions = "Genuine local edit" }
+                if switchChat {
+                    session.openChat(otherID)
+                    try spin { session.chatID == otherID && !session.loadingChat }
+                } else { session.closeChat() }
+                try drain(a)
+                if !localEdit { try check(try a.current(id: id.uuidString) == original) }
+                try run(a, la); try run(b, lb)
+                if localEdit {
+                    try check(try a.load(id)?.content.instructions == "Genuine local edit")
+                    try check(try a.load(id)?.content.turns.first?.answer == "Base answer")
+                    try check(try b.load(id)?.content.instructions == "Genuine local edit")
+                } else if remoteDelete {
+                    try check(try a.load(id) == nil && b.load(id) == nil)
+                } else {
+                    try check(try a.load(id)?.content.turns.count == 2)
+                    try check(try a.load(id)?.content.turns.first?.answer == "Remote answer")
+                }
+                try check(try files.contentsOfDirectory(atPath: la.appendingPathComponent("Intents").path).isEmpty)
+                session.closeChat(); try drain(a)
+            }
+        }
+    }
+    print("Actual closeChat/openChat matrix passed: remote update/delete survives read-only exit; genuine local edits remain protected")
+}
+
+func verifySyncRecoveryDestinations(defaults: UserDefaults) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("keylane-sync-recovery-route-" + UUID().uuidString)
+    let bookmark = Data("synthetic-folder-identifier-only".utf8)
+    defaults.set(bookmark, forKey: "sync.folderBookmark")
+    defer { defaults.removeObject(forKey: "sync.folderBookmark") }
+    let controller = CloudSyncController(model: nil, defaults: defaults, localDirectory: root.appendingPathComponent("Sync"))
+    try check(controller.recoveryURL(.syncProjection) == root.appendingPathComponent("Sync/" + SyncHash.digest(bookmark) + "/Recovery", isDirectory: true))
+    try check(controller.recoveryURL(.completeConversation) == root.appendingPathComponent("AI/SyncRecovery", isDirectory: true))
+    defaults.removeObject(forKey: "sync.folderBookmark")
+    try check(controller.recoveryURL(.syncProjection) == nil)
+    try check(controller.recoveryURL(.completeConversation) != nil)
+    print("Separate projection/full local recovery destinations passed without opening either directory")
+}
+
+// Benign plain text only. No keyboard events, target application, accessibility query or paste.
+func verifySyncedSnippetApproval(defaults: UserDefaults) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("keylane-sync-snippet-approval-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("data.sqlite")
+    let store = try Store(url: url)
+    let local = Snippet(title: "Local greeting", text: "Hello from this Mac", keyword: "local-greeting")
+    let remote = Snippet(title: "Remote greeting", text: "Hello from another Mac", keyword: "remote-greeting")
+    try store.save(local.record())
+    let participant = SnippetsSyncParticipant(url: url)
+    let first = try remote.record()
+    try participant.apply(id: first.id, data: SyncHash.encode(first))
+    let controller = SnippetsController(storageURL: url, preferences: defaults)
+    controller.start(presentArguments: {})
+    defer { controller.stop() }
+    try check(!controller.expandsKeywords && !controller.expansionActive)
+    try check(controller.entries.contains(remote) && controller.automaticExpansionEntries == [local])
+    try check(controller.pendingExpansionApprovalIDs == [remote.id])
+    try check(!controller.allowsAutomaticExpansion(remote) && controller.allowsAutomaticExpansion(local))
+    controller.approveAutomaticExpansion(remote)
+    try check(controller.pendingExpansionApprovalIDs.isEmpty && controller.allowsAutomaticExpansion(remote))
+    // A restart retains this Mac's approval; the wire payload contains no approval.
+    try check(try !String(decoding: participant.current(id: first.id)!, as: UTF8.self).contains("approved_digest"))
+    let restarted = try Store(url: url)
+    try check(try restarted.snippetMayExpand(remote))
+    try participant.apply(id: first.id, data: SyncHash.encode(first)) // Idempotent replay keeps exact approval.
+    controller.reloadFromSync()
+    try check(controller.allowsAutomaticExpansion(remote))
+    var changed = remote; changed.text = "A revised greeting from another Mac"
+    let changedRecord = try changed.record()
+    try participant.apply(id: changedRecord.id, data: SyncHash.encode(changedRecord))
+    // Runtime guard rejects a stale selected/indexed copy even before UI reload.
+    try check(!controller.allowsAutomaticExpansion(remote))
+    controller.reloadFromSync()
+    try check(controller.entries.contains(changed) && !controller.automaticExpansionEntries.contains(changed))
+    try check(!controller.allowsAutomaticExpansion(changed))
+    controller.approveAutomaticExpansion(remote) // Stale menu selection cannot approve revised text.
+    try check(!controller.allowsAutomaticExpansion(changed))
+    controller.approveAutomaticExpansion(changed)
+    try check(controller.allowsAutomaticExpansion(changed))
+    let receiver = SnippetsSyncParticipant(url: root.appendingPathComponent("other/data.sqlite"))
+    try receiver.apply(id: changedRecord.id, data: participant.current(id: changedRecord.id))
+    try check(try Store(url: root.appendingPathComponent("other/data.sqlite")).snippetsRequiringExpansionApproval() == [changed.id])
+    try check(!controller.expansionActive)
+    print("Synced snippet approval passed: pure text/state quarantine, explicit approval, restart, remote revision, stale approval rejection and no trust on wire")
+}
+
+func verifyCommandConflictCategoryIsolation() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent("keylane-sync-command-isolation-" + UUID().uuidString)
+    let suiteA = "org.keylane.tests.sync-command-a." + UUID().uuidString
+    let suiteB = "org.keylane.tests.sync-command-b." + UUID().uuidString
+    let aDefaults = UserDefaults(suiteName: suiteA)!, bDefaults = UserDefaults(suiteName: suiteB)!
+    defer { try? files.removeItem(at: root); aDefaults.removePersistentDomain(forName: suiteA); bDefaults.removePersistentDomain(forName: suiteB) }
+    let key = Shortcut(key: 12, modifiers: 2048)
+    aDefaults.set(try SyncHash.encode(["synthetic-remote-command": key]), forKey: "shortcuts")
+    bDefaults.set(try SyncHash.encode(["synthetic-local-command": key]), forKey: "shortcuts")
+    let aCommands = CommandsSyncParticipant(defaults: aDefaults), bCommands = CommandsSyncParticipant(defaults: bDefaults)
+    let aChat = AIConversationRepository(url: root.appendingPathComponent("A/history.sqlite"))
+    let bChat = AIConversationRepository(url: root.appendingPathComponent("B/history.sqlite"))
+    let aSnippets = SnippetsSyncParticipant(url: root.appendingPathComponent("A/data.sqlite"))
+    let bSnippets = SnippetsSyncParticipant(url: root.appendingPathComponent("B/data.sqlite"))
+    var turn = AIConversationTurn(question: "Synthetic category question"); turn.answer = "Synthetic category answer"; turn.complete = true
+    let id = UUID()
+    try aChat.save(.init(id: id, content: .init(model: .init(syncedModel: "fixture"), turns: [turn])))
+    let transport = try SyncDriveTransport(directory: root.appendingPathComponent("cloud"))
+    let la = root.appendingPathComponent("A/Sync"), lb = root.appendingPathComponent("B/Sync")
+    _ = try SyncEngine.run(local: la, transport: transport, participants: [aCommands, aChat, aSnippets], name: "A")
+    let snippet = Snippet(title: "Synthetic local note", text: "Ordinary local text")
+    try Store(url: root.appendingPathComponent("B/data.sqlite")).save(snippet.record())
+    for _ in 0..<2 {
+        do {
+            _ = try SyncEngine.run(local: lb, transport: transport, participants: [bCommands, bChat, bSnippets], name: "B")
+            throw SyncFixtureFailure(line: #line)
+        } catch let failure as SyncCategoryFailures {
+            try check(failure.categories == [.commands])
+            try check(failure.localizedDescription.contains("快捷键冲突") || failure.localizedDescription.contains("快捷键与本机快捷键冲突"))
+        }
+        try check(try bChat.load(id)?.content.turns.first?.answer == "Synthetic category answer")
+        try check(try transport.manifests().flatMap(\.entries).contains { $0.category == .snippets && $0.id == "snippet:" + snippet.id })
+        try check(try files.contentsOfDirectory(atPath: lb.appendingPathComponent("Intents").path).count == 1)
+    }
+    // Resolving the local preference alone unblocks its original persistent intent.
+    bDefaults.set(try SyncHash.encode(["synthetic-local-command": Shortcut(key: 13, modifiers: 2048)]), forKey: "shortcuts")
+    _ = try SyncEngine.run(local: lb, transport: transport, participants: [bCommands, bChat, bSnippets], name: "B")
+    let bindings = try JSONDecoder().decode([String: Shortcut].self, from: bDefaults.data(forKey: "shortcuts")!)
+    try check(bindings["synthetic-remote-command"] == key && bindings["synthetic-local-command"]?.key == 13)
+    try check(try files.contentsOfDirectory(atPath: lb.appendingPathComponent("Intents").path).isEmpty)
+    print("Production command adapter conflict/retry isolation passed; chats/snippets proceed; no system hotkeys registered")
+}

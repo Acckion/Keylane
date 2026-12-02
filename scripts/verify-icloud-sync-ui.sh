@@ -2,26 +2,26 @@
 # Production settings components, isolated defaults, no Model, services, or real cloud access.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-task_binary_directory="${KEYLANE_SYNC_BINARY_DIR:?Set KEYLANE_SYNC_BINARY_DIR to a completed Debug build directory}"
 task_directory="$(mktemp -d /private/tmp/keylane-sync-ui.XXXXXX)"
 trap 'rm -rf "$task_directory"' EXIT
 export CLANG_MODULE_CACHE_PATH="$task_directory/modules"
-task_cyaml_include="$task_binary_directory/../../../checkouts/Yams/Sources/CYaml/include"
-task_object_directory="$task_binary_directory/../../Intermediates.noindex/Keylane.build/Debug/Keylane-p.build/Objects-normal/$(uname -m)"
-mkdir -p "$task_directory/Dependencies"
-python3 - "$task_object_directory" "$task_binary_directory" "$task_directory" <<'PYIN'
-import pathlib, shlex, shutil, sys
-objects, binary, task = map(pathlib.Path, sys.argv[1:])
-deps = task / 'Dependencies'
-paths = shlex.split((objects / 'Keylane.LinkFileList').read_text())
-for source in map(pathlib.Path, paths):
-    shutil.copy2(source, deps/source.name)
-for source in [objects/'Keylane.swiftmodule', *(binary/name for name in ['KeylaneCore.swiftmodule', 'KeylaneProviderConfig.swiftmodule', 'Yams.swiftmodule'])]:
-    target = deps/source.name
-    if source.is_dir(): shutil.copytree(source, target)
-    else: shutil.copy2(source, target)
-(task/'objects.rsp').write_text('\n'.join(str(deps/pathlib.Path(p).name) for p in paths))
-PYIN
+export SWIFTPM_MODULECACHE_OVERRIDE="$task_directory/modules"
+task_build_directory="$task_directory/build"
+task_architecture="$(uname -m)"
+# swift test may use native SwiftPM output on the runner. Build this fixture's
+# production target explicitly in a fresh, owned Swift Build directory instead.
+task_build_args=(--scratch-path "$task_build_directory" --build-system swiftbuild -c debug --arch "$task_architecture" --disable-sandbox --product Keylane -Xswiftc -enable-testing)
+swift build "${task_build_args[@]}" >&2
+task_binary_directory="$(swift build "${task_build_args[@]}" --show-bin-path)"
+if [[ "$task_binary_directory" != /* || "$task_binary_directory" == *$'\n'* || ! -x "$task_binary_directory/Keylane" ]]; then
+    printf 'Current Debug Keylane executable missing: %s\n' "$task_binary_directory" >&2
+    exit 1
+fi
+if [[ "$(xcrun lipo -archs "$task_binary_directory/Keylane")" != "$task_architecture" ]]; then
+    printf 'Sync fixture production executable architecture mismatch\n' >&2
+    exit 1
+fi
+task_cyaml_include="$(python3 scripts/sync-fixture-build.py "$task_build_directory" "$task_binary_directory" "$task_directory/Dependencies" "$task_architecture")"
 swiftc -swift-version 5 -target "$(uname -m)-apple-macos26.0" -parse-as-library \
     -module-name KeylaneSyncFixture -I "$task_directory/Dependencies" -I "$task_cyaml_include" \
     Tests/Integration/icloud-sync-settings.swift Tests/Integration/icloud-conversation-sync.swift @"$task_directory/objects.rsp" -lsqlite3 \

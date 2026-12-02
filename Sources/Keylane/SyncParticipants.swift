@@ -102,7 +102,7 @@ final class SnippetsSyncParticipant: SyncParticipant {
             let snippet = try Snippet.fromRecord(record)
             guard record.id == "snippet:" + snippet.id, Snippet.validKeyword(snippet.keyword),
                   snippet.text.count <= Snippet.maximumTextLength else { throw SyncError.invalidData }
-            try store.save(record)
+            try store.saveSyncedSnippet(record)
         } else { try store.remove(id: id) }
     }
 }

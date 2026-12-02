@@ -31,13 +31,13 @@ final class CloudSyncController: ObservableObject {
     private var started = false
     private weak var model: Model?
 
-    init(model: Model?, defaults: UserDefaults = .standard) {
+    init(model: Model?, defaults: UserDefaults = .standard, localDirectory: URL? = nil) {
         self.model = model; self.defaults = defaults
         deviceID = defaults.string(forKey: "sync.deviceID").flatMap(UUID.init(uuidString:)) ?? UUID()
         enabled = defaults.bool(forKey: "sync.enabled")
         categories = Set(SyncCategory.allCases.filter { defaults.object(forKey: "sync.category." + $0.rawValue) as? Bool ?? ($0 != .clipboard) })
         folderName = defaults.string(forKey: "sync.folderName") ?? "未选择"
-        local = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Keylane/Sync", isDirectory: true)
+        local = localDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Keylane/Sync", isDirectory: true)
     }
     func start() {
         guard !started else { return }; started = true
@@ -82,11 +82,21 @@ final class CloudSyncController: ObservableObject {
         } catch { status = "无法保存所选文件夹的访问权限。" }
     }
     func syncNow() { schedule(delay: 0) }
-    func revealRecovery() {
-        guard let bookmark = defaults.data(forKey: "sync.folderBookmark") else { return }
-        let recovery = local.appendingPathComponent(SyncHash.digest(bookmark) + "/Recovery", isDirectory: true)
-        if FileManager.default.fileExists(atPath: recovery.path) { NSWorkspace.shared.open(recovery) }
-        else { status = "尚无需要保留的冲突恢复副本。" }
+    enum RecoveryKind { case syncProjection, completeConversation }
+    func recoveryURL(_ kind: RecoveryKind) -> URL? {
+        switch kind {
+        case .syncProjection:
+            guard let bookmark = defaults.data(forKey: "sync.folderBookmark") else { return nil }
+            return local.appendingPathComponent(SyncHash.digest(bookmark) + "/Recovery", isDirectory: true)
+        case .completeConversation:
+            return local.deletingLastPathComponent().appendingPathComponent("AI/SyncRecovery", isDirectory: true)
+        }
+    }
+    func revealRecovery(_ kind: RecoveryKind) {
+        guard let recovery = recoveryURL(kind), FileManager.default.fileExists(atPath: recovery.path) else {
+            status = "尚无此类本机恢复副本。"; return
+        }
+        NSWorkspace.shared.open(recovery)
     }
     private func stopWatcher() {
         watcher?.stop(); watcher = nil; watcherReady = false
@@ -168,7 +178,7 @@ final class CloudSyncController: ObservableObject {
                     self.devices = devices; self.counts = counts; self.lastSync = .now
                     self.status = "已与 iCloud Drive 文件夹同步，其他设备下载可能稍有延迟"
                 case .failure(let error):
-                    self.status = (error as? SyncError)?.localizedDescription ?? (error as? ClipboardError)?.localizedDescription ?? (error as? ConfigurationError)?.localizedDescription ?? "同步未完成，本机资料仍保留。请检查 iCloud Drive 后重试。"
+                    self.status = (error as? SyncCategoryFailures)?.localizedDescription ?? (error as? SyncError)?.localizedDescription ?? (error as? ClipboardError)?.localizedDescription ?? (error as? ConfigurationError)?.localizedDescription ?? "同步未完成，本机资料仍保留。请检查 iCloud Drive 后重试。"
                 }
                 if self.pendingChanges { self.pendingChanges = false; self.schedule() }
             }

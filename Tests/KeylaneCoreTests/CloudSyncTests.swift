@@ -51,6 +51,53 @@ final class CloudSyncTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: lb.appendingPathComponent("Intents").path).isEmpty)
     }
 
+    func testFailedIntentPausesOnlyItsCategoryAcrossRetriesAndPreservesPublishedState() throws {
+        let base = try temp(), transport = try SyncDriveTransport(directory: base.appendingPathComponent("cloud"))
+        let remoteCommands = Module(.commands), localCommands = Module(.commands)
+        let remoteChats = Module(.chats), localChats = Module(.chats)
+        let local = base.appendingPathComponent("B"), remote = base.appendingPathComponent("A")
+        localCommands.values["own"] = Data("published".utf8)
+        _ = try SyncEngine.run(local: local, transport: transport, participants: [localCommands, localChats], name: "B")
+        remoteCommands.values["conflict"] = Data("remote-key".utf8)
+        remoteChats.values["chat"] = Data("remote-chat".utf8)
+        _ = try SyncEngine.run(local: remote, transport: transport, participants: [remoteCommands, remoteChats], name: "A")
+        let old = try transport.manifests().first { $0.deviceName == "B" }!
+        localCommands.values["own"] = Data("not-yet-published".utf8)
+        localCommands.fail = true
+        for round in 0..<3 {
+            localChats.values["local-chat"] = Data("new-\(round)".utf8)
+            XCTAssertThrowsError(try SyncEngine.run(local: local, transport: transport, participants: [localCommands, localChats], name: "B")) {
+                XCTAssertEqual(($0 as? SyncCategoryFailures)?.categories, [.commands])
+            }
+            XCTAssertEqual(localChats.values["chat"], remoteChats.values["chat"])
+            let published = try transport.manifests().first { $0.device == old.device }!
+            XCTAssertEqual(published.entries.filter { $0.category == .commands }, old.entries.filter { $0.category == .commands })
+            XCTAssertTrue(published.entries.contains { $0.category == .chats && $0.id == "local-chat" && $0.digest == SyncHash.digest(localChats.values["local-chat"]!) })
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: local.appendingPathComponent("Intents").path).count, 1)
+        }
+        localCommands.fail = false
+        _ = try SyncEngine.run(local: local, transport: transport, participants: [localCommands, localChats], name: "B")
+        XCTAssertEqual(localCommands.values["conflict"], remoteCommands.values["conflict"])
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: local.appendingPathComponent("Intents").path).isEmpty)
+        XCTAssertTrue(try transport.manifests().first { $0.device == old.device }!.entries.contains { $0.id == "own" && $0.digest == SyncHash.digest(Data("not-yet-published".utf8)) })
+    }
+
+    func testClipboardFileMetadataRoundTripPreservesOnlyMatchingLocalBookmarks() throws {
+        let base = try temp(), a = try ClipboardStore(directory: base.appendingPathComponent("A")), b = try ClipboardStore(directory: base.appendingPathComponent("B"))
+        let grant = Data("synthetic-local-bookmark".utf8)
+        let id = try a.capture(.files([ClipFile(path: "/synthetic/reference-a", bookmark: grant), ClipFile(path: "/synthetic/reference-b")]))
+        let sent = try XCTUnwrap(a.syncValue(id: id))
+        XCTAssertFalse(String(decoding: sent, as: UTF8.self).contains(grant.base64EncodedString()))
+        try b.applySync(id: id, data: sent)
+        XCTAssertTrue(try b.detail(id: id)!.files.allSatisfy { $0.bookmark == nil })
+        try b.setPinned(id: id, pinned: true)
+        try a.applySync(id: id, data: b.syncValue(id: id))
+        XCTAssertTrue(try a.detail(id: id)!.item.pinned)
+        XCTAssertEqual(try a.detail(id: id)!.files.first?.bookmark, grant)
+        XCTAssertNil(try a.detail(id: id)!.files.last?.bookmark)
+        XCTAssertFalse(String(decoding: try XCTUnwrap(a.syncValue(id: id)), as: UTF8.self).contains(grant.base64EncodedString()))
+    }
+
     func testTwoDevicesMergeAdditionsEditsAndExplicitDeletesWithoutEcho() throws {
         let base = try temp(), transport = try SyncDriveTransport(directory: base.appendingPathComponent("cloud"))
         let a = Module(), b = Module(), la = base.appendingPathComponent("A"), lb = base.appendingPathComponent("B")

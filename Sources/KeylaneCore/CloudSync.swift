@@ -71,6 +71,23 @@ public enum SyncError: LocalizedError {
     }
 }
 
+/// A partial pass completed; these categories retain their prior published state
+/// and durable intents. Retrying must never acknowledge a rejected module write.
+public struct SyncCategoryFailures: LocalizedError {
+    public let categories: Set<SyncCategory>
+    private let reasons: [SyncCategory: String]
+    init(_ failures: [SyncCategory: Error]) {
+        categories = Set(failures.keys)
+        reasons = failures.compactMapValues { ($0 as? LocalizedError)?.errorDescription.map { String($0.prefix(240)) } }
+    }
+    public var errorDescription: String? {
+        let summary = categories.sorted { $0.rawValue < $1.rawValue }.map { category in
+            category.title + (reasons[category].map { "：" + $0 } ?? "")
+        }.joined(separator: "；")
+        return "以下类别未完成，已保留等待重试：" + summary + "。其他可同步内容已处理。"
+    }
+}
+
 /// Thread-confined local journal. Each device owns one cloud manifest; concurrent devices never
 /// overwrite each other's file. Tombstones and Lamport stamps make merges deterministic offline.
 public struct SyncJournal: Codable {

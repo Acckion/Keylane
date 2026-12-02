@@ -840,7 +840,13 @@ extension ClipboardStore {
         case .image:
             guard let image = entry.image, let format = entry.imageFormat.flatMap(ClipImageFormat.init(rawValue:)) else { throw SyncError.invalidData }
             content = .image(image, format: format)
-        case .files: content = .files(entry.files.map { ClipFile(path: $0) })
+        case .files:
+            // Wire references carry paths only. A metadata round-trip must not revoke
+            // this Mac's existing access grants for the same local record/path.
+            let local = try detail(id: id)?.files ?? []
+            content = .files(entry.files.map { path in
+                local.first(where: { $0.path == path }) ?? ClipFile(path: path)
+            })
         }
         // Reuse all capture bounds and content identity checks before importing.
         let identity: Data

@@ -36,7 +36,7 @@ struct AIChatRecord: Sendable {
         }
     }
 
-    struct Content: Codable, Sendable {
+    struct Content: Codable, Equatable, Sendable {
         let model: ModelReference
         let turns: [AIConversationTurn]
         var instructions: String?
@@ -100,13 +100,19 @@ final class AIConversationRepository: @unchecked Sendable {
     }
 
     func save(_ record: AIChatRecord) throws {
+        let gate = syncMutationGate; gate.lock(); defer { gate.unlock() }
+        let previous = try load(record.id)
+        // Closing/loading normalizes local progress traces. Such housekeeping must not
+        // claim a fresh synced edit or revive a remotely deleted conversation.
+        let changed = previous.map { SyncedConversation.portableContent($0) != SyncedConversation.portableContent(record) } ?? true
+        if previous?.content == record.content { return }
         let question = record.content.turns.first?.question ?? ""
         let title = String(question.split(whereSeparator: \.isNewline).first?.prefix(72) ?? "")
         let payload = String(decoding: try JSONEncoder().encode(record.content), as: UTF8.self)
         try withStatement("""
             INSERT INTO chats(id, title, content, updated) VALUES(?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET content=excluded.content, updated=excluded.updated
-            """, values: [record.id.uuidString, title, payload, String(Date().timeIntervalSince1970)]) { stmt in
+            ON CONFLICT(id) DO UPDATE SET content=excluded.content, updated=CASE WHEN ? = '1' THEN excluded.updated ELSE chats.updated END
+            """, values: [record.id.uuidString, title, payload, String(Date().timeIntervalSince1970), changed ? "1" : "0"]) { stmt in
             guard sqlite3_step(stmt) == SQLITE_DONE else { throw DatabaseError.write }
         }
     }

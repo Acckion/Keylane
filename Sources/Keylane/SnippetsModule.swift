@@ -104,6 +104,11 @@ enum SnippetsModule {
                         .init(id: "snippet-delete", title: "删除片段", icon: "trash", group: 1, destructive: true,
                               perform: { snippets.delete(selected) })
                     ]
+                    if snippets.pendingExpansionApprovalIDs.contains(selected.id) {
+                        actions.append(.init(id: "snippet-approve-expansion", title: "允许此片段自动展开", icon: "checkmark.shield", perform: {
+                            snippets.approveAutomaticExpansion(selected)
+                        }))
+                    }
                     if let model {
                         actions.append(SnippetAIActions.menu(selected, model: model))
                         actions.append(.init(id: "snippet-ai-attach", title: "附加到 AI 聊天", icon: "sparkles", enabled: model.canAttachModuleAIContext() && !model.disabledCommands.contains(SnippetAIActions.attachID.rawValue)) { [weak model] in
@@ -116,6 +121,7 @@ enum SnippetsModule {
             },
             updates: Publishers.MergeMany(ViewObservation.changes(snippets.$selectedID),
                                           ViewObservation.changes(snippets.$entries),
+                                          ViewObservation.changes(snippets.$pendingExpansionApprovalIDs),
                                           ViewObservation.changes(snippets.$query),
                                           ViewObservation.changes(snippets.$options)).eraseToAnyPublisher(),
             enter: { _ in snippets.tag = ""; snippets.query = ""; return "" },
@@ -251,6 +257,7 @@ private struct SnippetsList: View {
                     DetailInformationSection(rows: [
                         .init(title: "标题", value: snippet.title),
                         .init(title: "关键词", value: snippet.keyword.isEmpty ? "未设置" : snippet.keyword),
+                        .init(title: "自动展开", value: controller.pendingExpansionApprovalIDs.contains(snippet.id) ? "同步片段，等待本机批准" : "本机已允许"),
                         .init(title: "标签", value: snippet.tags.isEmpty ? "无" : snippet.tags.joined(separator: "、"))
                     ])
                     if !controller.error.isEmpty { Text(controller.error).foregroundStyle(.red) }

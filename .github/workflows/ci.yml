@@ -88,7 +88,6 @@ jobs:
       - name: iCloud sync isolated conversation integration
         env:
           KEYLANE_SYNC_HEADLESS: "1"
-          KEYLANE_SYNC_BINARY_DIR: ${{ github.workspace }}/.build-current/out/Products/Debug
         run: bash scripts/verify-icloud-sync-ui.sh
       - name: AI shared conversation and vision integration
         run: bash scripts/verify-file-ai.sh

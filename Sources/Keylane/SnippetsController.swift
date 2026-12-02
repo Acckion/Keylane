@@ -17,6 +17,18 @@ final class SnippetsController: ObservableObject {
             searchResults = nil
         }
     }
+    @Published private(set) var pendingExpansionApprovalIDs = Set<String>()
+    var automaticExpansionEntries: [Snippet] { entries.filter { !pendingExpansionApprovalIDs.contains($0.id) } }
+    func allowsAutomaticExpansion(_ snippet: Snippet) -> Bool {
+        (try? store?.snippetMayExpand(snippet)) == true
+    }
+    func approveAutomaticExpansion(_ snippet: Snippet) {
+        do {
+            guard let store else { throw Message("无法打开片段资料库。") }
+            try store.approveSyncedSnippetExpansion(snippet)
+            error = ""; configureExpansion()
+        } catch { self.error = "片段已改变或无法批准，请重新核对内容后重试。" }
+    }
     @Published var query = "" { didSet { selectedID = visible.first?.id } }
     @Published var tag = "" { didSet { selectedID = visible.first?.id } }
     @Published var selectedID: String?
@@ -55,7 +67,8 @@ final class SnippetsController: ObservableObject {
         self.preferences = preferences
         options = .load(preferences)
         expansion.plan = { [weak self] snippet in
-            try DynamicTemplate(snippet.text).plan(context: self?.templateContext(interactive: false) ?? .init())
+            guard self?.allowsAutomaticExpansion(snippet) == true else { throw Message("同步片段尚未在本机批准自动展开。") }
+            return try DynamicTemplate(snippet.text).plan(context: self?.templateContext(interactive: false) ?? .init())
         }
         expansion.requestArguments = { [weak self] snippet, plan, trigger in
             self?.requestInput(snippet, plan: plan, paste: true, trigger: trigger)
@@ -129,6 +142,7 @@ final class SnippetsController: ObservableObject {
         presenter = nil
         store = nil
         entries = []
+        pendingExpansionApprovalIDs = []
         query = ""
         tag = ""
         selectedID = nil
@@ -143,7 +157,13 @@ final class SnippetsController: ObservableObject {
     }
 
     private func configureExpansion() {
-        if active && expandsKeywords { expansionActive = expansion.configure(entries, options: options) }
+        do { pendingExpansionApprovalIDs = try store?.snippetsRequiringExpansionApproval() ?? [] }
+        catch {
+            // Failure to read local approval never grants remote automation.
+            pendingExpansionApprovalIDs = Set(entries.map(\.id))
+            self.error = "无法核对片段自动展开批准状态。"
+        }
+        if active && expandsKeywords { expansionActive = expansion.configure(automaticExpansionEntries, options: options) }
         else {
             expansion.stop()
             expansionActive = false
@@ -255,7 +275,8 @@ final class SnippetsController: ObservableObject {
             if offset == 0 { return currentClipboardText }
             return clipboard?.placeholderHistory(offset: offset, current: currentClipboardText)
         }
-        context.snippet = { [entries] name in entries.first { $0.title == name }?.text }
+        let references = interactive ? entries : entries.filter { allowsAutomaticExpansion($0) }
+        context.snippet = { [references] name in references.first { $0.title == name }?.text }
         let target = (NSApp.delegate as? Delegate)?.previousApplication
         context.selection = {
             guard let target, let field = SnippetTextTarget.focused(in: target) else { return nil }
@@ -292,11 +313,12 @@ final class SnippetsController: ObservableObject {
         do {
             let rendered = try input.plan.resolve(values)
             if let trigger = input.trigger {
+                guard allowsAutomaticExpansion(input.snippet) else { throw Message("片段已改变，请在本机重新批准自动展开。") }
                 let application = trigger.application
                 (NSApp.delegate as? Delegate)?.hideLauncher()
                 application.activate()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
-                    guard let self, self.active, self.expandsKeywords else { return }
+                    guard let self, self.active, self.expandsKeywords, self.allowsAutomaticExpansion(input.snippet) else { return }
                     if !self.expansion.replace(rendered, trigger: trigger, richText: input.snippet.richText) {
                         self.feedback("目标文本已改变，片段未展开。", style: .failure)
                     }

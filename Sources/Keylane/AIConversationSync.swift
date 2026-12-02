@@ -3,7 +3,7 @@ import KeylaneCore
 
 /// A portable text projection, never the local conversation/attachment encoding.
 struct SyncedConversation: Codable {
-    struct Model: Codable {
+    struct Model: Codable, Equatable {
         let profileID: UUID
         let endpoint: String
         let model: String
@@ -12,13 +12,13 @@ struct SyncedConversation: Codable {
             endpoint = "keylane-sync:unavailable"; model = name
         }
     }
-    struct Turn: Codable {
+    struct Turn: Codable, Equatable {
         let id: UUID
         let question: String
         let answer: String
         let complete: Bool
     }
-    struct Content: Codable {
+    struct Content: Codable, Equatable {
         let model: Model
         let turns: [Turn]
         var instructions: String?
@@ -34,11 +34,14 @@ struct SyncedConversation: Codable {
 
     init(record: AIChatRecord, summary: AIChatSummary, projectID: UUID?) {
         id = record.id
-        content = .init(model: .init(name: record.content.model.model), turns: record.content.turns.map {
-            .init(id: $0.id, question: $0.question, answer: $0.answer, complete: $0.complete)
-        }, instructions: record.content.instructions)
+        content = Self.portableContent(record)
         title = summary.title; updated = summary.updated; pinned = summary.pinned; archived = summary.archived
         self.projectID = projectID
+    }
+    static func portableContent(_ record: AIChatRecord) -> Content {
+        .init(model: .init(name: record.content.model.model), turns: record.content.turns.map {
+            .init(id: $0.id, question: $0.question, answer: $0.answer, complete: $0.complete)
+        }, instructions: record.content.instructions)
     }
     func validate(id expected: UUID) throws {
         guard (syncVersion ?? 1) <= 2, (syncVersion ?? 1) >= 1 else { throw SyncError.newerVersion }
