@@ -66,7 +66,7 @@
 
 | 编号 | 能力 | 实现状态 | 剩余差异与下一步 | 验收与证据 |
 | --- | --- | --- | --- | --- |
-| TOOL-01 | Apple 快捷指令发现、运行、别名及热键 | 部分实现 | 实际指令执行、授权撤销、图标刷新及输入输出边界 | [细项](TODO.md)、[实现](../Sources/Keylane/NativeUtilities.swift) |
+| TOOL-01 | Apple 快捷指令发现、运行、别名及热键 | 部分实现 | 图标读取不再启动系统 App（修复待合并）；实际指令执行、授权撤销与输入输出边界待验收 | [细项](TODO.md)、[实现](../Sources/Keylane/NativeUtilities.swift) |
 | TOOL-02 | 计算器、单位和汇率换算 | 部分实现 | 核对自然语言、金融与更多函数/数据能力 | [换算](CALCULATOR-CONVERSIONS.md)、[对照](CALCULATOR-PARITY.md)、[Raycast](https://manual.raycast.com/calculator) |
 | TOOL-03 | 系统词典查询 | 部分实现 | 启用词库差异、真实按键与字典跳转 | [细项](TODO.md) |
 | TOOL-04 | Emoji 与符号搜索、常用、复制/粘贴 | 部分实现 | 实体按键、组合字符和跨应用粘贴验收 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/emoji-symbols) |
@@ -316,3 +316,5 @@
 维护记录：2026-11-30，EXTRA-01 / `fix/drop-shelf-double-click`：浮动暂存架支持双击用默认应用打开文件，收起态多项双击展开，功能待合并。合成 AppKit 夹具验证列表、网格及收起态的点击路由和拖动取消打开；未覆盖安装或启动默认应用实测。
 
 维护记录：2026-11-30，EXTRA-01 / `feat/drop-shelf-context-menu`：浮动暂存架内容新增文件右键菜单，移除只处理对应暂存记录，待合并。
+
+维护记录：2026-12-02，TOOL-01：移除读取图标时启动系统「快捷指令」的路径，图标请求仅发送给已运行的进程；关闭时继续通过系统命令行读取目录，显示缓存图标或默认图标。修复分支 `fix/shortcuts-passive-launch`。605 项 Swift、80 项发布脚本测试与快捷指令合成目录／文件夹／执行回归通过；实机确认命令行可在系统 App 关闭时读取目录，修复版尚未安装，冷启动界面待验收。
