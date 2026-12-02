@@ -93,9 +93,78 @@ final class ShortcutContentTrustTests: XCTestCase {
         organized.template = "https://example.invalid/local-edit"
         try QuicklinkLibrary(links: [organized]).save(to: defaults)
         XCTAssertNil(trust.approvedVersion(link.id))
-        // The normal manual rebind path recognizes exactly the current content.
-        try inbox.saveLocal(inbox.activeBindings(), touched: [link.id]) { _ in }
+        // Recording cannot recognize the new definition, including same-chord saves.
+        try inbox.saveLocal(inbox.activeBindings(), touched: [link.id]) { effective in
+            XCTAssertNil(effective[link.id])
+        }
+        XCTAssertNil(trust.approvedVersion(link.id))
+        _ = try approve(link.id, inbox: inbox)
         XCTAssertNotNil(trust.approvedVersion(link.id))
+    }
+    func testRecorderCannotRecognizeExistingContentOnSameOrChangedChordAcrossRestart() throws {
+        let (defaults, link, inbox, trust) = try fixture()
+        for chord in [key, Shortcut(key: 5, modifiers: 2048)] {
+            var recording = try inbox.activeBindings(); recording[link.id] = chord
+            try inbox.saveLocal(recording, touched: [link.id]) { effective in
+                XCTAssertNil(effective[link.id])
+                XCTAssertNotNil(effective["synthetic-static-action"])
+            }
+            XCTAssertEqual(try inbox.activeBindings()[link.id], chord)
+            XCTAssertNil(trust.approvedVersion(link.id))
+            XCTAssertNil(ShortcutContentTrust(defaults: defaults).approvedVersion(link.id))
+            let pending = try XCTUnwrap(SyncedShortcutInbox(defaults: defaults).pending().first)
+            XCTAssertEqual(pending.shortcut, chord)
+            XCTAssertNotNil(pending.contentVersion)
+        }
+        _ = try approve(link.id, inbox: inbox)
+        XCTAssertNotNil(trust.approvedVersion(link.id))
+    }
+    func testRecorderTransfersOnlyAlreadyRecognizedUnchangedVersion() throws {
+        let (_, link, inbox, trust) = try fixture()
+        _ = try approve(link.id, inbox: inbox)
+        let version = try XCTUnwrap(trust.approvedVersion(link.id))
+        for chord in [key, Shortcut(key: 5, modifiers: 2048)] {
+            var recording = try inbox.activeBindings(); recording[link.id] = chord
+            try inbox.saveLocal(recording, touched: [link.id]) { effective in
+                XCTAssertEqual(effective[link.id], chord)
+                XCTAssertEqual(trust.approvedVersion(link.id), version)
+            }
+            XCTAssertTrue(trust.isApproved(link.id, binding: chord))
+            XCTAssertTrue(try inbox.pending().isEmpty)
+        }
+        var recording = try inbox.activeBindings(); recording[link.id] = .init(key: 6, modifiers: 2048)
+        XCTAssertThrowsError(try inbox.saveLocal(recording, touched: [link.id]) { _ in throw SyncError.unavailable })
+        XCTAssertTrue(trust.isApproved(link.id, binding: .init(key: 5, modifiers: 2048)))
+        XCTAssertEqual(try inbox.activeBindings()[link.id], .init(key: 5, modifiers: 2048))
+    }
+    func testContentChangeDuringRecordingCannotBeRecognizedByChordSave() throws {
+        for sameChord in [true, false] {
+            let (defaults, link, inbox, trust) = try fixture()
+            _ = try approve(link.id, inbox: inbox)
+            var recording = try inbox.activeBindings()
+            if !sameChord { recording[link.id] = .init(key: 5, modifiers: 2048) }
+            var changed = link; changed.template = "https://example.invalid/recording-update"
+            try QuicklinkLibrary(links: [changed]).save(to: defaults)
+            let stale = try XCTUnwrap(inbox.pending().first)
+            try inbox.saveLocal(recording, touched: [link.id]) { effective in XCTAssertNil(effective[link.id]) }
+            XCTAssertNil(trust.approvedVersion(link.id))
+            XCTAssertEqual(try inbox.activeBindings()[link.id], recording[link.id])
+            XCTAssertThrowsError(try inbox.approve(stale) { _ in XCTFail("superseded confirmation") })
+            XCTAssertNil(ShortcutContentTrust(defaults: defaults).approvedVersion(link.id))
+            _ = try approve(link.id, inbox: inbox)
+            XCTAssertNotNil(trust.approvedVersion(link.id))
+        }
+    }
+    func testMissingContentAndUntouchedBulkSaveCannotCreateRecognition() throws {
+        let (defaults, link, inbox, trust) = try fixture()
+        try inbox.saveLocal(inbox.activeBindings()) { effective in XCTAssertNil(effective[link.id]) }
+        XCTAssertNil(trust.approvedVersion(link.id))
+        try QuicklinkLibrary(links: []).save(to: defaults)
+        try inbox.saveLocal(inbox.activeBindings(), touched: [link.id]) { effective in XCTAssertNil(effective[link.id]) }
+        XCTAssertEqual(try inbox.activeBindings()[link.id], key)
+        XCTAssertNil(try inbox.pending().first?.contentVersion)
+        try QuicklinkLibrary(links: [link]).save(to: defaults)
+        XCTAssertNil(trust.approvedVersion(link.id))
     }
     func testRegistrationFailureRestoresContentApprovalAndConfiguredBinding() throws {
         let (_, link, inbox, trust) = try fixture()
@@ -118,6 +187,8 @@ final class ShortcutContentTrustTests: XCTestCase {
         let layoutID = ShortcutContentTrust.windowPrefix + layout.id.uuidString
         let geometryID = ShortcutContentTrust.windowPrefix + geometry.id.uuidString
         try inbox.saveLocal([layoutID: key, geometryID: .init(key: 4, modifiers: 2048)], touched: [layoutID, geometryID]) { _ in }
+        XCTAssertNil(trust.approvedVersion(layoutID))
+        for candidate in try inbox.pending() { _ = try inbox.approve(candidate) { _ in } }
         let geometryVersion = trust.approvedVersion(geometryID)
         let layoutVersion = try XCTUnwrap(trust.approvedVersion(layoutID))
         var changed = link; changed.template = "https://example.invalid/layout-reference"
@@ -142,6 +213,7 @@ final class ShortcutContentTrustTests: XCTestCase {
         let id = ShortcutContentTrust.windowPrefix + layout.id.uuidString
         try WindowActionsArchive(actions: [layout]).save(to: defaults)
         try inbox.saveLocal([id: key], touched: [id]) { _ in }
+        _ = try approve(id, inbox: inbox)
         let frozen = try trust.freezeLayout(layout) { reference in XCTAssertEqual(reference, link.id); return link.template }
         XCTAssertEqual(frozen.first?.argument, .url(link.template))
         XCTAssertThrowsError(try trust.freezeLayout(layout) { _ in

@@ -113,7 +113,11 @@ public final class SyncedShortcutInbox {
         var proposed = active; proposed[expected.command] = expected.shortcut
         if let conflict = ShortcutValidation.conflict(in: proposed) { throw ConfigurationError(conflict) }
         inbox[expected.command] = nil
-        try activateLocally(proposed, inbox: inbox, content: [expected.command: expected.contentVersion], activate: activate)
+        try commitLocalBindings(proposed, inbox: inbox, prepareRecognition: {
+            let trust = ShortcutContentTrust(defaults: defaults)
+            if let binding = expected.shortcut { try trust.approve(expected.command, binding: binding, expected: expected.contentVersion) }
+            else { try trust.removeApproval(expected.command) }
+        }, activate: activate)
         return proposed
     }
     public func saveLocal(_ proposed: [String: Shortcut], touched: Set<String> = [],
@@ -126,28 +130,29 @@ public final class SyncedShortcutInbox {
         var inbox = (try? stored()) ?? [:]
         let changed = Set(active.keys).union(proposed.keys).filter { active[$0] != proposed[$0] }
         for command in Set(changed).union(touched) { inbox[command] = nil }
-        var content: [String: String?] = [:]
-        for command in Set(changed).union(touched) where ShortcutContentTrust.tracks(command) {
-            if proposed[command] != nil {
-                guard let proof = try ShortcutContentTrust(defaults: defaults).current(command) else { throw SyncError.unavailable }
-                content[command] = .some(proof.version)
-            } else { content[command] = .some(nil) }
-        }
-        try activateLocally(proposed, inbox: inbox, content: content, activate: activate)
+        let edited = Set(changed).union(touched)
+        try commitLocalBindings(proposed, inbox: inbox, prepareRecognition: {
+            let trust = ShortcutContentTrust(defaults: defaults)
+            for command in edited {
+                try trust.rebindRecognized(command, from: active[command], to: proposed[command])
+            }
+        }, activate: activate)
     }
-    private func activateLocally(_ proposed: [String: Shortcut], inbox: [String: Candidate], content: [String: String?],
-                                 activate: ([String: Shortcut]) throws -> Void) throws {
+    /// Shared persistence/rollback, without a generic permission to create approval.
+    /// Each caller supplies either explicit confirmation or recognition transfer.
+    private func commitLocalBindings(_ proposed: [String: Shortcut], inbox: [String: Candidate],
+                                     prepareRecognition: () throws -> Void,
+                                     activate: ([String: Shortcut]) throws -> Void) throws {
         let keys = ["shortcuts", Self.storageKey, ShortcutContentTrust.storageKey]
         let before = keys.map { defaults.object(forKey: $0) }
         do {
-            for (command, version) in content {
-                if let binding = proposed[command] { try ShortcutContentTrust(defaults: defaults).approve(command, binding: binding, expected: version) }
-                else { try ShortcutContentTrust(defaults: defaults).removeApproval(command) }
-            }
+            try prepareRecognition()
             defaults.set(try SyncHash.encode(proposed), forKey: "shortcuts")
             try persist(inbox)
             // No model publication or reentrant content writes in this host callback.
-            try activate(proposed)
+            let trust = ShortcutContentTrust(defaults: defaults)
+            let effective = proposed.filter { trust.isApproved($0.key, binding: $0.value) }
+            try activate(effective)
         } catch {
             for (key, value) in zip(keys, before) {
                 if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }

@@ -155,7 +155,7 @@
 | DATA-02 | Raycast 配置迁移 | 部分实现 | 基础配置已有；分类数据扩展见 DATA-02-a（待合并），尚非完整兼容 | [配置迁移](CONFIGURATION-MIGRATION.md)、[分类支持进度](RAYCAST-IMPORT-COVERAGE.md) |
 | DATA-02-a | Raycast 分类数据导入、预览与启动恢复 | 待合并 | 片段、文本剪贴板、AI 只读历史/命令、Emoji、专注分类；笔记暂缓，未支持内容不保存；实际导入/重启/撤销待验收 | [PR #219](https://github.com/Acckion/Keylane/pull/219)；补充 12 个强制退出恢复场景及附件轮次回归；[范围及验证](RAYCAST-IMPORT-COVERAGE.md) |
 | DATA-02-b | 分类迁移：校验与安装之间的目标占用保护 | 待合并 | 将校验快照中的目标缺失状态传入安装；意外出现的合法库拒绝覆盖并保留恢复记录；实机场景待验收 | [PR #225](https://github.com/Acckion/Keylane/pull/225)、[实现 d27da3f](https://github.com/Acckion/Keylane/commit/d27da3f)、[竞态回归与验证](RAYCAST-IMPORT-COVERAGE.md#校验至安装之间的目标占用竞态) |
-| DATA-03 | 跨设备设置、聊天与剪贴板同步 | 待合并 | iCloud Drive 草稿 PR #201，适配共享会话／项目；活动草稿暂缓合并，附件与授权仅本机。临时双库及审查回归通过，尚待当前头 GitHub Checks 和双 Mac 验收，合并前不计为已有云同步 | [PR #201](https://github.com/Acckion/Keylane/pull/201)、[Raycast Cloud Sync](https://manual.raycast.com/cloud-sync) |
+| DATA-03 | 跨设备设置、聊天与剪贴板同步 | 待合并 | iCloud Drive 草稿 PR #201，适配共享会话／项目；活动草稿暂缓合并，附件与授权仅本机；动态热键普通录制与内容确认分离。临时双库及审查回归通过，尚待当前头 GitHub Checks 和双 Mac 验收，合并前不计为已有云同步 | [PR #201](https://github.com/Acckion/Keylane/pull/201)、[Raycast Cloud Sync](https://manual.raycast.com/cloud-sync) |
 | DATA-04 | 完整用户数据备份与恢复 | 待核对 | 配置备份之外，核对聊天、历史、附件及冲突恢复范围 | [配置边界](CONFIGURATION-MIGRATION.md)、[原计划](archive/FEATURES.csv) |
 | RELEASE-01 | GitHub 更新检查、测试版渠道与更新日志 | 部分实现 | 真实下载/替换/重启、签名迁移和失败恢复验收 | [应用工具](APP-UTILITIES.md)、[发行](CI-RELEASE.md) |
 | RELEASE-02 | Developer ID、公证与可信自动更新发行 | 部分实现 | 流程已有实现，实际凭据配置、发行包及端到端更新需独立验证 | [签名](SIGNING.md)、[发行](CI-RELEASE.md) |
@@ -373,3 +373,5 @@
 维护记录：2026-12-02，DATA-03 / #201 后续安全复审：用户确认新增全局快捷键本机批准。远端候选与有效绑定分离，固定确认快照，改动／删除／人工改键使旧批准失效；保持原绑定及冲突、失败回滚行为，本机批准不上传、不产生云端编辑回声。670 项 Swift 与全新构建的合成状态／生产协调器回归通过，未注册热键、发送按键或运行命令；仍为草稿，无真实 iCloud、实机 UI、安装或发布验收。
 
 维护记录：2026-12-02，DATA-03 / #201 动态内容安全复审：快捷链接与窗口动作／布局（含明确引用链接）的认可绑定可执行内容版本及删除代次；替换、重建、本机编辑和确认期间更新使旧批准失效。保留已存键位，静态行为不变；既有动态绑定首次核对，手动改键不能隐式认可新内容。679 项 Swift、84 项脚本与全新构建生产注册表／同步适配器状态回归通过，未注册热键、发送按键、调用处理器或打开链接；仍为草稿，实机／双 Mac 待验收。
+
+维护记录：2026-12-02，DATA-03 / #201 录键复审：修正上一轮普通保存仍隐式批准新内容的问题及错误测试前提。普通录键只保存键位、延续已认可且不变的内容；未认可或期间变化仍待明确内容确认，不交给启用回调。683 项 Swift、84 项脚本检查及全新构建生产回归通过，覆盖同键／改键／重启／失败回滚和真实同步适配器＋注册表合成状态；证据见 [同步验证](ICLOUD-SYNC-VALIDATION.md)。仍为草稿，无系统热键、真实 iCloud、安装或发布。

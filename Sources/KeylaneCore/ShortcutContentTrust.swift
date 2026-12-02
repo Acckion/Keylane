@@ -195,6 +195,19 @@ public final class ShortcutContentTrust {
         state.approvals[command] = .init(binding: binding, version: current.version)
         try save(state)
     }
+    /// Recording a chord may carry an existing recognition to a new chord. It
+    /// cannot mint recognition for the latest definition just because it exists.
+    func rebindRecognized(_ command: String, from previous: Shortcut?, to next: Shortcut?) throws {
+        guard Self.tracks(command) else { return }
+        let (loaded, definitions) = try refreshed()
+        var state = loaded
+        if let previous, let next, let old = state.approvals[command], old.binding == previous,
+           let current = try proof(command, state: state, definitions: definitions, includingSummary: false),
+           current.version == old.version {
+            state.approvals[command] = .init(binding: next, version: old.version)
+        } else { state.approvals[command] = nil }
+        try save(state)
+    }
     func removeApproval(_ command: String) throws {
         guard Self.tracks(command) else { return }
         var state = try load(); state.approvals[command] = nil; try save(state)

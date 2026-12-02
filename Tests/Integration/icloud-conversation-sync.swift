@@ -447,15 +447,32 @@ func verifyDynamicShortcutContentVersions(defaults: UserDefaults) throws {
     try check(registry.resolve(command, origin: .shortcut, navigate: { _ in }) == nil)
     try check(registry.resolve(command, origin: .search, navigate: { _ in }) != nil)
     try check(registry.shortcutScope(for: .init(rawValue: "synthetic-static-action")) == .native)
-    let oldBindingBytes = preferences.data(forKey: "shortcuts")
+    // Ordinary command-list recording saves only the chord. It never reviews content.
+    for chord in [key, Shortcut(key: 5, modifiers: 2048)] {
+        var recording = try inbox.activeBindings(); recording[link.id] = chord
+        try inbox.saveLocal(recording, touched: [link.id]) { effective in
+            try check(effective[link.id] == nil && effective[layoutID] == nil)
+            try check(effective["synthetic-static-action"] != nil)
+        }
+        try check(try inbox.activeBindings()[link.id] == chord)
+        let reopened = try LauncherModuleRegistry(modules: [module], preferences: preferences)
+        try check(reopened.shortcutScope(for: command) == .unavailable)
+        try check(reopened.resolve(command, origin: .shortcut, navigate: { _ in }) == nil)
+    }
     let wireBefore = try CommandsSyncParticipant(defaults: preferences).snapshot().values
     for candidate in try inbox.pending() { _ = try inbox.approve(candidate) { _ in } }
     try check(try CommandsSyncParticipant(defaults: preferences).snapshot().values == wireBefore)
     guard case .contentVersion = registry.shortcutScope(for: command) else { throw SyncFixtureFailure(line: #line) }
+    let recognized = try trust.current(link.id)!.version
+    var recording = try inbox.activeBindings(); recording[link.id] = key
+    try inbox.saveLocal(recording, touched: [link.id]) { effective in
+        try check(effective[link.id] == key && trust.approvedVersion(link.id) == recognized)
+    }
     let queuedScope = registry.shortcutScope(for: command)
     try check(registry.resolve(command, origin: .shortcut, navigate: { _ in }) != nil)
     let restarted = try LauncherModuleRegistry(modules: [module], preferences: preferences)
     try check(restarted.shortcutScope(for: command) == queuedScope)
+    let oldBindingBytes = preferences.data(forKey: "shortcuts")
     var changed = link; changed.template = "https://example.invalid/second"
     try links.apply(id: link.id, data: SyncHash.encode(changed))
     try check(registry.shortcutScope(for: command) == .unavailable && registry.shortcutScope(for: windowCommand) == .unavailable)
@@ -463,6 +480,17 @@ func verifyDynamicShortcutContentVersions(defaults: UserDefaults) throws {
     try check(registry.resolve(command, origin: .shortcut, navigate: { _ in }) == nil)
     try check(registry.resolve(command, origin: .search, navigate: { _ in }) != nil)
     try check(preferences.data(forKey: "shortcuts") == oldBindingBytes)
+    // Remote content arrives after the recorder captured its map; a same-key save
+    // and a changed-key save must both stay unrecognized, including dependencies.
+    for chord in [key, Shortcut(key: 5, modifiers: 2048)] {
+        recording[link.id] = chord
+        try inbox.saveLocal(recording, touched: [link.id]) { effective in
+            try check(effective[link.id] == nil && effective[layoutID] == nil)
+        }
+        try check(registry.resolve(command, origin: .shortcut, navigate: { _ in }) == nil)
+        try check(trust.approvedVersion(link.id) == nil)
+        try check(try SyncedShortcutInbox(defaults: preferences).pending().contains { $0.command == link.id })
+    }
     let controller = CloudSyncController(model: nil, defaults: preferences)
     controller.refreshShortcutInbox()
     let showing = try inbox.pending().first { $0.command == link.id }!
@@ -488,5 +516,5 @@ func verifyDynamicShortcutContentVersions(defaults: UserDefaults) throws {
             try check(!text.contains("contentVersion") && !text.contains("generation") && !text.contains("approvals"))
         }
     }
-    print("Dynamic shortcut production registry/participants passed: content-scoped resolution, queued-scope revocation, unchanged static/search paths, dependency invalidation, immutable confirmation and restart; no handler invoked")
+    print("Dynamic shortcut production registry/participants passed: content-scoped resolution, queued-scope revocation, unchanged static/search paths, dependency invalidation, immutable confirmation, ordinary recording isolation and restart; no handler invoked")
 }
