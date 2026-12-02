@@ -1,6 +1,7 @@
 import AppKit
 import KeylaneCore
 import QuickLookThumbnailing
+import UniformTypeIdentifiers
 
 /// Match the drawn image or text instead of the full layout rectangle around it.
 private enum DropShelfContentHit {
@@ -484,6 +485,50 @@ final class DropShelfThumbnails {
                 }
             }
         }
+    }
+}
+
+/// A non-interactive file promise progress badge, drawn over the existing preview.
+final class DropShelfLoadingView: NSView {
+    private let spinner = NSProgressIndicator()
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        let document = NSImageView(image: NSWorkspace.shared.icon(for: .data))
+        document.imageScaling = .scaleProportionallyUpOrDown
+        let badge = NSView()
+        badge.wantsLayer = true
+        badge.layer?.cornerRadius = 14
+        badge.layer?.backgroundColor = NSColor(calibratedWhite: 0.28, alpha: 0.58).cgColor
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isIndeterminate = true
+        spinner.setAccessibilityLabel("正在接收文件")
+        for view in [document, badge] {
+            addSubview(view)
+            view.translatesAutoresizingMaskIntoConstraints = false
+        }
+        badge.addSubview(spinner)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            document.leadingAnchor.constraint(equalTo: leadingAnchor),
+            document.trailingAnchor.constraint(equalTo: trailingAnchor),
+            document.topAnchor.constraint(equalTo: topAnchor),
+            document.bottomAnchor.constraint(equalTo: bottomAnchor),
+            badge.widthAnchor.constraint(equalToConstant: 28),
+            badge.heightAnchor.constraint(equalTo: badge.widthAnchor),
+            badge.centerXAnchor.constraint(equalTo: centerXAnchor),
+            badge.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -3),
+            spinner.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
+        ])
+        isHidden = true
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    func setLoading(_ loading: Bool) {
+        guard isHidden == loading else { return }
+        isHidden = !loading
+        if loading { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
     }
 }
 

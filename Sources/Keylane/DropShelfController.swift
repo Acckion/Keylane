@@ -543,6 +543,9 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     private var sortMode = 0
     private let capsule = NSStackView()
     private let status = NSTextField(wrappingLabelWithString: "拖入文件、文件夹、图片、链接或文字")
+    private var feedbackFailed = false
+    private var expandedForFeedback = false
+    private let loadingView = DropShelfLoadingView(frame: .zero)
     private var batches: [UUID: DropShelfImport] = [:]
     private var rows: [DropShelfStore.Item] = []
     var openFileURL: (URL, @escaping (Error?) -> Void) -> Void = { url, completion in
@@ -715,6 +718,14 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         entryPrompt.lineBreakMode = .byTruncatingTail
         surface.addSubview(entryPrompt)
         entryPrompt.translatesAutoresizingMaskIntoConstraints = false
+        surface.addSubview(loadingView)
+        loadingView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            loadingView.centerXAnchor.constraint(equalTo: surface.centerXAnchor),
+            loadingView.centerYAnchor.constraint(equalTo: surface.centerYAnchor),
+            loadingView.widthAnchor.constraint(equalToConstant: 88),
+            loadingView.heightAnchor.constraint(equalToConstant: 88)
+        ])
         NSLayoutConstraint.activate([
             entryPrompt.centerXAnchor.constraint(equalTo: surface.centerXAnchor),
             entryPrompt.centerYAnchor.constraint(equalTo: surface.centerYAnchor),
@@ -761,13 +772,15 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         updateCompactPreview()
         expandedTitle.stringValue = contentTitle
         finishDragEntryIfReady()
+        updateReceivingAppearance()
     }
 
     private func finishDragEntryIfReady() {
-        guard showsDragEntry, !rows.isEmpty, !dropOverlay.waitsForNativeLanding else { return }
+        guard showsDragEntry, !rows.isEmpty || !batches.isEmpty, !dropOverlay.waitsForNativeLanding else { return }
         showsDragEntry = false
         dropOverlay.setEntryHighlight(false)
         shelfChrome.isHidden = false
+        updateReceivingAppearance()
         guard isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             entryPrompt.isHidden = true
             return
@@ -853,7 +866,8 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     @objc func toggleDetails() {
         guard !showsDragEntry else { return }
         expanded.toggle(); details.isHidden = !expanded; detailWidth?.isActive = expanded
-        preview.isHidden = expanded; capsule.isHidden = expanded
+        preview.isHidden = expanded
+        updateReceivingAppearance()
         expandedTitle.isHidden = !expanded; sortChrome.isHidden = !expanded; viewControl.isHidden = !expanded
         closeControl.image = NSImage(systemSymbolName: expanded ? "chevron.backward" : "xmark", accessibilityDescription: nil)
         closeControl.setAccessibilityLabel(expanded ? "返回收起的暂存架" : "关闭暂存架")
@@ -884,7 +898,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     }
     private func resizeCard(animated: Bool = false) {
         resizeTimer?.invalidate(); resizeTimer = nil
-        let size = expanded ? NSSize(width: 420, height: 320) : NSSize(width: status.isHidden ? 210 : 246, height: status.isHidden ? 210 : 246)
+        let size = expanded ? NSSize(width: 420, height: 320) : (expandedForFeedback ? NSSize(width: 246, height: 246) : Self.compactSize)
         let start = frame
         let center = NSPoint(x: start.midX, y: start.midY)
         var target = NSRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
@@ -919,7 +933,6 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         filename.image = rows.isEmpty ? nil : NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
         filename.imagePosition = .imageTrailing
         filename.toolTip = rows.map(\.title).joined(separator: "\n")
-        preview.placeholder.isHidden = !rows.isEmpty
         compactThumbnails.update(items: rows, store: store, scale: backingScaleFactor, imagesChanged: { [weak self] in
             self?.preview.setImages($0)
         }, failed: { [weak self] in self?.message($0.localizedDescription, failed: true) })
@@ -1394,7 +1407,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     }
     @objc func cancelImports() {
         for batch in batches.values { batch.valid = false }
-        batches.removeAll(); refresh(); message("已取消加载；源文件保持原样")
+        batches.removeAll(); message("已取消加载；源文件保持原样"); refresh()
     }
     @objc private func clearContents() {
         cancelImports()
@@ -1543,15 +1556,27 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         }
     }
     var feedbackText: String { status.stringValue }
+    private func updateReceivingAppearance() {
+        let loading = !batches.isEmpty
+        loadingView.setLoading(loading && !showsDragEntry)
+        preview.placeholder.isHidden = !rows.isEmpty || loading
+        capsule.isHidden = expanded || (loading && rows.isEmpty)
+        let showsFailure = feedbackFailed && !loading && !showsDragEntry
+        status.isHidden = !showsFailure
+        // Loading is an overlay, not a reason to expand (or shrink) the card.
+        guard !loading, expandedForFeedback != showsFailure else { return }
+        expandedForFeedback = showsFailure
+        if !expanded { resizeCard() }
+    }
     private func message(_ text: String, failed: Bool = false) {
-        if showsDragEntry {
-            entryPrompt.stringValue = failed ? text : batches.isEmpty ? "放置你的内容项" : "正在接收文件…"
-            return
-        }
         status.stringValue = text; status.textColor = failed ? .systemRed : .secondaryLabelColor; status.setAccessibilityValue(text)
-        let show = failed || !batches.isEmpty
-        if status.isHidden == show { status.isHidden = !show; resizeCard() }
-        filename.toolTip = text
+        feedbackFailed = failed
+        if showsDragEntry {
+            entryPrompt.stringValue = failed ? text : "放置你的内容项"
+        } else {
+            filename.toolTip = text
+        }
+        updateReceivingAppearance()
     }
     func windowWillClose(_ notification: Notification) {
         visibility.cancel()

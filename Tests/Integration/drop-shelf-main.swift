@@ -143,9 +143,42 @@ expect(shelves.store!.shelf(window.shelfID)!.items.first!.title == "renamed.txt"
 try FileManager.default.moveItem(at: moved, to: source)
 window.refreshFiles()
 func drain(_ duration: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(duration)) }
+func loadingBadge(in shelf: DropShelfWindow) -> DropShelfLoadingView {
+    descendantViews(shelf.contentView!).compactMap { $0 as? DropShelfLoadingView }.first!
+}
+func hasVisibleReceivingText(in shelf: DropShelfWindow) -> Bool {
+    descendantViews(shelf.contentView!).compactMap { $0 as? NSTextField }.contains {
+        !$0.isHiddenOrHasHiddenAncestor && $0.stringValue.contains("正在接收")
+    }
+}
+let emptyLoadingShelf = shelves.create(activate: false, dragEntry: true)!
+let emptyLoadingFrame = emptyLoadingShelf.frame
+expect(emptyLoadingShelf.receivePromises([ShelfTestPromise("loading-empty.txt", delay: 0.7)]),
+       "empty drag shelf can enter file promise loading")
+emptyLoadingShelf.contentView!.layoutSubtreeIfNeeded()
+let emptyBadge = loadingBadge(in: emptyLoadingShelf)
+let emptyCenter = emptyBadge.convert(NSPoint(x: emptyBadge.bounds.midX, y: emptyBadge.bounds.midY), to: nil)
+expect(!emptyLoadingShelf.showsDragEntry && !emptyBadge.isHiddenOrHasHiddenAncestor &&
+       descendantViews(emptyBadge).contains { $0 is NSProgressIndicator },
+       "accepted empty drag uses a document progress badge instead of the entry prompt")
+expect(emptyLoadingShelf.frame == emptyLoadingFrame && !hasVisibleReceivingText(in: emptyLoadingShelf)
+       && abs(emptyCenter.x - emptyLoadingFrame.width / 2) < 1 && abs(emptyCenter.y - emptyLoadingFrame.height / 2) < 1,
+       "empty loading badge is centered without a text footer or window resize")
+emptyLoadingShelf.cancelImports()
+expect(emptyBadge.isHidden && emptyLoadingShelf.frame == emptyLoadingFrame, "cancellation hides the badge without resizing")
+emptyLoadingShelf.close()
 let promiseDelegates = [ShelfTestPromise("promise-one.txt", delay: 0.4), ShelfTestPromise("promise-two.txt", delay: 0.1)]
+let populatedLoadingFrame = window.frame
+let priorFileCount = shelves.store!.shelf(window.shelfID)!.items.count
 expect(window.receivePromises(promiseDelegates), "controlled asynchronous imports begin loading")
+let populatedBadge = loadingBadge(in: window)
+let populatedPreview = descendantViews(window.contentView!).compactMap { $0 as? DropShelfPreview }.first!
+expect(!populatedBadge.isHidden && !populatedPreview.isHidden && populatedPreview.imageView.image != nil
+       && !hasVisibleReceivingText(in: window) && window.frame == populatedLoadingFrame
+       && shelves.store!.shelf(window.shelfID)!.items.count == priorFileCount,
+       "loading overlays populated shelf content without replacing its preview or changing its frame")
 for _ in 0..<100 where shelves.store!.shelf(window.shelfID)!.items.count < 6 { drain(0.05) }
+expect(populatedBadge.isHidden && window.frame == populatedLoadingFrame, "successful completion restores normal preview without resizing")
 expect(Array(shelves.store!.shelf(window.shelfID)!.items.suffix(2)).map(\.title) == ["promise-one.txt", "promise-two.txt"], "out-of-order promises preserve source order")
 for (index, name) in ["promise-one.txt", "promise-two.txt"].enumerated() {
     let writer = window.tableView(NSTableView(), pasteboardWriterForRow: 4 + index) as! NSPasteboardItem
@@ -155,7 +188,7 @@ for (index, name) in ["promise-one.txt", "promise-two.txt"].enumerated() {
 let failing = ShelfTestPromise("failed.txt", fail: true)
 expect(window.receivePromises([failing]), "failed import accepted asynchronously")
 for _ in 0..<100 where !window.feedbackText.contains("synthetic promise failure") { drain(0.05) }
-expect(window.feedbackText.contains("synthetic promise failure"), "provider failure is visible")
+expect(window.feedbackText.contains("synthetic promise failure") && populatedBadge.isHidden, "provider failure replaces the spinner with an error")
 expect(shelves.store!.shelf(window.shelfID)!.items.count == 6, "failure adds no false file")
 let slow = ShelfTestPromise("cancelled.txt", delay: 0.4)
 expect(window.receivePromises([slow]), "cancelled import starts")
@@ -646,6 +679,7 @@ expect(gridWindow.table.selectedRowIndexes == IndexSet(integer: 1), "filename in
 nativeGrid.keyDown(with: deleteKey)
 expect(shelves.store!.shelf(gridWindow.shelfID)!.items.map(\.id) == [gridIDs[0], gridIDs[2]], "Delete removes only the filename-selected tile")
 gridWindow.close()
+ResourceCaches.setBackground(false)
 let screenshotShelf = shelves.create()!
 for index in 1...4 {
     let url = fixtures.appendingPathComponent("Screenshot-\(index).png")
@@ -758,6 +792,7 @@ expect(shelves.store!.shelf(screenshotShelf.shelfID)!.items.count == 3
        && FileManager.default.fileExists(atPath: fixtures.appendingPathComponent("Screenshot-1.png").path),
        "context removal affects only the clicked shelf record and leaves the source file")
 screenshotShelf.close()
+ResourceCaches.setBackground(true)
 let collisionWindow = shelves.create()!
 let collisionProviders = [
     ShelfTestPromise("invoice.pdf", delay: 0.3, contents: "first"),
