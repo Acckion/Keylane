@@ -266,6 +266,31 @@ run)
 esac
 """.write(to: executable, atomically: true, encoding: .utf8)
 try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+// Opt-in GUI check. Leave a user's already-open Shortcuts session untouched.
+if ProcessInfo.processInfo.environment["KEYLANE_VERIFY_SHORTCUTS_NO_APP_LAUNCH"] == "1" {
+    precondition(ShortcutIconReader.runningApplication() == nil, "Close Shortcuts before running the no-launch check")
+    let workspace = NSWorkspace.shared.notificationCenter
+    var launched = false
+    let observation = workspace.addObserver(forName: NSWorkspace.didLaunchApplicationNotification,
+                                            object: nil, queue: .main) { notification in
+        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        if app?.bundleIdentifier == ShortcutIconReader.bundleIdentifier { launched = true }
+    }
+    defer { workspace.removeObserver(observation) }
+    let artworkFixture = SystemShortcutsController(active: false, executable: executable)
+    artworkFixture.start()
+    wait("catalog loads while Shortcuts is closed") { artworkFixture.entries.count == 1 && !artworkFixture.loading }
+    artworkFixture.launcherShown()
+    wait("Launcher refresh finishes") { !artworkFixture.loading }
+    artworkFixture.refresh(force: true)
+    wait("Settings refresh finishes") { !artworkFixture.loading }
+    RunLoop.current.run(until: Date().addingTimeInterval(2))
+    precondition(!launched && ShortcutIconReader.runningApplication() == nil, "Reading artwork must not launch Shortcuts")
+    precondition(artworkFixture.icons.isEmpty, "Fallback artwork while Shortcuts is closed")
+    artworkFixture.stop()
+    print("PASS Shortcuts stayed closed during startup, Launcher refresh, and Settings refresh with artwork enabled")
+}
+
 let fixture = SystemShortcutsController(loadsIcons: false, active: false, executable: executable)
 fixture.refresh(force: true)
 precondition(!fixture.loading && fixture.entries.isEmpty)
