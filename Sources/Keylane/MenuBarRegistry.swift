@@ -22,6 +22,7 @@ struct MenuBarCommand {
     var subtitle: String? = nil
     var tooltip: String? = nil
     var isAlternate = false
+    var rightAction: (() -> Void)? = nil
     var action: (() -> Void)? = nil
     static var separator: Self { Self(title: "", isSeparator: true) }
     static func heading(_ title: String) -> Self { Self(title: title, enabled: false, isSectionHeader: true) }
@@ -53,6 +54,7 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
     }
     @Published private(set) var descriptors: [Descriptor] = []
     private var registrations: [String: Registration] = [:]
+    private weak var highlightedContextRow: MenuBarContextRow?
     private let preferences: UserDefaults
     init(preferences: UserDefaults = .standard) { self.preferences = preferences }
     func register(id: String, owner: String, title: String, defaultVisible: Bool, presentation: MenuBarPresentation, commands: @escaping () -> [MenuBarCommand]) {
@@ -144,6 +146,11 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
         guard let entry = registrations[id], entry.tracking else { return }
         entry.item?.menu?.update()
     }
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        highlightedContextRow?.highlighted = false
+        highlightedContextRow = item?.view as? MenuBarContextRow
+        highlightedContextRow?.highlighted = true
+    }
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let id = menu.identifier?.rawValue, let entry = registrations[id] else { return }
         menu.removeAllItems()
@@ -173,13 +180,108 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
                     item.setValue(1, forKey: "preferredImageVisibility")
                 }
             }
-            if !command.children.isEmpty { let submenu = NSMenu(); populate(submenu, with: command.children); item.submenu = submenu }
+            if !command.children.isEmpty {
+                let submenu = NSMenu()
+                submenu.delegate = self
+                populate(submenu, with: command.children)
+                item.submenu = submenu
+            }
             if let action = command.action { let target = Action(action); item.target = target; item.action = #selector(Action.invoke(_:)); item.representedObject = target }
+            if command.enabled, let primary = command.action, let secondary = command.rightAction {
+                item.view = MenuBarContextRow(item: item, primary: primary, secondary: secondary)
+            }
             menu.addItem(item)
         }
     }
     // Internal inspection used by isolated integration checks, never exposing calendar content.
     func nativeItem(id: String) -> NSStatusItem? { registrations[id]?.item }
+}
+
+/// AppKit delivers secondary mouse events to a menu item's view. Only rows
+/// that need two callbacks use this renderer; built-in menus stay native.
+private final class MenuBarContextRow: NSView {
+    private weak var item: NSMenuItem?
+    private let primary: () -> Void
+    private let secondary: () -> Void
+    private let shortcut: String
+    private var pressed: Int?
+    var highlighted = false { didSet { if oldValue != highlighted { needsDisplay = true } } }
+
+    init(item: NSMenuItem, primary: @escaping () -> Void, secondary: @escaping () -> Void) {
+        self.item = item
+        self.primary = primary
+        self.secondary = secondary
+        let flags = item.keyEquivalentModifierMask
+        shortcut = item.keyEquivalent.isEmpty ? "" :
+            (flags.contains(.control) ? "⌃" : "") + (flags.contains(.option) ? "⌥" : "") +
+            (flags.contains(.shift) ? "⇧" : "") + (flags.contains(.command) ? "⌘" : "") + item.keyEquivalent.uppercased()
+        let font = NSFont.menuFont(ofSize: 0)
+        let titleWidth = (item.title as NSString).size(withAttributes: [.font: font]).width
+        let subtitleWidth = ((item.subtitle ?? "") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width
+        let keyWidth = (shortcut as NSString).size(withAttributes: [.font: font]).width
+        super.init(frame: NSRect(x: 0, y: 0, width: min(480, max(140, max(titleWidth, subtitleWidth) + keyWidth + 74)),
+                                 height: item.subtitle == nil ? 22 : 36))
+        autoresizingMask = [.width]
+        toolTip = item.toolTip
+        setAccessibilityElement(true)
+        setAccessibilityRole(.menuItem)
+        setAccessibilityLabel(item.title)
+        setAccessibilityHelp(item.toolTip)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let item else { return }
+        let active = highlighted || item.isHighlighted
+        if active {
+            NSColor.selectedContentBackgroundColor.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 5, yRadius: 5).fill()
+        }
+        let text = active ? NSColor.alternateSelectedControlTextColor : NSColor.labelColor
+        let secondaryText = active ? text : NSColor.secondaryLabelColor
+        let font = NSFont.menuFont(ofSize: 0)
+        let shortcutWidth = (shortcut as NSString).size(withAttributes: [.font: font]).width
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        let titleY: CGFloat = item.subtitle == nil ? (bounds.height - 16) / 2 : bounds.height - 19
+        func label(_ value: String, x: CGFloat, y: CGFloat, width: CGFloat, font: NSFont, color: NSColor) {
+            (value as NSString).draw(with: NSRect(x: x, y: y, width: max(0, width), height: 16),
+                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
+        }
+        if item.state == .on { label("✓", x: 10, y: titleY, width: 14, font: font, color: text) }
+        let hasIcon = item.image != nil
+        if let image = item.image {
+            image.draw(in: NSRect(x: 26, y: titleY, width: 15, height: 15))
+        }
+        let left: CGFloat = hasIcon ? 47 : 28
+        let width = bounds.width - left - shortcutWidth - 23
+        label(item.title, x: left, y: titleY, width: width, font: font, color: text)
+        if let subtitle = item.subtitle {
+            label(subtitle, x: left, y: 3, width: width, font: .systemFont(ofSize: 11), color: secondaryText)
+        }
+        label(shortcut, x: bounds.width - shortcutWidth - 12, y: titleY, width: shortcutWidth + 2,
+              font: font, color: secondaryText)
+    }
+
+    override func mouseDown(with event: NSEvent) { pressed = event.buttonNumber }
+    override func rightMouseDown(with event: NSEvent) { pressed = event.buttonNumber }
+    override func mouseUp(with event: NSEvent) { finish(event, action: primary) }
+    override func rightMouseUp(with event: NSEvent) { finish(event, action: secondary) }
+    override func accessibilityPerformPress() -> Bool {
+        guard let item, item.isEnabled, let menu = item.menu else { return false }
+        menu.cancelTracking()
+        primary()
+        return true
+    }
+    private func finish(_ event: NSEvent, action: () -> Void) {
+        defer { pressed = nil }
+        guard pressed == event.buttonNumber, bounds.contains(convert(event.locationInWindow, from: nil)),
+              let item, item.isEnabled, let menu = item.menu else { return }
+        menu.cancelTracking()
+        action()
+    }
 }
 
 /// A status-item-local destination; no global event tap or accessibility permission is required.

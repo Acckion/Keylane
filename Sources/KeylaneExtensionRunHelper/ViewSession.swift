@@ -70,7 +70,7 @@ enum ViewSession {
     }
 
     private struct Event: Codable {
-        enum Kind: String, Codable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formFocus, formSubmit, pickDate, menuAction }
+        enum Kind: String, Codable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formFocus, formSubmit, pickDate, menuAction, menuRightClick }
         let kind: Kind
         let actionID: String?
         let query: String?
@@ -153,7 +153,7 @@ enum ViewSession {
             let event: [String: Any]
             if let session {
                 guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, request.mode == nil, request.invocation == nil, request.arguments == nil, request.identity == nil, request.preferencesJSON == nil, let input = request.event,
-                      let receive, (input.kind == .listSelect || ([Event.Kind.action, .toastAction, .search, .listDropdown, .tag, .formEdit, .formBlur, .formFocus, .formSubmit, .pickDate, .menuAction].contains(input.kind) == (input.actionID != nil))),
+                      let receive, (input.kind == .listSelect || ([Event.Kind.action, .toastAction, .search, .listDropdown, .tag, .formEdit, .formBlur, .formFocus, .formSubmit, .pickDate, .menuAction, .menuRightClick].contains(input.kind) == (input.actionID != nil))),
                       ([Event.Kind.search, .listQuery, .listDropdownQuery].contains(input.kind) == (input.query != nil)),
                       ([Event.Kind.formEdit, .formBlur, .formFocus, .formSubmit, .pickDate].contains(input.kind) == (input.values != nil)),
                       (input.values?.count ?? 0) <= 48,

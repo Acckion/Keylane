@@ -8,6 +8,7 @@ extension Delegate {
         let scope = extensionNavigationScope()
         let target = previousApplication
         var selection = MacOSReviewedFileSelection()
+        let owner = FilePresentationOwner.extensionActivation(UUID())
         return { [weak self] interaction, current in
             guard let self, scope(), current(), !Task.isCancelled else { return nil }
             switch interaction {
@@ -18,6 +19,13 @@ extension Delegate {
             case .operation(let action):
                 let url = action.target.flatMap { action.kind == .browser ? URL(string: $0) : selection.resolve(token: $0) }
                 guard action.target == nil || url != nil else { return nil }
+                if [.openWith, .preview].contains(action.kind) {
+                    guard let window = self.window, window.isKeyWindow, window.isVisible, window.attachedSheet == nil,
+                          let token = action.target, let url else { return nil }
+                    return await self.extensionSelectedFilePresentation(action.kind, url: url, owner: owner) {
+                        current() && scope() && window.isVisible && selection.resolve(token: token) == url
+                    }
+                }
                 return await self.extensionDesktopOperation(action, url: url, target: target, current: { current() && scope() })
             case .clipboardHistory, .trash:
                 guard let window = self.window, window.isVisible else { return nil }
@@ -159,6 +167,40 @@ extension Delegate {
             value = info
         }
         return try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
+    }
+
+    /// These panels only live while the selected-file lease is current. Quick
+    /// Look completes when its visible preview closes, not when a window is queued.
+    @MainActor func extensionSelectedFilePresentation(_ kind: MacOSReviewedDesktopAction.Kind, url: URL,
+        owner: FilePresentationOwner, current: @escaping @MainActor () -> Bool) async -> Data? {
+        guard current(), !Task.isCancelled else { return nil }
+        let done = Data("{}".utf8)
+        switch kind {
+        case .preview:
+            let preview = FilePreview.shared
+            preview.show(url, owner: owner)
+            guard preview.isVisible(owner: owner) else { return nil }
+            defer { preview.dismiss(owner: owner) }
+            while preview.isVisible(owner: owner) {
+                guard current(), !Task.isCancelled else { return nil }
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return nil }
+            }
+            return current() && !Task.isCancelled ? done : nil
+        case .openWith:
+            extensionDesktopFocusHolds += 1
+            defer { extensionDesktopFocusHolds -= 1 }
+            let opened: Bool = await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    guard current(), !Task.isCancelled else { continuation.resume(returning: false); return }
+                    FileActionsWindow.shared.show([url], page: "open", owner: owner, authorization: current,
+                                                  completion: { continuation.resume(returning: $0) })
+                }
+            } onCancel: {
+                Task { @MainActor in FileActionsWindow.shared.dismiss(owner: owner) }
+            }
+            return opened && current() && !Task.isCancelled ? done : nil
+        default: return nil
+        }
     }
 
     @MainActor func extensionDesktopOperation(_ action: MacOSReviewedDesktopAction, url: URL?, target: NSRunningApplication?,

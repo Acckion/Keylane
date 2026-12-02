@@ -232,7 +232,8 @@ package enum MacOSReviewedRaycastAPI {
         if (api === getSelectedFinderItems) return grants.includes("desktop.finder.selection");
         if (api === getSelectedText) return grants.includes("desktop.selection.read");
         if (api === open) return grants.includes("files.selection.open") || grants.includes("desktop.web.open");
-        if (api === showInFinder) return grants.includes("files.selection.open");
+        if (api === showInFinder || api === __keylanePreviewSelectedFile || api === __keylaneOpenSelectedFileWith)
+          return grants.includes("files.selection.open");
         if (api === trash) return grants.includes("files.selection.trash");
         if (api === showHUD || api === showToast || api === Toast) return typeof globalThis.keylane.toast === "function";
         if (api === clearSearchBar) return typeof globalThis.keylane.clearSearch === "function";
@@ -333,6 +334,19 @@ package enum MacOSReviewedRaycastAPI {
     }
     export async function showInFinder(target) {
       desktopOperation("reveal", "files.selection.open", { target });
+    }
+
+    async function selectedFilePresentation(kind, target) {
+      if (typeof target !== "string" || !/^\/selection\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(target))
+        throw new TypeError("Choose a selected file");
+      desktopOperation(kind, "files.selection.open", { target });
+    }
+    // Native Keylane bridges. Raycast's JSX Actions still belong to view commands.
+    export async function __keylanePreviewSelectedFile(target) {
+      await selectedFilePresentation("preview", target);
+    }
+    export async function __keylaneOpenSelectedFileWith(target) {
+      await selectedFilePresentation("openWith", target);
     }
 
     export async function trash(target) {

@@ -13,7 +13,7 @@ final class MacOSExtensionMenuBarCommand {
     private weak var delegate: Delegate?
     private var job: Task<Void, Never>?
     private var timer: Task<Void, Never>?
-    private var queued: (String, Menu)?
+    private var queued: (action: String, menu: Menu, rightClick: Bool)?
     private var active = false
     private var sleeping = false
     private var snapshot: Menu?
@@ -106,10 +106,10 @@ final class MacOSExtensionMenuBarCommand {
         }
     }
 
-    private func fetch(input: MacOSReviewedCommandLifecycle.Input, action: String? = nil, expected: Menu? = nil) {
+    private func fetch(input: MacOSReviewedCommandLifecycle.Input, action: String? = nil, expected: Menu? = nil, rightClick: Bool = false) {
         guard isCurrent else { return }
         if job != nil {
-            if let action, let expected { queued = (action, expected) }
+            if let action, let expected { queued = (action, expected, rightClick) }
             return
         }
         job = Task { @MainActor [weak self] in
@@ -118,7 +118,9 @@ final class MacOSExtensionMenuBarCommand {
                 self.job = nil
                 if let queued = self.queued {
                     self.queued = nil
-                    if self.snapshot?.items == queued.1.items { self.fetch(input: .init(), action: queued.0, expected: queued.1) }
+                    if self.snapshot?.items == queued.menu.items {
+                        self.fetch(input: .init(), action: queued.action, expected: queued.menu, rightClick: queued.rightClick)
+                    }
                 }
             }
             let mailbox = MacOSReviewedViewSession.Mailbox()
@@ -134,7 +136,7 @@ final class MacOSExtensionMenuBarCommand {
                         next = menu
                         return
                     }
-                    delivered = mailbox.submit(.action(.menuAction(action)), revision: revision)
+                    delivered = mailbox.submit(.action(.menuAction(action, rightClick: rightClick)), revision: revision)
                 } else {
                     next = menu
                     mailbox.submit(.finish, revision: revision)
@@ -175,15 +177,17 @@ final class MacOSExtensionMenuBarCommand {
                     if let flag = masks[$1] { $0.insert(flag) }
                 }
                 @MainActor func make(_ leaf: Menu.Item, alternate: Bool) -> MenuBarCommand {
-                    .init(title: leaf.title ?? "", symbol: ExtensionPageIcon.symbol(leaf.icon), enabled: leaf.enabled == true,
+                    let perform: (Bool) -> Void = { [weak self] rightClick in
+                        MainActor.assumeIsolated {
+                            guard let self, self.snapshot?.items == expected?.items, leaf.enabled == true else { return }
+                            self.fetch(input: .init(), action: leaf.id, expected: expected, rightClick: rightClick)
+                        }
+                    }
+                    return .init(title: leaf.title ?? "", symbol: ExtensionPageIcon.symbol(leaf.icon), enabled: leaf.enabled == true,
                         checked: leaf.checked == true, keyEquivalent: key.count == 1 ? key : "",
                         keyModifiers: alternate ? modifiers.union(.option) : modifiers,
-                        subtitle: leaf.subtitle, tooltip: leaf.tooltip, isAlternate: alternate, action: { [weak self] in
-                            MainActor.assumeIsolated {
-                                guard let self, self.snapshot?.items == expected?.items, leaf.enabled == true else { return }
-                                self.fetch(input: .init(), action: leaf.id, expected: expected)
-                            }
-                        })
+                        subtitle: leaf.subtitle, tooltip: leaf.tooltip, isAlternate: alternate,
+                        rightAction: leaf.enabled == true ? { perform(true) } : nil, action: { perform(false) })
                 }
                 return [make(item, alternate: false)] + (item.alternates ?? []).map { make($0, alternate: true) }
             }

@@ -651,8 +651,8 @@ package enum MacOSReviewedRaycastViewAdapter {
         } else if (event.kind === "formSubmit" || event.kind === "pickDate") {
           observe(handlers.get((event.kind === "formSubmit" ? "submit:" : "pick:") + event.actionID)?.(
             event.kind === "formSubmit" ? event.values : event.values.date));
-        } else if (event.kind === "menuAction") {
-          observe(handlers.get("menu:" + event.actionID)?.({ type: "left-click" }));
+        } else if (event.kind === "menuAction" || event.kind === "menuRightClick") {
+          observe(handlers.get("menu:" + event.actionID)?.({ type: event.kind === "menuRightClick" ? "right-click" : "left-click" }));
         } else if (event.kind === "tag") {
           observe(handlers.get("tag:" + event.actionID)?.());
         } else if (event.kind === "search") {

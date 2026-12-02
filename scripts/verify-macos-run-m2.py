@@ -319,7 +319,7 @@ def main():
                 modes.extend(["view-production-b06-grid-form", "view-production-b06-file-denied",
                               "view-production-b06-form-state", "view-production-b06-form-state-denied"])
             if args.batch_07:
-                modes.extend(["view-production-b07-menu", "view-production-b07-alternate", "view-production-b07-background", "view-production-b07-invalid"])
+                modes.extend(["view-production-b07-menu", "view-production-b07-alternate", "view-production-b07-right-click", "view-production-b07-background", "view-production-b07-invalid"])
             if args.batch_07_countdown:
                 modes.append("view-production-b07-countdown")
             for mode in modes:
@@ -345,7 +345,7 @@ def main():
                 cases[mode] = result.returncode == 0 and not broker.helper_pids(helper)
         if args.batch_08:
             bundle_reviewed_fixture(host, task, args.batch_03, "Batch08NoView")
-            for suffix in ["allowed", "failed-paste", "background", "denied"]:
+            for suffix in ["allowed", "failed-paste", "background", "denied", "file-ui-accepted", "file-ui-cancelled", "file-ui-revoked"]:
                 mode = "batch-08-no-view-" + suffix
                 result = subprocess.run([str(host), mode, str(task)], timeout=10, capture_output=True, text=True)
                 if result.returncode:

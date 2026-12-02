@@ -49,13 +49,6 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
             "clipboard.read", "desktop.web.open", "files.selection.open", "desktop.applications.read",
             "desktop.selection.read", "desktop.finder.selection", "clipboard.history.read", "files.selection.trash"]
 
-        var supportedWithoutView: Bool {
-            switch self {
-            case .operation(let operation): operation.kind != .openWith
-            case .query, .clipboardHistory, .trash: true
-            }
-        }
-
         init?(method: String?, payload: String?) {
             guard let payload else { return nil }
             switch method {
@@ -71,7 +64,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
             case "operation":
                 guard payload.utf8.count <= 16 * 1024,
                       let action = try? JSONDecoder().decode(MacOSReviewedDesktopAction.self, from: Data(payload.utf8)),
-                      action.valid, [.copy, .paste, .clear, .open, .openWith, .browser, .reveal].contains(action.kind) else { return nil }
+                      action.valid, [.copy, .paste, .clear, .open, .openWith, .browser, .reveal, .preview].contains(action.kind) else { return nil }
                 self = .operation(action)
             case "query":
                 let parts = payload.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)

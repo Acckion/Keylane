@@ -161,7 +161,7 @@ package enum MacOSReviewedViewSession {
     }
 
     package struct Event: Encodable, Sendable {
-        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formFocus, formSubmit, pickDate, menuAction }
+        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formFocus, formSubmit, pickDate, menuAction, menuRightClick }
         private let kind: Kind
         fileprivate var allowsDesktopAction: Bool { remembered != true && [.action, .formSubmit, .confirm, .toastAction].contains(kind) }
         private let actionID: String?
@@ -195,7 +195,9 @@ package enum MacOSReviewedViewSession {
         package static func pickDate(_ id: String, value: String) -> Self {
             .init(kind: .pickDate, actionID: id, values: ["date": .text(value)])
         }
-        package static func menuAction(_ id: String) -> Self { .init(kind: .menuAction, actionID: id) }
+        package static func menuAction(_ id: String, rightClick: Bool = false) -> Self {
+            .init(kind: rightClick ? .menuRightClick : .menuAction, actionID: id)
+        }
         static let data = Self(kind: .data, actionID: nil)
         package static let back = Self(kind: .back, actionID: nil)
 
@@ -235,7 +237,7 @@ package enum MacOSReviewedViewSession {
                 guard let actionID, let values, values.count == 1, case let .text(value)? = values["date"],
                       let date = snapshot.actions.lazy.compactMap({ $0.leaf(actionID)?.date }).first else { return false }
                 return date.accepts(value)
-            case .menuAction: return actionID.map { snapshot.menu?.contains($0) == true } == true
+            case .menuAction, .menuRightClick: return actionID.map { snapshot.menu?.contains($0) == true } == true
             case .confirm, .dismiss, .data: return false
             case .action:
                 guard let actionID else { return false }

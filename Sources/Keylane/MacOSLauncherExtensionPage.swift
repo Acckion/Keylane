@@ -598,21 +598,10 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         case .operation(let operation):
             let url = operation.target.flatMap { operation.kind == .browser ? URL(string: $0) : resolveDesktopFile($0) }
             guard operation.target == nil || url != nil else { return nil }
-            if operation.kind == .openWith, let url, let token = operation.target {
-                let owner = FilePresentationOwner.extensionActivation(visit)
-                delegate.extensionDesktopFocusHolds += 1
-                defer { delegate.extensionDesktopFocusHolds -= 1 }
-                let opened: Bool = await withTaskCancellationHandler {
-                    await withCheckedContinuation { continuation in
-                        guard active() else { continuation.resume(returning: false); return }
-                        FileActionsWindow.shared.show([url], page: "open", owner: owner,
-                            authorization: { [weak self] in active() && self?.resolveDesktopFile(token) == url },
-                            completion: { continuation.resume(returning: $0) })
-                    }
-                } onCancel: {
-                    Task { @MainActor in FileActionsWindow.shared.dismiss(owner: owner) }
+            if [.openWith, .preview].contains(operation.kind), let url, let token = operation.target {
+                return await delegate.extensionSelectedFilePresentation(operation.kind, url: url, owner: .extensionActivation(visit)) {
+                    active() && self.resolveDesktopFile(token) == url
                 }
-                return opened ? Data("{}".utf8) : nil
             }
             return await delegate.extensionDesktopOperation(operation, url: url, target: delegate.previousApplication, current: active)
         case .clipboardHistory, .trash:

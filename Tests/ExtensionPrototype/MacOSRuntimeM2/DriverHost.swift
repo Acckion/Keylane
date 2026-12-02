@@ -93,13 +93,25 @@ import os
                         return Data("{}".utf8)
                     case .operation(let action) where action.kind == .paste && action.text == "fixture" && scenario == "allowed":
                         return Data("{}".utf8)
+                    case .operation(let action) where [.preview, .openWith].contains(action.kind) && action.target == token:
+                        if scenario == "file-ui-revoked" {
+                            lease.withLock { $0 = false }
+                            return nil
+                        }
+                        return scenario == "file-ui-accepted" ? Data("{}".utf8) : nil
                     default: return nil
                     }
                 }
-                try await MacOSNoViewCapabilities.$desktop.withValue(desktop) {
-                    try await driver.run(bytes: bytes, ticket: ticket)
-                }
-                exit(calls == (scenario == "background" || scenario == "denied" ? 0 : 7) ? 0 : 1)
+                do {
+                    try await MacOSNoViewCapabilities.$desktop.withValue(desktop) {
+                        try await driver.run(bytes: bytes, ticket: ticket)
+                    }
+                } catch where scenario == "file-ui-revoked" && calls == 2 && !lease.withLock({ $0 }) { exit(0) }
+                let expected = if scenario == "background" || scenario == "denied" { 0 }
+                    else if scenario == "file-ui-revoked" { -1 }
+                    else if scenario.hasPrefix("file-ui-") { 3 }
+                    else { 7 }
+                exit(calls == expected ? 0 : 1)
             } catch {
                 FileHandle.standardError.write(Data(String(describing: error).utf8))
                 exit(1)
@@ -823,7 +835,8 @@ import os
         let isPublic = mode.hasSuffix("countdown")
         let background = mode.hasSuffix("background")
         let invalid = mode.hasSuffix("invalid")
-        let alternate = mode.hasSuffix("alternate")
+        let rightClick = mode.hasSuffix("right-click")
+        let alternate = mode.hasSuffix("alternate") || rightClick
         let input = MacOSReviewedCommandLifecycle.Input(type: background ? .background : .userInitiated,
             context: #"{"label":"测试"}"#, fallbackText: "fallback")
         let context = RaycastStoreInstallCoordinator.RunContext(installation: context.installation, commandID: context.commandID,
@@ -841,7 +854,7 @@ import os
                 else { completed = true; mailbox.submit(.finish, revision: revision) }
                 return
             }
-            guard menu.title == (alternate && clicked ? "Alternate clicked" : "menu"), menu.tooltip == (background ? "background" : "userInitiated"),
+            guard menu.title == (alternate && clicked ? (rightClick ? "Alternate right-clicked" : "Alternate clicked") : "menu"), menu.tooltip == (background ? "background" : "userInitiated"),
                   let section = menu.items.first, let items = section.children?.first?.children,
                   items.count == 3, items[1].kind == .separator, items[0].shortcut?.modifiers == ["cmd", "shift"],
                   let option = items[0].alternates?.first, option.enabled == true, option.title == "Alternate" else {
@@ -851,7 +864,7 @@ import os
                 completed = true
                 mailbox.submit(.finish, revision: revision)
             } else {
-                clicked = mailbox.submit(.action(.menuAction(invalid ? items[2].id : alternate ? option.id : items[0].id)), revision: revision)
+                clicked = mailbox.submit(.action(.menuAction(invalid ? items[2].id : alternate ? option.id : items[0].id, rightClick: rightClick)), revision: revision)
             }
         }
         do {

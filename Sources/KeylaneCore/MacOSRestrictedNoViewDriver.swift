@@ -243,7 +243,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             }
             guard let id = frame.id, id == sequence + 1, id <= 8,
                   let action = MacOSReviewedDesktopAction.Interaction(method: frame.method, payload: frame.payload),
-                  action.supportedWithoutView, grants.contains(action.capability) else { throw Failure.rejected }
+                  grants.contains(action.capability) else { throw Failure.rejected }
             sequence = id
             pending = Task { @MainActor in
                 let current: @Sendable () -> Bool = { ticket.allowsEffect(action.capability) }

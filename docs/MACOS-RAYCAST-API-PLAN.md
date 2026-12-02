@@ -338,3 +338,13 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 剪贴板历史按实际复制顺序提供文本、限额 HTML 或单个本机文件引用。宿主先取得当次历史授权，文件还需要用户确认具体路径，并在同意后重验文件身份。扩展只得到临时引用，不读真实路径，不恢复系统传输素材。程序调用 `showInFinder` 现在等待 Finder 接受定位才能完成。文件或无法验证的富文本粘贴、无界面命令的 Quick Look 与打开方式不在本次接入内；图片不是冻结的 Raycast 剪贴板返回类型。参考 [Raycast 剪贴板接口](https://developers.raycast.com/api-reference/clipboard)。
 
 验证：98 项 Apple Development 签名运行检查通过。新增场景覆盖记忆确认不产生桌面手势、备用菜单回调及单文件历史引用；Finder 定位复验成功回执、原始路径和外部引用拒绝。原生 AppKit 菜单夹具确认备用项、Option 快捷键、副标题、提示和动作派发。61 项定向 Swift 用例通过，1 项可选公网用例跳过，81 项发布脚本测试通过。未安装或操作真实剪贴板。见 [签名记录](evidence/macos-runtime-m2/batch-03-07-08-native-interactions-signed.json)。
+
+### 第 07／08 批续作：右键和无界面文件面板
+
+2026-12-02 · EXT-03 · [草稿 PR #261](https://github.com/Acckion/Keylane/pull/261) · 已同步 `dev bbee4c88`。
+
+- 菜单项右键通过 AppKit 菜单项视图捕获，仅对有双按键回调的扩展菜单项启用，内置菜单仍用标准行。左右键均校验当前菜单快照，右键送 `right-click`，键盘和无障碍激活仍走普通动作。右键不赋予新的桌面动作能力。参考 [AppKit 菜单项视图](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/MenuList/Articles/ViewsInMenuItems.html)。
+- 无界面命令可在前台仍聚焦的 Keylane 中通过 `__keylanePreviewSelectedFile`／`__keylaneOpenSelectedFileWith` 使用已有文件授权和当次临时引用。它们是 Keylane 桥接入口，不把 Raycast 的 JSX 动作变成无界面公共 API。Quick Look 等已显示的预览关闭后完成。「打开方式」仅在系统实际打开成功时完成；取消、撤权、过期或替换的引用均不产生成功回执。
+- 安装版状态栏物理右键、Option 样式、菜单跟踪刷新，以及 Quick Look／打开方式窗口与应用焦点仍待实机验收。文件或无法验证的富文本粘贴、Markdown 实时高亮仍是实现差异，并非已交付接口。
+
+验证：102 项 Apple Development 签名运行检查通过，新增 4 项覆盖右键回调及文件面板成功、取消和撤权。另有 AppKit 合成事件检查确认右键、移出后松手取消、无障碍按下与 Option 元数据；未实际打开用户菜单。61 项 Swift 定向测试（外加 1 项公网用例跳过）和 81 项发布脚本测试通过。见 [签名报告](evidence/macos-runtime-m2/batch-07-08-secondary-click-file-ui-signed.json)。
