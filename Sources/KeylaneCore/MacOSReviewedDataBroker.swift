@@ -4,7 +4,7 @@ import Foundation
 /// grants and the active ticket are checked again before network I/O.
 final class MacOSReviewedDataBroker: @unchecked Sendable {
     struct Command: Decodable, Equatable, Sendable {
-        enum Kind: String, Decodable, Sendable { case fetch, cancel, desktop, interaction }
+        enum Kind: String, Decodable, Sendable { case fetch, cancel, desktop, interaction, streamOpen, streamRead, streamClose }
         let kind: Kind
         let id: Int
         let url: String?
@@ -12,6 +12,7 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
         let headers: [String: String]?
         let body: Data?
         let redirect: String?
+        let stream: Int?
     }
 
     struct Reply: Encodable, Sendable {
@@ -25,6 +26,7 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
 
     private let lock = NSLock()
     private var tasks: [Int: Task<Void, Never>] = [:]
+    private var streams: [Int: MacOSReviewedHTTPBodyStream] = [:]
     private var completed: [Reply] = []
     private var lastID = 0
     private var closed = false
@@ -53,11 +55,12 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
             var occupied = Set(tasks.keys).union(completed.map(\.id))
             for command in commands {
                 guard (1...64).contains(command.id) else { throw MacOSReviewedViewSession.Failure.invalidReply }
-                if command.kind != .fetch, command.body != nil || command.redirect != nil {
+                if (command.kind != .fetch && command.kind != .streamOpen && (command.body != nil || command.redirect != nil)) ||
+                    (command.kind != .streamRead && command.stream != nil) {
                     throw MacOSReviewedViewSession.Failure.invalidReply
                 }
                 switch command.kind {
-                case .cancel:
+                case .cancel, .streamClose:
                     guard command.id <= issued, command.url == nil, command.method == nil, command.headers == nil else {
                         throw MacOSReviewedViewSession.Failure.invalidReply
                     }
@@ -77,7 +80,13 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     }
                     occupied.insert(command.id)
                     issued = command.id
-                case .fetch:
+                case .streamRead:
+                    guard command.id > issued, let stream = command.stream, (1...issued).contains(stream),
+                          command.url == nil, command.method == nil, command.headers == nil, occupied.count < 8
+                    else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                    occupied.insert(command.id)
+                    issued = command.id
+                case .fetch, .streamOpen:
                     guard command.id > issued, let url = command.url, url.utf8.count <= 2048,
                           let method = command.method, method.count <= 8,
                           let headers = command.headers, headers.count <= MacOSReviewedHTTP.requestHeaderLimit,
@@ -97,9 +106,10 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
         try validate(commands)
         for command in commands {
             switch command.kind {
-            case .cancel:
+            case .cancel, .streamClose:
                 lock.withLock {
                     tasks.removeValue(forKey: command.id)?.cancel()
+                    streams.removeValue(forKey: command.id)?.close()
                     completed.removeAll { $0.id == command.id }
                 }
             case .interaction:
@@ -140,7 +150,30 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                         }
                     }
                 }
-            case .fetch:
+            case .streamRead:
+                try lock.withLock {
+                    guard !closed, command.id > lastID, tasks.count + completed.count < 8, let handle = command.stream
+                    else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                    lastID = command.id
+                    guard tasks.count < 4, let stream = streams[handle] else {
+                        completed.append(.init(id: command.id, error: "unavailable"))
+                        return
+                    }
+                    tasks[command.id] = Task { [weak self] in
+                        do {
+                            let bytes = try await stream.next()
+                            if bytes == nil { self?.closeStream(handle) }
+                            self?.complete(.init(id: command.id, status: bytes == nil ? 204 : 200,
+                                headers: [:], body: bytes ?? Data(), url: "stream"))
+                        } catch {
+                            self?.closeStream(handle)
+                            if !(error is CancellationError) {
+                                self?.complete(.init(id: command.id, error: (error as? MacOSReviewedHTTP.Failure)?.rawValue ?? "unavailable"))
+                            }
+                        }
+                    }
+                }
+            case .fetch, .streamOpen:
                 guard let url = command.url, url.utf8.count <= 2048,
                       let method = command.method, method.count <= 8,
                       let headers = command.headers, headers.count <= MacOSReviewedHTTP.requestHeaderLimit,
@@ -166,6 +199,11 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                         do {
                             try Task.checkCancellation()
                             guard permitted() else { throw MacOSReviewedHTTP.Failure.denied }
+                            if command.kind == .streamOpen {
+                                let stream = try await transport.openJSON(request, allowAuthentication: request.authenticated, authorized: permitted)
+                                self?.completeStream(command.id, stream)
+                                return
+                            }
                             let value = try await transport.fetch(request, allowAuthentication: request.authenticated, authorized: permitted)
                             try Task.checkCancellation()
                             guard permitted() else { throw MacOSReviewedHTTP.Failure.denied }
@@ -179,6 +217,26 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    private func completeStream(_ id: Int, _ stream: MacOSReviewedHTTPBodyStream) {
+        lock.withLock {
+            guard !closed, tasks.removeValue(forKey: id) != nil else {
+                stream.close()
+                return
+            }
+            guard streams.count < 2 else {
+                stream.close()
+                completed.append(.init(id: id, error: "limit"))
+                return
+            }
+            streams[id] = stream
+            completed.append(.init(id: id, status: 200, headers: [:], body: Data(), url: "stream:\(id)"))
+        }
+    }
+
+    private func closeStream(_ id: Int) {
+        lock.withLock { streams.removeValue(forKey: id)?.close() }
     }
 
     private func complete(_ reply: Reply) {
@@ -197,6 +255,8 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
             closed = true
             for task in tasks.values { task.cancel() }
             tasks.removeAll()
+            streams.values.forEach { $0.close() }
+            streams.removeAll()
             completed.removeAll()
         }
     }

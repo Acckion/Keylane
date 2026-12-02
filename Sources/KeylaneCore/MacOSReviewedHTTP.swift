@@ -79,16 +79,20 @@ struct MacOSReviewedHTTP: Sendable {
     }
 
     typealias Resolve = @Sendable (String) async throws -> [IPv4Address]
+    typealias OpenStream = @Sendable (Destination, IPv4Address, Data) async throws -> MacOSReviewedHTTPBodyStream.Source
     typealias ExchangeBytes = @Sendable (Destination, IPv4Address, Data) async throws -> Data
     private let hosts: Set<String>
     private let resolve: Resolve
     private let exchange: ExchangeBytes
+    private let openStream: OpenStream
 
     init(hosts: Set<String>, resolve: @escaping Resolve = { try await resolvePublicIPv4($0) },
-         exchange: @escaping ExchangeBytes = { try await Connection.request($0, address: $1, bytes: $2) }) {
+         exchange: @escaping ExchangeBytes = { try await Connection.request($0, address: $1, bytes: $2) },
+         openStream: @escaping OpenStream = { try await Connection.open($0, address: $1, bytes: $2) }) {
         self.hosts = hosts
         self.resolve = resolve
         self.exchange = exchange
+        self.openStream = openStream
     }
 
     private static func validAuthorization(_ value: String) -> Bool {
@@ -114,16 +118,7 @@ struct MacOSReviewedHTTP: Sendable {
               input.body == nil || input.writes,
               input.redirect == nil || input.redirect == "follow" || input.redirect == "error" else { throw Failure.denied }
         guard (input.body?.count ?? 0) <= Self.requestBodyLimit else { throw Failure.limit }
-        var headers: [String: String] = [:]
-        for (name, value) in input.headers {
-            let lower = name.lowercased()
-            guard headers[lower] == nil, value.utf8.count <= 512,
-                  value.utf8.allSatisfy({ (32...126).contains($0) }) else { throw Failure.denied }
-            if lower == "authorization" {
-                guard allowAuthentication, Self.validAuthorization(value) else { throw Failure.denied }
-            } else if !Self.requestHeaders.contains(lower) { throw Failure.denied }
-            headers[lower] = value
-        }
+        var headers = try Self.checkedHeaders(input, allowAuthentication: allowAuthentication)
         var destination = try Destination(input.url, allowing: hosts)
         let origin = destination.host
         guard !(input.writes || input.authenticated) || destination.scheme == "https" else { throw Failure.denied }
@@ -153,6 +148,57 @@ struct MacOSReviewedHTTP: Sendable {
                 headers.removeValue(forKey: "idempotency-key")
             }
             destination = next
+        }
+        throw Failure.denied
+    }
+
+    private static func checkedHeaders(_ input: Request, allowAuthentication: Bool) throws -> [String: String] {
+        guard input.headers.count <= requestHeaderLimit else { throw Failure.denied }
+        var headers: [String: String] = [:]
+        for (name, value) in input.headers {
+            let lower = name.lowercased()
+            guard headers[lower] == nil, value.utf8.count <= 512,
+                  value.utf8.allSatisfy({ (32...126).contains($0) }) else { throw Failure.denied }
+            if lower == "authorization" {
+                guard allowAuthentication, Self.validAuthorization(value) else { throw Failure.denied }
+            } else if !Self.requestHeaders.contains(lower) { throw Failure.denied }
+            headers[lower] = value
+        }
+        return headers
+    }
+
+    func openJSON(_ input: Request, allowAuthentication: Bool,
+                  authorized: @escaping @Sendable () -> Bool) async throws -> MacOSReviewedHTTPBodyStream {
+        guard input.method == "GET", input.body == nil,
+              input.redirect == nil || input.redirect == "follow" || input.redirect == "error" else { throw Failure.denied }
+        let headers = try Self.checkedHeaders(input, allowAuthentication: allowAuthentication)
+        var destination = try Destination(input.url, allowing: hosts)
+        let host = destination.host
+        guard !input.authenticated || destination.scheme == "https" else { throw Failure.denied }
+        for hop in 0...2 {
+            try Task.checkCancellation()
+            guard authorized() else { throw Failure.denied }
+            let answers = try await resolve(destination.host)
+            try Task.checkCancellation()
+            guard authorized(), !answers.isEmpty, answers.count <= 16, answers.allSatisfy(Self.isPublic),
+                  let address = answers.first else { throw Failure.denied }
+            let source = try await openStream(destination, address, destination.wire(method: "GET", headers: headers, body: nil))
+            let stream = MacOSReviewedHTTPBodyStream(source: source, authorized: authorized)
+            do {
+                let (status, fields) = try await stream.readHeader()
+                if (200...299).contains(status), status != 204 { return stream }
+                source.close()
+                guard [301, 302, 303, 307, 308].contains(status) else { throw Failure.response }
+                guard input.redirect != "error", hop < 2, let location = fields["location"], !location.contains("\\"),
+                      location.utf8.allSatisfy({ (33...126).contains($0) }),
+                      let redirect = URL(string: location, relativeTo: destination.url)?.absoluteURL else { throw Failure.denied }
+                let next = try Destination(redirect.absoluteString, allowing: hosts)
+                guard next.host == host, destination.scheme != "https" || next.scheme == "https" else { throw Failure.denied }
+                destination = next
+            } catch {
+                source.close()
+                throw error
+            }
         }
         throw Failure.denied
     }
@@ -219,6 +265,27 @@ struct MacOSReviewedHTTP: Sendable {
         guard wire.count <= headerLimit + bodyLimit + 16 * 1024,
               let marker = wire.range(of: Data([13, 10, 13, 10])), marker.lowerBound <= headerLimit,
               let header = String(data: wire[..<marker.lowerBound], encoding: .ascii) else { throw Failure.response }
+        let (code, fields) = try parseHeader(header)
+        let body = Data(wire[marker.upperBound...])
+        let decoded: Data
+        if head || code == 204 || code == 304 {
+            guard body.isEmpty else { throw Failure.response }
+            decoded = Data()
+        } else if let transfer = fields["transfer-encoding"] {
+            guard transfer.lowercased() == "chunked", fields["content-length"] == nil else { throw Failure.response }
+            decoded = try decodeChunks(body)
+        } else {
+            guard body.count <= bodyLimit else { throw Failure.limit }
+            if let length = fields["content-length"] {
+                guard !length.isEmpty, length.utf8.allSatisfy({ (48...57).contains($0) }), Int(length) == body.count else { throw Failure.response }
+            }
+            decoded = body
+        }
+        return .init(status: code, headers: fields.filter { ["content-type", "etag", "last-modified", "location"].contains($0.key) },
+                     body: decoded, url: url)
+    }
+
+    static func parseHeader(_ header: String) throws -> (Int, [String: String]) {
         let lines = header.components(separatedBy: "\r\n")
         guard let first = lines.first, lines.count <= 81 else { throw Failure.response }
         let status = first.split(separator: " ", maxSplits: 2)
@@ -237,23 +304,7 @@ struct MacOSReviewedHTTP: Sendable {
             }
         }
         guard fields["content-encoding"]?.lowercased() ?? "identity" == "identity" else { throw Failure.response }
-        let body = Data(wire[marker.upperBound...])
-        let decoded: Data
-        if head || code == 204 || code == 304 {
-            guard body.isEmpty else { throw Failure.response }
-            decoded = Data()
-        } else if let transfer = fields["transfer-encoding"] {
-            guard transfer.lowercased() == "chunked", fields["content-length"] == nil else { throw Failure.response }
-            decoded = try decodeChunks(body)
-        } else {
-            guard body.count <= bodyLimit else { throw Failure.limit }
-            if let length = fields["content-length"] {
-                guard !length.isEmpty, length.utf8.allSatisfy({ (48...57).contains($0) }), Int(length) == body.count else { throw Failure.response }
-            }
-            decoded = body
-        }
-        return .init(status: code, headers: fields.filter { ["content-type", "etag", "last-modified", "location"].contains($0.key) },
-                     body: decoded, url: url)
+        return (code, fields)
     }
 
     private static func decodeChunks(_ body: Data) throws -> Data {
@@ -342,19 +393,59 @@ struct MacOSReviewedHTTP: Sendable {
             } onCancel: { stream.finish(.failure(CancellationError())) }
         }
 
-        private func start(_ bytes: Data) {
+        static func open(_ destination: Destination, address: IPv4Address, bytes: Data) async throws -> MacOSReviewedHTTPBodyStream.Source {
+            let connection = Connection(destination, address: address)
+            do {
+                _ = try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { continuation in
+                        guard connection.latch.arm(continuation) else { return }
+                        connection.start(bytes, pulling: true)
+                    }
+                } onCancel: { connection.finish(.failure(CancellationError())) }
+            } catch {
+                connection.link.cancel()
+                throw error
+            }
+            return .init(read: { try await connection.pull() }, close: { connection.link.cancel() })
+        }
+
+        private func pull() async throws -> MacOSReviewedHTTPBodyStream.Chunk {
+            let pending = OneShot<MacOSReviewedHTTPBodyStream.Chunk>()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    guard pending.arm(continuation) else { return }
+                    queue.asyncAfter(deadline: .now() + 5) { [weak pending] in
+                        pending?.finish(.failure(Failure.timeout))
+                    }
+                    link.receive(minimumIncompleteLength: 1, maximumLength: MacOSReviewedHTTPBodyStream.chunkLimit) { bytes, _, complete, error in
+                        if error != nil { pending.finish(.failure(Failure.unavailable)) }
+                        else { pending.finish(.success(.init(bytes: bytes ?? Data(), end: complete))) }
+                    }
+                }
+            } onCancel: {
+                pending.finish(.failure(CancellationError()))
+                self.link.cancel()
+            }
+        }
+
+        private func start(_ bytes: Data, pulling: Bool = false) {
             link.stateUpdateHandler = { [weak self] state in
                 guard let self else { return }
                 switch state {
                 case .ready:
                     self.link.send(content: bytes, completion: .contentProcessed { [weak self] error in
-                        if error == nil { self?.read() } else { self?.finish(.failure(Failure.unavailable)) }
+                        if error != nil { self?.finish(.failure(Failure.unavailable)) }
+                        else if pulling { self?.latch.finish(.success(Data())) }
+                        else { self?.read() }
                     })
                 case .failed, .cancelled: self.finish(.failure(Failure.unavailable))
                 default: break
                 }
             }
-            queue.asyncAfter(deadline: .now() + 5) { [weak self] in self?.finish(.failure(Failure.timeout)) }
+            queue.asyncAfter(deadline: .now() + 5) { [weak self] in
+                if pulling { self?.latch.finish(.failure(Failure.timeout)) }
+                else { self?.finish(.failure(Failure.timeout)) }
+            }
             link.start(queue: queue)
         }
 

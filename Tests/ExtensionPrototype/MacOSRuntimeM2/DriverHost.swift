@@ -27,7 +27,7 @@ import os
                     try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try file.body.write(to: path, options: .withoutOverwriting)
                 }
-                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch04HTTPMethods", "Batch04HTTPAuth", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch07Menu", "Batch07Countdown", "Batch08Desktop"] {
+                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch04HTTPMethods", "Batch04HTTPAuth", "Batch04Stream", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch07Menu", "Batch07Countdown", "Batch08Desktop"] {
                     try MacOSReviewedRaycastViewAdapter.wrapper(command: name + ".tsx")
                         .write(to: scratch.appendingPathComponent(name + "Entry.mjs"), options: .withoutOverwriting)
                 }
@@ -50,7 +50,7 @@ import os
         }
         let observed = ObservedEffects()
         let dataProbe = FixtureDataHTTP()
-        let network = mode.hasPrefix("view-production-b04-data-") || mode.hasPrefix("view-production-b04-write-") || mode.hasPrefix("view-production-b04-auth-") || mode.hasPrefix("view-production-b05-") || mode.hasPrefix("view-production-b07-") ? dataProbe.transport() : nil
+        let network = mode.hasPrefix("view-production-b04-data-") || mode.hasPrefix("view-production-b04-write-") || mode.hasPrefix("view-production-b04-auth-") || mode.hasPrefix("view-production-b04-stream-") || mode.hasPrefix("view-production-b05-") || mode.hasPrefix("view-production-b07-") ? dataProbe.transport() : nil
         let driver = MacOSRestrictedNoViewDriver(application: .main, expectedDigest: mode == "helper-digest" ? "" : FixtureSigning.digest,
                                                  signingRequirement: FixtureSigning.requirement, ownership: ownership,
                                                  deliver: { observed.record($0) },
@@ -228,6 +228,10 @@ import os
                 if mode.hasPrefix("view-production-b04-auth-") {
                     let events = await dataProbe.events()
                     guard events == (mode.hasSuffix("-allowed") ? ["request:/auth", "completed:/auth"] : []) else { exit(1) }
+                }
+                if mode.hasPrefix("view-production-b04-stream-") {
+                    let events = await dataProbe.events()
+                    guard events == (mode.hasSuffix("-allowed") ? ["stream:/large-array"] : []) else { exit(1) }
                 }
                 let expected = switch mode {
                 case "view-production-effects": ["clear:false", "close:false:suspended", "View HUD", "root:true", "close:false"]
@@ -707,7 +711,25 @@ import os
 
         nonisolated func transport() -> MacOSReviewedHTTP {
             MacOSReviewedHTTP(hosts: ["fixture.example"], resolve: { _ in [IPv4Address("93.184.216.34")!] },
-                exchange: { destination, _, bytes in try await self.exchange(destination.target, bytes: bytes) })
+                exchange: { destination, _, bytes in try await self.exchange(destination.target, bytes: bytes) },
+                openStream: { destination, _, _ in try await self.stream(destination.target) })
+        }
+
+        func stream(_ target: String) throws -> MacOSReviewedHTTPBodyStream.Source {
+            trace.append("stream:" + target)
+            guard target == "/large-array" else { throw MacOSReviewedHTTP.Failure.denied }
+            let rows = (1...48).map { ["sequence": $0, "label": String(repeating: "汉", count: 1000)] as [String: Any] }
+            let body = try JSONSerialization.data(withJSONObject: rows)
+            let raw = Data("HTTP/1.1 200 OK\r\nContent-Length: \(body.count)\r\n\r\n".utf8) + body
+            let cursor = OSAllocatedUnfairLock(initialState: 0)
+            return .init(read: {
+                cursor.withLock { index in
+                    let end = min(index + 8192, raw.count)
+                    let chunk = MacOSReviewedHTTPBodyStream.Chunk(bytes: Data(raw[index..<end]), end: end == raw.count)
+                    index = end
+                    return chunk
+                }
+            }, close: {})
         }
 
         func exchange(_ target: String, bytes: Data) async throws -> Data {
@@ -1153,6 +1175,7 @@ import os
         if let viewMode {
             let file = if viewMode.hasSuffix("legacy") { "Batch03LegacyRender.js" }
                 else if viewMode.contains("effects") { "Batch03ViewEffects.js" }
+                else if viewMode.hasPrefix("view-production-b04-stream-") { "Batch04Stream.js" }
                 else if viewMode.hasPrefix("view-production-b04-auth-") { "Batch04HTTPAuth.js" }
                 else if viewMode.hasPrefix("view-production-b04-write-") { "Batch04HTTPMethods.js" }
                 else if viewMode.hasPrefix("view-production-b04-data-") { "Batch04DataAccess.js" }
@@ -1172,6 +1195,9 @@ import os
         let grants = if viewMode == "view-production-no-grant" { Set<String>() }
             else if viewMode == "view-production-effects" {
                 MacOSNoViewCapabilities.navigation.union([MacOSReviewedViewSession.capability, MacOSNoViewCapabilities.toast])
+            } else if viewMode?.hasPrefix("view-production-b04-stream-") == true {
+                Set([MacOSReviewedViewSession.capability] +
+                    (viewMode?.hasSuffix("-allowed") == true ? [MacOSReviewedHTTP.capability] : []))
             } else if viewMode?.hasPrefix("view-production-b04-auth-") == true {
                 Set([MacOSReviewedViewSession.capability, MacOSReviewedHTTP.capability, MacOSReviewedRaycastCache.capability] +
                     (viewMode?.hasSuffix("-allowed") == true ? [MacOSReviewedHTTP.authenticationCapability] : []))
@@ -1362,6 +1388,50 @@ import os
         }
         if let viewMode, viewMode.hasPrefix("view-production-b05-") {
             try await exerciseList(mode: viewMode, admission: admission, context: context, profileID: id, seal: seal, driver: driver)
+            return
+        }
+        if let viewMode, viewMode.hasPrefix("view-production-b04-stream-") {
+            let allowed = viewMode.hasSuffix("-allowed")
+            let mailbox = MacOSReviewedViewSession.Mailbox()
+            var lastCount = 0
+            var done = false
+            var observed: [String] = []
+            var latestRevision = 0
+            let timeout = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(5))
+                if !Task.isCancelled { mailbox.submit(.finish, revision: latestRevision) }
+            }
+            defer { timeout.cancel() }
+            let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox) { snapshot, revision in
+                latestRevision = revision
+                observed.append("\(revision):\(snapshot.markdown):\(snapshot.dataRequests?.map { $0.kind.rawValue } ?? [])")
+                if snapshot.markdown == "stream-denied" {
+                    done = !allowed
+                    mailbox.submit(.finish, revision: revision)
+                    return
+                }
+                guard allowed, snapshot.markdown != "pending" else { return }
+                let items = snapshot.markdown.split(separator: ",").compactMap { Int($0) }
+                guard items.count > lastCount else { return }
+                guard items == Array(1...items.count), items.count.isMultiple(of: 8) else {
+                    mailbox.submit(.finish, revision: revision)
+                    return
+                }
+                lastCount = items.count
+                if lastCount == 48 {
+                    done = true
+                    mailbox.submit(.finish, revision: revision)
+                } else if let next = snapshot.actions.first {
+                    mailbox.submit(.action(.action(next.id)), revision: revision)
+                }
+            }
+            try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
+                try await admission.start(context, profileID: id, seal: seal, driver: driver)
+            }
+            guard done else {
+                FileHandle.standardError.write(Data(observed.suffix(20).joined(separator: "\n").utf8))
+                throw MacOSRestrictedNoViewDriver.Failure.rejected
+            }
             return
         }
         if let viewMode, viewMode.hasPrefix("view-production-b04-auth-") {

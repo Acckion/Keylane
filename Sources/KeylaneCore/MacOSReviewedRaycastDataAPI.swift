@@ -57,8 +57,8 @@ enum MacOSReviewedRaycastDataAPI {
       return readHTTPMethods.includes(request.method) && !Object.hasOwn(request.headers, "authorization");
     }
 
-    function encodeRequestBody(bytes) {
-      if (bytes.byteLength > 4096) throw new RangeError("HTTP request body exceeds 4 KiB");
+    function encodeRequestBody(bytes, limit = 4096) {
+      if (bytes.byteLength > limit) throw new RangeError("Byte encoding limit");
       let result = "";
       for (let i = 0; i < bytes.length; i += 3) {
         const a = bytes[i], b = bytes[i+1] ?? 0, c = bytes[i+2] ?? 0;
@@ -179,55 +179,146 @@ enum MacOSReviewedRaycastDataAPI {
       return [node];
     }
 
+    function streamArrayParser() {
+      const whitespace = value => value === 32 || value === 9 || value === 10 || value === 13;
+      const row = new Uint8Array(16 * 1024);
+      let length = 0, depth = 0, count = 0, quoted = false, escaped = false;
+      let started = false, ended = false, comma = false;
+      return {
+        append(bytes) {
+          const parsed = [];
+          for (const byte of bytes) {
+            if (ended) {
+              if (!whitespace(byte)) throw new TypeError("Unexpected JSON after array");
+              continue;
+            }
+            if (!started) {
+              if (whitespace(byte)) continue;
+              if (byte !== 91) throw new TypeError("Expected a top-level JSON array");
+              started = true;
+              continue;
+            }
+            if (length === 0 && whitespace(byte)) continue;
+            if (!quoted && depth === 0 && (byte === 44 || byte === 93)) {
+              if (length) {
+                if (++count > 4096) throw new RangeError("JSON item limit");
+                parsed.push(JSON.parse(decodeText(encodeRequestBody(row.subarray(0, length), row.length))));
+              } else if (byte === 44 || comma) throw new TypeError("Missing JSON array item");
+              length = 0;
+              comma = byte === 44;
+              ended = byte === 93;
+              continue;
+            }
+            if (length === row.length) throw new RangeError("JSON item exceeds 16 KiB");
+            row[length++] = byte;
+            if (quoted) {
+              if (escaped) escaped = false;
+              else if (byte === 92) escaped = true;
+              else if (byte === 34) quoted = false;
+            } else if (byte === 34) quoted = true;
+            else if (byte === 91 || byte === 123) {
+              if (++depth > 32) throw new RangeError("JSON nesting limit");
+            } else if (byte === 93 || byte === 125) {
+              if (--depth < 0) throw new TypeError("Unbalanced JSON");
+            }
+          }
+          return parsed;
+        },
+        finish() { if (!ended) throw new TypeError("Truncated JSON array"); },
+      };
+    }
+
+    async function openArrayRequest(input, request, signal, currentSignal) {
+      const url = typeof input === "string" ? input : input?.href;
+      if (typeof url !== "string" || !/^https?:\/\//iu.test(url) || url.length > 2048) throw new TypeError("Expected an HTTP(S) URL");
+      const opened = await reviewedRuntime.requestData({ url, ...request }, [signal, currentSignal()], undefined, "streamOpen");
+      const id = Number(opened.url.split(":")[1]);
+      if (!Number.isInteger(id) || id < 1) throw new Error("Invalid stream handle");
+      let closed = false;
+      const active = signal ? [signal] : [];
+      function close() {
+        if (closed) return;
+        closed = true;
+        active.forEach(signal => signal.removeEventListener("abort", close));
+        reviewedRuntime.closeDataStream(id);
+      }
+      const parser = streamArrayParser();
+      const readBatch = async () => {
+        if (closed) return null;
+        const value = await reviewedRuntime.requestData({ stream: id }, [signal, currentSignal()], undefined, "streamRead");
+        if (value.status === 204) {
+          parser.finish();
+          return null;
+        }
+        return parser.append(decodeData(value.body));
+      };
+      active.forEach(signal => signal.addEventListener("abort", close, { once: true }));
+      if (active.some(signal => signal.aborted)) close();
+      return { readBatch, close };
+    }
+
     export function useStreamJSON(url, options = {}) {
       const abortable = useRef();
       const data = useRef();
       const pageSize = options.pageSize ?? 20;
       const request = hookHTTPOptions(options);
+      const incrementally = request.method === "GET" && !options.dataPath &&
+        (typeof url === "string" ? /^https?:\/\//iu.test(url) : /^https?:\/\//iu.test(url?.href ?? ""));
+      useEffect(() => () => data.current?.close?.(), []);
+      useEffect(() => { if (options.execute === false) data.current?.close?.(); }, [options.execute]);
       const dataPath = options.dataPath instanceof RegExp ? [options.dataPath.source, options.dataPath.flags] : options.dataPath;
       return useCachedPromise((input, init) => async ({ page, cursor }) => {
         if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 128) throw new RangeError("Invalid JSON page size");
         if (page === 0) {
-          const previous = data.current = { input, iterator: undefined, next: undefined };
-          let root;
-          if (typeof input === "string" && input.startsWith("file:///assets/")) {
-            const path = decodeURIComponent(input.slice("file://".length));
-            const read = globalThis.keylane.readAsset;
-            const raw = typeof read === "function" ? read(path, true) : undefined;
-            if (typeof raw !== "string" || new TextEncoder().encode(raw).length > 64 * 1024) {
-              throw new Error("JSON asset is missing, too large, or outside its scope");
-            }
-            root = JSON.parse(raw);
+          data.current?.close?.();
+          const previous = data.current = { input, buffer: [], finished: false, examined: 0 };
+          if (incrementally) {
+            const opened = await openArrayRequest(input, init, options.signal, () => abortable.current?.signal);
+            if (data.current !== previous) { opened.close(); return { data: [], hasMore: false }; }
+            previous.close = opened.close;
+            previous.readBatch = opened.readBatch;
           } else {
-            const response = await scopedFetch(input, init, [options.signal, abortable.current?.signal]);
-            if (!response.ok) throw new Error("HTTP " + response.status);
-            root = await response.json();
+            let root;
+            if (typeof input === "string" && input.startsWith("file:///assets/")) {
+              const path = decodeURIComponent(input.slice("file://".length));
+              const read = globalThis.keylane.readAsset;
+              const raw = typeof read === "function" ? read(path, true) : undefined;
+              if (typeof raw !== "string" || new TextEncoder().encode(raw).length > 64 * 1024) {
+                throw new Error("JSON asset is missing, too large, or outside its scope");
+              }
+              root = JSON.parse(raw);
+            } else {
+              const response = await scopedFetch(input, init, [options.signal, abortable.current?.signal]);
+              if (!response.ok) throw new Error("HTTP " + response.status);
+              root = await response.json();
+            }
+            let batch = arraysAt(root, options.dataPath).flat();
+            previous.readBatch = () => { const result = batch; batch = null; return result; };
           }
           if (data.current !== previous) return { data: [], hasMore: false };
-          let examined = 0;
-          previous.iterator = (function* () {
-            for (const array of arraysAt(root, options.dataPath)) for (const row of array) {
+        }
+        const state = data.current;
+        if (state?.input !== input || !state.readBatch) return { data: [], hasMore: false };
+        try {
+          while (!state.finished && state.buffer.length <= pageSize) {
+            const batch = await state.readBatch();
+            if (data.current !== state) { state.close?.(); return { data: [], hasMore: false }; }
+            if (batch == null) { state.finished = true; state.close?.(); break; }
+            for (const row of batch) {
               const transformed = options.transform ? options.transform(row) : row;
               const items = options.transform && Array.isArray(transformed) ? transformed : [transformed];
               for (const item of items) {
-                if (++examined > 4096) throw new RangeError("JSON item limit");
-                if (!options.filter || options.filter(item)) yield item;
+                if (++state.examined > 4096) throw new RangeError("JSON item limit");
+                if (!options.filter || options.filter(item)) state.buffer.push(item);
               }
             }
-          })();
-          previous.next = previous.iterator.next();
-        }
-        const state = data.current;
-        if (state?.input !== input || !state.next) return { data: [], hasMore: false };
-        const rows = [];
-        while (!state.next.done && rows.length < pageSize) {
-          rows.push(state.next.value);
-          state.next = state.iterator.next();
-        }
-        return { data: rows, cursor: (cursor ?? 0) + rows.length, hasMore: !state.next.done };
+          }
+        } catch (error) { state.close?.(); throw error; }
+        const rows = state.buffer.splice(0, pageSize);
+        return { data: rows, cursor: (cursor ?? 0) + rows.length, hasMore: !state.finished || state.buffer.length > 0 };
       }, [url, request, pageSize, dataPath, options.filter?.toString(), options.transform?.toString()], {
         ...options, abortable, onWillExecute: args => options.onWillExecute?.(args.slice(0, 2)),
-      }, mayPersistHTTP(request));
+      }, !incrementally && mayPersistHTTP(request));
     }
 
     export function useSQL(databasePath, query, options = {}) {

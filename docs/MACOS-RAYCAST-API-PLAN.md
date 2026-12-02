@@ -282,3 +282,15 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 [HTTP Basic 契约](https://www.rfc-editor.org/rfc/rfc7617.html) · [Bearer 请求头契约](https://www.rfc-editor.org/rfc/rfc6750.html)
 
 验证：88 项签名检查均通过。新增用例验证获权发送、拒绝未获权读取，以及即使有 Cache 权限也不写入缓存。16 项定向 Swift 测试通过，公网用例按默认配置跳过。81 项发布脚本检查通过。见 [签名记录](evidence/macos-runtime-m2/batch-04-http-auth-signed.json)。
+
+### 第 04 批续作：顶层 JSON 数组增量读取
+
+2026-12-02 · [草稿 PR #261](https://github.com/Acckion/Keylane/pull/261)。
+
+- 对 HTTP(S) GET 的顶层数组，宿主按需读取和解码 HTTP 正文，扩展逐项解析及分页。第一页可以在响应结束前交付；读下一页不重发请求。支持 Content-Length、chunked 和连接结束定界。
+- 每会话最多两个打开的流，每次拉取最多 16 KiB，单个 JSON 项最多 16 KiB，响应总预算 384 KiB。页面重查、退出和撤权沿用会话取消，并释放对应连接。流式结果不写持久缓存。
+- 字符串或正则 `dataPath`、非 GET 及签名资源仍走原有的小响应路径。没有开启普通 `useFetch` 的无界流读取，也未映射真实本机路径。公网 TLS 成功和用户授权的只读 SQLite 仍未验收。
+
+适配目标参考 [Raycast useStreamJSON](https://developers.raycast.com/utilities/react-hooks/usestreamjson)。本实现不会把远端资源完整写入扩展支持目录。
+
+验证：90 项签名检查均通过，新增用例验证约 140 KiB 的多页 Unicode 数组和无授权拒绝。15 项定向 Swift 用例通过，1 项公网用例默认跳过；81 项发布脚本检查通过。见 [签名记录](evidence/macos-runtime-m2/batch-04-http-stream-signed.json)。

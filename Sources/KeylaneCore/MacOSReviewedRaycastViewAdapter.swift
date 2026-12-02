@@ -498,9 +498,9 @@ package enum MacOSReviewedRaycastViewAdapter {
     const requestedData = new Map();
     const dataRequests = [];
     let dataSequence = 0;
-    function requestData(request, signals, desktop) {
-      const kind = desktop?.interactive ? "interaction" : desktop ? "desktop" : "fetch";
-      const capability = desktop?.capability ?? (["GET", "HEAD", "OPTIONS"].includes(request.method) ? "data.http.read" : "data.http.write");
+    function requestData(request, signals, desktop, streamKind) {
+      const kind = streamKind ?? (desktop?.interactive ? "interaction" : desktop ? "desktop" : "fetch");
+      const capability = desktop?.capability ?? (kind === "streamRead" || ["GET", "HEAD", "OPTIONS"].includes(request.method) ? "data.http.read" : "data.http.write");
       if (!grants.has(capability) || (!desktop && Object.hasOwn(request.headers ?? {}, "authorization") &&
           !grants.has("data.http.authenticate"))) return Promise.reject(new Error("Reviewed request access was not granted"));
       const active = [...new Set(signals.filter(Boolean))];
@@ -524,6 +524,11 @@ package enum MacOSReviewedRaycastViewAdapter {
         requestedData.set(id, { resolve, reject, clear, page: desktop ? stack.at(-1)?.id : undefined });
         dataRequests.push({ kind, id, ...request });
       });
+    }
+    function closeDataStream(id) {
+      if (Number.isInteger(id) && id > 0 && id <= dataSequence && dataRequests.length < 8) {
+        dataRequests.push({ kind: "streamClose", id });
+      }
     }
     function receiveData(value) {
       const pending = requestedData.get(value.id);
@@ -644,6 +649,6 @@ package enum MacOSReviewedRaycastViewAdapter {
       FormTextArea: Form.TextArea, FormTextField: Form.TextField, ListItem: List.Item, ListSection: List.Section, ActionPanelItem: Action, ActionPanelSection: ActionPanel.Section,
       ActionPanelSubmenu: ActionPanel.Submenu, PushAction: Action.Push, confirmAlert, Toast, ToastStyle: Toast.Style, showToast, render,
       PopToRootType, showHUD, closeMainWindow, clearSearchBar, popToRoot,
-      useNavigation: () => navigation, useActionPanel, useId: React.useId, requestData, start, onEvent };
+      useNavigation: () => navigation, useActionPanel, useId: React.useId, requestData, closeDataStream, start, onEvent };
     """#
 }

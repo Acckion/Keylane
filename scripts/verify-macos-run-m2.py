@@ -106,7 +106,7 @@ def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batc
     subprocess.run([str(host), 'reviewed-view-adapter', str(view)], check=True, timeout=10)
     fixtures = ['Batch03NativeView', 'Batch03LegacyRender', 'Batch03ViewEffects']
     if batch04:
-        fixtures.extend(['Batch04DataHooks', 'Batch04DataAccess', 'Batch04HTTPMethods', 'Batch04HTTPAuth'])
+        fixtures.extend(['Batch04DataHooks', 'Batch04DataAccess', 'Batch04HTTPMethods', 'Batch04HTTPAuth', 'Batch04Stream'])
     if batch07:
         fixtures.append("Batch07Menu")
     if countdown:
@@ -292,7 +292,8 @@ def main():
                 modes.extend(['view-production-b04-storage', 'view-production-b04-denied', 'view-production-b04-hidden',
                               'view-production-b04-data-allowed', 'view-production-b04-data-denied',
                               'view-production-b04-data-close', 'view-production-b04-write-allowed', 'view-production-b04-write-denied',
-                              'view-production-b04-auth-allowed', 'view-production-b04-auth-denied'])
+                              'view-production-b04-auth-allowed', 'view-production-b04-auth-denied',
+                              'view-production-b04-stream-allowed', 'view-production-b04-stream-denied'])
             if args.batch_05:
                 modes.extend(['view-production-b05-list', 'view-production-b05-stale', 'view-production-b05-denied',
                               'view-production-b05-persist', 'view-production-b05-persist-denied'])
