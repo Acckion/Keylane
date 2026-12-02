@@ -75,6 +75,62 @@ final class ShelfTestDragInfo: NSObject, NSDraggingInfo {
     }
 }
 let _ = NSApplication.shared
+if CommandLine.arguments.contains("--offscreen-interactions") {
+    precondition(NSApp.setActivationPolicy(.prohibited))
+    let path = ProcessInfo.processInfo.environment["KEYLANE_SHELF_FIXTURE"] ?? ""
+    precondition(path.hasPrefix("/private/tmp/KeylaneDropShelf."))
+    precondition(Bundle.main.bundleIdentifier?.hasPrefix("org.keylane.test.drop-shelf.") == true)
+    let root = URL(fileURLWithPath: path, isDirectory: true)
+    let suite = "org.keylane.test.offscreen-interactions." + UUID().uuidString
+    let prefs = UserDefaults(suiteName: suite)!
+    let controller = DropShelfController(directory: root, preferences: prefs)
+    let store = try DropShelfStore(directory: root.appendingPathComponent("OffscreenStorage", isDirectory: true))
+    let id = try store.create()
+    let panel = DropShelfWindow(id: id, store: store, controller: controller, dragEntry: true)
+    let originalFrame = panel.frame
+    let preview = DropShelfPreview(frame: .zero)
+    var opened = 0
+    var dragAttempts = 0
+    preview.doubleClicked = { opened += 1 }
+    preview.begin = { _ in dragAttempts += 1; return [] }
+    func pointer(_ type: NSEvent.EventType, _ x: CGFloat) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: .init(x: x, y: 0), modifierFlags: [],
+                           timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 2, pressure: 1)!
+    }
+    preview.mouseDown(with: pointer(.leftMouseDown, 0))
+    preview.mouseDragged(with: pointer(.leftMouseDragged, 4))
+    preview.mouseUp(with: pointer(.leftMouseUp, 4))
+    precondition(opened == 1 && dragAttempts == 0)
+    preview.mouseDown(with: pointer(.leftMouseDown, 0))
+    preview.mouseDragged(with: pointer(.leftMouseDragged, 6))
+    preview.mouseDragged(with: pointer(.leftMouseDragged, 8))
+    preview.mouseUp(with: pointer(.leftMouseUp, 0))
+    precondition(opened == 1 && dragAttempts == 1)
+    print("PASS offscreen shelf pointer jitter and file drag threshold")
+
+    func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+    let badge = views(panel.contentView!).compactMap { $0 as? DropShelfLoadingView }.first!
+    func hasVisibleFeedback(_ phrase: String) -> Bool {
+        views(panel.contentView!).compactMap { $0 as? NSTextField }.contains {
+            !$0.isHiddenOrHasHiddenAncestor && $0.stringValue.contains(phrase)
+        }
+    }
+    precondition(panel.receivePromises([ShelfTestPromise("offscreen-failure.txt", fail: true, delay: 0.1)]))
+    precondition(!badge.isHidden && !panel.showsDragEntry && panel.frame == originalFrame)
+    precondition(!hasVisibleFeedback("正在接收") && !panel.feedbackText.contains("正在接收"))
+    let deadline = Date().addingTimeInterval(3)
+    while !badge.isHidden && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    precondition(badge.isHidden && hasVisibleFeedback("synthetic promise failure") && panel.frame == originalFrame)
+    precondition(panel.receivePromises([ShelfTestPromise("offscreen-cancel.txt", delay: 0.3)]))
+    precondition(!badge.isHidden && !hasVisibleFeedback("synthetic promise failure"))
+    panel.cancelImports()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    precondition(badge.isHidden && panel.frame == originalFrame && store.shelf(id)?.items.isEmpty == true)
+    precondition(!panel.isVisible && !NSApp.isActive)
+    prefs.removePersistentDomain(forName: suite)
+    print("PASS offscreen file progress, error feedback, cancellation and unchanged frame")
+    exit(0)
+}
 NSApp.setActivationPolicy(.regular)
 NSApp.finishLaunching()
 setbuf(stdout, nil)
