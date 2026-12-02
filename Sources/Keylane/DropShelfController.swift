@@ -7,6 +7,15 @@ import QuickLookThumbnailing
 import ImageIO
 
 final class DropShelfController: ObservableObject {
+    enum AutomaticSource: Hashable { case screenshot, download }
+    static let groupingSecondsRange = 1...3600
+    @Published var screenshotGroupingSeconds: Int {
+        didSet { preferences.set(screenshotGroupingSeconds, forKey: "dropShelf.screenshotGroupingSeconds") }
+    }
+    @Published var downloadGroupingSeconds: Int {
+        didSet { preferences.set(downloadGroupingSeconds, forKey: "dropShelf.downloadGroupingSeconds") }
+    }
+
     @Published var copyByDefault: Bool { didSet { preferences.set(copyByDefault, forKey: "dropShelf.copy"); updateDragOperations() } }
     @Published var keepOpen: Bool { didSet { preferences.set(keepOpen, forKey: "dropShelf.keepOpen") } }
     @Published var shakeEnabled: Bool { didSet { preferences.set(shakeEnabled, forKey: "dropShelf.shake") } }
@@ -86,7 +95,7 @@ final class DropShelfController: ObservableObject {
             return
         }
         guard active, store?.shelf(id) != nil else { return }
-        guard let origin = availableManagedShelfOrigin() else {
+        guard let origin = availableDefaultShelfOrigin() else {
             error = "屏幕上没有足够空间放置暂存架。"
             return
         }
@@ -99,7 +108,7 @@ final class DropShelfController: ObservableObject {
         displayedShelfIDs = visible
         refreshManagement()
     }
-    private func availableManagedShelfOrigin() -> NSPoint? {
+    private func availableDefaultShelfOrigin() -> NSPoint? {
         let mouse = NSEvent.mouseLocation
         let screens = NSScreen.screens
         let current = screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
@@ -140,6 +149,7 @@ final class DropShelfController: ObservableObject {
     private let directory: URL
     private(set) var store: DropShelfStore?
     private var windows: [UUID: DropShelfWindow] = [:]
+    private var incomingGroups: [AutomaticSource: (shelfID: UUID, lastImport: TimeInterval)] = [:]
     private weak var registry: MenuBarRegistry?
     private var timer: Timer?
     private var automaticShelves = Set<UUID>()
@@ -224,6 +234,8 @@ final class DropShelfController: ObservableObject {
 
     init(directory: URL? = nil, preferences: UserDefaults = .standard) {
         self.preferences = preferences
+        screenshotGroupingSeconds = Self.savedGroupingSeconds(in: preferences, key: "dropShelf.screenshotGroupingSeconds")
+        downloadGroupingSeconds = Self.savedGroupingSeconds(in: preferences, key: "dropShelf.downloadGroupingSeconds")
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Keylane/DropShelves", isDirectory: true)
         copyByDefault = preferences.bool(forKey: "dropShelf.copy")
         keepOpen = preferences.bool(forKey: "dropShelf.keepOpen")
@@ -237,6 +249,11 @@ final class DropShelfController: ObservableObject {
         addBehavior = ShelfAddBehavior(rawValue: preferences.string(forKey: "dropShelf.addBehavior") ?? "") ?? .newWindow
         ignoredApps = (preferences.dictionary(forKey: "dropShelf.ignoredApps") as? [String: String]) ?? [:]
     }
+    private static func savedGroupingSeconds(in preferences: UserDefaults, key: String) -> Int {
+        guard let seconds = preferences.object(forKey: key) as? Int, groupingSecondsRange.contains(seconds) else { return 60 }
+        return seconds
+    }
+
     func start(registry: MenuBarRegistry) {
         guard !active else { return }
         do {
@@ -260,6 +277,7 @@ final class DropShelfController: ObservableObject {
         launcherHidden()
         for window in Array(windows.values) { window.close() }
         windows.removeAll()
+        incomingGroups.removeAll()
         syncDisplayedShelves()
         registry?.unregister(owner: "keylane.drop-shelf"); registry = nil
         // Keep the store until promise callbacks finish; old windows revoke their import batches.
@@ -294,10 +312,52 @@ final class DropShelfController: ObservableObject {
     }
     func closed(_ window: DropShelfWindow) {
         automaticShelves.remove(window.shelfID)
+        incomingGroups = incomingGroups.filter { $0.value.shelfID != window.shelfID }
         guard windows.removeValue(forKey: window.shelfID) != nil else { return }
         syncDisplayedShelves()
         do { try store?.trimHistory(keeping: Set(windows.keys)) } catch { report(error) }
     }
+    @discardableResult
+    func addAutomaticFiles(_ urls: [URL], source: AutomaticSource,
+                           now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard active, let store, !urls.isEmpty else { return false }
+        let timeout = TimeInterval(source == .screenshot ? screenshotGroupingSeconds : downloadGroupingSeconds)
+        let current = incomingGroups[source].flatMap { group -> UUID? in
+            guard now >= group.lastImport, now - group.lastImport <= timeout,
+                  store.shelf(group.shelfID) != nil, windows[group.shelfID]?.ignoresMouseEvents != true else { return nil }
+            return group.shelfID
+        }
+        let id: UUID
+        do { id = try current ?? store.create() }
+        catch { report(error); return false }
+
+        var delivered = false
+        var added = false
+        for url in urls {
+            do {
+                if try store.addFile(url, to: id) { added = true }
+                delivered = true
+            } catch { report(error) }
+        }
+        guard delivered else {
+            if current == nil {
+                do { try store.deleteShelf(id) } catch { report(error) }
+            }
+            return false
+        }
+        guard added else { return true }
+        incomingGroups[source] = (id, now)
+        if let window = windows[id] {
+            window.refresh()
+        } else if let origin = availableDefaultShelfOrigin() {
+            reveal(id, activate: false, origin: origin)
+        } else {
+            // With no free window position, retain the import in recent history.
+            do { try store.trimHistory(keeping: Set(windows.keys)) } catch { report(error) }
+        }
+        return true
+    }
+
     /// Shared integration entry: use a private pasteboard and existing receiving/bookmark logic.
     /// Never replaces the user's clipboard or enables a disabled module.
     @discardableResult func addFiles(_ urls: [URL]) -> Bool {
@@ -305,15 +365,15 @@ final class DropShelfController: ObservableObject {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         guard board.writeObjects(urls.map { $0 as NSURL }) else { return false }
-        return addContents(board, dragging: false)
+        return addContents(board, dragging: false, activate: false)
     }
     func clipboardShelf() { _ = addContents(.general, dragging: false) }
-    @discardableResult func addContents(_ board: NSPasteboard, dragging: Bool) -> Bool {
+    @discardableResult func addContents(_ board: NSPasteboard, dragging: Bool, activate: Bool = true) -> Bool {
         let existing = addBehavior == .existingWindow ? NSApp.orderedWindows.compactMap { $0 as? DropShelfWindow }
             .first { $0.controller === self && $0.isVisible && !$0.isMiniaturized && !$0.showsDragEntry } : nil
-        guard let window = existing ?? (dragging ? createForDrag(nearPointer: false) : create()) else { return false }
+        guard let window = existing ?? (dragging ? createForDrag(nearPointer: false) : create(activate: activate)) else { return false }
         let accepted = window.receive(board, isDrag: dragging)
-        if accepted, existing != nil { _ = reveal(window.shelfID, activate: !dragging) }
+        if accepted, existing != nil { _ = reveal(window.shelfID, activate: activate && !dragging) }
         if !accepted, dragging, existing == nil { window.close() }
         return accepted
     }
@@ -485,6 +545,9 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     private let status = NSTextField(wrappingLabelWithString: "拖入文件、文件夹、图片、链接或文字")
     private var batches: [UUID: DropShelfImport] = [:]
     private var rows: [DropShelfStore.Item] = []
+    var openFileURL: (URL, @escaping (Error?) -> Void) -> Void = { url, completion in
+        NSWorkspace.shared.open(url, configuration: .init()) { _, error in completion(error) }
+    }
     private var heldAccess: [URL] = []
     private var dragItems: [UUID] = []
     private(set) var receivedDrop = false
@@ -532,7 +595,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         // Register the window as the fallback for the entire card, not only its preview.
         registerForDraggedTypes(DropShelfController.types)
         title = "Keylane · 暂存架"; isReleasedWhenClosed = false; delegate = self
-        level = .floating; collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        level = FloatingWindowVisibility.panelLevel; collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         hidesOnDeactivate = false; isMovableByWindowBackground = true
         isOpaque = false; backgroundColor = .clear; hasShadow = true
         titlebarAppearsTransparent = true; titleVisibility = .hidden
@@ -571,6 +634,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
             self.receivingDrag = active
             self.dropOverlay.setEntryHighlight(self.showsDragEntry && active)
         }
+        dropOverlay.contextMenuAt = { [weak self] in self?.fileContextMenu(at: $0) }
         dropOverlay.setAccessibilityElement(false)
         card.addSubview(dropOverlay, positioned: .above, relativeTo: surface)
         let closeChrome = configureRound(closeControl, symbol: "xmark", label: "关闭暂存架", action: #selector(closeShelf))
@@ -591,6 +655,22 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         preview.receive = { [weak self] in self?.receive($0, isDrag: true) ?? false }
         preview.unregisterDraggedTypes()
         preview.dragActivity = { [weak self] in self?.receivingDrag = $0 }
+        preview.itemContextMenu = { [weak self] in
+            guard let self else { return nil }
+            if self.rows.count > 1 {
+                let menu = NSMenu()
+                let expand = NSMenuItem(title: "展开暂存内容", action: #selector(toggleDetails), keyEquivalent: "")
+                expand.target = self
+                menu.addItem(expand)
+                return menu
+            }
+            return self.rows.first.map { self.fileContextMenu(for: $0) }
+        }
+        preview.doubleClicked = { [weak self] in
+            guard let self else { return }
+            if self.rows.count > 1 { self.toggleDetails() }
+            else if let item = self.rows.first { self.openFileItem(item.id) }
+        }
         preview.begin = { [weak self] in self?.beginCompactDrag($0) ?? [] }
         preview.ended = { [weak self] in self?.finishDrag($0) }
         preview.operations = { [weak controller] in controller?.copyByDefault == true ? .copy : [.copy, .move] }
@@ -600,6 +680,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         table.autoresizingMask = [.width]
         table.headerView = nil; table.rowHeight = 35; table.style = .fullWidth; table.backgroundColor = .clear
         table.allowsMultipleSelection = true; table.dataSource = self; table.delegate = self
+        table.target = self; table.doubleAction = #selector(openClickedListItem(_:))
         table.registerForDraggedTypes(DropShelfController.types + [DropShelfController.marker])
         table.setAccessibilityLabel("暂存内容，可拖出到其他应用")
         table.shortcut = { [weak self] event in self?.key(event) ?? false }
@@ -878,6 +959,12 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
                 guard let self, let index = self.rows.firstIndex(where: { $0.id == item.id }) else { return }
                 self.table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: event.modifierFlags.contains(.command))
             }
+            icon.doubleClicked = { [weak self] in self?.openFileItem(item.id) }
+            icon.itemContextMenu = { [weak self] in
+                guard let self, let index = self.rows.firstIndex(where: { $0.id == item.id }) else { return nil }
+                self.table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+                return self.fileContextMenu(for: self.rows[index])
+            }
             icon.receive = { [weak self] in self?.receive($0, isDrag: true) ?? false }
             icon.dragActivity = { [weak self] in self?.receivingDrag = $0 }
             icon.operations = { [weak self] in self?.controller?.copyByDefault == true ? .copy : [.copy, .move] }
@@ -1072,6 +1159,79 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
             do { try self.store.rename(self.shelfID, title: field.stringValue); self.refresh() } catch { self.message(error.localizedDescription, failed: true) }
         }
     }
+    private func fileContextMenu(at point: NSPoint) -> NSMenu? {
+        let target = dropOverlay.primaryMouseTarget(at: point)
+        if let preview = target as? DropShelfPreview { return preview.itemContextMenu?() }
+        guard target === table else { return nil }
+        let index = table.row(at: table.convert(point, from: nil))
+        guard rows.indices.contains(index) else { return nil }
+        table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        return fileContextMenu(for: rows[index])
+    }
+
+    private func fileContextMenu(for item: DropShelfStore.Item) -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) {
+            let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = item.id
+            menu.addItem(entry)
+        }
+        if item.kind == .file || item.asset != nil {
+            add("打开", #selector(openContextItem(_:)))
+            add("快速查看", #selector(previewContextItem(_:)))
+            add("在 Finder 中显示", #selector(revealContextItem(_:)))
+            menu.addItem(.separator())
+        }
+        add("复制", #selector(copyContextItem(_:)))
+        menu.addItem(.separator())
+        add("从暂存架移除", #selector(removeContextItem(_:)))
+        return menu
+    }
+
+    private func contextItem(_ sender: NSMenuItem) -> DropShelfStore.Item? {
+        guard let id = sender.representedObject as? UUID else { return nil }
+        return store.shelf(shelfID)?.items.first { $0.id == id }
+    }
+    @objc private func openContextItem(_ sender: NSMenuItem) {
+        if let item = contextItem(sender) { openFileItem(item.id) }
+    }
+    @objc private func previewContextItem(_ sender: NSMenuItem) {
+        if let item = contextItem(sender) { previewItems([item]) }
+    }
+    @objc private func revealContextItem(_ sender: NSMenuItem) {
+        if let item = contextItem(sender) { revealItemsInFinder([item]) }
+    }
+    @objc private func copyContextItem(_ sender: NSMenuItem) {
+        if let item = contextItem(sender) { copyItems([item]) }
+    }
+    @objc private func removeContextItem(_ sender: NSMenuItem) {
+        if let item = contextItem(sender) { removeItems([item]) }
+    }
+
+    @objc private func openClickedListItem(_ sender: NSTableView) {
+        guard sender === table, rows.indices.contains(sender.clickedRow) else { return }
+        openFileItem(rows[sender.clickedRow].id)
+    }
+
+    private func openFileItem(_ id: UUID) {
+        guard let item = store.shelf(shelfID)?.items.first(where: { $0.id == id }),
+              item.kind == .file || item.asset != nil else { return }
+        do {
+            guard let url = try store.resolve(item), url.isFileURL else { throw DropShelfStore.Failure.unavailable }
+            let access = DropShelfFileAccess(url)
+            guard FileManager.default.isReadableFile(atPath: url.path) else { throw DropShelfStore.Failure.unavailable }
+            openFileURL(url) { [weak self, access] error in
+                withExtendedLifetime(access) {
+                    guard let error else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.message("无法打开：\(error.localizedDescription)", failed: true)
+                    }
+                }
+            }
+        } catch { message("无法打开：\(error.localizedDescription)", failed: true) }
+    }
+
     @objc private func revealInFinder() { revealItemsInFinder(selectedItems) }
 
     @objc private func revealListItem(_ sender: NSButton) {
@@ -1294,9 +1454,10 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
             if !keepVisibleAfterDrop, controller?.keepOpen != true, store.shelf(shelfID)?.pinned != true { dismissAnimated() }
         } else { message("拖动已取消或目标未接收，暂存内容已保留") }
     }
-    @objc private func copyContents() {
+    @objc private func copyContents() { copyItems(selectedItems) }
+    private func copyItems(_ items: [DropShelfStore.Item]) {
         do {
-            let objects = try selectedItems.map(writer)
+            let objects = try items.map(writer)
             guard !objects.isEmpty else { return }
             NSPasteboard.general.clearContents()
             guard NSPasteboard.general.writeObjects(objects) else { throw DropShelfStore.Failure.unavailable }
@@ -1304,6 +1465,17 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
             message("已复制 \(objects.count) 项")
         } catch { message(error.localizedDescription, failed: true) }
         // Scope grants are held until the shelf closes; pasteboard consumers can read asynchronously.
+    }
+    private func removeItems(_ items: [DropShelfStore.Item]) {
+        do { try store.remove(shelfID, items: Set(items.map(\.id))); refresh(); message("已从暂存架移除，未删除源文件") }
+        catch { message(error.localizedDescription, failed: true) }
+    }
+    private func previewItems(_ items: [DropShelfStore.Item]) {
+        do {
+            let urls = try items.compactMap { try store.resolve($0) }
+            let access = DropShelfPreviewAccess(urls)
+            if !urls.isEmpty { FilePreview.shared.show(urls, retaining: access, owner: .dropShelf(shelfID)) }
+        } catch { message(error.localizedDescription, failed: true) }
     }
     @objc private func pasteContents() { _ = receive(.general) }
     private func key(_ event: NSEvent) -> Bool {
@@ -1321,16 +1493,12 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
                 message("请先选择要移除的内容"); return true
             }
             cancelImports()
-            do { try store.remove(shelfID, items: Set(selectedItems.map(\.id))); refresh(); message("已从暂存架移除，未删除源文件") }
-            catch { message(error.localizedDescription, failed: true) }; return true
+            removeItems(selectedItems)
+            return true
         }
         if event.keyCode == 49 {
-            do {
-                let urls = try selectedItems.compactMap { try store.resolve($0) }
-                let access = DropShelfPreviewAccess(urls)
-                if !urls.isEmpty { FilePreview.shared.show(urls, retaining: access, owner: .dropShelf(shelfID)) }
-            }
-            catch { message(error.localizedDescription, failed: true) }; return true
+            previewItems(selectedItems)
+            return true
         }
         return false
     }

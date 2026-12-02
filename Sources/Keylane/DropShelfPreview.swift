@@ -136,6 +136,7 @@ final class DropShelfCaptureOverlay: DropShelfDropView {
     weak var underlying: NSView?
     var willMoveShelf: (() -> Void)?
     var backgroundClick: ((NSPoint) -> Void)?
+    var contextMenuAt: ((NSPoint) -> NSMenu?)?
     private weak var mouseTarget: NSView?
     private var windowDrag: (mouse: NSPoint, origin: NSPoint)?
     private var didMoveWindow = false
@@ -370,6 +371,10 @@ final class DropShelfCaptureOverlay: DropShelfDropView {
         cancelDockAnimation()
         windowDrag = nil
         didMoveWindow = false
+        if event.modifierFlags.contains(.control), showContextMenu(for: event) {
+            mouseTarget = nil
+            return
+        }
         let target = primaryMouseTarget(at: event.locationInWindow)
         updateHover(target as? DropShelfHoverButton)
         mouseTarget = target
@@ -417,7 +422,15 @@ final class DropShelfCaptureOverlay: DropShelfDropView {
         mouseTarget?.mouseUp(with: event)
         mouseTarget = nil
     }
-    override func rightMouseDown(with event: NSEvent) { target(event)?.rightMouseDown(with: event) }
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenuAt?(event.locationInWindow) }
+    private func showContextMenu(for event: NSEvent) -> Bool {
+        guard let menu = menu(for: event) else { return false }
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+        return true
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        if !showContextMenu(for: event) { target(event)?.rightMouseDown(with: event) }
+    }
     override func scrollWheel(with event: NSEvent) { target(event)?.scrollWheel(with: event) }
 }
 
@@ -497,6 +510,9 @@ final class DropShelfPreview: DropShelfDropView, NSDraggingSource {
         layer?.backgroundColor = selected ? NSColor.controlAccentColor.withAlphaComponent(0.12).cgColor : NSColor.clear.cgColor
     }
     var selected: ((NSEvent) -> Void)?
+    var doubleClicked: (() -> Void)?
+    var itemContextMenu: (() -> NSMenu?)?
+    private var pendingDoubleClick: NSPoint?
     var begin: ((NSEvent) -> [NSDraggingItem])?
     var ended: ((NSDragOperation) -> Void)?
     var operations: () -> NSDragOperation = { [.copy, .move] }
@@ -537,8 +553,18 @@ final class DropShelfPreview: DropShelfDropView, NSDraggingSource {
         let windowPoint = superview?.convert(point, to: nil) ?? point
         return containsImage(at: windowPoint) ? self : nil
     }
-    override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self); selected?(event) }
+    override func mouseDown(with event: NSEvent) {
+        pendingDoubleClick = event.clickCount == 2 ? event.locationInWindow : nil
+        window?.makeFirstResponder(self); selected?(event)
+    }
+    override func mouseUp(with event: NSEvent) {
+        defer { pendingDoubleClick = nil }
+        guard let start = pendingDoubleClick,
+              hypot(start.x - event.locationInWindow.x, start.y - event.locationInWindow.y) < 4 else { return }
+        doubleClicked?()
+    }
     override func mouseDragged(with event: NSEvent) {
+        pendingDoubleClick = nil
         guard let items = begin?(event), !items.isEmpty else { return }
         let session = beginDraggingSession(with: items, event: event, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = true

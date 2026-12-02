@@ -49,6 +49,7 @@
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
 | FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；动态元数据调度待合并，按卷启动恢复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[Raycast](https://manual.raycast.com/file-search) |
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
+| FILE-02-a | 文件列表拖出复制（文件搜索、剪贴板、下载） | 已实现，待合并 | 原生手势和临时文件隔离验证；安装版拖到 Finder 待验收 | [实现与验证](LIST-FILE-DRAG.md) |
 | CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | 真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
 | SHOT-01 | 截图/录屏管理、OCR、搜索与文件动作 | 部分实现 | 跨应用分享、粘贴、云盘和权限验收 | [截图](SCREENSHOTS.md)、[Raycast](https://manual.raycast.com/screenshots) |
 | SHOT-02 | 截图捕获入口 | 已实现 | 核对不同捕获方式、快捷键及输出选择 | [截图](SCREENSHOTS.md) |
@@ -103,6 +104,7 @@
 | AI-11-a | 共用会话按模块选择工具能力 | 待合并 | 草稿 #226 在已合入 #215/#217/#223/#224 的 dev `37dac2e` 上收敛增量；目录按选择过滤，发送前冻结、选择改变取消审批，真实模型及安装版待验收 | [PR #226](https://github.com/Acckion/Keylane/pull/226)、[契约](AI-CAPABILITY-CONTRACT.md) |
 | AI-11-b | 统一资源身份、快照与显式重新读取 | 已实现 | #227 已以 `8e439420` 合入 dev；稳定 URI 仅作身份，快照固定，运行期 reader 显式刷新，历史不恢复权限；保持临时引用/路径/分页协议 | [PR #227](https://github.com/Acckion/Keylane/pull/227)、[资源契约](AI-RESOURCE-CONTRACT.md) |
 | AI-11-c | 选中模块的静态 AI 指令注入 | 待合并 | 前序 #226/#227 已合入；工具与说明同批冻结，发送边界复核，空集/总关闭不注入；权限与审批保持执行器判定 | [PR #234](https://github.com/Acckion/Keylane/pull/234)、[模块指令](AI-MODULE-INSTRUCTIONS.md) |
+| AI-11-d | 结构化工具影响与审批上下文 | 待合并／策略待定 | #234 已合入；类型化描述、不可降级合并与公共审批上下文接通，保持现行审批行为；日历/应用列表是否新增逐次确认无明确答复，不由 Ready 推断 | [PR #235](https://github.com/Acckion/Keylane/pull/235)、[影响模型](AI-ACTION-IMPACT.md) |
 | AI-12 | 各模块统一 AI 动作、文件与剪贴板入口 | 部分实现 | 当前模块样板继续扩展，其他来源见在途 PR | [模块 AI](AI-MODULE-ACTIONS.md)、[参考](https://manual.raycast.com/ai/ai-extensions) |
 | AI-12-a | 聊天中的剪贴板与文件搜索引用工具 | 待合并 | PR #217 同步 dev `fc44e8b`；按路径与按引用协议分离，逐次确认，运行内/五分钟引用及来源校验；403+5 项 Swift、合成文件工具/会话、即时排除及发送前撤销回归通过，真实服务未验收 | [PR #217](https://github.com/Acckion/Keylane/pull/217)、[验证](AI-READ-TOOLS-VALIDATION.md) |
 | AI-13 | 通用文件读写、目录操作等基础工具 | 部分实现 | #215 已合入 dev `9a51fd9`；仅根内一级不覆盖创建，目录移动后的不确定结果有合成回归；实机/真实提供商待验收 | [PR #215](https://github.com/Acckion/Keylane/pull/215) |
@@ -162,7 +164,7 @@
 | TEAM-02 | 企业 SSO、SCIM、MDM 和管理控制 | 待确认范围 | 调查所需服务、身份及设备管理基础设施，再确定批次 | [Raycast 企业功能目录](https://manual.raycast.com/) |
 | SERVICE-01 | 账号、计费与 AI Credits | 待确认范围 | Keylane 当前以用户自己的模型连接为主，商业服务方案另定 | [提供方](AI-PROVIDERS.md)、[Raycast AI Credits](https://manual.raycast.com/ai/ai-credits) |
 | EXTRA-01 | 暂存架、内容投放与桌面管理 | 部分实现 | 网格管理、显式关闭空架后保留、搜索中横向选卡待合并；真实 Finder 拖放待验收 | [暂存架](DROP-SHELF.md)、[PR #211](https://github.com/Acckion/Keylane/pull/211) |
-| EXTRA-02 | 下载扩展及截图/下载自动入架 | 部分实现；目录子页和截图入架提速待合并 | 真实下载完成识别、首次授权及自动投放安装版验收 | [下载联动](DOWNLOADS-SHELF.md) |
+| EXTRA-02 | 下载扩展及截图/下载自动入架 | 部分实现；自动入架独立分组与窗口避让待合并 | 真实下载完成识别、首次授权及自动投放安装版验收 | [下载联动](DOWNLOADS-SHELF.md) |
 
 ## 下一步执行
 
@@ -272,6 +274,8 @@
 
 维护记录：2026-11-25，AI-05 / AI-05-a / PR #229 整合 dev `8e439420`（#227）。保留共享图像预览／资源刷新、关闭重开后的 reader 永久撤权与固定快照、预检拒绝不创建重试分支及有界历史模型判定；修复真实配置 `@Published` 回放旧关闭值误撤销新代次。两组组合回归复用远端 CI 和本机离屏签名生产对象；精确提交与检查结果见原 PR。本机不占前台、不读取用户资料或调用模型；系统面板／安装版仍待验收。
 
+维护记录：2026-11-25，EXTRA-02 / `fix/drop-shelf-automatic-grouping`：截图与下载独立滚动分组，自动新架避让已打开暂存架。隔离 AppKit 窗口夹具及截图、下载监听夹具通过。实际截图/下载和设置页在安装版的验收未执行。
+
 维护记录：2026-11-25，AI-11-c / #234 再次整合最新 dev `cba26fcc`（#229 已合入），仅处理公共会话与进度记录两处新增冲突。保留图片／采集来源、有界历史与重试预检、真实 Published reader 撤权回归，并将选中模块说明／工具目录冻结接入同一发送预检；审批策略不变。全程后台合成验证，精确结果见原 PR。
 
 维护记录：2026-11-23，EXT-01-a / BASE-11，前序 `4fd73ff1`：M1第一批在新分支整合当前dev `b09c5dd`（#231），新增有界构建数据契约／固定配方／结果资源摘要和取消协调；17项真实签名首方构建检查通过，整体M1仍incomplete，正式profile、#222适配与安装事务未交付，见 [M1记录](MACOS-BUILD-M1.md)。未安装／推送／修改#222，M2–M5未开始。
@@ -332,3 +336,12 @@
 维护记录：2026-11-26，FILE-01：按卷监听、历史回放屏障及分根 SQLite 游标在独立分支 `fix/file-index-volume-recovery` 实现（待合并）。本机 Data 卷回放与无历史 APFS 镜像回退分开验证，生产启动接入和长期能耗均待验收。详见 [重启恢复](FILE-INDEX-RESTART.md)。
 
 维护记录：2026-11-26，FILE-01：`fix/file-index-volume-recovery` 将可验证的原生设备历史接到首次文件搜索，按授权根选择增量回放或局部对账；检查真实设备锚点、嵌套范围与根内挂载，兼顾缓存文件名和正文可见性。待合并及安装版长时能耗复验。详见 [重启恢复](FILE-INDEX-RESTART.md)。
+维护记录：2026-11-26，FILE-02-a / PR #251 合入 dev `db4fb3ad` 解决验证脚本冲突，保留最新索引、按范围授权和拖出复制。文件搜索、剪贴板、下载及拖拽离屏回归、603 项 Swift 和 80 项发行脚本测试通过。待合并；Finder、真实 Launcher 隐藏和系统授权撤销仍未实测，见 [拖拽验证](LIST-FILE-DRAG.md)。
+
+维护记录：2026-11-25，AI-11-d / #235 在原工作树整合最新 dev `4be3fdf2`（#229/#234 已合入），保留图片／快照撤权、冻结模块说明、文件修改原生审批参数；类型化影响只描述现有范围，新文件修改类别保持未声明，不错标为只读。未找到日历／应用列表逐次确认问题的明确用户答复，现行条件原样保留。仅后台合成验证，精确头和 Checks 见原 PR，未合并／发布。
+
+维护记录：2026-11-28，EXTRA-01：截图/下载入架显示不激活暂存架，Launcher 与暂存架统一提高窗口层级，Quick Look 打开期间临时置于两者之上，结束后恢复。#255 / `fix/window-focus-shelf` 待合并；真实跨应用层级与焦点待验收，见 [暂存架](DROP-SHELF.md)。
+
+维护记录：2026-11-30，EXTRA-01 / `fix/drop-shelf-double-click`：浮动暂存架支持双击用默认应用打开文件，收起态多项双击展开，功能待合并。合成 AppKit 夹具验证列表、网格及收起态的点击路由和拖动取消打开；未覆盖安装或启动默认应用实测。
+
+维护记录：2026-11-30，EXTRA-01 / `feat/drop-shelf-context-menu`：浮动暂存架内容新增文件右键菜单，移除只处理对应暂存记录，待合并。
