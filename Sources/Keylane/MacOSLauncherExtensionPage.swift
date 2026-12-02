@@ -303,9 +303,14 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             if !newFrame.detail.actions.contains(where: contains) { picking = nil }
         }
         if let form = newFrame.detail.form {
+            let previousFields = Dictionary(uniqueKeysWithValues: (current?.detail.form?.fields ?? []).map { ($0.id, $0) })
+            let resets = Set(form.fields.filter { field in
+                guard let request = field.resetRequest else { return false }
+                return pageID != current?.detail.pageID || (previousFields[field.id]?.resetRequest ?? 0) < request
+            }.map(\.id))
             let fields = Set(form.fields.filter { field in
-                guard let options = field.filePicker else { return false }
-                return current?.detail.form?.fields.first(where: { $0.id == field.id })?.filePicker == options
+                guard let options = field.filePicker, !resets.contains(field.id) else { return false }
+                return previousFields[field.id]?.filePicker == options
             }.map(\.id))
             if let chooser, !fields.contains(chooser.field) || newFrame.detail.confirmation != nil {
                 self.chooser = nil
@@ -313,10 +318,11 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             }
             fileSelection.retainFields(fields)
             let invalid = Set(form.fields.filter { $0.kind == .file && !fields.contains($0.id) }.map(\.id))
-            fieldEvents.removeAll { invalid.contains($0.id) }
+            fieldEvents.removeAll { invalid.contains($0.id) || resets.contains($0.id) }
             let names = selectedFiles.filter { fields.contains($0.key) }
             if names != selectedFiles { selectedFiles = names }
             draft = Dictionary(uniqueKeysWithValues: form.fields.filter(\.input).map { field in
+                if resets.contains(field.id) { return (field.id, field.initial) }
                 let existing = draft[field.id]
                 let isPending = fieldEvents.contains { $0.id == field.id && $0.kind == .edit }
                 return (field.id, (field.kind == .password || (field.filePicker != nil && fields.contains(field.id)) || (isPending && field.kind != .file)) ? existing ?? field.initial : field.initial)

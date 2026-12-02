@@ -144,7 +144,7 @@ def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batc
     if batch08:
         fixtures.append("Batch08Desktop")
     if batch06:
-        fixtures.append("Batch06GridForm")
+        fixtures.extend(["Batch06GridForm", "Batch06FormState"])
     if batch05:
         fixtures.extend(['Batch05List', 'Batch05DropdownStorage'])
     if chmod_source:
@@ -316,7 +316,8 @@ def main():
                               "view-production-b08-trash", "view-production-b08-trash-cancel", "view-production-b08-trash-partial",
                               "view-production-b08-open", "view-production-b08-open-with", "view-production-b08-paste", "view-production-b08-paste-failed"])
             if args.batch_06:
-                modes.extend(["view-production-b06-grid-form", "view-production-b06-file-denied"])
+                modes.extend(["view-production-b06-grid-form", "view-production-b06-file-denied",
+                              "view-production-b06-form-state", "view-production-b06-form-state-denied"])
             if args.batch_07:
                 modes.extend(["view-production-b07-menu", "view-production-b07-background", "view-production-b07-invalid"])
             if args.batch_07_countdown:

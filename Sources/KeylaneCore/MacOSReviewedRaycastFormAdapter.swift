@@ -44,12 +44,50 @@ enum MacOSReviewedRaycastFormAdapter {
     }
 
     const formValues = new Map();
-    let activeFields;
+    const formStorage = grants.has("cache.write")
+      ? new (require("./cache.js").Cache)({ namespace: "keylane.form-values", capacity: 8192 })
+      : undefined;
+    const formStorageKey = (field, key) => {
+      if (!formStorage || field.storeValue !== true ||
+          !["text", "area", "checkbox", "dropdown", "tags", "date"].includes(field.kind)) return;
+      const command = host.identity?.entryPointName;
+      if (typeof command !== "string" || !command) return;
+      const id = JSON.stringify([command, field.kind, key]);
+      if (new TextEncoder().encode(id).length <= 128) return id;
+    };
+    function restoreFormValue(key, field, date, choice) {
+      if (!key) return undefined;
+      try {
+        const value = JSON.parse(formStorage.__keylanePeek(key));
+        switch (field.kind) {
+          case "text": case "area":
+            if (typeof value === "string" && new TextEncoder().encode(value).length <= (field.kind === "text" ? 1024 : 4096)) return value;
+            break;
+          case "checkbox": if (typeof value === "boolean") return value; break;
+          case "dropdown": if (choice.some(option => option.value === value)) return value; break;
+          case "tags":
+            if (Array.isArray(value) && value.length <= 16 && new Set(value).size === value.length &&
+                value.every(tag => choice.some(option => option.value === tag))) return value;
+            break;
+          case "date": {
+            if (value === "") return null;
+            if (typeof value !== "string") break;
+            const decoded = dateFrom(value, date);
+            if (Number.isFinite(+decoded) && dateWire(decoded, date.type) === value &&
+                (date.min == null || value >= date.min) && (date.max == null || value <= date.max)) return decoded;
+            break;
+          }
+        }
+      } catch { /* An invalid or evicted value falls back to the declared default. */ }
+    }
+    let activeFields, nextFormSubmit = 0;
+    const recordedFormSubmits = new Map();
     function formProjection(form, id) {
       const saved = formValues.get(id) ?? new Map();
       formValues.set(id, saved);
       const fields = new Map();
       const wire = [];
+      const storageKeys = new Map();
       let panel;
       const options = (node, group) => visible(node).flatMap(child => {
         if (child.type === "field-group" && group === undefined) return options(child, child.props.title ?? "");
@@ -65,8 +103,35 @@ enum MacOSReviewedRaycastFormAdapter {
         if (typeof key !== "string" || fields.has(key)) throw new Error("Invalid Form id");
         fields.set(key, p);
         const date = p.kind === "date" ? dateSchema(p) : undefined;
-        const value = p.value !== undefined ? p.value : saved.has(key) ? saved.get(key) : p.defaultValue;
         const choice = ["dropdown", "tags"].includes(p.kind) ? options(node) : undefined;
+        const storageKey = formStorageKey(p, key);
+        if (storageKey) storageKeys.set(key, storageKey);
+        const controlled = p.value !== undefined;
+        if (!node.formSeed && !passive) node.formSeed = {
+          initial: ["password", "file"].includes(p.kind) ? undefined : p.defaultValue !== undefined ? p.defaultValue :
+            controlled ? p.value : p.kind === "dropdown" ? choice[0]?.value : undefined
+        };
+        const resetRequest = passive || (p.kind === "file" && !grants.has("files.select")) ? undefined : node.resetRequest;
+        if (resetRequest && node.formSeed.appliedReset !== resetRequest) {
+          node.formSeed.appliedReset = resetRequest;
+          if (p.kind !== "password") {
+            let reset = p.kind === "file" || p.kind === "tags" ? node.formSeed.initial ?? [] :
+              p.kind === "checkbox" ? node.formSeed.initial ?? false :
+              p.kind === "date" ? node.formSeed.initial ?? null : node.formSeed.initial ?? "";
+            if (p.kind === "dropdown" && !choice.some(option => option.value === reset)) reset = "";
+            if (p.kind === "tags") reset = Array.isArray(reset) ? reset.filter(tag => choice.some(option => option.value === tag)) : [];
+            if (date && reset != null) {
+              try {
+                const encoded = dateWire(reset, date.type);
+                if ((date.min != null && encoded < date.min) || (date.max != null && encoded > date.max)) reset = null;
+              } catch { reset = null; }
+            }
+            if (!controlled) saved.set(key, reset);
+            if (p.onChange && p.value !== reset) afterProjection.push(() => p.onChange(reset));
+          }
+        }
+        const restored = controlled || saved.has(key) ? undefined : restoreFormValue(storageKey, p, date, choice);
+        const value = controlled ? p.value : saved.has(key) ? saved.get(key) : restored !== undefined ? restored : node.formSeed?.initial;
         let rendered = passive || ["password", "file"].includes(p.kind) ? undefined : date ? dateWire(value, date.type) : value ?? undefined;
         if (choice && p.kind === "dropdown") {
           rendered = choice.some(option => option.value === rendered) ? rendered : (p.value === undefined && !saved.has(key) ? choice[0]?.value : undefined);
@@ -81,11 +146,12 @@ enum MacOSReviewedRaycastFormAdapter {
           placeholder: p.placeholder, info: p.text ?? p.info, autoFocus: p.autoFocus,
           error: p.kind === "password" ? (p.error ? "Invalid password" : undefined) : p.error, value: rendered, date, options: choice,
           link: accessory?.target, linkText: accessory?.text, observesChange: typeof p.onChange === "function",
+          resetRequest, enableMarkdown: p.kind === "area" && p.enableMarkdown === true ? true : undefined,
           focusRequest: passive || (p.kind === "file" && !filePicker) ? undefined : node.focusRequest,
           observesBlur: typeof p.onBlur === "function", observesFocus: typeof p.onFocus === "function" });
       }
       for (const key of saved.keys()) if (!fields.has(key)) saved.delete(key);
-      activeFields = { fields, saved, wire };
+      activeFields = { wire, storageKeys };
       for (const field of wire) {
         const p = fields.get(field.id);
         if (["password", "description", "separator"].includes(field.kind) || (field.kind === "file" && !field.filePicker)) continue;
@@ -105,7 +171,21 @@ enum MacOSReviewedRaycastFormAdapter {
       if (!activeFields || activeFields.wire.some(field => field.kind !== "password" && field.error)) return;
       const applied = Object.fromEntries(activeFields.wire.filter(field => !["description", "separator"].includes(field.kind))
         .map(field => [field.id, field.kind === "file" ? (field.filePicker ? values[field.id] : []) : field.date ? dateFrom(values[field.id], field.date) : values[field.id]]));
-      return callback?.(applied);
+      if (typeof callback !== "function") return;
+      const remember = [...activeFields.storageKeys].map(([id, key]) => [key, values[id]]);
+      const revision = ++nextFormSubmit;
+      const result = callback(applied);
+      const store = accepted => {
+        if (accepted !== false) for (const [key, value] of remember) {
+          if ((recordedFormSubmits.get(key) ?? 0) > revision) continue;
+          try {
+            formStorage.set(key, JSON.stringify(value));
+            recordedFormSubmits.set(key, revision);
+          } catch { /* Quotas do not block form submission. */ }
+        }
+        return accepted;
+      };
+      return result && typeof result.then === "function" ? Promise.resolve(result).then(store) : store(result);
     }
     """#
     static let utils = #"""

@@ -1,3 +1,4 @@
+import AppKit
 import KeylaneCore
 import SwiftUI
 
@@ -82,7 +83,8 @@ struct MacOSLauncherExtensionForm: View {
         case .text: TextField(field.placeholder ?? "", text: text(field)).focused($focused, equals: field.id)
         case .password: SecureField(field.placeholder ?? "", text: text(field)).focused($focused, equals: field.id)
         case .area:
-            TextEditor(text: text(field)).font(VisualStyle.rowText).frame(minHeight: 76, maxHeight: 130)
+            ExtensionFormTextArea(text: text(field), markdown: field.enableMarkdown == true)
+                .font(VisualStyle.rowText).frame(minHeight: 76, maxHeight: 130)
                 .focused($focused, equals: field.id).accessibilityLabel(field.title ?? "多行文本")
         case .checkbox:
             Toggle(field.title ?? "", isOn: Binding(get: {
@@ -135,6 +137,29 @@ struct MacOSLauncherExtensionForm: View {
                 Text("此扩展未获文件选择权限").font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+private struct ExtensionFormTextArea: View {
+    @Binding var text: String
+    let markdown: Bool
+    @State private var selection: TextSelection?
+
+    var body: some View {
+        TextEditor(text: $text, selection: $selection)
+            .onKeyPress(keys: ["b", "i"], phases: .down) { key in
+                guard markdown, key.modifiers == .command,
+                      (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true,
+                      let selection, case .selection(let range) = selection.indices,
+                      range.lowerBound.samePosition(in: text.utf16) != nil,
+                      range.upperBound.samePosition(in: text.utf16) != nil,
+                      let edit = MacOSReviewedMarkdownEditing.wrap(text, selection: NSRange(range, in: text),
+                                                                 style: key.key == "b" ? .bold : .italic),
+                      let applied = Range(edit.selection, in: edit.text) else { return .ignored }
+                text = edit.text
+                self.selection = TextSelection(range: applied)
+                return .handled
+            }
     }
 }
 

@@ -27,7 +27,7 @@ import os
                     try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try file.body.write(to: path, options: .withoutOverwriting)
                 }
-                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch04HTTPMethods", "Batch04HTTPAuth", "Batch04Stream", "Batch04SelectedSQLite", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch07Menu", "Batch07Countdown", "Batch08Desktop"] {
+                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch04HTTPMethods", "Batch04HTTPAuth", "Batch04Stream", "Batch04SelectedSQLite", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch06FormState", "Batch07Menu", "Batch07Countdown", "Batch08Desktop"] {
                     try MacOSReviewedRaycastViewAdapter.wrapper(command: name + ".tsx")
                         .write(to: scratch.appendingPathComponent(name + "Entry.mjs"), options: .withoutOverwriting)
                 }
@@ -55,7 +55,7 @@ import os
                                                  signingRequirement: FixtureSigning.requirement, ownership: ownership,
                                                  deliver: { observed.record($0) },
                                                  storage: mode.hasPrefix("batch-02-") || mode.hasPrefix("view-production-b04-")
-                                                    || mode.hasPrefix("batch-04-cache-") || mode.hasPrefix("view-production-b04-auth-") || mode.hasPrefix("view-production-b05-persist") ? .init(root: scratch) : nil,
+                                                    || mode.hasPrefix("batch-04-cache-") || mode.hasPrefix("view-production-b04-auth-") || mode.hasPrefix("view-production-b05-persist") || mode.hasPrefix("view-production-b06-form-state") ? .init(root: scratch) : nil,
                                                  network: network)
         if mode.hasPrefix("batch-08-no-view-") {
             do {
@@ -945,6 +945,52 @@ import os
         guard !failed, ended, !denied else { throw CocoaError(.fileReadCorruptFile) }
     }
 
+    private static func exerciseFormState(allowed: Bool, admission: MacOSExtensionRunAdmission,
+                                          context: RaycastStoreInstallCoordinator.RunContext, profileID: UUID,
+                                          seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver) async throws {
+        typealias Session = MacOSReviewedViewSession
+        let file = "/selection/00000000-0000-0000-0000-000000000001"
+        for launch in 0...2 {
+            let mailbox = Session.Mailbox()
+            var complete = false
+            let presentation = Session.Presentation(mailbox: mailbox) { frame, revision in
+                func finish(_ valid: Bool) { complete = valid; mailbox.submit(.finish, revision: revision) }
+                let fields = frame.form?.fields ?? []
+                let name = fields.first { $0.id == "name" }
+                let save = frame.actions.first?.id ?? ""
+                let reset = frame.actions.last?.id ?? ""
+                let valid = fields.first { $0.id == "note" }?.enableMarkdown == true
+                    && fields.first { $0.id == "password" }?.value == nil
+                    && fields.first { $0.id == "files" }?.value == nil
+                func send(_ event: Session.Event) {
+                    if !mailbox.submit(.action(event), revision: revision) { finish(false) }
+                }
+                func submit(_ text: String) {
+                    send(.formSubmit(save, values: ["name": .text(text), "note": .text(""),
+                        "password": .text("synthetic"), "files": .tags([file])]))
+                }
+                switch (launch, revision) {
+                case (0, 0) where valid && name?.initial == .text("initial"): send(.formEdit("name", value: .text("changed")))
+                case (0, 1) where name?.initial == .text("changed"): send(.action(reset))
+                case (0, 2) where valid && name?.initial == .text("initial") && fields.filter({ $0.resetRequest != nil }).count == 3:
+                    send(.action(reset))
+                case (0, 3) where name?.resetRequest == 4: submit("remember-me")
+                case (0, 4): finish(frame.markdown == "submitted")
+                case (1, 0) where valid && name?.initial == .text(allowed ? "remember-me" : "initial"): submit("rejected")
+                case (1, 1): finish(valid)
+                case (2, 0): finish(valid && name?.initial == .text(allowed ? "remember-me" : "initial"))
+                default:
+                    FileHandle.standardError.write(Data("Unexpected Form state at launch \(launch) revision \(revision)\n".utf8))
+                    finish(false)
+                }
+            }
+            try await Session.$presentation.withValue(presentation) {
+                try await admission.start(context, profileID: profileID, seal: seal, driver: driver)
+            }
+            guard complete else { throw CocoaError(.fileReadCorruptFile) }
+        }
+    }
+
     private static func exerciseDropdownPersistence(allowed: Bool, admission: MacOSExtensionRunAdmission,
                                                     context: RaycastStoreInstallCoordinator.RunContext, profileID: UUID,
                                                     seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver) async throws {
@@ -1205,6 +1251,7 @@ import os
                 else if viewMode == "view-production-b07-countdown" { "Batch07Countdown.js" }
                 else if viewMode.hasPrefix("view-production-b07-") { "Batch07Menu.js" }
                 else if viewMode.hasPrefix("view-production-b08-") { "Batch08Desktop.js" }
+                else if viewMode.hasPrefix("view-production-b06-form-state") { "Batch06FormState.js" }
                 else if viewMode.hasPrefix("view-production-b06-") { "Batch06GridForm.js" }
                 else if viewMode.hasPrefix("view-production-b05-") { "Batch05List.js" }
                 else { "Batch03NativeView.js" }
@@ -1242,6 +1289,9 @@ import os
                     (viewMode == "view-production-b08-history-no-cap" ? [] : ["clipboard.history.read", "files.selection.trash"]))
             } else if viewMode == "view-production-b05-list" {
                 Set([MacOSReviewedViewSession.capability, MacOSReviewedHTTP.capability, MacOSReviewedRaycastAssets.capability])
+            } else if viewMode?.hasPrefix("view-production-b06-form-state") == true {
+                Set([MacOSReviewedViewSession.capability, "files.select"] +
+                    (viewMode == "view-production-b06-form-state" ? [MacOSReviewedRaycastCache.capability] : []))
             } else if viewMode == "view-production-b05-persist" {
                 Set([MacOSReviewedViewSession.capability, MacOSReviewedRaycastCache.capability])
             } else if viewMode == "view-production-b05-chmod" {
@@ -1397,6 +1447,11 @@ import os
             guard interactionCalls == expectedInteractions else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
             guard !invalid, pickerMatches, delivered == mode.hasSuffix("submit"), lastMarkdown == expected
             else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+            return
+        }
+        if let viewMode, viewMode.hasPrefix("view-production-b06-form-state") {
+            try await exerciseFormState(allowed: !viewMode.hasSuffix("denied"), admission: admission,
+                                        context: context, profileID: id, seal: seal, driver: driver)
             return
         }
         if let viewMode, viewMode.hasPrefix("view-production-b06-") {

@@ -47,6 +47,17 @@ final class MacOSReviewedRaycastFormTests: XCTestCase {
         XCTAssertFalse(try decode(fixture.replacingOccurrences(of: #""kind":"file""#, with: #""kind":"file","focusRequest":2"#)).form?.valid == true)
     }
 
+    func testMarkdownWrapKeepsUnicodeSelectionAndInsertionPoint() throws {
+        let emoji = try XCTUnwrap(MacOSReviewedMarkdownEditing.wrap("字🚀尾", selection: NSRange(location: 1, length: 2), style: .bold))
+        XCTAssertEqual(emoji.text, "字**🚀**尾")
+        XCTAssertEqual(emoji.selection, NSRange(location: 3, length: 2))
+        let insertion = try XCTUnwrap(MacOSReviewedMarkdownEditing.wrap("中文", selection: NSRange(location: 1, length: 0), style: .italic))
+        XCTAssertEqual(insertion.text, "中**文")
+        XCTAssertEqual(insertion.selection.location, 2)
+        XCTAssertNil(MacOSReviewedMarkdownEditing.wrap("🚀", selection: NSRange(location: 1, length: 1), style: .italic))
+        XCTAssertNil(MacOSReviewedMarkdownEditing.wrap(String(repeating: "a", count: 4096), selection: NSRange(location: 0, length: 1), style: .italic))
+    }
+
     func testDateOnlyBoundsAndValidGregorianDays() throws {
         let frame = try decode(fixture)
         XCTAssertTrue(Session.Event.pickDate("pick", value: "2026-11-01").allowed(in: frame))

@@ -91,6 +91,8 @@ extension MacOSReviewedViewSession {
             package let error: String?
             package let autoFocus: Bool?
             package let focusRequest: Int?
+            package let resetRequest: Int?
+            package let enableMarkdown: Bool?
             package let value: FieldValue?
             package let options: [Option]?
             package let date: DateField?
@@ -143,6 +145,8 @@ extension MacOSReviewedViewSession {
                     && (filePicker.map { kind == .file && ($0.files || $0.directories) } ?? true)
                     && (kind == .date ? date?.valid == true : date == nil)
                     && (focusRequest.map { input && (1...Int(Int32.max)).contains($0) } ?? true)
+                    && (resetRequest.map { input && (1...Int(Int32.max)).contains($0) } ?? true)
+                    && (enableMarkdown != true || kind == .area)
                     && (value.map(accepts) ?? true) && choices.count <= 80 && Set(choices.map(\.value)).count == choices.count
                     && choices.allSatisfy {
                         !$0.value.isEmpty && $0.value.utf8.count <= 128 && $0.title.utf8.count <= 256 && ($0.group?.utf8.count ?? 0) <= 256

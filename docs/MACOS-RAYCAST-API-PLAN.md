@@ -316,3 +316,15 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 契约参考 [Raycast Form](https://developers.raycast.com/api-reference/user-interface/form) 和 [useForm](https://developers.raycast.com/utilities/react-hooks/useform)。
 
 验证：Mac 应用编译通过。37 项定向 Swift 用例中 36 项通过、1 项公网用例跳过；93 项 Apple Development 签名运行检查通过。第 06 批样板覆盖原生事件协议的聚焦、失焦、输入值、校验聚焦、同字段重复请求以及提交返回。此样板通过宿主模拟焦点事件，未注入实际鼠标或键盘。见 [签名记录](evidence/macos-runtime-m2/batch-06-native-form-focus-signed.json)。
+
+### 第 06 批续作：字段重置、记忆与 Markdown 快捷键
+
+2026-12-02 · EXT-03 · [草稿 PR #261](https://github.com/Acckion/Keylane/pull/261)。
+
+- 字段 `ref.current.reset()` 恢复挂载时的初值或 `defaultValue`。受控字段通过 `onChange` 请求调用方更新。密码清空但不发回调，文件选择清空并撤掉旧临时引用。重复重置使用递增编号，可覆盖未发送的旧编辑。
+- 普通字段的 `storeValue` 复用已授权的扩展缓存。接受提交后按命令、字段 ID 与类型保存。受控值覆盖已记忆值，取消或校验返回 `false` 不写入，失效选项回退。上限沿用有界缓存，密码和文件选择不保存，同一命令内不同表单要用不同字段 ID。
+- 开启 `Form.TextArea.enableMarkdown` 时，原生编辑器处理 ⌘B／⌘I，将 Markdown 标记插到选区两侧，保留 Unicode 选区，输入法组合期间不拦截。未加入实时语法高亮，安装版实际按键和输入法仍待验收。
+
+参考 [Raycast 表单接口](https://developers.raycast.com/api-reference/user-interface/form)。
+
+验证：Mac 构建通过，95 项 Apple Development 签名检查通过，其中新增两项覆盖重复重置、接受／拒绝提交与重新打开、缺少缓存授权。37 项定向 Swift 测试通过（另有 1 项可选公网用例跳过），覆盖 Unicode 选区和容量边界。81 项发布脚本测试通过。见 [签名记录](evidence/macos-runtime-m2/batch-06-native-form-state-signed.json)。

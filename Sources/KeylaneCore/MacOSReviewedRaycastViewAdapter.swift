@@ -166,7 +166,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     const noop = () => {};
     const empty = Object.freeze({});
     const create = (type, props, _root, _context, handle) => ({ type, props, key: handle?.return?.key, children: [] });
-    let nextFieldFocus = 0;
+    let nextFieldFocus = 0, nextFieldReset = 0;
     const fieldHandles = new WeakMap();
     function publicInstance(node) {
       if (node.type !== "field") return null;
@@ -174,6 +174,8 @@ package enum MacOSReviewedRaycastViewAdapter {
       if (!handle) {
         handle = Object.freeze({ focus() {
           if (!node.detached && nextFieldFocus < 2147483647) node.focusRequest = ++nextFieldFocus;
+        }, reset() {
+          if (!node.detached && nextFieldReset < 2147483647) node.resetRequest = ++nextFieldReset;
         } });
         fieldHandles.set(node, handle);
       }
