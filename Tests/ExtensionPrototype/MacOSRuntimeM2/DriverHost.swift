@@ -22,12 +22,12 @@ import os
         }
         if mode == "reviewed-view-adapter" {
             do {
-                for file in MacOSReviewedRaycastViewAdapter.files {
+                for file in MacOSReviewedRaycastViewAdapter.files + MacOSReviewedRaycastAssets.files {
                     let path = scratch.appendingPathComponent(file.path)
                     try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try file.body.write(to: path, options: .withoutOverwriting)
                 }
-                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch07Menu", "Batch07Countdown"] {
+                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch07Menu", "Batch07Countdown", "Batch08Desktop"] {
                     try MacOSReviewedRaycastViewAdapter.wrapper(command: name + ".tsx")
                         .write(to: scratch.appendingPathComponent(name + "Entry.mjs"), options: .withoutOverwriting)
                 }
@@ -57,6 +57,54 @@ import os
                                                  storage: mode.hasPrefix("batch-02-") || mode.hasPrefix("view-production-b04-")
                                                     || mode.hasPrefix("batch-04-cache-") || mode.hasPrefix("view-production-b05-persist") ? .init(root: scratch) : nil,
                                                  network: network)
+        if mode.hasPrefix("batch-08-no-view-") {
+            do {
+                let scenario = String(mode.dropFirst("batch-08-no-view-".count))
+                let bytes = try Data(contentsOf: scratch.appendingPathComponent("Batch08NoView.js"))
+                let installation = StoreRuntimeBridge.Installation(id: UUID().uuidString, generation: 1)
+                let receipt = StoreRuntimeBridge.Receipt(provenance: .init(installation: installation,
+                    entry: "src/main.js", projectDigest: "", runtimeDigest: ""), artifactDigest: MacOSExtensionBuild.hash(bytes))
+                let lease = OSAllocatedUnfairLock(initialState: true)
+                var launch = StoreGuestLaunchContext(arguments: ["mode": scenario])
+                launch.invocation = .init(type: scenario == "background" ? .background : .userInitiated)
+                let grants: Set<String> = scenario == "denied" ? [] : ["desktop.finder.selection", "desktop.applications.read", "clipboard.read",
+                    "files.selection.open", "desktop.web.open", "clipboard.paste", "clipboard.history.read", "files.selection.trash"]
+                let ticket = StoreGuestRunTicket(id: UUID(), profileID: UUID(), installation: installation, receipt: receipt,
+                    commandID: "extension:raycast:fixture/desktop/run", capabilities: grants,
+                    launchContext: launch, macOSLease: lease, liveLease: { lease.withLock { $0 } })
+                let token = "/selection/00000000-0000-0000-0000-000000000001"
+                var calls = 0
+                let desktop: MacOSNoViewCapabilities.Desktop = { action, current in
+                    calls += 1
+                    try? await Task.sleep(for: .milliseconds(25))
+                    guard current() else { return nil }
+                    switch action {
+                    case .query(.selectedFinderItems, nil):
+                        return try? JSONEncoder().encode([["path": token]])
+                    case .query(.applications, let target) where target == token:
+                        return Data(#"[{"name":"Editor","bundleId":"fixture.editor"}]"#.utf8)
+                    case .query(.clipboard, nil):
+                        return Data(#"{"text":"synthetic"}"#.utf8)
+                    case .clipboardHistory(1):
+                        return Data(#"{"text":"prior fixture"}"#.utf8)
+                    case .trash(let tokens) where tokens == [token]:
+                        return Data(#"{"status":"success","moved":"1"}"#.utf8)
+                    case .operation(let action) where action.kind == .open && action.target == token && action.application == "fixture.editor":
+                        return Data("{}".utf8)
+                    case .operation(let action) where action.kind == .paste && action.text == "fixture" && scenario == "allowed":
+                        return Data("{}".utf8)
+                    default: return nil
+                    }
+                }
+                try await MacOSNoViewCapabilities.$desktop.withValue(desktop) {
+                    try await driver.run(bytes: bytes, ticket: ticket)
+                }
+                exit(calls == (scenario == "background" || scenario == "denied" ? 0 : 7) ? 0 : 1)
+            } catch {
+                FileHandle.standardError.write(Data(String(describing: error).utf8))
+                exit(1)
+            }
+        }
         if mode.hasPrefix("batch-07-no-view-") {
             do {
                 let denied = mode.hasSuffix("denied")
@@ -176,7 +224,6 @@ import os
                 let expected = switch mode {
                 case "view-production-effects": ["clear:false", "close:false:suspended", "View HUD", "root:true", "close:false"]
                 case "view-production-b07-menu": ["metadata:Clicked"]
-                case "view-production-b05-chmod": ["chmod 755"]
                 default: [String]()
                 }
                 if observed.history != expected {
@@ -535,6 +582,7 @@ import os
             case .popToRoot(let clear): history.append("root:" + String(clear))
             case .closeWindow(let clear, let behavior):
                 history.append("close:" + String(clear) + (behavior == .default ? "" : ":" + behavior.rawValue))
+            case .desktop: break
             case .copy(let text): history.append(text)
             case .toast(let presentation): history.append(presentation.title)
             }
@@ -879,7 +927,14 @@ import os
         var mismatch = ""
         var imageTask: Task<Bool, Never>?
         let finish: (Int) -> Void = { mailbox.submit(.finish, revision: $0) }
-        let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, artwork: { artwork = $0 }) { snapshot, revision in
+        var chmodCopied = false
+        let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, artwork: { artwork = $0 },
+            desktopInteraction: { interaction, current in
+                guard chmod, current(), case .operation(let action) = interaction, action.kind == .copy,
+                      action.text == "chmod 755" else { return nil }
+                chmodCopied = true
+                return Data("{}".utf8)
+            }) { snapshot, revision in
             func expect(_ condition: Bool, _ label: String) -> Bool {
                 guard condition else { mismatch = label + " [step \(step)] " + String(describing: snapshot.list?.detail?.markdown); finish(revision); return false }
                 return true
@@ -905,7 +960,7 @@ import os
                         list?.detail?.metadata.compactMap(\.title).contains("Owner") == true, "conversion") {
                         action(titled: "Copy Chmod Command")
                     }
-                case 2: send(.listQuery("invalid"))
+                case 2: if chmodCopied { send(.listQuery("invalid")) }
                 case 3:
                     if expect(list?.rows.first?.subtitle == "Not a valid mode", "invalid input") { finish(revision) }
                 default: finish(revision)
@@ -1086,6 +1141,7 @@ import os
                 else if viewMode.hasPrefix("view-production-b05-persist") { "Batch05DropdownStorage.js" }
                 else if viewMode == "view-production-b07-countdown" { "Batch07Countdown.js" }
                 else if viewMode.hasPrefix("view-production-b07-") { "Batch07Menu.js" }
+                else if viewMode.hasPrefix("view-production-b08-") { "Batch08Desktop.js" }
                 else if viewMode.hasPrefix("view-production-b06-") { "Batch06GridForm.js" }
                 else if viewMode.hasPrefix("view-production-b05-") { "Batch05List.js" }
                 else { "Batch03NativeView.js" }
@@ -1106,6 +1162,9 @@ import os
                      MacOSNoViewCapabilities.openPreferences, MacOSNoViewCapabilities.commandMetadata])
             } else if viewMode?.hasPrefix("view-production-b07-") == true {
                 Set([MacOSReviewedViewSession.capability, MacOSReviewedHTTP.capability, MacOSNoViewCapabilities.commandMetadata])
+            } else if viewMode?.hasPrefix("view-production-b08-") == true && viewMode != "view-production-b08-no-grant" {
+                Set([MacOSReviewedViewSession.capability, "files.select", "files.selection.open", "files.selection.read", "clipboard.read", "clipboard.paste"] +
+                    (viewMode == "view-production-b08-history-no-cap" ? [] : ["clipboard.history.read", "files.selection.trash"]))
             } else if viewMode == "view-production-b05-list" {
                 Set([MacOSReviewedViewSession.capability, MacOSReviewedHTTP.capability, MacOSReviewedRaycastAssets.capability])
             } else if viewMode == "view-production-b05-persist" {
@@ -1179,6 +1238,90 @@ import os
                                                                  artifact: artifact, registry: registry)
         if let viewMode, viewMode.hasPrefix("view-production-b07-") {
             try await exerciseMenu(mode: viewMode, admission: admission, context: context, profileID: id, seal: seal, driver: driver)
+            return
+        }
+        if let viewMode, viewMode.hasPrefix("view-production-b08-") {
+            let mailbox = MacOSReviewedViewSession.Mailbox()
+            let token = "/selection/00000000-0000-0000-0000-000000000001"
+            let url = scratch.appendingPathComponent("test-selected")
+            try Data("fixture".utf8).write(to: url)
+            var selection = MacOSReviewedFileSelection()
+            guard let reference = selection.replace(field: "fixture", picks: [url])?.first,
+                  let read = selection.prepareRead(token: reference.token) else { throw CocoaError(.fileReadCorruptFile) }
+            let mode = viewMode
+            let denied = mode.hasSuffix("no-grant")
+            let invalid = mode.hasSuffix("forged") || mode.hasSuffix("foreign")
+            var delivered = false
+            var lastMarkdown = ""
+            var pickerMatches = false
+            var interactionCalls = 0
+            let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox,
+                prepareFileRead: { $0 == token ? read : nil }, resolveFile: { $0 == token ? url : nil },
+                desktop: { action, selected, _ in delivered = action.kind == .reveal && selected == url },
+                desktopInteraction: { action, current in
+                    interactionCalls += 1
+                    guard current() else { return nil }
+                    try? await Task.sleep(for: .milliseconds(40))
+                    guard current(), !Task.isCancelled else { return nil }
+                    switch action {
+                    case .clipboardHistory(2) where mode == "view-production-b08-history":
+                        return Data(#"{"text":"fixture history"}"#.utf8)
+                    case .trash(let targets) where mode == "view-production-b08-trash":
+                        return targets.count == 2 && targets.first == token ? Data(#"{"status":"success","moved":"2"}"#.utf8) : nil
+                    case .operation(let action) where [.open, .openWith].contains(action.kind) && action.target == token:
+                        return Data("{}".utf8)
+                    case .operation(let action) where action.kind == .paste && action.text == "paste fixture":
+                        return Data("{}".utf8)
+                    case .trash where mode == "view-production-b08-trash-partial":
+                        return Data(#"{"status":"incomplete","moved":"1"}"#.utf8)
+                    default: return nil
+                    }
+                },
+                desktopQuery: { query, _ in
+                    query == .clipboard ? Data(#"{"text":"synthetic clipboard"}"#.utf8) : nil
+                }) { frame, revision in
+                    if revision == 0 {
+                        let picker = frame.form?.fields.first?.filePicker
+                        pickerMatches = denied ? picker == nil : picker?.files == false && picker?.directories == true && picker?.multiple == false
+                        let labels = ["submit": "Submit", "forged": "Forged", "foreign": "Foreign", "read-file": "Read file",
+                                      "history": "History", "history-cancel": "History", "history-no-cap": "History",
+                                      "trash": "Trash two", "trash-cancel": "Cancel trash", "trash-partial": "Partial trash",
+                                      "open": "Open file", "open-with": "Open with", "paste": "Verified paste", "paste-failed": "Failed paste"]
+                        let label = labels[String(mode.dropFirst("view-production-b08-".count))] ?? "Read"
+                        if let action = frame.actions.first(where: { $0.title == label }) {
+                            if label == "Submit" {
+                                mailbox.submit(.action(.formSubmit(action.id, values: ["file": .tags([token])])), revision: revision)
+                            } else { mailbox.submit(.action(.action(action.id)), revision: revision) }
+                        } else { mailbox.submit(.finish, revision: revision) }
+                    } else if !frame.markdown.isEmpty {
+                        lastMarkdown = frame.markdown
+                        mailbox.submit(.finish, revision: revision)
+                    }
+                }
+            do {
+                try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
+                    try await admission.start(context, profileID: id, seal: seal, driver: driver)
+                }
+            } catch MacOSRestrictedNoViewDriver.Failure.rejected where invalid && pickerMatches && !delivered { return }
+            let expected: String
+            let expectedInteractions: Int
+            switch String(mode.dropFirst("view-production-b08-".count)) {
+            case "open": (expected, expectedInteractions) = ("opened", 1)
+            case "open-with": (expected, expectedInteractions) = ("opened-with", 1)
+            case "paste": (expected, expectedInteractions) = ("pasted-paste fixture", 1)
+            case "paste-failed": (expected, expectedInteractions) = ("not-pasted", 1)
+            case "history": (expected, expectedInteractions) = ("fixture history", 1)
+            case "trash": (expected, expectedInteractions) = ("confirmed-2", 1)
+            case "history-cancel", "trash-cancel": (expected, expectedInteractions) = ("blocked", 1)
+            case "history-no-cap": (expected, expectedInteractions) = ("blocked", 0)
+            case "trash-partial": (expected, expectedInteractions) = ("Trash moved 1 of 2 items", 1)
+            case "submit": (expected, expectedInteractions) = ("1-true", 0)
+            case "read-file": (expected, expectedInteractions) = ("fixture-102", 0)
+            default: (expected, expectedInteractions) = (denied ? "denied" : "synthetic clipboard", 0)
+            }
+            guard interactionCalls == expectedInteractions else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+            guard !invalid, pickerMatches, delivered == mode.hasSuffix("submit"), lastMarkdown == expected
+            else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
             return
         }
         if let viewMode, viewMode.hasPrefix("view-production-b06-") {

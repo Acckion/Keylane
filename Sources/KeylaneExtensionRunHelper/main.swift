@@ -20,14 +20,33 @@ private func evaluate() throws -> Bool {
     if CommandLine.arguments == [CommandLine.arguments[0], "--reviewed-view-session"] {
         return try ViewSession.run()
     }
-    guard CommandLine.arguments.count == 1 else { return false }
-    alarm(6)
-
-    var input = Data()
-    while let chunk = try FileHandle.standardInput.read(upToCount: 65536), !chunk.isEmpty {
-        guard chunk.count <= 8 * 1024 * 1024 - input.count else { return false }
-        input.append(chunk)
+    let framed = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-desktop"]
+    guard CommandLine.arguments.count == 1 || framed else { return false }
+    if framed {
+        var cpuLimit = rlimit(rlim_cur: 5, rlim_max: 5)
+        guard setrlimit(RLIMIT_CPU, &cpuLimit) == 0 else { return false }
     }
+    alarm(framed ? 46 : 6)
+
+    func readInput(limit: Int, framed: Bool) throws -> Data {
+        var bytes = Data()
+        var buffer = [UInt8](repeating: 0, count: 32768)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(STDIN_FILENO, $0.baseAddress, $0.count) }
+            if count < 0 && errno == EINTR { continue }
+            guard count >= 0 else { throw CocoaError(.fileReadUnknown) }
+            if count == 0 { break }
+            guard count <= limit - bytes.count else { throw CocoaError(.fileReadTooLarge) }
+            bytes.append(contentsOf: buffer.prefix(count))
+            if framed, let newline = bytes.firstIndex(of: 10) {
+                guard newline == bytes.index(before: bytes.endIndex) else { throw CocoaError(.fileReadCorruptFile) }
+                return Data(bytes.dropLast())
+            }
+        }
+        if framed { throw CocoaError(.fileReadCorruptFile) }
+        return bytes
+    }
+    let input = try readInput(limit: 8 * 1024 * 1024 + (framed ? 1 : 0), framed: framed)
     guard let request = try JSONSerialization.jsonObject(with: input) as? [String: Any],
           let script = request["source"] as? String, !script.isEmpty, script.utf8.count <= maximumSourceBytes,
           let preferences = request["preferences"] as? [String: Any],
@@ -167,6 +186,29 @@ private func evaluate() throws -> Bool {
         }
     }
 
+    if framed {
+        guard let grants = request["desktopGrants"] as? [String], (1...11).contains(grants.count),
+              let grantObject = try frozenRecord(grants) else { return false }
+        api.setObject(grantObject, forKeyedSubscript: "desktopGrants" as NSString)
+        var sequence = 0
+        let desktop: @convention(block) (JSValue, JSValue) -> String? = { methodValue, payloadValue in
+            guard !failed, sequence < 8, methodValue.isString, payloadValue.isString,
+                  let method = methodValue.toString(), ["operation", "query", "clipboardHistory", "trash"].contains(method),
+                  let payload = payloadValue.toString(), payload.utf8.count <= 16 * 1024 else { return nil }
+            do {
+                sequence += 1
+                let data = try JSONSerialization.data(withJSONObject: ["id": sequence, "method": method, "payload": payload])
+                try FileHandle.standardOutput.write(contentsOf: data + Data([10]))
+                let answer = try readInput(limit: 32 * 1024, framed: true)
+                return try JSONSerialization.jsonObject(with: answer, options: .fragmentsAllowed) as? String
+            } catch {
+                failed = true
+                return nil
+            }
+        }
+        api.setObject(desktop, forKeyedSubscript: "desktop" as NSString)
+    }
+
     if toast { api.setObject(enqueue("toast", 4096), forKeyedSubscript: "toast" as NSString) }
     if clipboard { api.setObject(enqueue("copy", 4096), forKeyedSubscript: "copy" as NSString) }
     if let closeWindow = request["closeWindow"] {
@@ -277,7 +319,12 @@ private func evaluate() throws -> Bool {
     }
     let output = try JSONSerialization.data(withJSONObject: response, options: [.withoutEscapingSlashes])
     guard output.count <= 192 * 1024 else { return false }
-    try FileHandle.standardOutput.write(contentsOf: output)
+    if framed {
+        let frame = try JSONSerialization.data(withJSONObject: ["result": response], options: [.withoutEscapingSlashes])
+        try FileHandle.standardOutput.write(contentsOf: frame + Data([10]))
+    } else {
+        try FileHandle.standardOutput.write(contentsOf: output)
+    }
     return true
 }
 

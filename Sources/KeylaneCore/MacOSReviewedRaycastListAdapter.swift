@@ -208,7 +208,7 @@ enum MacOSReviewedRaycastListAdapter {
       const empty = emptyNode && { title: emptyNode.props.title, description: emptyNode.props.description,
         icon: artwork(emptyNode.props.icon) };
       return {
-        activePanel,
+        activePanel, quickLookPath: row?.props.quickLook?.path,
         list: { sections, grid, selectedID: selected, requestedSelection: props.selectedItemId,
           placeholder: props.searchBarPlaceholder, searchText: props.searchText,
           filtering: filters, observesQuery: typeof props.onSearchTextChange === "function", throttle: props.throttle,

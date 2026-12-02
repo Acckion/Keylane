@@ -70,7 +70,9 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         let transport: MacOSReviewedHTTP? = ticket.capabilities.contains(MacOSReviewedHTTP.capability)
             ? network ?? (hosts.isEmpty ? nil : .init(hosts: hosts)) : nil
         let artwork = MacOSReviewedViewSession.ArtworkAccess(ticket: ticket, network: transport)
-        let broker = MacOSReviewedDataBroker(transport: transport) { ticket.allowsEffect(MacOSReviewedHTTP.capability) }
+        let broker = MacOSReviewedDataBroker(transport: transport, fileAuthorized: { ticket.allowsEffect("files.selection.read") }) {
+            ticket.allowsEffect(MacOSReviewedHTTP.capability)
+        }
         defer { broker.stop() }
         let process = MacOSOwnedHelperProcess()
         let committedFrame = OSAllocatedUnfairLock(initialState: -1)
@@ -94,18 +96,68 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                 Task { @MainActor in
                                     do {
                                         try ticket.commitMacOSEffects(required) {
+                                            var desktop: [(MacOSReviewedDesktopAction, URL?)] = []
                                             guard try presentation.publishIfVisible(snapshot, revision, commit: {
+                                                if ticket.launchContext.mode == .view, outputs.contains(where: { if case .copy = $0 { true } else { false } }) {
+                                                    guard snapshot.allowsDesktopAction else { throw Failure.rejected }
+                                                }
+                                                for case .desktop(let action) in outputs {
+                                                    guard snapshot.allowsDesktopAction, desktop.isEmpty else { throw Failure.rejected }
+                                                    let url = action.target.flatMap {
+                                                        action.kind == .browser
+                                                            ? MacOSReviewedViewSession.ArtworkAccess.webLink($0)
+                                                            : presentation.resolveFile($0)
+                                                    }
+                                                    guard action.target == nil || url != nil else { throw Failure.rejected }
+                                                    desktop.append((action, url))
+                                                }
                                                 let requests = snapshot.dataRequests ?? []
                                                 try broker.validate(requests)
                                                 if !storageGrants.isEmpty {
                                                     guard let storage else { throw Failure.rejected }
                                                     try storage.write(cache: writes.cache, localStorage: writes.localStorage, for: ticket)
                                                 }
-                                                try broker.accept(requests)
+                                                var scheduledInteraction = false
+                                                try broker.accept(requests, interaction: { request in
+                                                    guard !scheduledInteraction, desktop.isEmpty, snapshot.allowsDesktopAction,
+                                                          ticket.launchContext.mode == .view,
+                                                          let interaction = MacOSReviewedDesktopAction.Interaction(method: request.method, payload: request.url),
+                                                          ticket.capabilities.contains(interaction.capability) else { return nil }
+                                                    scheduledInteraction = true
+                                                    let id = request.id
+                                                    return {
+                                                        let current: @Sendable () -> Bool = { ticket.allowsEffect(interaction.capability) }
+                                                        guard current(), !Task.isCancelled,
+                                                              let data = await presentation.desktopInteraction(interaction, current),
+                                                              current(), !Task.isCancelled, data.count <= 16 * 1024
+                                                        else { return .init(id: id, error: "unavailable") }
+                                                        return .init(id: id, status: 200, headers: [:], body: data, url: "desktop")
+                                                    }
+                                                }, fileRead: { request in
+                                                    guard snapshot.allowsDesktopAction, ticket.launchContext.mode == .view,
+                                                          ticket.capabilities.contains("files.selection.read"),
+                                                          let token = request.url else { return nil }
+                                                    return presentation.prepareFileRead(token)
+                                                }) { request in
+                                                    guard snapshot.allowsDesktopAction, ticket.launchContext.mode == .view,
+                                                          let query = request.method.flatMap(MacOSReviewedDesktopAction.Query.init(rawValue:)),
+                                                          query != .readFile, ticket.capabilities.contains(query.capability) else { return .init(id: request.id, error: "denied") }
+                                                    let url = request.url.flatMap(presentation.resolveFile)
+                                                    guard request.url == nil || url != nil,
+                                                          let data = presentation.desktopQuery(query, url), data.count <= 16 * 1024
+                                                    else { return .init(id: request.id, error: "unavailable") }
+                                                    return .init(id: request.id, status: 200, headers: [:], body: data, url: "desktop")
+                                                }
                                                 if revision == 0 { presentation.publishArtwork(artwork) }
                                             }) else { process.cancel(); return }
                                             MacOSNoViewCapabilities.$navigationCommitted.withValue(true) {
-                                                for effect in outputs { deliver?(effect) }
+                                                for effect in outputs {
+                                                    if case .desktop = effect { continue }
+                                                    deliver?(effect)
+                                                }
+                                                for (action, url) in desktop {
+                                                    presentation.desktop(action, url, { ticket.isCurrent() })
+                                                }
                                             }
                                             committedFrame.withLock { $0 = revision }
                                         }
@@ -142,6 +194,54 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         return environment
     }
 
+    private struct DesktopFrame: Decodable {
+        let id: Int?
+        let method: String?
+        let payload: String?
+        let result: MacOSNoViewCapabilities.Response?
+    }
+
+    private func runDesktopCommand(process: MacOSOwnedHelperProcess, helper: URL, request: Data, ticket: StoreGuestRunTicket,
+                                   grants: Set<String>, desktop: @escaping MacOSNoViewCapabilities.Desktop) throws -> Data {
+        let reply = OSAllocatedUnfairLock(initialState: Optional<Data>.none)
+        var pending: Task<Void, Never>?
+        defer { pending?.cancel() }
+        var sequence = 0
+        var final: Data?
+        _ = try process.run(helper: helper, input: request + Data([10]), timeout: .seconds(45), outputLimit: 384 * 1024,
+                            ownership: ownership?.descriptor, frameInputLimit: 32 * 1024,
+                            arguments: ["--reviewed-no-view-desktop"], nextFrame: { data in
+            guard ticket.isCurrent(), final == nil else { throw Failure.rejected }
+            let frame = try JSONDecoder().decode(DesktopFrame.self, from: data)
+            if frame.result != nil {
+                guard frame.id == nil, frame.method == nil, frame.payload == nil,
+                      let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      Set(object.keys) == ["result"], let result = object["result"] else { throw Failure.rejected }
+                final = try JSONSerialization.data(withJSONObject: result)
+                return .finish
+            }
+            guard let id = frame.id, id == sequence + 1, id <= 8,
+                  let action = MacOSReviewedDesktopAction.Interaction(method: frame.method, payload: frame.payload),
+                  action.supportedWithoutView, grants.contains(action.capability) else { throw Failure.rejected }
+            sequence = id
+            pending = Task { @MainActor in
+                let current: @Sendable () -> Bool = { ticket.allowsEffect(action.capability) }
+                let result = current() && !Task.isCancelled ? await desktop(action, current) : nil
+                let accepted = current() && !Task.isCancelled ? result.flatMap { $0.count <= 8 * 1024 ? $0 : nil } : nil
+                let message = (try? JSONEncoder().encode(accepted.map { String(decoding: $0, as: UTF8.self) })) ?? Data("null".utf8)
+                reply.withLock { $0 = message + Data([10]) }
+            }
+            return .wait
+        }, pollFrame: {
+            guard ticket.isCurrent() else { throw Failure.rejected }
+            guard let data = reply.withLock({ value in defer { value = nil }; return value }) else { return .wait }
+            pending = nil
+            return .send(data)
+        })
+        guard let final else { throw Failure.rejected }
+        return final
+    }
+
     package func run(bytes: Data, ticket: StoreGuestRunTicket) async throws {
         guard !bytes.isEmpty, bytes.count <= 4 * 1024 * 1024,
               MacOSExtensionBuild.hash(bytes) == ticket.receipt.artifactDigest else { throw Failure.invalidArtifact }
@@ -170,6 +270,10 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         } else {
             snapshots = (nil, nil, nil)
         }
+        let foregroundDesktop = ticket.launchContext.invocation.type == .userInitiated ? MacOSNoViewCapabilities.desktop : nil
+        let availableDesktopGrants = ticket.capabilities.intersection(MacOSReviewedDesktopAction.Interaction.noViewCapabilities)
+        let desktopGrants: Set<String> = foregroundDesktop == nil || availableDesktopGrants.isSubset(of: [MacOSNoViewCapabilities.clipboard])
+            ? [] : availableDesktopGrants
         let request = try JSONEncoder().encode(MacOSNoViewCapabilities.Request(
             cacheSnapshot: snapshots.cache, localStorageSnapshot: snapshots.localStorage,
             source: source, environment: environment, arguments: ticket.launchContext.arguments,
@@ -187,7 +291,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             diagnostics: ticket.capabilities.contains(MacOSNoViewCapabilities.diagnostics),
             invocation: ticket.launchContext.invocation,
             commandLaunch: ticket.capabilities.contains(MacOSNoViewCapabilities.commandLaunch),
-            commandMetadata: ticket.capabilities.contains(MacOSNoViewCapabilities.commandMetadata)))
+            commandMetadata: ticket.capabilities.contains(MacOSNoViewCapabilities.commandMetadata),
+            desktopGrants: desktopGrants.isEmpty ? nil : desktopGrants.sorted()))
         guard request.count <= 8 * 1024 * 1024 else { throw Failure.rejected }
         let process = MacOSOwnedHelperProcess()
         let output = try await withTaskCancellationHandler {
@@ -197,6 +302,10 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                     continuation.resume(with: Result {
                         let helper = try verifiedHelper()
                         guard ticket.consumeForStart() else { throw Failure.rejected }
+                        if let foregroundDesktop, !desktopGrants.isEmpty {
+                            return try runDesktopCommand(process: process, helper: helper, request: request, ticket: ticket,
+                                                         grants: desktopGrants, desktop: foregroundDesktop)
+                        }
                         return try process.run(helper: helper, input: request, timeout: .seconds(5), outputLimit: 192 * 1024,
                                                ownership: ownership?.descriptor)
                     })

@@ -21,9 +21,12 @@ final class FileActionsModel: ObservableObject {
     private var fileAccess: AnyObject?
     private var generation = 0
     var opened: (() -> Void)?
-    var isAvailable: Bool { !files.isEmpty && files.allSatisfy { $0.isFileURL && FileManager.default.fileExists(atPath: $0.path) } }
-    func configure(_ urls: [URL], page: String, retaining access: AnyObject?) {
+    private var authorization: (() -> Bool)?
+    var permitsSharing: Bool { authorization == nil }
+    var isAvailable: Bool { !files.isEmpty && authorization?() != false && files.allSatisfy { $0.isFileURL && FileManager.default.fileExists(atPath: $0.path) } }
+    func configure(_ urls: [URL], page: String, retaining access: AnyObject?, authorization: (() -> Bool)? = nil) {
         generation += 1; files = urls; self.page = page; opening = false; status = ""; applications = []; selectedApplication = ""
+        self.authorization = authorization
         fileAccess = access
         guard let url = files.first, validate() else { return }
         defaultApplication = NSWorkspace.shared.urlForApplication(toOpen:url)
@@ -70,6 +73,7 @@ final class FileActionsModel: ObservableObject {
     func releaseFiles() {
         generation += 1
         fileAccess = nil
+        authorization = nil
         files = []
         applications = []
         defaultApplication = nil
@@ -86,11 +90,15 @@ final class FileActionsWindow: NSObject, NSWindowDelegate {
     var onActivate: ((NSWindow) -> Void)?
     private var window: NSWindow?
     private var owner: FilePresentationOwner?
+    private var completion: ((Bool) -> Void)?
     func show(_ file: URL, page: String, owner: FilePresentationOwner? = nil) { show([file], page: page, owner: owner) }
 
-    func show(_ files: [URL], page: String, retaining access: AnyObject? = nil, owner: FilePresentationOwner? = nil) {
+    func show(_ files: [URL], page: String, retaining access: AnyObject? = nil, owner: FilePresentationOwner? = nil, authorization: (() -> Bool)? = nil,
+              completion: ((Bool) -> Void)? = nil) {
+        settle(false)
+        self.completion = completion
         self.owner = owner
-        model.configure(files, page: page, retaining: access)
+        model.configure(files, page: page, retaining: access, authorization: authorization)
         if window == nil {
             let window = NSWindow(contentRect:NSRect(x:0,y:0,width:520,height:350),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
             window.title = "文件操作"; window.titlebarAppearsTransparent = true; window.isReleasedWhenClosed = false
@@ -98,7 +106,10 @@ final class FileActionsWindow: NSObject, NSWindowDelegate {
                 .onExitCommand { [weak self] in self?.onEscape?() })
             window.minSize = NSSize(width:450,height:300); window.center(); window.delegate = self
             self.window = window
-            model.opened = { [weak self] in self?.window?.close() }
+            model.opened = { [weak self] in
+                self?.settle(true)
+                self?.window?.close()
+            }
         }
         if let window {
             onActivate?(window)
@@ -113,7 +124,17 @@ final class FileActionsWindow: NSObject, NSWindowDelegate {
         window = nil
     }
 
-    func windowWillClose(_ notification: Notification) { owner = nil; model.releaseFiles() }
+    private func settle(_ opened: Bool) {
+        let pending = completion
+        completion = nil
+        pending?(opened)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        settle(false)
+        owner = nil
+        model.releaseFiles()
+    }
 }
 private struct FileActionsView: View {
     @ObservedObject var model: FileActionsModel
@@ -128,7 +149,9 @@ private struct FileActionsView: View {
                     }
                 }
             }
-            Picker("操作",selection:$model.page) { Text("打开方式").tag("open"); Text("分享").tag("share") }.pickerStyle(.segmented).labelsHidden()
+            if model.permitsSharing {
+                Picker("操作",selection:$model.page) { Text("打开方式").tag("open"); Text("分享").tag("share") }.pickerStyle(.segmented).labelsHidden()
+            }
             if model.page == "open" {
                 Picker("使用应用",selection:$model.selectedApplication) {
                     if model.applications.isEmpty { Text("请选择应用").tag("") }

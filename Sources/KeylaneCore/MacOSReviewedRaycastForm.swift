@@ -98,14 +98,27 @@ extension MacOSReviewedViewSession {
             package let observesChange: Bool
             package let observesBlur: Bool
 
-            package var input: Bool { ![.file, .description, .separator].contains(kind) }
+            package struct FilePicker: Decodable, Equatable, Sendable {
+                package let files: Bool
+                package let directories: Bool
+                package let multiple: Bool
+            }
+            package let filePicker: FilePicker?
+
+            package var input: Bool {
+                kind == .file ? filePicker != nil : ![.description, .separator].contains(kind)
+            }
             package var initial: FieldValue {
-                value ?? (kind == .checkbox ? .toggle(false) : kind == .tags ? .tags([]) : .text(""))
+                value ?? (kind == .checkbox ? .toggle(false) : [.tags, .file].contains(kind) ? .tags([]) : .text(""))
             }
 
             func accepts(_ value: FieldValue) -> Bool {
                 switch (kind, value) {
                 case (.checkbox, .toggle): return true
+                case (.file, .tags(let ids)):
+                    guard let filePicker else { return false }
+                    return ids.count <= (filePicker.multiple ? 16 : 1) && Set(ids).count == ids.count
+                        && ids.allSatisfy(MacOSReviewedFileSelection.isToken)
                 case (.tags, .tags(let ids)):
                     return ids.count <= 16 && Set(ids).count == ids.count && ids.allSatisfy { id in
                         id.utf8.count <= 128 && options?.contains { $0.value == id } == true
@@ -124,7 +137,8 @@ extension MacOSReviewedViewSession {
                 return !id.isEmpty && id.utf8.count <= 96 && (title?.utf8.count ?? 0) <= 256
                     && (placeholder?.utf8.count ?? 0) <= 256 && (info?.utf8.count ?? 0) <= 4096
                     && (error?.utf8.count ?? 0) <= 1024 && (link?.utf8.count ?? 0) <= 2048
-                    && (linkText?.utf8.count ?? 0) <= 256 && (kind != .password || value == nil)
+                    && (linkText?.utf8.count ?? 0) <= 256 && (![.password, .file].contains(kind) || value == nil)
+                    && (filePicker.map { kind == .file && ($0.files || $0.directories) } ?? true)
                     && (kind == .date ? date?.valid == true : date == nil)
                     && (value.map(accepts) ?? true) && choices.count <= 80 && Set(choices.map(\.value)).count == choices.count
                     && choices.allSatisfy {

@@ -60,23 +60,10 @@ final class FileAIController: NSObject, ObservableObject, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true)
     }
     func presentFinder() {
-        let source = """
-            tell application "Finder"
-                set paths to {}
-                repeat with selectedFile in (selection as list)
-                    set end of paths to POSIX path of (selectedFile as alias)
-                end repeat
-                return paths
-            end tell
-            """
-        var error: NSDictionary?
-        guard let script = NSAppleScript(source:source) else { localStatus = "无法读取 Finder 选中项。"; present([]); return }
-        let result = script.executeAndReturnError(&error)
-        var urls: [URL] = []
-        if error == nil, result.numberOfItems > 0 { for index in 1...min(20,result.numberOfItems) { if let path = result.atIndex(index)?.stringValue { urls.append(URL(fileURLWithPath:path)) } } }
-        present(urls, commandID: "ask-finder")
-        if error != nil { localStatus = "无法读取 Finder 选中项。请在系统设置中允许 Keylane 自动化 Finder。" }
-        else if urls.isEmpty { localStatus = "请先在 Finder 中选中文件。" }
+        let urls = FinderSelectionURLs.read()
+        present(urls ?? [], commandID: "ask-finder")
+        if urls == nil { localStatus = "无法读取 Finder 选中项。请在系统设置中允许 Keylane 自动化 Finder。" }
+        else if urls?.isEmpty == true { localStatus = "请先在 Finder 中选中文件。" }
     }
     func stopPresentation() {
         window?.close()

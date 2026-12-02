@@ -223,7 +223,17 @@ package enum MacOSReviewedRaycastAPI {
           return typeof globalThis.keylane.captureMemoryUsage === "function";
         }
         if (api === Cache) return typeof globalThis.keylane.updateCache === "function";
-        if (api === Clipboard.copy || api === copyTextToClipboard) return typeof globalThis.keylane.copy === "function";
+        const grants = globalThis.keylane.desktopGrants ?? [];
+        if (api === Clipboard.copy || api === copyTextToClipboard) return grants.includes("clipboard.write") || typeof globalThis.keylane.copy === "function";
+        if (api === Clipboard.paste) return grants.includes("clipboard.paste");
+        if (api === Clipboard.clear) return grants.includes("clipboard.clear");
+        if (api === Clipboard.read || api === Clipboard.readText) return grants.includes("clipboard.read") || grants.includes("clipboard.history.read");
+        if ([getApplications, getDefaultApplication, getFrontmostApplication].includes(api)) return grants.includes("desktop.applications.read");
+        if (api === getSelectedFinderItems) return grants.includes("desktop.finder.selection");
+        if (api === getSelectedText) return grants.includes("desktop.selection.read");
+        if (api === open) return grants.includes("files.selection.open") || grants.includes("desktop.web.open");
+        if (api === showInFinder) return grants.includes("files.selection.open");
+        if (api === trash) return grants.includes("files.selection.trash");
         if (api === showHUD || api === showToast || api === Toast) return typeof globalThis.keylane.toast === "function";
         if (api === clearSearchBar) return typeof globalThis.keylane.clearSearch === "function";
         if (api === popToRoot) return typeof globalThis.keylane.popToRoot === "function";
@@ -272,21 +282,67 @@ package enum MacOSReviewedRaycastAPI {
       if (typeof label === "string") globalThis.keylane.captureMemoryUsage?.();
     }
 
+    function desktopRequest(method, capability, payload) {
+      const api = globalThis.keylane;
+      if (!api.desktopGrants?.includes(capability)) throw new Error("Desktop permission unavailable: " + capability);
+      const value = api.desktop?.(method, payload);
+      if (typeof value !== "string") throw new Error("Desktop operation did not complete");
+      return JSON.parse(value);
+    }
+    function desktopOperation(kind, capability, values) {
+      return desktopRequest("operation", capability, JSON.stringify({ kind, ...values }));
+    }
+    function desktopQuery(kind, capability, target) {
+      return desktopRequest("query", capability, target === undefined ? kind : kind + ":" + target);
+    }
+    function clipboardContent(content, options) {
+      return typeof content === "string" || typeof content === "number"
+        ? { text: String(content), concealed: options?.concealed }
+        : { text: content?.text, html: content?.html, target: content?.file, concealed: options?.concealed };
+    }
     export const Clipboard = Object.freeze({
-      async copy(text, options) {
-        if (typeof text !== "string" || options !== undefined || !globalThis.keylane.copy?.(text)) {
+      async copy(content, options) {
+        if (globalThis.keylane.desktopGrants?.includes("clipboard.write")) {
+          desktopOperation("copy", "clipboard.write", clipboardContent(content, options));
+        } else if (typeof content !== "string" || options !== undefined || !globalThis.keylane.copy?.(content)) {
           throw new Error("Clipboard copy is unavailable");
         }
       },
-      async paste() {
-        throw new Error("Clipboard paste is unavailable");
-      }
+      async paste(content, options) { desktopOperation("paste", "clipboard.paste", clipboardContent(content, options)); },
+      async clear() { desktopOperation("clear", "clipboard.clear"); },
+      async read(options) {
+        const offset = typeof options === "number" ? options : options?.offset ?? 0;
+        if (!Number.isInteger(offset) || offset < 0 || offset > 5) throw new RangeError("Invalid clipboard history offset");
+        if (offset !== 0) return desktopRequest("clipboardHistory", "clipboard.history.read", String(offset));
+        return desktopQuery("clipboard", "clipboard.read");
+      },
+      async readText(options) { return (await Clipboard.read(options)).text; }
     });
-
     export const copyTextToClipboard = Clipboard.copy;
+    export const pasteText = Clipboard.paste;
+    export const clearClipboard = Clipboard.clear;
+    export async function getSelectedText() { return desktopQuery("selectedText", "desktop.selection.read"); }
+    export async function getSelectedFinderItems() { return desktopQuery("selectedFinderItems", "desktop.finder.selection"); }
+    export async function getFrontmostApplication() { return desktopQuery("frontmostApplication", "desktop.applications.read"); }
+    export async function getApplications(target) { return desktopQuery("applications", "desktop.applications.read", target); }
+    export async function getDefaultApplication(target) { return desktopQuery("defaultApplication", "desktop.applications.read", target); }
+    export async function open(target, application) {
+      const app = typeof application === "object" ? application?.bundleId : application;
+      const web = typeof target === "string" && /^https?:/i.test(target) && app == null;
+      desktopOperation(web ? "browser" : "open", web ? "desktop.web.open" : "files.selection.open", { target, application: app });
+    }
+    export async function showInFinder(target) {
+      desktopOperation("reveal", "files.selection.open", { target });
+    }
 
-    export async function getSelectedText() {
-      throw new Error("Reading text from other apps is unavailable");
+    export async function trash(target) {
+      const targets = Array.isArray(target) ? target : [target];
+      if (targets.length < 1 || targets.length > 8 || new Set(targets).size !== targets.length ||
+          !targets.every(path => typeof path === "string" && /^\/selection\/[0-9a-f-]{36}$/i.test(path))) {
+        throw new TypeError("Choose up to eight distinct selected files");
+      }
+      const outcome = desktopRequest("trash", "files.selection.trash", JSON.stringify(targets));
+      if (outcome.status !== "success") throw new Error("Trash moved " + (Number(outcome.moved) || 0) + " of " + targets.length + " items");
     }
 
     function toastOptions(options) {

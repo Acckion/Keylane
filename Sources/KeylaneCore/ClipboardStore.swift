@@ -501,12 +501,27 @@ public final class ClipboardStore {
         return try textAtCopyOffset(skip)
     }
 
+    package func recentTextForExtension(offset: Int, current: String?) throws -> [String: String]? {
+        guard (1...5).contains(offset) else { return nil }
+        let skip = try current != nil && textAtCopyOffset(0) == current ? offset : offset - 1
+        guard let clip = try textDetailAtCopyOffset(skip) else { return [:] }
+        var fields: [String: String] = [:]
+        if clip.text.utf8.count <= 4096 { fields["text"] = clip.text }
+        if let html = clip.snapshot?.items.first?.representations.first(where: { $0.type == "public.html" }),
+           html.data.count <= 4096, let text = String(data: html.data, encoding: .utf8) { fields["html"] = text }
+        return fields
+    }
+
     private func textAtCopyOffset(_ offset: Int) throws -> String? {
+        try textDetailAtCopyOffset(offset)?.text
+    }
+
+    private func textDetailAtCopyOffset(_ offset: Int) throws -> ClipDetail? {
         let statement = try statement("SELECT id FROM clips WHERE kind='text' ORDER BY copied DESC,id LIMIT 1 OFFSET ?",
                                       [.number(Double(offset))])
         defer { sqlite3_finalize(statement) }
         switch sqlite3_step(statement) {
-        case SQLITE_ROW: return try detail(id: string(statement, 0))?.text
+        case SQLITE_ROW: return try detail(id: string(statement, 0))
         case SQLITE_DONE: return nil
         default: throw ClipboardError.database
         }

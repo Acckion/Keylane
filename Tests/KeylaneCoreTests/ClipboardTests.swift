@@ -5,6 +5,23 @@ import SQLite3
 final class ClipboardTests: XCTestCase {
     private func directory() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("KeylaneClipboardTest-" + UUID().uuidString) }
 
+    func testExtensionHistoryOffsetsAndBoundedRepresentations() throws {
+        let directory = directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try ClipboardStore(directory: directory)
+        let now = Date()
+        _ = try store.capture(.text("older"), at: now.addingTimeInterval(-2))
+        let html = ClipRepresentation(type: "public.html", data: Data("<b>previous</b>".utf8))
+        _ = try store.capture(.text("previous"), snapshot: .init(items: [.init([html])]), at: now.addingTimeInterval(-1))
+        _ = try store.capture(.text("current"), at: now)
+        XCTAssertEqual(try store.recentTextForExtension(offset: 1, current: "current"), ["text": "previous", "html": "<b>previous</b>"])
+        XCTAssertEqual(try store.recentTextForExtension(offset: 2, current: "current"), ["text": "older"])
+        XCTAssertEqual(try store.recentTextForExtension(offset: 1, current: nil), ["text": "current"])
+        XCTAssertEqual(try store.recentTextForExtension(offset: 5, current: "current"), [:])
+        XCTAssertNil(try store.recentTextForExtension(offset: 0, current: "current"))
+        XCTAssertNil(try store.recentTextForExtension(offset: 6, current: "current"))
+    }
+
     func testReplayReordersHistoryWithoutChangingCopyDatesPinOrderOrRetention() throws {
         let directory = directory()
         defer { try? FileManager.default.removeItem(at: directory) }

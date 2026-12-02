@@ -87,12 +87,15 @@ package enum MacOSReviewedRaycastViewAdapter {
     private static let api = #"""
     import runtime from "@keylane/reviewed-view";
     export { Cache, __keylaneReadCacheIndex } from "@keylane/reviewed-view/cache.js";
-    export const { Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
+    export const { __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
       ActionPanelSubmenu, PushAction, confirmAlert, Toast, ToastStyle, showToast, render,
       showHUD, closeMainWindow, clearSearchBar, popToRoot,
       useNavigation, useActionPanel, useId } = runtime;
     export const { FormCheckbox, FormDatePicker, FormDropdown, FormDropdownItem, FormDropdownSection,
       FormSeparator, FormTagPicker, FormTagPickerItem, FormTextArea, FormTextField } = runtime;
+    export const CopyToClipboardAction = Action.CopyToClipboard, PasteAction = Action.Paste,
+      OpenAction = Action.Open, OpenInBrowserAction = Action.OpenInBrowser, OpenWithAction = Action.OpenWith,
+      ShowInFinderAction = Action.ShowInFinder, TrashAction = Action.Trash;
     """#
 
     package static func wrapper(command module: String) -> Data {
@@ -242,10 +245,93 @@ package enum MacOSReviewedRaycastViewAdapter {
       h(Action, { ...props, onAction: () => { navigation.push(target, onPop); onPush?.(); } });
     Action.CopyToClipboard = ({ content, title = "Copy to Clipboard", onCopy, ...props }) =>
       h(Action, { ...props, title, onAction: () => {
-        if (typeof content !== "string") throw new TypeError("Expected clipboard text");
-        effect("clipboard.write", "copy", content);
-        return onCopy?.(content);
+        const concealed = props.concealed ?? props.transient;
+        const copied = Clipboard.copy(content, concealed == null ? undefined : { concealed });
+        return copied.then(() => onCopy?.(content));
       } });
+    function desktop(kind, fields = {}) {
+      const capability = {
+        copy: "clipboard.write", paste: "clipboard.paste", clear: "clipboard.clear", browser: "desktop.web.open",
+        open: "files.selection.open", openWith: "files.selection.open", reveal: "files.selection.open", preview: "files.selection.open", trash: "files.selection.trash",
+      }[kind];
+      effect(capability, "desktop", JSON.stringify({ kind, ...fields }));
+    }
+    async function desktopRead(method, capability, url, interactive = false) {
+      const reply = await requestData({ method, url }, [], { capability, interactive });
+      const decoded = globalThis.keylane.decodeDataText(reply.body);
+      if (typeof decoded !== "string") throw new Error("Invalid desktop reply");
+      return JSON.parse(decoded);
+    }
+    async function __keylaneReadSelectedFile(path, textual) {
+      const reply = await requestData({ method: "readFile", url: path }, [], { capability: "files.selection.read" });
+      if (textual) return globalThis.keylane.decodeDataText(reply.body);
+      const bytes = globalThis.keylane.decodeDataBytes(reply.body);
+      if (!Array.isArray(bytes)) throw new Error("Invalid file reply");
+      return Uint8Array.from(bytes);
+    }
+    const getSelectedFinderItems = () => desktopRead("selectedFinderItems", "desktop.finder.selection");
+    const getSelectedText = () => desktopRead("selectedText", "desktop.selection.read");
+    const getFrontmostApplication = () => desktopRead("frontmostApplication", "desktop.applications.read");
+    const getApplications = path => desktopRead("applications", "desktop.applications.read", path);
+    const getDefaultApplication = path => desktopRead("defaultApplication", "desktop.applications.read", path);
+    function clipboardContent(content, options) {
+      return typeof content === "string" || typeof content === "number"
+        ? { text: String(content), concealed: options?.concealed }
+        : { text: content?.text, html: content?.html, target: content?.file, concealed: options?.concealed };
+    }
+    const Clipboard = Object.freeze({
+      async read(options) {
+        const offset = typeof options === "number" ? options : options?.offset ?? 0;
+        if (!Number.isInteger(offset) || offset < 0 || offset > 5) throw new RangeError("Invalid clipboard history offset");
+        if (offset !== 0) return desktopRead("clipboardHistory", "clipboard.history.read", String(offset), true);
+        return desktopRead("clipboard", "clipboard.read");
+      },
+      async readText(offset = 0) { return (await Clipboard.read(offset)).text; },
+      async copy(content, options) { await desktopOperation("copy", "clipboard.write", clipboardContent(content, options)); },
+      async paste(content, options) { await desktopOperation("paste", "clipboard.paste", clipboardContent(content, options)); },
+      async clear() { await desktopOperation("clear", "clipboard.clear"); },
+    });
+    const copyTextToClipboard = Clipboard.copy;
+    const pasteText = Clipboard.paste;
+    const clearClipboard = Clipboard.clear;
+    async function desktopOperation(kind, capability, payload) {
+      await desktopRead("operation", capability, JSON.stringify({ kind, ...payload }), true);
+    }
+    async function open(target, application) {
+      const app = typeof application === "object" ? application?.bundleId : application;
+      const web = typeof target === "string" && /^https?:/i.test(target) && app == null;
+      await desktopOperation(web ? "browser" : "open", web ? "desktop.web.open" : "files.selection.open", { target, application: app });
+    }
+    async function showInFinder(target) { desktop("reveal", { target }); }
+    async function trash(target) {
+      const targets = Array.isArray(target) ? target : [target];
+      if (targets.length < 1 || targets.length > 8 || new Set(targets).size !== targets.length ||
+          !targets.every(path => typeof path === "string" && /^\/selection\/[0-9a-f-]{36}$/i.test(path))) {
+        throw new TypeError("Choose up to eight distinct selected files");
+      }
+      const outcome = await desktopRead("trash", "files.selection.trash", JSON.stringify(targets), true);
+      if (outcome.status !== "success") throw new Error("Trash moved " + (Number(outcome.moved) || 0) + " of " + targets.length + " items");
+    }
+    const nativeAction = (title, perform) => ({ title: label = title, ...props }) =>
+      h(Action, { ...props, title: label, onAction: () => perform(props) });
+    Action.Paste = nativeAction("Paste", async props => { await Clipboard.paste(props.content); await props.onPaste?.(props.content); });
+    Action.Open = nativeAction("Open", async props => { await open(props.target, props.application); await props.onOpen?.(props.target); });
+    Action.OpenInBrowser = nativeAction("Open in Browser", async props => {
+      await desktopOperation("browser", "desktop.web.open", { target: props.url }); await props.onOpen?.(props.url);
+    });
+    Action.OpenWith = nativeAction("Open With", async props => {
+      const path = props.path ?? props.target;
+      await desktopOperation("openWith", "files.selection.open", { target: path }); await props.onOpen?.(path);
+    });
+    Action.ShowInFinder = nativeAction("Show in Finder", async props => {
+      await desktopOperation("reveal", "files.selection.open", { target: props.path }); await props.onShow?.(props.path);
+    });
+    Action.ToggleQuickLook = ({ title = "Quick Look", ...props }) => h("toggle-preview", { ...props, title });
+    Action.Trash = nativeAction("Move to Trash", async props => {
+      const paths = props.paths ?? props.path;
+      await trash(paths);
+      await props.onTrash?.(paths);
+    });
     Action.SubmitForm = ({ onSubmit, title = "Submit", ...props }) => h("submit-form", { ...props, title, onSubmit });
     Action.PickDate = props => h(ActionDate, props);
     const ActionPanel = ({ children, ...props }) => h("panel", props, children);
@@ -349,18 +435,18 @@ package enum MacOSReviewedRaycastViewAdapter {
       if (typeof fn === "function") handlers.set(id, fn);
     }
 
-    function actions(parent, prefix, depth = 0, group = 0, registry = { next: 0 }) {
+    function actions(parent, prefix, depth = 0, group = 0, registry = { next: 0 }, quickLookPath) {
       if (depth > 3) throw new Error("Action nesting limit");
       if (parent.children.length > 32) throw new Error("Action limit");
       return parent.children.flatMap((item, index) => {
         if (item.hidden) return [];
         const id = prefix + "-" + index;
-        if (item.type === "section") return actions(item, id, depth + 1, ++registry.next, registry);
+        if (item.type === "section") return actions(item, id, depth + 1, ++registry.next, registry, quickLookPath);
         const { title, style, shortcut, onAction, onSearchTextChange } = item.props;
         const data = { id, title, style: style ?? "regular", shortcut: shortcut?.macOS ?? shortcut, group };
         if (item.type === "submenu") {
           if (onSearchTextChange) bind("search:" + id, query => onSearchTextChange(query));
-          return [{ ...data, children: actions(item, id, depth + 1), searchable: !!onSearchTextChange }];
+          return [{ ...data, children: actions(item, id, depth + 1, 0, { next: 0 }, quickLookPath), searchable: !!onSearchTextChange }];
         }
         if (item.type === "submit-form") {
           if (!activeFields) throw new Error("SubmitForm needs a Form");
@@ -372,6 +458,12 @@ package enum MacOSReviewedRaycastViewAdapter {
           bind("pick:" + id, value => onChangeDate(item, date, value));
           return [{ ...data, date }];
         }
+        if (item.type === "toggle-preview") {
+          const target = quickLookPath ?? item.props.path;
+          if (!grants.has("files.selection.open") || typeof target !== "string" || !target.startsWith("/selection/")) return [];
+          bind(id, () => desktop("preview", { target }));
+          return [data];
+        }
         if (item.type !== "action") throw new Error("Unsupported action node");
         bind(id, onAction);
         return [data];
@@ -381,8 +473,9 @@ package enum MacOSReviewedRaycastViewAdapter {
     const requestedData = new Map();
     const dataRequests = [];
     let dataSequence = 0;
-    function requestData(request, signals) {
-      if (!grants.has("data.http.read")) return Promise.reject(new Error("Reviewed HTTP access was not granted"));
+    function requestData(request, signals, desktop) {
+      const kind = desktop?.interactive ? "interaction" : desktop ? "desktop" : "fetch";
+      if (!grants.has(desktop?.capability ?? "data.http.read")) return Promise.reject(new Error("Reviewed HTTP access was not granted"));
       const active = [...new Set(signals.filter(Boolean))];
       const aborted = active.find(signal => signal.aborted);
       if (aborted) return Promise.reject(aborted.reason ?? new Error("Operation aborted"));
@@ -395,14 +488,14 @@ package enum MacOSReviewedRaycastViewAdapter {
         const abort = () => {
           if (!requestedData.delete(id)) return;
           clear();
-          const queued = dataRequests.findIndex(command => command.id === id && command.kind === "fetch");
+          const queued = dataRequests.findIndex(command => command.id === id && command.kind === kind);
           if (queued !== -1) dataRequests.splice(queued, 1);
           else dataRequests.push({ kind: "cancel", id });
           reject(active.find(signal => signal.aborted)?.reason ?? new Error("Operation aborted"));
         };
         for (const signal of active) signal.addEventListener("abort", abort, { once: true });
-        requestedData.set(id, { resolve, reject, clear });
-        dataRequests.push({ kind: "fetch", id, ...request });
+        requestedData.set(id, { resolve, reject, clear, page: desktop ? stack.at(-1)?.id : undefined });
+        dataRequests.push({ kind, id, ...request });
       });
     }
     function receiveData(value) {
@@ -410,7 +503,8 @@ package enum MacOSReviewedRaycastViewAdapter {
       if (!pending) return; // An abort may have won the race.
       requestedData.delete(value.id);
       pending.clear();
-      if (value.error) pending.reject(new Error("Reviewed HTTP request failed: " + value.error));
+      if (pending.page != null && pending.page !== stack.at(-1)?.id) pending.reject(new Error("Desktop request page retired"));
+      else if (value.error) pending.reject(new Error("Reviewed data request failed: " + value.error));
       else pending.resolve(value);
     }
 
@@ -444,7 +538,7 @@ package enum MacOSReviewedRaycastViewAdapter {
         navigationTitle: page?.props.navigationTitle,
         isLoading: page?.props.isLoading ?? (!page && !!fallback),
         depth: Math.max(0, stack.length - 1),
-        actions: panel ? actions(panel, "a") : [],
+        actions: panel ? actions(panel, "a", 0, 0, { next: 0 }, projected?.quickLookPath) : [],
         confirmation: alert && { title: alert.options.title, message: alert.options.message,
           acceptTitle: alert.options.primaryAction?.title ?? "OK", cancelTitle: alert.options.dismissAction?.title,
           destructive: alert.options.primaryAction?.style === "destructive" },
@@ -516,7 +610,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       });
       return settle();
     }
-    module.exports = { Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
+    module.exports = { __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
       FormCheckbox: Form.Checkbox, FormDatePicker: Form.DatePicker, FormDropdown: Form.Dropdown,
       FormDropdownItem: Form.Dropdown.Item, FormDropdownSection: Form.Dropdown.Section,
       FormSeparator: Form.Separator, FormTagPicker: Form.TagPicker, FormTagPickerItem: Form.TagPicker.Item,

@@ -3,12 +3,13 @@ import Combine
 import KeylaneCore
 
 @MainActor
-func withMacOSExtensionPresentation(_ delegate: Delegate?, execute: () async throws -> Void) async rethrows {
+func withMacOSExtensionPresentation(_ delegate: Delegate?, title: String = "扩展命令", execute: () async throws -> Void) async rethrows {
     let scope = delegate?.extensionNavigationScope()
     let display = delegate?.extensionDisplayPreferences()
+    let desktop = delegate?.noViewDesktopScope(title: title)
     try await MacOSNoViewCapabilities.$allowsNavigation.withValue(scope) {
         try await MacOSNoViewCapabilities.$displayPreferences.withValue(display) {
-            try await execute()
+            try await MacOSNoViewCapabilities.$desktop.withValue(desktop) { try await execute() }
         }
     }
 }
@@ -190,6 +191,7 @@ extension Delegate {
                 self.dispatchMacOSExtension(installationID: installationID, generation: generation,
                                             target: target, input: launch.input, arguments: launch.arguments ?? [:])
             }
+        case .desktop: break
         case .copy(let text):
             if !ExtensionClipboardContent(text: text).write(to: .general) {
                 showLauncherFeedback("无法复制到剪贴板。", style: .failure)
@@ -364,7 +366,7 @@ extension Delegate {
                 }
             }
             do {
-                try await withMacOSExtensionPresentation(self.delegate) {
+                try await withMacOSExtensionPresentation(self.delegate, title: self.installation.manifest.commands.first(where: { $0.id == commandID })?.title ?? self.installation.manifest.title) {
                     try await MacOSExtensionInvocation.run(self.backend, installation: self.installation, commandID: commandID, arguments: arguments, input: input)
                 }
                 if input.type == .userInitiated, self.periodicCommands.contains(where: { $0.id == commandID }) {

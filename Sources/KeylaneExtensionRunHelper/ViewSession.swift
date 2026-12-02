@@ -164,6 +164,12 @@ enum ViewSession {
                     return String(decoding: bytes, as: UTF8.self) as NSString
                 }
                 api.setObject(decodeDataText, forKeyedSubscript: "decodeDataText" as NSString)
+                let decodeDataBytes: @convention(block) (JSValue) -> NSArray? = { value in
+                    guard value.isString, let raw = value.toString(), raw.utf8.count <= 11 * 1024,
+                          let bytes = Data(base64Encoded: raw), bytes.count <= 8 * 1024 else { return nil }
+                    return bytes.map { NSNumber(value: $0) } as NSArray
+                }
+                api.setObject(decodeDataBytes, forKeyedSubscript: "decodeDataBytes" as NSString)
                 if let cache = request.storage?.cache {
                     guard capabilities.contains("cache.write"),
                           bindRuntimeStorage(.cache, seed: cache, to: api, record: { dirtyCache = $0 })

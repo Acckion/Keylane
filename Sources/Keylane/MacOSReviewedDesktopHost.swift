@@ -1,0 +1,229 @@
+import AppKit
+import ApplicationServices
+import KeylaneCore
+import os
+
+extension Delegate {
+    @MainActor func noViewDesktopScope(title: String) -> MacOSNoViewCapabilities.Desktop {
+        let scope = extensionNavigationScope()
+        let target = previousApplication
+        var selection = MacOSReviewedFileSelection()
+        return { [weak self] interaction, current in
+            guard let self, scope(), current(), !Task.isCancelled else { return nil }
+            switch interaction {
+            case .query(let query, let token):
+                let file = token.flatMap { selection.resolve(token: $0) }
+                guard token == nil || file != nil else { return nil }
+                return self.extensionDesktopQuery(query, url: file, target: target, selection: &selection)
+            case .operation(let action):
+                let url = action.target.flatMap { action.kind == .browser ? URL(string: $0) : selection.resolve(token: $0) }
+                guard action.target == nil || url != nil else { return nil }
+                return await self.extensionDesktopOperation(action, url: url, target: target, current: { current() && scope() })
+            case .clipboardHistory, .trash:
+                guard let window = self.window, window.isVisible else { return nil }
+                return await self.extensionDesktopConsent(interaction, title: title,
+                    resolveFile: { selection.resolve(token: $0) },
+                    confirm: { await self.confirmNoViewDesktop($0, window: window) },
+                    current: { current() && scope() && window.isVisible && !Task.isCancelled })
+            }
+        }
+    }
+
+    @MainActor private func confirmNoViewDesktop(_ alert: NSAlert, window: NSWindow) async -> Bool {
+        guard window.isVisible, window.attachedSheet == nil, !Task.isCancelled else { return false }
+        let sheet = alert.window
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { continuation.resume(returning: false); return }
+                alert.beginSheetModal(for: window) { continuation.resume(returning: $0 == .alertFirstButtonReturn) }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                if sheet.sheetParent === window { window.endSheet(sheet, returnCode: .cancel) }
+            }
+        }
+    }
+
+    @MainActor func extensionDesktopConsent(_ action: MacOSReviewedDesktopAction.Interaction, title: String,
+        resolveFile: (String) -> URL?, confirm: (NSAlert) async -> Bool, current: () -> Bool) async -> Data? {
+        guard current() else { return nil }
+        let alert = NSAlert()
+        let result: [String: String]
+        switch action {
+        case .clipboardHistory(let offset):
+            guard model.clipboard.captureEnabled else { return nil }
+            let board = NSPasteboard.general
+            let generation = board.changeCount
+            alert.messageText = "允许此扩展读取剪贴板历史？"
+            alert.informativeText = "\(title) 请求读取之前的第 \(offset) 条文本记录。授权仅用于本次请求。"
+            alert.addButton(withTitle: "允许读取")
+            alert.addButton(withTitle: "取消")
+            guard await confirm(alert), current(), board.changeCount == generation else { return nil }
+            let currentText = extensionClipboardIsPrivate(board) ? nil : board.string(forType: .string)
+            guard let fields = await model.clipboard.extensionHistory(offset: offset, current: currentText),
+                  current(), board.changeCount == generation else { return nil }
+            result = fields
+        case .trash(let tokens):
+            let urls = tokens.compactMap(resolveFile)
+            guard urls.count == tokens.count, Set(urls).count == urls.count else { return nil }
+            let paths = urls.map { $0.standardizedFileURL.pathComponents }
+            guard !paths.enumerated().contains(where: { entry in
+                paths.enumerated().contains { $0.offset != entry.offset && $0.element.starts(with: entry.element) }
+            }) else { return nil }
+            alert.messageText = "将 \(urls.count) 项移到废纸篓？"
+            alert.informativeText = urls.map { url in
+                let display = url.path.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? "�" : String($0) }.joined()
+                return "• " + String(display.suffix(240))
+            }.joined(separator: "\n")
+            alert.addButton(withTitle: "移到废纸篓")
+            alert.addButton(withTitle: "取消")
+            guard await confirm(alert), current(),
+                  tokens.compactMap(resolveFile) == urls else { return nil }
+            let outcome: (moved: Int, success: Bool) = await withCheckedContinuation { continuation in
+                NSWorkspace.shared.recycle(urls) { destinations, error in
+                    continuation.resume(returning: (destinations.count, error == nil && destinations.count == urls.count))
+                }
+            }
+            guard current() else { return nil }
+            result = ["moved": String(outcome.moved), "status": outcome.success ? "success" : "incomplete"]
+        default: return nil
+        }
+        return try? JSONEncoder().encode(result)
+    }
+
+    @MainActor func extensionDesktopQuery(_ query: MacOSReviewedDesktopAction.Query, url: URL?,
+                                         target: NSRunningApplication?, selection: inout MacOSReviewedFileSelection) -> Data? {
+        let workspace = NSWorkspace.shared
+        func application(_ url: URL, name: String? = nil) -> [String: String]? {
+            guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier else { return nil }
+            let title = name ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? url.deletingPathExtension().lastPathComponent
+            return ["name": String(title.prefix(128)), "bundleId": String(id.prefix(256))]
+        }
+        let value: Any
+        switch query {
+        case .readFile: return nil
+        case .clipboard:
+            let board = NSPasteboard.general
+            guard !extensionClipboardIsPrivate(board) else { return nil }
+            var item: [String: String] = [:]
+            if let text = board.string(forType: .string), text.utf8.count <= 4096 { item["text"] = text }
+            if let html = board.string(forType: .html), html.utf8.count <= 4096 { item["html"] = html }
+            let paths = (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+            if let refs = selection.replace(field: "clipboard", picks: Array(paths.prefix(1))), let file = refs.first { item["file"] = file.token }
+            value = item
+        case .selectedFinderItems:
+            guard target?.bundleIdentifier == "com.apple.finder", target?.isTerminated == false,
+                  model.finderAutomation.available, let urls = FinderSelectionURLs.read(),
+                  let refs = selection.replace(field: "finder", picks: urls) else { return nil }
+            value = refs.map { ["path": $0.token] }
+        case .selectedText:
+            guard let target, let element = SnippetTextTarget.focused(in: target),
+                  let text = SnippetTextTarget.attribute(kAXSelectedTextAttribute, of: element) as? String,
+                  text.utf8.count <= 4096 else { return nil }
+            value = text
+        case .frontmostApplication:
+            guard let target, !target.isTerminated, let url = target.bundleURL, let info = application(url, name: target.localizedName) else { return nil }
+            value = info
+        case .applications:
+            let urls = url.map { workspace.urlsForApplications(toOpen: $0) }
+                ?? (workspace.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.bundleURL) + model.apps)
+            var seen = Set<String>()
+            value = urls.prefix(256).lazy.compactMap { application($0) }.filter { seen.insert($0["bundleId"] ?? "").inserted }.prefix(32).map { $0 }
+        case .defaultApplication:
+            guard let url, let app = workspace.urlForApplication(toOpen: url), let info = application(app) else { return nil }
+            value = info
+        }
+        return try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
+    }
+
+    @MainActor func extensionDesktopOperation(_ action: MacOSReviewedDesktopAction, url: URL?, target: NSRunningApplication?,
+                                              current: @escaping @MainActor () -> Bool) async -> Data? {
+        guard current(), !Task.isCancelled else { return nil }
+        let workspace = NSWorkspace.shared
+        let done = Data("{}".utf8)
+        switch action.kind {
+        case .copy, .paste:
+            let board = NSPasteboard.general
+            let content = ExtensionClipboardContent(text: action.text, html: action.html, file: url?.path)
+            if action.kind == .copy { return content.write(to: board, concealed: action.concealed == true) ? done : nil }
+            guard model.crossAppPaste.available, let target, !target.isTerminated,
+                  let text = action.text, !text.isEmpty, url == nil, !extensionPastePending else { return nil }
+            guard content.write(to: board, concealed: action.concealed == true) else { return nil }
+            let generation = board.changeCount
+            var baseline: SnippetTextTarget.Position?
+            let verified: Bool = await withCheckedContinuation { continuation in
+                var sent = false
+                pasteIntoPreviousApplication(keepOpen: true, clipboardGeneration: generation, targetApplication: target,
+                    validation: { current() },
+                    willDispatch: {
+                        baseline = SnippetTextTarget.position(in: target)
+                        guard let baseline, baseline.text.utf8.count <= 64 * 1024 else { return false }
+                        return (baseline.text as NSString).substring(with: NSRange(location: baseline.range.location, length: baseline.range.length)) != text
+                    }, didFinish: {
+                        if !sent { continuation.resume(returning: false) }
+                    }, didDispatch: {
+                        guard let baseline else { return }
+                        sent = true
+                        let expected = (baseline.text as NSString).replacingCharacters(
+                            in: NSRange(location: baseline.range.location, length: baseline.range.length), with: text)
+                        Task { @MainActor in
+                            for _ in 0..<6 {
+                                guard current(), !target.isTerminated else { break }
+                                if let observed = SnippetTextTarget.position(in: target), CFEqual(observed.element, baseline.element),
+                                   observed.text == expected, observed.range.length == 0,
+                                   observed.range.location == baseline.range.location + text.utf16.count {
+                                    continuation.resume(returning: true)
+                                    return
+                                }
+                                try? await Task.sleep(for: .milliseconds(35))
+                            }
+                            continuation.resume(returning: false)
+                        }
+                    })
+            }
+            return verified && current() && !Task.isCancelled ? done : nil
+        case .clear:
+            NSPasteboard.general.clearContents()
+            return done
+        case .browser, .open:
+            guard let url else { return nil }
+            extensionDesktopFocusHolds += 1
+            defer { extensionDesktopFocusHolds -= 1 }
+            let configuration = NSWorkspace.OpenConfiguration()
+            let opened: Bool = await withCheckedContinuation { continuation in
+                let completed = OSAllocatedUnfairLock(initialState: false)
+                let settle: @Sendable (Bool) -> Void = { success in
+                    // AppKit can deliver after a timeout; release the host exactly once.
+                    let first = completed.withLock { finished in
+                        guard !finished else { return false }
+                        finished = true
+                        return true
+                    }
+                    if first { continuation.resume(returning: success) }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) { settle(false) }
+                let finish: @Sendable (NSRunningApplication?, (any Error)?) -> Void = { app, error in settle(app != nil && error == nil) }
+                if let identifier = action.application {
+                    guard let app = workspace.urlForApplication(withBundleIdentifier: identifier),
+                          workspace.urlsForApplications(toOpen: url).contains(app) else {
+                        settle(false)
+                        return
+                    }
+                    workspace.open([url], withApplicationAt: app, configuration: configuration, completionHandler: finish)
+                } else { workspace.open(url, configuration: configuration, completionHandler: finish) }
+            }
+            return opened && current() && !Task.isCancelled ? done : nil
+        case .reveal:
+            guard let url else { return nil }
+            extensionDesktopFocusHolds += 1
+            defer { extensionDesktopFocusHolds -= 1 }
+            return workspace.selectFile(url.path, inFileViewerRootedAtPath: url.deletingLastPathComponent().path) ? done : nil
+        case .openWith, .preview, .trash: return nil
+        }
+    }
+
+    @MainActor func extensionClipboardIsPrivate(_ board: NSPasteboard) -> Bool {
+        let types: Set<String> = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType"]
+        return board.types?.contains { types.contains($0.rawValue) } == true
+    }
+}

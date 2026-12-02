@@ -74,7 +74,10 @@ enum MacOSReviewedRaycastFormAdapter {
           rendered = rendered.filter(tag => choice.some(option => option.value === tag));
         }
         const accessory = p.accessory?.type === Form.LinkAccessory ? p.accessory.props : undefined;
-        wire.push({ id: key, kind: p.kind, title: p.kind === "checkbox" ? p.label ?? p.title : p.title,
+        const filePicker = p.kind === "file" && grants.has("files.select")
+          ? { files: p.canChooseFiles !== false, directories: p.canChooseDirectories === true, multiple: p.allowMultipleSelection !== false }
+          : undefined;
+        wire.push({ filePicker, id: key, kind: p.kind, title: p.kind === "checkbox" ? p.label ?? p.title : p.title,
           placeholder: p.placeholder, info: p.text ?? p.info, autoFocus: p.autoFocus,
           error: p.kind === "password" ? (p.error ? "Invalid password" : undefined) : p.error, value: rendered, date, options: choice,
           link: accessory?.target, linkText: accessory?.text, observesChange: typeof p.onChange === "function",
@@ -84,7 +87,7 @@ enum MacOSReviewedRaycastFormAdapter {
       activeFields = { fields, saved, wire };
       for (const field of wire) {
         const p = fields.get(field.id);
-        if (["password", "file", "description", "separator"].includes(field.kind)) continue;
+        if (["password", "description", "separator"].includes(field.kind) || (field.kind === "file" && !field.filePicker)) continue;
         bind("edit:" + field.id, value => {
           const typed = field.date ? dateFrom(value, field.date) : value;
           if (p.value === undefined) saved.set(field.id, typed);
@@ -98,7 +101,7 @@ enum MacOSReviewedRaycastFormAdapter {
     function submitForm(callback, values) {
       if (!activeFields || activeFields.wire.some(field => field.kind !== "password" && field.error)) return;
       const applied = Object.fromEntries(activeFields.wire.filter(field => !["description", "separator"].includes(field.kind))
-        .map(field => [field.id, field.kind === "file" ? [] : field.date ? dateFrom(values[field.id], field.date) : values[field.id]]));
+        .map(field => [field.id, field.kind === "file" ? (field.filePicker ? values[field.id] : []) : field.date ? dateFrom(values[field.id], field.date) : values[field.id]]));
       return callback?.(applied);
     }
     """#

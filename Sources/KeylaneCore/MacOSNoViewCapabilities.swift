@@ -33,7 +33,9 @@ package enum MacOSNoViewCapabilities {
     }
 
     @TaskLocal package static var displayPreferences: DisplayPreferences?
-    static let supported = navigation.union(lifecycle).union([preferences, selectedPreferences, secretPreferences, toast, clipboard, openPreferences, diagnostics, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
+    package typealias Desktop = @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data?
+    @TaskLocal package static var desktop: Desktop?
+    static let supported = navigation.union(lifecycle).union(MacOSReviewedDesktopAction.Interaction.noViewCapabilities).union([preferences, selectedPreferences, secretPreferences, toast, clipboard, openPreferences, diagnostics, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
                                              MacOSReviewedRaycastLocalStorage.capability, sqlite])
 
     struct Request: Encodable {
@@ -57,6 +59,7 @@ package enum MacOSNoViewCapabilities {
         var invocation: MacOSReviewedCommandLifecycle.Input? = nil
         var commandLaunch: Bool? = nil
         var commandMetadata: Bool? = nil
+        var desktopGrants: [String]? = nil
     }
 
     struct Response: Decodable {
@@ -102,7 +105,7 @@ package enum MacOSNoViewCapabilities {
     }
 
     struct Effect: Decodable, Equatable, Sendable {
-        enum Kind: String, Decodable, Sendable { case toast, copy, close, clearSearch, popToRoot, openPreferences, launchCommand, commandMetadata }
+        enum Kind: String, Decodable, Sendable { case desktop, toast, copy, close, clearSearch, popToRoot, openPreferences, launchCommand, commandMetadata }
         let kind: Kind
         let value: String
     }
@@ -114,6 +117,7 @@ package enum MacOSNoViewCapabilities {
     package enum Presentation: Sendable {
         case toast(RaycastStoreToastState.Presentation)
         case copy(String)
+        case desktop(MacOSReviewedDesktopAction)
         case launchCommand(installationID: String, generation: UInt64, source: String, launch: MacOSReviewedCommandLifecycle.Launch)
         case commandMetadata(installationID: String, generation: UInt64, commandID: String, metadata: MacOSReviewedCommandLifecycle.Metadata)
         case closeWindow(clearSearch: Bool, behavior: CloseBehavior)
@@ -189,6 +193,12 @@ package enum MacOSNoViewCapabilities {
                       metadata.valid else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
                 needed.insert(commandMetadata)
                 presentations.append(.commandMetadata(installationID: ticket.installation.id, generation: ticket.installation.generation, commandID: ticket.commandID, metadata: metadata))
+            case .desktop:
+                guard ticket.launchContext.mode == .view, effect.value.utf8.count <= 16 * 1024,
+                      let action = try? JSONDecoder().decode(MacOSReviewedDesktopAction.self, from: Data(effect.value.utf8)),
+                      action.valid else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+                needed.insert(action.capability)
+                presentations.append(.desktop(action))
             case .copy:
                 needed.insert(clipboard)
                 guard !effect.value.isEmpty, effect.value.utf8.count <= 4096, !effect.value.contains("\0") else {

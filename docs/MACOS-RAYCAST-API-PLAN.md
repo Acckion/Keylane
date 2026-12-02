@@ -222,3 +222,27 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 [签名报告](evidence/macos-runtime-m2/batch-07-lifecycle-signed-runtime.json) · [逐项证据](evidence/macos-runtime-m2/batch-07-interface-evidence.csv) · [菜单栏契约](https://developers.raycast.com/api-reference/menu-bar-commands) · [命令契约](https://developers.raycast.com/api-reference/command) · [Work Time Countdown 固定源码](https://github.com/raycast/extensions/tree/72ab63313b0e2f0afbeb8eae9a6b48435583037e/extensions/work-time-countdown)
 
 签名复跑基于第 06 批参数，追加 `--batch-07 --batch-07-countdown "$PINNED_COUNTDOWN_SOURCE" "$PINNED_DATE_FNS_ARCHIVE"`。
+
+## 第 08 批 文件选择、剪贴板与桌面动作
+
+2026-12-02 · EXT-01-a／EXT-03 · 基于第 07 批 `ecb83ae4`，待合并。
+
+- `Form.FilePicker` 连接原生选择面板，按字段限制文件、目录和多选。回调和提交只返回本次页面访问的临时引用。清空、重选、移除字段和离开页面会使旧引用失效。宿主操作前复核文件身份，拒绝伪造引用、其他会话的引用和被替换的文件。
+- 受监督的前台页面可以按收据授权读写当前剪贴板、清空或跨应用粘贴。支持文字、数字、HTML 与单个文件引用，保留保密标记，不向扩展返回带保密、瞬态或自动生成标记的当前项。历史偏移 1–5 另需收据授权，逐次由宿主确认，返回最近的文本型记录及有界 HTML。不会向扩展开放历史文件路径或图片。粘贴使用现有系统授权与焦点检查，保留启动器。
+- Finder 选择、焦点应用的选中文本、前台应用、默认或候选应用分别经宿主能力代理。无目标的 `getApplications()` 合并运行中的普通应用和 Keylane 已索引的已安装应用，最多 32 项，应用描述不泄露安装路径。打开文件、选择打开方式、Finder 显示、Quick Look 和废纸篓使用现有原生组件或系统 API。受控浏览器打开仅接受 HTTP(S)。打开方式和废纸篓在用户继续操作时重新核对授权和目标。废纸篓一次最多八项，当且仅当 AppKit 确认整批完成时执行 `onTrash`，部分完成会返回已移动数量。
+- 受控 `node:fs/promises.readFile` 支持临时引用对应的单个普通文件，限 8 KiB，可用 UTF-8 或字节数组，宿主在后台通过已核对身份的描述符读取。不开放真实路径、遍历、同步读取所选文件、写入或链接跟随。原有只读资源和扩展支持目录行为继续独立授权。
+
+这些接口接入现有审核、收据和手势检查，不增加公开商店命令权限。剩余差异见下方，无界面命令和前台页面现已共用宿主桌面操作与回执。签名测试用合成剪贴板和临时文件，没有操作用户的通用剪贴板或替换安装版。
+
+第 08 批续验中，Apple Development 签名运行器 84 项观察均通过，其中本批 20 项。53 项定向 Swift 测试中 52 项通过、1 项为默认关闭的公网冒烟测试，81 项发布脚本检查通过。
+
+[签名报告](evidence/macos-runtime-m2/batch-08-signed-runtime.json) · [逐项证据](evidence/macos-runtime-m2/batch-08-interface-evidence.csv) · [Raycast 表单](https://developers.raycast.com/api-reference/user-interface/form) · [Raycast 动作](https://developers.raycast.com/api-reference/user-interface/actions) · [Raycast 剪贴板](https://developers.raycast.com/api-reference/clipboard)
+
+同日续验：新增剪贴板历史的读取、取消和缺少独立授权，以及批量废纸篓的成功回调、取消和部分失败样例。使用临时数据库与合成宿主回执，不动真实历史或文件。
+
+
+### 无界面命令和完成回执
+
+- 用户显式启动且有收据授权的无界面命令，现在可读取当前剪贴板、读选中文本和 Finder 选择、查找前台或可用应用，复制、粘贴、清空剪贴板以及打开文件、HTTP(S) 网址或在 Finder 显示。剪贴板历史与废纸篓复用独立授权和原生确认，仅在启动器窗口可用时请求。后台命令不能调用这些新路径。文件操作只接受同次运行从 Finder 或剪贴板得到的临时引用。
+- 前台页面的 `onOpen` 等待系统打开完成，`OpenWith` 等待用户选择且系统确认成功，`onCopy` 等待剪贴板写入，`onShow` 等待 Finder 接受定位请求。粘贴只在目标应用同一文本字段的内容和光标变化都核对成功时触发 `onPaste`，仅发送按键不算成功。焦点、剪贴板代次、命令授权或页面发生变化时停止或丢弃回执。
+- 兼容边界。不可读的目标控件、纯文件或无文本回退的富文本粘贴不能给出成功回执。无界面命令不提供 Quick Look、打开方式选择窗口和 `Form.FilePicker`。历史文件与图片仍不开放，应用目录不等于系统中所有注册应用。旧的只有普通复制授权的无界面命令继续使用原有的执行后提交。新的双向路径每次最多 8 个操作，保留 5 秒 CPU 限制并单独设置 45 秒等待上限。未新增商店授权或替换安装版。

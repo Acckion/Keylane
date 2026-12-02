@@ -9,6 +9,9 @@ struct MacOSLauncherExtensionForm: View {
     let blur: (String, Session.FieldValue) -> Void
     let open: (String) -> Void
     let submit: () -> Void
+    let selectFiles: (String) -> Void
+    let clearFiles: (String) -> Void
+    let selectedFiles: [String: [String]]
     @FocusState private var focused: String?
 
     var body: some View {
@@ -89,7 +92,20 @@ struct MacOSLauncherExtensionForm: View {
         case .date: if let date = field.date { ExtensionDateControl(date: date, value: text(field)) }
         case .description: if let info = field.info { AIConversationMarkdownBody(text: info, allowsLinks: false) }
         case .separator: Divider()
-        case .file: Text("文件选择尚未开放").font(.caption).foregroundStyle(.secondary)
+        case .file:
+            if field.filePicker != nil {
+                HStack {
+                    Text(selectedFiles[field.id]?.joined(separator: "、") ?? "未选择文件")
+                        .foregroundStyle(.secondary).lineLimit(1)
+                    Spacer()
+                    Button("选择…") { selectFiles(field.id) }
+                    if selectedFiles[field.id]?.isEmpty == false {
+                        Button("清除") { clearFiles(field.id) }
+                    }
+                }
+            } else {
+                Text("此扩展未获文件选择权限").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }

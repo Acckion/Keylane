@@ -857,6 +857,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private var launcherPaste = LauncherPaste()
+    var extensionPastePending: Bool { launcherPaste.isPending }
+    var extensionDesktopFocusHolds = 0
 
     private var pasteCompletion: (() -> Void)?
 
@@ -943,23 +945,26 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func pasteIntoPreviousApplication(keepOpen: Bool = false, isFile: Bool = false,
                                       placeCursor: (text: String, offset: Int)? = nil,
                                       clipboardGeneration: Int? = nil, targetApplication: NSRunningApplication? = nil,
-                                      validation: (() -> Bool)? = nil, didDispatch: (() -> Void)? = nil) {
-        guard !launcherPaste.isPending else { return }
+                                      validation: (() -> Bool)? = nil, willDispatch: (() -> Bool)? = nil,
+                                      didFinish: (() -> Void)? = nil, didDispatch: (() -> Void)? = nil) {
+        guard !launcherPaste.isPending else { didFinish?(); return }
         guard model.crossAppPaste.available else {
             showLauncherFeedback("已复制，跨应用粘贴未启用", style: .failure, actionTitle: "粘贴设置…") { [weak self] in
                 self?.model.openSettings(page: "permissions")
             }
+            didFinish?()
             return
         }
-        guard let target = targetApplication ?? previousApplication, !target.isTerminated else { showPasteFailure("已复制，但上一个应用已退出或不可用。"); return }
+        guard let target = targetApplication ?? previousApplication, !target.isTerminated else { showPasteFailure("已复制，但上一个应用已退出或不可用。"); didFinish?(); return }
 
         dispatchPaste(to: target, keepOpen: keepOpen, isFile: isFile, placeCursor: placeCursor,
-                      clipboardGeneration: clipboardGeneration, validation: validation, didDispatch: didDispatch)
+                      clipboardGeneration: clipboardGeneration, validation: validation, willDispatch: willDispatch,
+                      didDispatch: didDispatch, didFinish: didFinish)
     }
 
     private func dispatchPaste(to target: NSRunningApplication, keepOpen: Bool, isFile: Bool,
                                placeCursor: (text: String, offset: Int)?, clipboardGeneration: Int?,
-                               validation: (() -> Bool)? = nil, didDispatch: (() -> Void)?,
+                               validation: (() -> Bool)? = nil, willDispatch: (() -> Bool)? = nil, didDispatch: (() -> Void)?,
                                didFinish: (() -> Void)? = nil) {
         let keepsLauncherOpen = keepOpen && window.isVisible
         if !keepsLauncherOpen {
@@ -990,7 +995,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return
             }
             let original = placeCursor == nil ? nil : SnippetTextTarget.position(in: target)
-            guard self.postPasteShortcut() else {
+            guard willDispatch?() != false, self.postPasteShortcut() else {
                 self.finishPaste(request, target: target)
                 self.showPasteFailure("已复制，无法发送粘贴按键。")
                 return
@@ -1329,7 +1334,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func windowDidResignKey(_ notification: Notification) {
         guard let resigned = notification.object as? NSWindow, resigned === window, window.attachedSheet == nil,
-              !FilePreview.shared.takesLauncherFocus, !launcherPaste.keepsLauncherOpen else { return }
+              !FilePreview.shared.takesLauncherFocus, !launcherPaste.keepsLauncherOpen, extensionDesktopFocusHolds == 0 else { return }
         hideLauncher(reason: "resignKey")
     }
     func applicationWillTerminate(_ notification: Notification) {

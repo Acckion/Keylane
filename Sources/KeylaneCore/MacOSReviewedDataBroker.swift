@@ -4,7 +4,7 @@ import Foundation
 /// grants and the active ticket are checked again before network I/O.
 final class MacOSReviewedDataBroker: @unchecked Sendable {
     struct Command: Decodable, Equatable, Sendable {
-        enum Kind: String, Decodable, Sendable { case fetch, cancel }
+        enum Kind: String, Decodable, Sendable { case fetch, cancel, desktop, interaction }
         let kind: Kind
         let id: Int
         let url: String?
@@ -27,11 +27,14 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
     private var lastID = 0
     private var closed = false
     private let authorized: @Sendable () -> Bool
+    private let fileAuthorized: @Sendable () -> Bool
     private let transport: MacOSReviewedHTTP?
 
-    init(transport: MacOSReviewedHTTP?, authorized: @escaping @Sendable () -> Bool) {
+    init(transport: MacOSReviewedHTTP?, fileAuthorized: @escaping @Sendable () -> Bool = { false },
+         authorized: @escaping @Sendable () -> Bool) {
         self.transport = transport
         self.authorized = authorized
+        self.fileAuthorized = fileAuthorized
     }
 
     func validate(_ commands: [Command]) throws {
@@ -48,6 +51,21 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                         throw MacOSReviewedViewSession.Failure.invalidReply
                     }
                     occupied.remove(command.id)
+                case .interaction:
+                    guard command.id > issued, occupied.count < 8, command.headers == nil,
+                          MacOSReviewedDesktopAction.Interaction(method: command.method, payload: command.url) != nil
+                    else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                    occupied.insert(command.id)
+                    issued = command.id
+                case .desktop:
+                    guard command.id > issued, occupied.count < 8, command.headers == nil,
+                          let query = command.method.flatMap(MacOSReviewedDesktopAction.Query.init(rawValue:)),
+                          (!query.requiresFile || command.url != nil), (query.acceptsFile || command.url == nil),
+                          command.url.map(MacOSReviewedFileSelection.isToken) ?? true else {
+                        throw MacOSReviewedViewSession.Failure.invalidReply
+                    }
+                    occupied.insert(command.id)
+                    issued = command.id
                 case .fetch:
                     guard command.id > issued, let url = command.url, url.utf8.count <= 2048,
                           let method = command.method, method.count <= 8,
@@ -61,7 +79,9 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
         }
     }
 
-    func accept(_ commands: [Command]) throws {
+    func accept(_ commands: [Command],
+                interaction: (Command) -> (@Sendable () async -> Reply)? = { _ in nil },
+                fileRead: (Command) -> (@Sendable () -> Data?)? = { _ in nil }, desktop: (Command) -> Reply = { .init(id: $0.id, error: "denied") }) throws {
         try validate(commands)
         for command in commands {
             switch command.kind {
@@ -69,6 +89,44 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                 lock.withLock {
                     tasks.removeValue(forKey: command.id)?.cancel()
                     completed.removeAll { $0.id == command.id }
+                }
+            case .interaction:
+                let perform = interaction(command)
+                try lock.withLock {
+                    guard !closed, command.id > lastID, tasks.count + completed.count < 8
+                    else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                    lastID = command.id
+                    if let perform {
+                        tasks[command.id] = Task { [weak self] in
+                            guard !Task.isCancelled else { return }
+                            let reply = await perform()
+                            guard !Task.isCancelled else { return }
+                            self?.complete(reply)
+                        }
+                    } else { completed.append(.init(id: command.id, error: "denied")) }
+                }
+            case .desktop:
+                let read = command.method == "readFile" ? fileRead(command) : nil
+                let reply = read == nil ? desktop(command) : nil
+                try lock.withLock {
+                    guard !closed, command.id > lastID, tasks.count + completed.count < 8
+                    else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                    lastID = command.id
+                    if let reply { completed.append(reply) }
+                    if let read {
+                        tasks[command.id] = Task.detached(priority: .utility) { [weak self, fileAuthorized] in
+                            guard !Task.isCancelled else { return }
+                            let data = fileAuthorized() ? read() : nil
+                            guard !Task.isCancelled else { return }
+                            let result: Reply
+                            if fileAuthorized(), let data {
+                                result = .init(id: command.id, status: 200, headers: [:], body: data, url: "desktop")
+                            } else {
+                                result = .init(id: command.id, error: "unavailable")
+                            }
+                            self?.complete(result)
+                        }
+                    }
                 }
             case .fetch:
                 guard let url = command.url, url.utf8.count <= 2048,

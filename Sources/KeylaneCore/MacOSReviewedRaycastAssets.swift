@@ -45,7 +45,7 @@ package enum MacOSReviewedRaycastAssets {
     ]
 
     private static let source = #"""
-    import { __keylaneReadCacheIndex } from "@raycast/api";
+    import * as keylaneAPI from "@raycast/api";
     const readAsset = globalThis.keylane.readAsset;
     const readSupport = globalThis.keylane.readSupport;
     const writeSupport = globalThis.keylane.writeSupport;
@@ -61,7 +61,7 @@ package enum MacOSReviewedRaycastAssets {
       if (options?.flag !== undefined && options.flag !== "r") throw assetError("EACCES");
       if (typeof path !== "string") throw assetError("EACCES");
       if (path.startsWith("/support/") && path.endsWith("/cache/entries.json")) {
-        const index = __keylaneReadCacheIndex(path);
+        const index = keylaneAPI.__keylaneReadCacheIndex(path);
         if (index !== undefined) return encoding == null ? new TextEncoder().encode(index) : index;
       }
       const read = path.startsWith("/support/") ? readSupport : readAsset;
@@ -75,6 +75,14 @@ package enum MacOSReviewedRaycastAssets {
     }
 
     export async function readFile(path, options) {
+      if (typeof path === "string" && path.startsWith("/selection/")) {
+        const encoding = typeof options === "string" ? options : options?.encoding;
+        if (options?.flag !== undefined && options.flag !== "r") throw assetError("EACCES");
+        if (encoding != null && encoding !== "utf8" && encoding !== "utf-8") throw new TypeError("Unsupported encoding");
+        const read = keylaneAPI["__keylaneReadSelectedFile"];
+        if (typeof read !== "function") throw assetError("EACCES");
+        return read(path, encoding != null);
+      }
       return readFileSync(path, options);
     }
 

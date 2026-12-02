@@ -17,6 +17,11 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     @Published private var picking: Snapshot.Action?
     private var fieldEvents: [(id: String, value: FieldValue, blur: Bool)] = []
     private var submitID: String?
+    private var externalSelection = MacOSReviewedFileSelection()
+    private var fileSelection = MacOSReviewedFileSelection()
+    @Published private var selectedFiles: [String: [String]] = [:]
+    private var desktopSheet: (id: UUID, window: NSWindow)?
+    private var chooser: (panel: NSOpenPanel, field: String)?
     private var formEditTask: Task<Void, Never>?
     @Published private var list: ListState?
     private var savedLists: [Int: ListState] = [:]
@@ -139,7 +144,16 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, isActive: { [weak self] in
             guard let self, let delegate = self.delegate else { return false }
             return self.visit == id && delegate.model.pageID == self.id && delegate.window?.isVisible == true
-        }, artwork: { [weak self] artwork in self?.artwork = artwork }) { [weak self] detail, revision in
+        }, artwork: { [weak self] artwork in self?.artwork = artwork },
+           prepareFileRead: { [weak self] token in
+               self?.fileSelection.prepareRead(token: token) ?? self?.externalSelection.prepareRead(token: token)
+           },
+           resolveFile: { [weak self] token in self?.resolveDesktopFile(token) },
+           desktop: { [weak self] action, url, current in self?.performDesktop(action, url: url, current: current) },
+           desktopInteraction: { [weak self] action, current in
+               await self?.performDesktopInteraction(action, current: current)
+           },
+           desktopQuery: { [weak self] query, url in self?.desktopQuery(query, url: url) }) { [weak self] detail, revision in
             guard let self else { return }
             let frame = Frame(detail: detail, revision: revision, id: id, mailbox: mailbox)
             self.receive(frame)
@@ -282,13 +296,26 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             if !newFrame.detail.actions.contains(where: contains) { picking = nil }
         }
         if let form = newFrame.detail.form {
+            let fields = Set(form.fields.filter { field in
+                guard let options = field.filePicker else { return false }
+                return current?.detail.form?.fields.first(where: { $0.id == field.id })?.filePicker == options
+            }.map(\.id))
+            if let chooser, !fields.contains(chooser.field) || newFrame.detail.confirmation != nil {
+                self.chooser = nil
+                chooser.panel.cancel(nil)
+            }
+            fileSelection.retainFields(fields)
+            let invalid = Set(form.fields.filter { $0.kind == .file && !fields.contains($0.id) }.map(\.id))
+            fieldEvents.removeAll { invalid.contains($0.id) }
+            let names = selectedFiles.filter { fields.contains($0.key) }
+            if names != selectedFiles { selectedFiles = names }
             draft = Dictionary(uniqueKeysWithValues: form.fields.filter(\.input).map { field in
                 let existing = draft[field.id]
                 let isPending = fieldEvents.contains { $0.id == field.id && !$0.blur }
-                return (field.id, (field.kind == .password || isPending) ? existing ?? field.initial : field.initial)
+                return (field.id, (field.kind == .password || (field.filePicker != nil && fields.contains(field.id)) || (isPending && field.kind != .file)) ? existing ?? field.initial : field.initial)
             })
             flushForm()
-        } else if !draft.isEmpty { clearForm() }
+        } else if current?.detail.form != nil { clearForm() }
         guard let snapshot = newFrame.detail.list, let pageID else { list = nil; return }
         var next = (list?.id == pageID ? list : savedLists.removeValue(forKey: pageID)) ?? ListState(id: pageID)
         if next.controlledQuery != snapshot.searchText {
@@ -464,12 +491,176 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private func clearForm() {
+        dismissDesktopSheet()
         formEditTask?.cancel()
         formEditTask = nil
+        if let chooser {
+            self.chooser = nil
+            chooser.panel.cancel(nil)
+        }
+        if let visit { FilePreview.shared.dismiss(owner: .extensionActivation(visit)) }
+        if let visit { FileActionsWindow.shared.dismiss(owner: .extensionActivation(visit)) }
+        externalSelection.retire()
+        externalSelection = MacOSReviewedFileSelection()
+        fileSelection.retire()
+        fileSelection = MacOSReviewedFileSelection()
+        selectedFiles.removeAll()
         draft.removeAll()
         fieldEvents.removeAll()
         submitID = nil
         picking = nil
+    }
+
+    private func resolveDesktopFile(_ token: String) -> URL? {
+        fileSelection.resolve(token: token) ?? externalSelection.resolve(token: token)
+    }
+
+    private func desktopQuery(_ query: MacOSReviewedDesktopAction.Query, url: URL?) -> Data? {
+        guard let delegate, delegate.window?.isVisible == true else { return nil }
+        return delegate.extensionDesktopQuery(query, url: url, target: delegate.previousApplication, selection: &externalSelection)
+    }
+
+    private func dismissDesktopSheet(id: UUID? = nil) {
+        guard let sheet = desktopSheet, id == nil || id == sheet.id else { return }
+        desktopSheet = nil
+        sheet.window.sheetParent?.endSheet(sheet.window, returnCode: .cancel)
+    }
+
+    private func confirmDesktop(_ alert: NSAlert, in window: NSWindow) async -> Bool {
+        guard desktopSheet == nil, window.attachedSheet == nil, !Task.isCancelled else { return false }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled, window.isVisible else { continuation.resume(returning: false); return }
+                desktopSheet = (id, alert.window)
+                alert.beginSheetModal(for: window) { [weak self] response in
+                    let active = self?.desktopSheet?.id == id
+                    if active { self?.desktopSheet = nil }
+                    continuation.resume(returning: active && response == .alertFirstButtonReturn)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.dismissDesktopSheet(id: id) }
+        }
+    }
+
+    private func performDesktopInteraction(_ action: MacOSReviewedDesktopAction.Interaction,
+                                           current: @escaping @Sendable () -> Bool) async -> Data? {
+        guard let visit, let frame, let delegate, let window = delegate.window, window.isVisible else { return nil }
+        let pageID = frame.detail.pageID
+        func active() -> Bool {
+            !Task.isCancelled && current() && self.visit == visit && self.frame?.detail.pageID == pageID &&
+                self.delegate?.model.pageID == self.id && window.isVisible
+        }
+        guard active() else { return nil }
+        switch action {
+        case .query: return nil
+        case .operation(let operation):
+            let url = operation.target.flatMap { operation.kind == .browser ? URL(string: $0) : resolveDesktopFile($0) }
+            guard operation.target == nil || url != nil else { return nil }
+            if operation.kind == .openWith, let url, let token = operation.target {
+                let owner = FilePresentationOwner.extensionActivation(visit)
+                delegate.extensionDesktopFocusHolds += 1
+                defer { delegate.extensionDesktopFocusHolds -= 1 }
+                let opened: Bool = await withTaskCancellationHandler {
+                    await withCheckedContinuation { continuation in
+                        guard active() else { continuation.resume(returning: false); return }
+                        FileActionsWindow.shared.show([url], page: "open", owner: owner,
+                            authorization: { [weak self] in active() && self?.resolveDesktopFile(token) == url },
+                            completion: { continuation.resume(returning: $0) })
+                    }
+                } onCancel: {
+                    Task { @MainActor in FileActionsWindow.shared.dismiss(owner: owner) }
+                }
+                return opened ? Data("{}".utf8) : nil
+            }
+            return await delegate.extensionDesktopOperation(operation, url: url, target: delegate.previousApplication, current: active)
+        case .clipboardHistory, .trash:
+            return await delegate.extensionDesktopConsent(action, title: command.title, resolveFile: resolveDesktopFile,
+                confirm: { await self.confirmDesktop($0, in: window) }, current: active)
+        }
+    }
+
+    private func performDesktop(_ action: MacOSReviewedDesktopAction, url: URL?, current: @escaping @Sendable () -> Bool) {
+        guard let window = delegate?.window, window.isVisible else { return }
+        let workspace = NSWorkspace.shared
+        switch action.kind {
+        case .copy, .paste:
+            if action.kind == .paste, delegate?.model.crossAppPaste.available != true { return }
+            let board = NSPasteboard.general
+            let content = ExtensionClipboardContent(text: action.text, html: action.html, file: url?.path)
+            guard content.write(to: board, concealed: action.concealed == true) else { return }
+            if action.kind == .paste {
+                delegate?.pasteIntoPreviousApplication(keepOpen: true, isFile: url != nil,
+                    clipboardGeneration: board.changeCount, validation: { current() })
+            }
+        case .clear:
+            NSPasteboard.general.clearContents()
+        case .browser:
+            if let url { workspace.open(url) }
+        case .open:
+            guard let url else { return }
+            if let application = action.application {
+                guard let app = workspace.urlForApplication(withBundleIdentifier: application),
+                      workspace.urlsForApplications(toOpen: url).contains(app) else { return }
+                workspace.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+            } else { workspace.open(url) }
+        case .openWith:
+            guard let url, let token = action.target, let visit else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.visit == visit, current(), self.resolveDesktopFile(token) == url else { return }
+                FileActionsWindow.shared.show([url], page: "open", owner: .extensionActivation(visit), authorization: { [weak self] in
+                    current() && self?.visit == visit && self?.resolveDesktopFile(token) == url
+                })
+            }
+        case .reveal:
+            if let url { workspace.activateFileViewerSelecting([url]) }
+        case .preview:
+            if let url, let visit { FilePreview.shared.toggle(url, owner: .extensionActivation(visit)) }
+        case .trash:
+            guard let url, let token = action.target else { return }
+            let alert = NSAlert()
+            alert.messageText = "将所选文件移到废纸篓？"
+            alert.informativeText = url.lastPathComponent
+            alert.addButton(withTitle: "移到废纸篓")
+            alert.addButton(withTitle: "取消")
+            alert.beginSheetModal(for: window) { [weak self] response in
+                Task { @MainActor in
+                    guard response == .alertFirstButtonReturn, current(), self?.resolveDesktopFile(token) == url else { return }
+                    try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                }
+            }
+        }
+    }
+
+    private func chooseFiles(_ fieldID: String) {
+        guard chooser == nil, let current = frame, current.detail.confirmation == nil,
+              let options = current.detail.form?.fields.first(where: { $0.id == fieldID })?.filePicker,
+              let window = delegate?.window, window.isVisible else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = options.files
+        panel.canChooseDirectories = options.directories
+        panel.allowsMultipleSelection = options.multiple
+        chooser = (panel, fieldID)
+        panel.beginSheetModal(for: window) { [weak self] response in
+            Task { @MainActor in
+                guard let self, self.chooser?.panel === panel else { return }
+                self.chooser = nil
+                guard response == .OK, self.visit == current.id, self.frame?.detail.pageID == current.detail.pageID,
+                      self.frame?.detail.form?.fields.first(where: { $0.id == fieldID })?.filePicker == options else { return }
+                self.setFiles(fieldID, urls: panel.urls)
+            }
+        }
+    }
+
+    private func setFiles(_ fieldID: String, urls: [URL]) {
+        guard let frame, frame.detail.confirmation == nil,
+              delegate?.window?.isVisible == true,
+              let options = frame.detail.form?.fields.first(where: { $0.id == fieldID })?.filePicker,
+              urls.count <= (options.multiple ? 16 : 1),
+              let refs = fileSelection.replace(field: fieldID, picks: urls) else { return }
+        selectedFiles[fieldID] = refs.isEmpty ? nil : refs.map(\.displayName)
+        editForm(fieldID, value: .tags(refs.map(\.token)))
     }
 
     private func editForm(_ id: String, value: FieldValue, blur: Bool = false) {
@@ -538,7 +729,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                     } else if let form = frame.detail.form {
                         MacOSLauncherExtensionForm(form: form, values: state.draft,
                             change: { state.editForm($0, value: $1) }, blur: { state.editForm($0, value: $1, blur: true) },
-                            open: { _ = state.openLink($0, frame: frame) }, submit: { state.primary?.invoke() })
+                            open: { _ = state.openLink($0, frame: frame) }, submit: { state.primary?.invoke() }, selectFiles: { state.chooseFiles($0) },
+                            clearFiles: { state.setFiles($0, urls: []) }, selectedFiles: state.selectedFiles)
                         .id(frame.detail.pageID)
                     } else if let snapshot = frame.detail.list, let list = state.list {
                         listContent(snapshot, list: list, frame: frame).id(list.id)

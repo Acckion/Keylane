@@ -12,6 +12,12 @@ public struct ExtensionClipboardContent: Codable {
         file = nil
     }
 
+    package init(text: String?, html: String?, file: String?) {
+        self.text = text
+        self.html = html
+        self.file = file
+    }
+
     public var isValid: Bool {
         guard (text?.utf8.count ?? 0) <= 4_096, (html?.utf8.count ?? 0) <= 4_096 else { return false }
         if let file { return text == nil && html == nil && ExtensionFinderRevealEvent.isValidPath(file) }

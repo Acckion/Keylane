@@ -1205,6 +1205,20 @@ final class ClipboardController: ObservableObject {
         return output as Data
     }
 
+    func extensionHistory(offset: Int, current: String?) async -> [String: String]? {
+        guard captureEnabled, let runtime else { return nil }
+        let fields: [String: String]? = await withCheckedContinuation { continuation in
+            worker.async { [weak self] in
+                guard !runtime.cancelled, let store = self?.store else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: try? store.recentTextForExtension(offset: offset, current: current))
+            }
+        }
+        return captureEnabled && self.runtime === runtime && !runtime.cancelled ? fields : nil
+    }
+
     func placeholderHistory(offset: Int, current: String?) -> String? {
         guard captureEnabled, runtime != nil else { return nil }
         return worker.sync { try? store?.recentText(offset: offset, current: current) }

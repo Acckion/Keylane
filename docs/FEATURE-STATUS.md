@@ -138,7 +138,7 @@
 | EXT-01 | 扩展发现、安装、启用、卸载与生命周期 | 部分实现；目录快照事务已随 #223 合入 | 固定真实扩展样本持续回归；#222 商店与 macOS 运行迁移见 EXT-01-a，安装版待验收 | [兼容范围](RAYCAST-COMPATIBILITY.md) |
 | EXT-01-a | 无 VM 的 macOS 扩展构建与运行迁移 | M0／M1首方签名验收通过；完整M1代码待合并 | 签名构建、Darwin依赖、schema2资源收据、受保护安装／更新／恢复完成；受限JSC，原Node仍blocked。M2已开始：无界面命令准入、真实签名 JavaScriptCore 进程与同宿主撤销已验证，签名测试宿主的统一调度和单配置互斥已验证，普通偏好、提示和文本复制的首方能力桥已验证，Launcher 与原生动作已接线，支持显式启用的传统钥匙串签名预览。扩展商店、首次配置确认和安装后命令登记已接线。正式签名配置、公开扩展安装与交互实测，以及跨宿主撤销转发待完成。M3–M5未开始，产品运行仍关闭，性能预算未验收 | [设计](MACOS-EXTENSION-RUNTIME.md)、[M1终审](MACOS-BUILD-M1.md) |
 | EXT-02 | no-view / view / menu-bar 三类命令 | 部分实现；第 07 批菜单栏与生命周期待合并 | 固定 Work Time Countdown 和签名样板已覆盖，实际菜单交互与休眠计时未验收 | [第 07 批](MACOS-RAYCAST-API-PLAN.md#第-07-批菜单栏命令生命周期与深链) |
-| EXT-03 | List / Grid / Detail / Form / Actions | 部分实现；第 05／06 批待合并 | 列表、详情、网格与表单已接入隔离运行路径；文件选择留第 08 批，安装版实机待验收 | [API 表](RAYCAST-API-COVERAGE.csv)、[第 05 批](MACOS-RAYCAST-API-PLAN.md#第-05-批list-与-detail) |
+| EXT-03 | List / Grid / Detail / Form / Actions | 部分实现；第 05／06／08 批待合并 | 列表、详情、网格与表单已接入隔离运行路径；第 08 批接通原生选择面板、提交及受限桌面动作，完整兼容和安装版实机待验收 | [API 表](RAYCAST-API-COVERAGE.csv)、[第 05 批](MACOS-RAYCAST-API-PLAN.md#第-05-批list-与-detail) |
 | EXT-04 | 存储、网络、文件、系统工具和 Utilities | 部分实现 | 用公开契约和隔离运行证据缩小 partial 项 | [API 表](RAYCAST-API-COVERAGE.csv) |
 | EXT-05 | 扩展 AI / Tool API | 未实现 | 当前兼容说明列为待覆盖，单独核对授权与执行 | [API 说明](RAYCAST-API-COVERAGE.md) |
 | EXT-06 | OAuth 与依赖 OAuth 的命令 | 待确认范围 | 现有兼容目标明确列为例外，保留差异并在开发前确认范围 | [兼容目标](RAYCAST-COMPATIBILITY.md) |
@@ -390,3 +390,9 @@
 维护记录：2026-11-25，EXT-01-a／EXT-03，第 06 批接通原生 Grid／Form、日期与提交动作、旧别名和 useForm。文件选择暂不开放，原生输入和滚动待实机验证。未新增商店授权，待合并。见 [第 06 批](MACOS-RAYCAST-API-PLAN.md#第-06-批grid-与-form)。
 
 维护记录：2026-11-25，EXT-01-a／EXT-02，第 07 批接通受控菜单栏与命令生命周期，复验固定 Work Time Countdown。应用的安装版深链、实际休眠和空闲能耗仍待验证。未替换安装版。Form.FilePicker 保持第 08 批。
+
+维护记录：2026-12-02，EXT-01-a／EXT-03，第 08 批从第 07 批 `ecb83ae4` 续接。接通文件选择和提交、剪贴板与文件动作、受控文件读取。保留现有商店授权。详见 [第 08 批证据和限制](MACOS-RAYCAST-API-PLAN.md#第-08-批-文件选择剪贴板与桌面动作)。
+
+维护记录：2026-12-02，EXT-01-a／EXT-03，第 08 批续接剪贴板文本和 HTML 历史、最多八项的废纸篓以及完成回调。需要当前手势和独立权限，用户确认前不读取历史、不移动文件；不扩大公开商店授权。
+
+维护记录：2026-12-02，EXT-01-a／EXT-03，第 08 批补接用户启动的无界面桌面操作以及系统完成回执，共用剪贴板、文件、Finder 与应用查询宿主。后台不开放新桌面操作，安装版实机待验。

@@ -5,8 +5,8 @@ import os
 /// native host events are sent to the guest, and only bounded view data returns.
 package enum MacOSReviewedViewSession {
     package static let capability = "view.render"
-    static let supported = MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union([
-        capability, MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.preferences, MacOSNoViewCapabilities.openPreferences, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
+    static let supported = MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union(MacOSReviewedDesktopAction.capabilities).union(MacOSReviewedDesktopAction.queryCapabilities).union([
+        capability, "files.select", MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.preferences, MacOSNoViewCapabilities.openPreferences, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
         MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite, MacOSReviewedHTTP.capability
     ])
 
@@ -18,14 +18,29 @@ package enum MacOSReviewedViewSession {
         package let mailbox: Mailbox
         private let isActive: @MainActor @Sendable () -> Bool
         private let artwork: @MainActor @Sendable (ArtworkAccess) -> Void
+        let prepareFileRead: @MainActor @Sendable (String) -> (@Sendable () -> Data?)?
+        let resolveFile: @MainActor @Sendable (String) -> URL?
+        let desktop: @MainActor @Sendable (MacOSReviewedDesktopAction, URL?, @escaping @Sendable () -> Bool) -> Void
+        let desktopInteraction: @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data?
+        let desktopQuery: @MainActor @Sendable (MacOSReviewedDesktopAction.Query, URL?) -> Data?
         private let publish: @MainActor @Sendable (Detail, Int) -> Void
 
         package init(mailbox: Mailbox, isActive: @escaping @MainActor @Sendable () -> Bool = { true },
                      artwork: @escaping @MainActor @Sendable (ArtworkAccess) -> Void = { _ in },
+                     prepareFileRead: @escaping @MainActor @Sendable (String) -> (@Sendable () -> Data?)? = { _ in nil },
+                     resolveFile: @escaping @MainActor @Sendable (String) -> URL? = { _ in nil },
+                     desktop: @escaping @MainActor @Sendable (MacOSReviewedDesktopAction, URL?, @escaping @Sendable () -> Bool) -> Void = { _, _, _ in },
+                     desktopInteraction: @escaping @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data? = { _, _ in nil },
+                     desktopQuery: @escaping @MainActor @Sendable (MacOSReviewedDesktopAction.Query, URL?) -> Data? = { _, _ in nil },
                      publish: @escaping @MainActor @Sendable (Detail, Int) -> Void) {
             self.mailbox = mailbox
             self.isActive = isActive
             self.publish = publish
+            self.prepareFileRead = prepareFileRead
+            self.resolveFile = resolveFile
+            self.desktop = desktop
+            self.desktopQuery = desktopQuery
+            self.desktopInteraction = desktopInteraction
             self.artwork = artwork
         }
 
@@ -127,6 +142,7 @@ package enum MacOSReviewedViewSession {
         package let actions: [Action]
         let effects: [MacOSNoViewCapabilities.Effect]?
         let dataRequests: [MacOSReviewedDataBroker.Command]?
+        var allowsDesktopAction = false
         var storageWrites = StorageWrites(cache: nil, localStorage: nil)
 
         private enum CodingKeys: String, CodingKey {
@@ -137,6 +153,7 @@ package enum MacOSReviewedViewSession {
     package struct Event: Encodable, Sendable {
         enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formSubmit, pickDate, menuAction }
         private let kind: Kind
+        fileprivate var allowsDesktopAction: Bool { [.action, .formSubmit, .confirm, .toastAction].contains(kind) }
         private let actionID: String?
         private var query: String? = nil
         private var values: [String: FieldValue]? = nil
@@ -323,6 +340,7 @@ package enum MacOSReviewedViewSession {
         defer { mailbox.close() }
         var sequence = 0
         var currentDetail: Detail?
+        var allowsDesktopAction = false
         var completedData: MacOSReviewedDataBroker.Reply?
         _ = try process.run(helper: helper, input: message(sequence: sequence, source: source),
                             timeout: timeout, outputLimit: 192 * 1024, ownership: ownership, frameInputLimit: 128 * 1024,
@@ -339,6 +357,7 @@ package enum MacOSReviewedViewSession {
                   (detail.pageID.map { (1...128).contains($0) } ?? true),
                   detail.metadata.map(Document.validMetadata) ?? true,
                   detail.list?.valid != false, detail.form?.valid != false,
+                  (capabilities.contains("files.select") || detail.form?.fields.contains { $0.filePicker != nil } != true),
                   (launch.mode == .menuBar) == (detail.menu != nil), detail.menu?.valid != false,
                   (detail.menu == nil || (detail.list == nil && detail.form == nil && detail.actions.isEmpty
                      && detail.confirmation == nil && detail.toast == nil && detail.markdown.isEmpty && detail.metadata == nil)),
@@ -352,6 +371,7 @@ package enum MacOSReviewedViewSession {
                   detail.toast.map({ !$0.title.isEmpty && $0.title.utf8.count <= 256 &&
                       ($0.message?.utf8.count ?? 0) <= 2048 }) ?? true,
                   actions.allSatisfy({ $0.collectIDs(&actionIDs) }) else { throw Failure.invalidReply }
+            detail.allowsDesktopAction = allowsDesktopAction
             detail.storageWrites = StorageWrites(cache: reply.cache, localStorage: reply.localStorage)
             try detail.storageWrites.validate(capabilities: capabilities)
             currentDetail = detail
@@ -367,6 +387,7 @@ package enum MacOSReviewedViewSession {
                 if completedData == nil { completedData = broker?.take() }
                 guard let reply = completedData, mailbox.reserveDataFrame() else { return .wait }
                 guard sequence < 127 else { throw Failure.invalidEvent }
+                allowsDesktopAction = false
                 completedData = nil
                 sequence += 1
                 return .send(try message(sequence: sequence, event: .data, data: reply))
@@ -377,6 +398,7 @@ package enum MacOSReviewedViewSession {
                 guard let currentDetail, sequence < 127, event.allowed(in: currentDetail) else {
                     throw Failure.invalidEvent
                 }
+                allowsDesktopAction = event.allowsDesktopAction
                 sequence += 1
                 return .send(try message(sequence: sequence, event: event))
             }

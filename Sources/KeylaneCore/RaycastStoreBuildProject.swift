@@ -72,7 +72,7 @@ public struct RaycastStoreBuildProject: Sendable {
         if target == .macOSArm64, let version = selection.runtimeAPIVersion {
             let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: version)
             if let capabilities = reviewed.first?.capabilities,
-               !capabilities.isDisjoint(with: [MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability]) {
+               !capabilities.isDisjoint(with: [MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability, "files.selection.read"]) {
                 for file in MacOSReviewedRaycastAssets.files { try append(file.path, body: file.body) }
             }
             let adapterFiles: [File]
