@@ -6,9 +6,9 @@ export default function Batch08Desktop() {
   const [state, setState] = useState("");
   if (state) return <Detail markdown={state}/>;
   return <Form actions={<ActionPanel>
-    <Action.SubmitForm title="Submit" onSubmit={values => {
+    <Action.SubmitForm title="Submit" onSubmit={async values => {
+      if (values.file.length) await showInFinder(values.file[0]);
       setState(values.file.length + "-" + values.file.every(value => value.startsWith("/selection/")));
-      if (values.file.length) void showInFinder(values.file[0]);
     }} />
     <Action title="Read" onAction={async () => {
       try { setState(await Clipboard.readText({ offset: 0 }) ?? "empty"); }
@@ -25,6 +25,12 @@ export default function Batch08Desktop() {
     <Action title="History" onAction={async () => {
       try { setState((await Clipboard.readText({ offset: 2 })) ?? "empty"); }
       catch { setState("blocked"); }
+    }} />
+    <Action title="History file" onAction={async () => {
+      try {
+        const item = await Clipboard.read({ offset: 2 });
+        setState(item.file?.startsWith("/selection/") ? "history-reference" : "no-reference");
+      } catch { setState("blocked"); }
     }} />
     <Action.Trash title="Trash two" paths={["/selection/00000000-0000-0000-0000-000000000001", "/selection/00000000-0000-0000-0000-000000000002"]}
       onTrash={paths => setState("confirmed-" + paths.length)} />
@@ -45,8 +51,12 @@ export default function Batch08Desktop() {
       try { await Clipboard.paste("declined"); setState("unexpected"); }
       catch { setState("not-pasted"); }
     }} />
-    <Action title="Forged" onAction={async () => showInFinder("/etc/hosts")} />
-    <Action title="Foreign" onAction={async () => showInFinder("/selection/00000000-0000-0000-0000-000000000002")} />
+    <Action title="Forged" onAction={async () => {
+      try { await showInFinder("/etc/hosts"); setState("unexpected"); } catch { setState("blocked"); }
+    }} />
+    <Action title="Foreign" onAction={async () => {
+      try { await showInFinder("/selection/00000000-0000-0000-0000-000000000002"); setState("unexpected"); } catch { setState("blocked"); }
+    }} />
   </ActionPanel>}>
     <Form.FilePicker id="file" title="Selected" canChooseFiles={false} canChooseDirectories allowMultipleSelection={false}/>
   </Form>;

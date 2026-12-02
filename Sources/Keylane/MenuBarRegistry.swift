@@ -19,6 +19,9 @@ struct MenuBarCommand {
     var iconColor: NSColor? = nil
     var isSectionHeader = false
     var isSeparator = false
+    var subtitle: String? = nil
+    var tooltip: String? = nil
+    var isAlternate = false
     var action: (() -> Void)? = nil
     static var separator: Self { Self(title: "", isSeparator: true) }
     static func heading(_ title: String) -> Self { Self(title: title, enabled: false, isSectionHeader: true) }
@@ -36,6 +39,7 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
         var item: NSStatusItem?
         var enabledChanged: ((Bool) -> Void)?
         var opened: (() -> Void)?
+        var tracking = false
         var dropTypes: [NSPasteboard.PasteboardType] = []
         var dropHandler: ((NSPasteboard) -> Bool)?
         init(_ descriptor: Descriptor, defaultVisible: Bool, presentation: MenuBarPresentation, commands: @escaping () -> [MenuBarCommand]) {
@@ -125,11 +129,20 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
     private func removeItem(_ entry: Registration) {
         guard let item = entry.item else { return }
         item.menu?.cancelTracking(); item.menu?.delegate = nil; item.menu?.removeAllItems(); item.menu = nil
-        NSStatusBar.system.removeStatusItem(item); entry.item = nil
+        NSStatusBar.system.removeStatusItem(item); entry.item = nil; entry.tracking = false
     }
     func menuWillOpen(_ menu: NSMenu) {
         guard let id = menu.identifier?.rawValue else { return }
+        registrations[id]?.tracking = true
         registrations[id]?.opened?()
+    }
+    func menuDidClose(_ menu: NSMenu) {
+        guard let id = menu.identifier?.rawValue else { return }
+        registrations[id]?.tracking = false
+    }
+    func refreshTrackingMenu(id: String) {
+        guard let entry = registrations[id], entry.tracking else { return }
+        entry.item?.menu?.update()
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let id = menu.identifier?.rawValue, let entry = registrations[id] else { return }
@@ -143,6 +156,9 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
             if command.isSectionHeader { menu.addItem(.sectionHeader(title: command.title)); continue }
             let item = NSMenuItem(title: command.title, action: nil, keyEquivalent: command.keyEquivalent)
             item.keyEquivalentModifierMask = command.keyModifiers
+            item.isAlternate = command.isAlternate
+            item.subtitle = command.subtitle
+            item.toolTip = command.tooltip
             item.isEnabled = command.enabled; item.state = command.checked ? .on : .off
             if let symbol = command.symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
                 if let color = command.iconColor {

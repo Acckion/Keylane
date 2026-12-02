@@ -823,6 +823,7 @@ import os
         let isPublic = mode.hasSuffix("countdown")
         let background = mode.hasSuffix("background")
         let invalid = mode.hasSuffix("invalid")
+        let alternate = mode.hasSuffix("alternate")
         let input = MacOSReviewedCommandLifecycle.Input(type: background ? .background : .userInitiated,
             context: #"{"label":"测试"}"#, fallbackText: "fallback")
         let context = RaycastStoreInstallCoordinator.RunContext(installation: context.installation, commandID: context.commandID,
@@ -840,16 +841,17 @@ import os
                 else { completed = true; mailbox.submit(.finish, revision: revision) }
                 return
             }
-            guard menu.title == "menu", menu.tooltip == (background ? "background" : "userInitiated"),
+            guard menu.title == (alternate && clicked ? "Alternate clicked" : "menu"), menu.tooltip == (background ? "background" : "userInitiated"),
                   let section = menu.items.first, let items = section.children?.first?.children,
-                  items.count == 3, items[1].kind == .separator, items[0].shortcut?.modifiers == ["cmd", "shift"] else {
+                  items.count == 3, items[1].kind == .separator, items[0].shortcut?.modifiers == ["cmd", "shift"],
+                  let option = items[0].alternates?.first, option.enabled == true, option.title == "Alternate" else {
                 mailbox.submit(.finish, revision: revision); return
             }
             if background || clicked {
                 completed = true
                 mailbox.submit(.finish, revision: revision)
             } else {
-                clicked = mailbox.submit(.action(.menuAction(invalid ? items[2].id : items[0].id)), revision: revision)
+                clicked = mailbox.submit(.action(.menuAction(invalid ? items[2].id : alternate ? option.id : items[0].id)), revision: revision)
             }
         }
         do {
@@ -1375,7 +1377,6 @@ import os
                   let read = selection.prepareRead(token: reference.token) else { throw CocoaError(.fileReadCorruptFile) }
             let mode = viewMode
             let denied = mode.hasSuffix("no-grant")
-            let invalid = mode.hasSuffix("forged") || mode.hasSuffix("foreign")
             var delivered = false
             var lastMarkdown = ""
             var pickerMatches = false
@@ -1391,6 +1392,11 @@ import os
                     switch action {
                     case .clipboardHistory(2) where mode == "view-production-b08-history":
                         return Data(#"{"text":"fixture history"}"#.utf8)
+                    case .clipboardHistory(2) where mode == "view-production-b08-history-file":
+                        return try? JSONEncoder().encode(["file": token])
+                    case .operation(let action) where action.kind == .reveal && action.target == token:
+                        delivered = true
+                        return Data("{}".utf8)
                     case .trash(let targets) where mode == "view-production-b08-trash":
                         return targets.count == 2 && targets.first == token ? Data(#"{"status":"success","moved":"2"}"#.utf8) : nil
                     case .operation(let action) where [.open, .openWith].contains(action.kind) && action.target == token:
@@ -1409,7 +1415,7 @@ import os
                         let picker = frame.form?.fields.first?.filePicker
                         pickerMatches = denied ? picker == nil : picker?.files == false && picker?.directories == true && picker?.multiple == false
                         let labels = ["submit": "Submit", "forged": "Forged", "foreign": "Foreign", "read-file": "Read file",
-                                      "history": "History", "history-cancel": "History", "history-no-cap": "History",
+                                      "history": "History", "history-file": "History file", "history-cancel": "History", "history-no-cap": "History",
                                       "trash": "Trash two", "trash-cancel": "Cancel trash", "trash-partial": "Partial trash",
                                       "open": "Open file", "open-with": "Open with", "paste": "Verified paste", "paste-failed": "Failed paste"]
                         let label = labels[String(mode.dropFirst("view-production-b08-".count))] ?? "Read"
@@ -1427,7 +1433,7 @@ import os
                 try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
                     try await admission.start(context, profileID: id, seal: seal, driver: driver)
                 }
-            } catch MacOSRestrictedNoViewDriver.Failure.rejected where invalid && pickerMatches && !delivered { return }
+            }
             let expected: String
             let expectedInteractions: Int
             switch String(mode.dropFirst("view-production-b08-".count)) {
@@ -1436,16 +1442,17 @@ import os
             case "paste": (expected, expectedInteractions) = ("pasted-paste fixture", 1)
             case "paste-failed": (expected, expectedInteractions) = ("not-pasted", 1)
             case "history": (expected, expectedInteractions) = ("fixture history", 1)
+            case "history-file": (expected, expectedInteractions) = ("history-reference", 1)
             case "trash": (expected, expectedInteractions) = ("confirmed-2", 1)
             case "history-cancel", "trash-cancel": (expected, expectedInteractions) = ("blocked", 1)
-            case "history-no-cap": (expected, expectedInteractions) = ("blocked", 0)
+            case "history-no-cap", "forged", "foreign": (expected, expectedInteractions) = ("blocked", 0)
             case "trash-partial": (expected, expectedInteractions) = ("Trash moved 1 of 2 items", 1)
-            case "submit": (expected, expectedInteractions) = ("1-true", 0)
+            case "submit": (expected, expectedInteractions) = ("1-true", 1)
             case "read-file": (expected, expectedInteractions) = ("fixture-102", 0)
             default: (expected, expectedInteractions) = (denied ? "denied" : "synthetic clipboard", 0)
             }
             guard interactionCalls == expectedInteractions else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
-            guard !invalid, pickerMatches, delivered == mode.hasSuffix("submit"), lastMarkdown == expected
+            guard pickerMatches, delivered == mode.hasSuffix("submit"), lastMarkdown == expected
             else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
             return
         }
@@ -1619,7 +1626,9 @@ import os
                     case 2: selection = items.dropFirst().first.map { .action(.action($0.id)) } ?? .finish
                     case 3: selection = .action(.back)
                     case 4: selection = items.first.map { .action(.action($0.id)) } ?? .finish
-                    case 5: selection = .action(viewMode.hasSuffix("decline") ? .dismiss : .confirm)
+                    case 5:
+                        selection = .action(viewMode.hasSuffix("remembered") ? .rememberedChoice(true) :
+                            viewMode.hasSuffix("decline") ? .dismiss : .confirm)
                     case 6: selection = snapshot.toast?.secondary.map { .action(.toastAction($0.id)) } ?? .finish
                     case 7: selection = snapshot.toast?.primary.map { .action(.toastAction($0.id)) } ?? .finish
                     default: selection = .finish
@@ -1647,6 +1656,8 @@ import os
                   snapshots[1].actions.last?.children?.first?.title == "sample", snapshots[3].depth == 1,
                   snapshots[4].depth == 0, snapshots[5].toast?.style == .animated,
                   snapshots[5].confirmation?.cancelTitle == "Decline", snapshots[5].confirmation?.destructive == true,
+                  snapshots[5].confirmation?.rememberUserChoice == true, snapshots[5].confirmation?.icon != nil,
+                  snapshots[6].allowsDesktopAction == (!viewMode.hasSuffix("remembered") && !viewMode.hasSuffix("decline")),
                   snapshots[6].confirmation == nil, snapshots[6].toast?.title == "Choice saved",
                   snapshots[6].toast?.style == .success, snapshots[7].toast?.style == .failure,
                   snapshots[7].toast?.message == "Retry failed", snapshots[8].toast == nil

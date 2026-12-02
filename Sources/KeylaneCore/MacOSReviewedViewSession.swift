@@ -125,6 +125,8 @@ package enum MacOSReviewedViewSession {
             package let acceptTitle: String
             package let cancelTitle: String?
             package let destructive: Bool?
+            package let icon: Artwork?
+            package let rememberUserChoice: Bool?
         }
 
         package struct Toast: Decodable, Equatable, Sendable {
@@ -161,14 +163,18 @@ package enum MacOSReviewedViewSession {
     package struct Event: Encodable, Sendable {
         enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formFocus, formSubmit, pickDate, menuAction }
         private let kind: Kind
-        fileprivate var allowsDesktopAction: Bool { [.action, .formSubmit, .confirm, .toastAction].contains(kind) }
+        fileprivate var allowsDesktopAction: Bool { remembered != true && [.action, .formSubmit, .confirm, .toastAction].contains(kind) }
         private let actionID: String?
         private var query: String? = nil
         private var values: [String: FieldValue]? = nil
+        private var remembered: Bool? = nil
 
         package static func action(_ id: String) -> Self { .init(kind: .action, actionID: id) }
         package static let confirm = Self(kind: .confirm, actionID: nil)
         package static let dismiss = Self(kind: .dismiss, actionID: nil)
+        package static func rememberedChoice(_ accepted: Bool) -> Self {
+            .init(kind: accepted ? .confirm : .dismiss, actionID: nil, remembered: true)
+        }
         package static func toastAction(_ id: String) -> Self { .init(kind: .toastAction, actionID: id) }
         package static func search(_ id: String, query: String) -> Self { .init(kind: .search, actionID: id, query: query) }
         package static func listSelect(_ id: String?) -> Self { .init(kind: .listSelect, actionID: id) }
@@ -194,7 +200,9 @@ package enum MacOSReviewedViewSession {
         package static let back = Self(kind: .back, actionID: nil)
 
         package func allowed(in snapshot: Detail) -> Bool {
-            if snapshot.confirmation != nil { return kind == .confirm || kind == .dismiss }
+            if let confirmation = snapshot.confirmation {
+                return (kind == .confirm || kind == .dismiss) && (remembered != true || confirmation.rememberUserChoice == true)
+            }
             switch kind {
             case .back: return true
             case .search:
@@ -379,7 +387,7 @@ package enum MacOSReviewedViewSession {
                   detail.confirmation.map({ !$0.title.isEmpty && $0.title.utf8.count <= 256 &&
                       !$0.acceptTitle.isEmpty && $0.acceptTitle.utf8.count <= 128 &&
                       ($0.cancelTitle?.utf8.count ?? 0) <= 128 &&
-                      ($0.message?.utf8.count ?? 0) <= 2048 }) ?? true,
+                      ($0.message?.utf8.count ?? 0) <= 2048 && $0.icon?.valid != false }) ?? true,
                   detail.toast.map({ !$0.title.isEmpty && $0.title.utf8.count <= 256 &&
                       ($0.message?.utf8.count ?? 0) <= 2048 }) ?? true,
                   actions.allSatisfy({ $0.collectIDs(&actionIDs) }) else { throw Failure.invalidReply }

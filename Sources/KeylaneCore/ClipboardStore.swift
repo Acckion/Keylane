@@ -501,15 +501,53 @@ public final class ClipboardStore {
         return try textAtCopyOffset(skip)
     }
 
-    package func recentTextForExtension(offset: Int, current: String?) throws -> [String: String]? {
+    package enum ExtensionHistoryItem: Equatable, Sendable {
+        case content([String: String]), file(String)
+    }
+
+    /// Offsets use copy order, not the text-only sequential paste order.
+    /// File paths remain inside the host and are never serialized to the guest.
+    package func recentForExtension(offset: Int, currentText: String?, currentFile: String?) throws -> ExtensionHistoryItem? {
         guard (1...5).contains(offset) else { return nil }
-        let skip = try current != nil && textAtCopyOffset(0) == current ? offset : offset - 1
-        guard let clip = try textDetailAtCopyOffset(skip) else { return [:] }
+        let query = try statement("""
+            SELECT c.kind,
+                   CASE WHEN length(c.payload) <= 8192 AND c.kind IN ('text','files') THEN c.payload END,
+                   CASE WHEN c.kind='text' AND length(s.payload) <= 32768 THEN s.payload END
+              FROM (SELECT id, copied FROM clips ORDER BY copied DESC, id LIMIT ?) recent
+              JOIN clips c ON c.id=recent.id
+              LEFT JOIN clip_snapshots s ON c.id=s.clip_id
+             ORDER BY recent.copied DESC, recent.id
+            """, [.number(Double(offset + 1))])
+        defer { sqlite3_finalize(query) }
+        func next() throws -> (kind: String, payload: Data, snapshot: Data)? {
+            let status = sqlite3_step(query)
+            if status == SQLITE_DONE { return nil }
+            guard status == SQLITE_ROW else { throw ClipboardError.database }
+            return (string(query, 0), blob(query, 1), blob(query, 2))
+        }
+        guard let latest = try next() else { return .content([:]) }
+        func singleFile(_ content: (kind: String, payload: Data, snapshot: Data)) -> String? {
+            guard content.kind == ClipKind.files.rawValue,
+                  let files = try? JSONDecoder().decode([ClipFile].self, from: content.payload),
+                  files.count == 1, let file = files.first, file.isSystemTransferReference != true,
+                  file.path.hasPrefix("/") else { return nil }
+            return file.path
+        }
+        let matchesCurrent = (currentFile != nil && currentFile == singleFile(latest))
+            || (currentFile == nil && latest.kind == ClipKind.text.rawValue && currentText.map { Data($0.utf8) == latest.payload } == true)
+        var clip = latest
+        for _ in 0..<(matchesCurrent ? offset : offset - 1) {
+            guard let value = try next() else { return .content([:]) }
+            clip = value
+        }
+        if let file = singleFile(clip) { return .file(file) }
+        guard clip.kind == ClipKind.text.rawValue else { return .content([:]) }
         var fields: [String: String] = [:]
-        if clip.text.utf8.count <= 4096 { fields["text"] = clip.text }
-        if let html = clip.snapshot?.items.first?.representations.first(where: { $0.type == "public.html" }),
-           html.data.count <= 4096, let text = String(data: html.data, encoding: .utf8) { fields["html"] = text }
-        return fields
+        if !clip.payload.isEmpty, clip.payload.count <= 4096 { fields["text"] = String(data: clip.payload, encoding: .utf8) }
+        if let snapshot = try? PropertyListDecoder().decode(ClipSnapshot.self, from: clip.snapshot),
+           let html = snapshot.items.first?.representations.first(where: { $0.type == "public.html" }),
+           html.data.count <= 4096 { fields["html"] = String(data: html.data, encoding: .utf8) }
+        return .content(fields)
     }
 
     private func textAtCopyOffset(_ offset: Int) throws -> String? {

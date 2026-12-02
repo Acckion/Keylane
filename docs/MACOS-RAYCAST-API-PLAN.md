@@ -328,3 +328,13 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 参考 [Raycast 表单接口](https://developers.raycast.com/api-reference/user-interface/form)。
 
 验证：Mac 构建通过，95 项 Apple Development 签名检查通过，其中新增两项覆盖重复重置、接受／拒绝提交与重新打开、缺少缓存授权。37 项定向 Swift 测试通过（另有 1 项可选公网用例跳过），覆盖 Unicode 选区和容量边界。81 项发布脚本测试通过。见 [签名记录](evidence/macos-runtime-m2/batch-06-native-form-state-signed.json)。
+
+## 第 03／07／08 批续作：确认框、菜单栏与桌面交互
+
+2026-12-02 · EXT-03 · [草稿 PR #261](https://github.com/Acckion/Keylane/pull/261)。
+
+- 确认框的图标复用扩展图像组件。「不再显示此确认」只在用户通过按钮明确作答后，由宿主按安装代次、命令和确认文本记录。Esc 不记录；卸载清理。重放只回答扩展自己的确认，不产生一次新的桌面动作手势，也不会绕过剪贴板历史与废纸篓的宿主确认。参考 [Raycast Alert](https://developers.raycast.com/api-reference/feedback/alert)。
+- 菜单栏接入原生 Option 备用项、继承快捷键、副标题及提示。连接原生菜单的跟踪更新，异步快照内容变化时请求更新当前展开菜单。点击重建快照仍需匹配旧项，普通点击与快捷键传 `left-click`。原生右键当前未接，Option 和展开更新在安装版上的实际表现待复验。参考 [Raycast 菜单栏接口](https://developers.raycast.com/api-reference/menu-bar-commands)。
+- 剪贴板历史按实际复制顺序提供文本、限额 HTML 或单个本机文件引用。宿主先取得当次历史授权，文件还需要用户确认具体路径，并在同意后重验文件身份。扩展只得到临时引用，不读真实路径，不恢复系统传输素材。程序调用 `showInFinder` 现在等待 Finder 接受定位才能完成。文件或无法验证的富文本粘贴、无界面命令的 Quick Look 与打开方式不在本次接入内；图片不是冻结的 Raycast 剪贴板返回类型。参考 [Raycast 剪贴板接口](https://developers.raycast.com/api-reference/clipboard)。
+
+验证：98 项 Apple Development 签名运行检查通过。新增场景覆盖记忆确认不产生桌面手势、备用菜单回调及单文件历史引用；Finder 定位复验成功回执、原始路径和外部引用拒绝。原生 AppKit 菜单夹具确认备用项、Option 快捷键、副标题、提示和动作派发。61 项定向 Swift 用例通过，1 项可选公网用例跳过，81 项发布脚本测试通过。未安装或操作真实剪贴板。见 [签名记录](evidence/macos-runtime-m2/batch-03-07-08-native-interactions-signed.json)。

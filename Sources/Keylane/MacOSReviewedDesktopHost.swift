@@ -23,6 +23,7 @@ extension Delegate {
                 guard let window = self.window, window.isVisible else { return nil }
                 return await self.extensionDesktopConsent(interaction, title: title,
                     resolveFile: { selection.resolve(token: $0) },
+                    issueHistoryFile: { url in Self.issueExtensionHistoryFile(url, selection: &selection) },
                     confirm: { await self.confirmNoViewDesktop($0, window: window) },
                     current: { current() && scope() && window.isVisible && !Task.isCancelled })
             }
@@ -44,8 +45,14 @@ extension Delegate {
         }
     }
 
+    @MainActor static func issueExtensionHistoryFile(_ url: URL, selection: inout MacOSReviewedFileSelection) -> String? {
+        guard let reference = selection.replace(field: "clipboard-history", picks: [url])?.first,
+              selection.resolve(token: reference.token) == url else { return nil }
+        return reference.token
+    }
+
     @MainActor func extensionDesktopConsent(_ action: MacOSReviewedDesktopAction.Interaction, title: String,
-        resolveFile: (String) -> URL?, confirm: (NSAlert) async -> Bool, current: () -> Bool) async -> Data? {
+        resolveFile: (String) -> URL?, issueHistoryFile: (URL) -> String?, confirm: (NSAlert) async -> Bool, current: () -> Bool) async -> Data? {
         guard current() else { return nil }
         let alert = NSAlert()
         let result: [String: String]
@@ -55,14 +62,32 @@ extension Delegate {
             let board = NSPasteboard.general
             let generation = board.changeCount
             alert.messageText = "允许此扩展读取剪贴板历史？"
-            alert.informativeText = "\(title) 请求读取之前的第 \(offset) 条文本记录。授权仅用于本次请求。"
+            alert.informativeText = "\(title) 请求读取之前的第 \(offset) 条记录。授权仅用于本次请求。"
             alert.addButton(withTitle: "允许读取")
             alert.addButton(withTitle: "取消")
             guard await confirm(alert), current(), board.changeCount == generation else { return nil }
-            let currentText = extensionClipboardIsPrivate(board) ? nil : board.string(forType: .string)
-            guard let fields = await model.clipboard.extensionHistory(offset: offset, current: currentText),
+            let isPrivate = extensionClipboardIsPrivate(board)
+            let currentText = isPrivate ? nil : board.string(forType: .string)
+            let fileURLs = isPrivate ? [] : (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [])
+            guard let item = await model.clipboard.extensionHistory(offset: offset, currentText: currentText,
+                       currentFile: fileURLs.count == 1 ? fileURLs.first?.path : nil),
                   current(), board.changeCount == generation else { return nil }
-            result = fields
+            switch item {
+            case .content(let fields): result = fields
+            case .file(let path):
+                let url = URL(fileURLWithPath: path)
+                let fileAlert = NSAlert()
+                fileAlert.messageText = "允许此扩展使用历史中的文件？"
+                let display = path.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? "�" : String($0) }.joined()
+                fileAlert.informativeText = String(display.suffix(512))
+                fileAlert.addButton(withTitle: "允许使用")
+                fileAlert.addButton(withTitle: "取消")
+                // Pin the identity before the user sees the prompt; do not
+                // accept a new file installed at the same path during consent.
+                guard let token = issueHistoryFile(url), await confirm(fileAlert), current(),
+                      board.changeCount == generation, resolveFile(token) == url else { return nil }
+                result = ["file": token]
+            }
         case .trash(let tokens):
             let urls = tokens.compactMap(resolveFile)
             guard urls.count == tokens.count, Set(urls).count == urls.count else { return nil }

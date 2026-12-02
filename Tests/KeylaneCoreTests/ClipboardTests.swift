@@ -14,12 +14,30 @@ final class ClipboardTests: XCTestCase {
         let html = ClipRepresentation(type: "public.html", data: Data("<b>previous</b>".utf8))
         _ = try store.capture(.text("previous"), snapshot: .init(items: [.init([html])]), at: now.addingTimeInterval(-1))
         _ = try store.capture(.text("current"), at: now)
-        XCTAssertEqual(try store.recentTextForExtension(offset: 1, current: "current"), ["text": "previous", "html": "<b>previous</b>"])
-        XCTAssertEqual(try store.recentTextForExtension(offset: 2, current: "current"), ["text": "older"])
-        XCTAssertEqual(try store.recentTextForExtension(offset: 1, current: nil), ["text": "current"])
-        XCTAssertEqual(try store.recentTextForExtension(offset: 5, current: "current"), [:])
-        XCTAssertNil(try store.recentTextForExtension(offset: 0, current: "current"))
-        XCTAssertNil(try store.recentTextForExtension(offset: 6, current: "current"))
+        XCTAssertEqual(try store.recentForExtension(offset: 1, currentText: "current", currentFile: nil), .content(["text": "previous", "html": "<b>previous</b>"]))
+        XCTAssertEqual(try store.recentForExtension(offset: 2, currentText: "current", currentFile: nil), .content(["text": "older"]))
+        XCTAssertEqual(try store.recentForExtension(offset: 1, currentText: nil, currentFile: nil), .content(["text": "current"]))
+        XCTAssertEqual(try store.recentForExtension(offset: 5, currentText: "current", currentFile: nil), .content([:]))
+        XCTAssertNil(try store.recentForExtension(offset: 0, currentText: "current", currentFile: nil))
+        XCTAssertNil(try store.recentForExtension(offset: 6, currentText: "current", currentFile: nil))
+    }
+
+    func testExtensionHistoryIncludesASingleLocalFileInCopyOrder() throws {
+        let directory = directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try ClipboardStore(directory: directory)
+        let now = Date()
+        let path = directory.appendingPathComponent("sample.txt").path
+        _ = try store.capture(.text("previous"), at: now.addingTimeInterval(-2))
+        _ = try store.capture(.files([.init(path: path)]), at: now.addingTimeInterval(-1))
+        _ = try store.capture(.text("latest"), at: now)
+        XCTAssertEqual(try store.recentForExtension(offset: 1, currentText: "latest", currentFile: nil), .file(path))
+        XCTAssertEqual(try store.recentForExtension(offset: 2, currentText: "latest", currentFile: nil), .content(["text": "previous"]))
+        XCTAssertEqual(try store.recentForExtension(offset: 1, currentText: nil, currentFile: path), .content(["text": "latest"]))
+        _ = try store.capture(.files([.init(path: path), .init(path: path + ".other")]), at: now.addingTimeInterval(1))
+        XCTAssertEqual(try store.recentForExtension(offset: 1, currentText: nil, currentFile: nil), .content([:]))
+        _ = try store.capture(.files([.init(path: path)]), at: now.addingTimeInterval(2))
+        XCTAssertEqual(try store.recentForExtension(offset: 1, currentText: nil, currentFile: path), .content([:]))
     }
 
     func testReplayReordersHistoryWithoutChangingCopyDatesPinOrderOrRetention() throws {

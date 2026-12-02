@@ -1,7 +1,7 @@
 // Uses the same production API adapter and command wrapper as a reviewed extension.
 import { useEffect, useRef, useState } from "react";
 import { Action, ActionPanel, ActionPanelItem, ActionPanelSection, ActionPanelSubmenu, Detail, PushAction,
-  Toast, confirmAlert, showToast, useActionPanel, useId, useNavigation } from "@raycast/api";
+  Icon, Toast, confirmAlert, showToast, useActionPanel, useId, useNavigation } from "@raycast/api";
 import { showFailureToast } from "@raycast/utils";
 
 if (ActionPanelItem !== Action || ActionPanel.Item !== Action || PushAction !== Action.Push ||
@@ -28,7 +28,7 @@ export default function Command() {
       <Action title="Ask" shortcut={{ modifiers: ["cmd"], key: "g" }} onAction={async () => {
         const progress = await showToast({ title: "Waiting", style: Toast.Style.Animated });
         const accepted = await confirmAlert({
-          title: "Choose", primaryAction: { title: "Proceed", style: "destructive" }, dismissAction: { title: "Decline" },
+          title: "Choose", icon: Icon.Bell, rememberUserChoice: true, primaryAction: { title: "Proceed", style: "destructive" }, dismissAction: { title: "Decline" },
         });
         setResult(accepted ? "accepted" : "declined");
         progress.style = Toast.Style.Success;

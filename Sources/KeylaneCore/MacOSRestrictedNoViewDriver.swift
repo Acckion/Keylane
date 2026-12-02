@@ -139,8 +139,13 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                           ticket.launchContext.mode == .view,
                                                           let interaction = MacOSReviewedDesktopAction.Interaction(method: request.method, payload: request.url),
                                                           ticket.capabilities.contains(interaction.capability) else { return nil }
-                                                    scheduledInteraction = true
                                                     let id = request.id
+                                                    if case .operation(let operation) = interaction,
+                                                       operation.kind != .browser, let target = operation.target,
+                                                       presentation.resolveFile(target) == nil {
+                                                        return { .init(id: id, error: "unavailable") }
+                                                    }
+                                                    scheduledInteraction = true
                                                     return {
                                                         let current: @Sendable () -> Bool = { ticket.allowsEffect(interaction.capability) }
                                                         guard current(), !Task.isCancelled,

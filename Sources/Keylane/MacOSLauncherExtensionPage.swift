@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CryptoKit
 import KeylaneCore
 import SwiftUI
 
@@ -12,6 +13,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
 
     @Published private var frame: Frame?
     @Published private var failed = false
+    @Published private var rememberConfirmation = false
     typealias FieldValue = MacOSReviewedViewSession.FieldValue
     @Published private var draft: [String: FieldValue] = [:]
     @Published private var picking: Snapshot.Action?
@@ -124,7 +126,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         result.primaryTitle = { self.frame?.detail.confirmation?.acceptTitle ?? self.primary?.title ?? "操作" }
         result.primaryEnabled = { self.frame?.detail.confirmation != nil || self.primary != nil }
         result.submit = {
-            if let frame = self.frame, frame.detail.confirmation != nil { self.send(.confirm, frame: frame) }
+            if let frame = self.frame, frame.detail.confirmation != nil { self.answerConfirmation(true, frame: frame) }
             else { self.primary?.invoke() }
         }
         result.returnBindings.primary = .plain
@@ -192,7 +194,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private func back() {
         if picking != nil { picking = nil; return }
         if let frame {
-            if frame.detail.confirmation != nil { send(.dismiss, frame: frame); return }
+            if frame.detail.confirmation != nil { answerConfirmation(false, frame: frame, persist: false); return }
             if (frame.detail.depth ?? 0) > 0 { send(.back, frame: frame); return }
         }
         guard let model = delegate?.model else { return }
@@ -202,6 +204,27 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private func send(_ event: Event, frame: Frame) {
         guard visit == frame.id, self.frame?.revision == frame.revision else { return }
         frame.mailbox.submit(.action(event), revision: frame.revision)
+    }
+
+    private var confirmationPreference: String { "extensions.confirmations." + installation.id.uuidString }
+    private func confirmationKey(_ confirmation: Snapshot.Confirmation) -> String? {
+        guard confirmation.rememberUserChoice == true,
+              let payload = try? JSONEncoder().encode([
+                command.id, String(installation.generation), confirmation.title, confirmation.message ?? "", confirmation.acceptTitle,
+                confirmation.cancelTitle ?? "", confirmation.destructive == true ? "destructive" : "regular",
+            ]) else { return nil }
+        return SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func answerConfirmation(_ accepted: Bool, frame: Frame, persist: Bool = true) {
+        guard visit == frame.id, self.frame?.revision == frame.revision,
+              let confirmation = frame.detail.confirmation,
+              frame.mailbox.submit(.action(accepted ? .confirm : .dismiss), revision: frame.revision) else { return }
+        guard persist, rememberConfirmation, let key = confirmationKey(confirmation) else { return }
+        var values = UserDefaults.standard.dictionary(forKey: confirmationPreference) as? [String: Bool] ?? [:]
+        if values.count >= 64, values[key] == nil { values.removeValue(forKey: values.keys.sorted().first ?? "") }
+        values[key] = accepted
+        UserDefaults.standard.set(values, forKey: confirmationPreference)
     }
 
     private var actions: [LauncherAction] {
@@ -295,7 +318,11 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 savedLists = savedLists.filter { $0.key <= pageID }
             }
         }
+        if current?.detail.confirmation != newFrame.detail.confirmation { rememberConfirmation = false }
         frame = newFrame
+        if let confirmation = newFrame.detail.confirmation, let key = confirmationKey(confirmation),
+           let choice = UserDefaults.standard.dictionary(forKey: confirmationPreference)?[key] as? Bool,
+           newFrame.mailbox.submit(.action(.rememberedChoice(choice)), revision: newFrame.revision) { return }
         if let date = picking {
             func contains(_ action: Snapshot.Action) -> Bool {
                 action == date || action.children?.contains(where: contains) == true
@@ -590,6 +617,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             return await delegate.extensionDesktopOperation(operation, url: url, target: delegate.previousApplication, current: active)
         case .clipboardHistory, .trash:
             return await delegate.extensionDesktopConsent(action, title: command.title, resolveFile: resolveDesktopFile,
+                issueHistoryFile: { Delegate.issueExtensionHistoryFile($0, selection: &self.externalSelection) },
                 confirm: { await self.confirmDesktop($0, in: window) }, current: active)
         }
     }
@@ -750,12 +778,18 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                     if let confirmation = frame.detail.confirmation {
                         reading {
                             VStack(alignment: .leading, spacing: 8) {
+                                if let icon = confirmation.icon {
+                                    ExtensionPageIcon(artwork: icon, access: state.artwork, cache: state.images, fallback: "exclamationmark.circle", size: 32)
+                                }
                                 Text(confirmation.title).font(.headline)
                                 if let message = confirmation.message { Text(message).foregroundStyle(.secondary) }
+                                if confirmation.rememberUserChoice == true {
+                                    Toggle("不再显示此确认", isOn: $state.rememberConfirmation).toggleStyle(.checkbox)
+                                }
                                 HStack {
-                                    Button(confirmation.cancelTitle ?? "取消") { state.send(.dismiss, frame: frame) }
+                                    Button(confirmation.cancelTitle ?? "取消") { state.answerConfirmation(false, frame: frame) }
                                     Button(confirmation.acceptTitle, role: confirmation.destructive == true ? .destructive : nil) {
-                                        state.send(.confirm, frame: frame)
+                                        state.answerConfirmation(true, frame: frame)
                                     }.buttonStyle(.borderedProminent)
                                 }
                             }.accessibilityAddTraits(.isModal)

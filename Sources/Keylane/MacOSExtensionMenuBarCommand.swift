@@ -150,10 +150,12 @@ final class MacOSExtensionMenuBarCommand {
     }
 
     private func publish(_ value: Menu?) {
+        let changed = snapshot?.items != value?.items
         snapshot = value
         let icon = ExtensionPageIcon.symbol(value?.icon) ?? (value?.title?.isEmpty != false ? "puzzlepiece.extension" : nil)
         delegate?.model.menuBar.update(id: id, presentation: .init(title: value?.title ?? "", symbol: icon,
             toolTip: value?.tooltip ?? command.title, isVisible: value?.visible == true))
+        if changed { delegate?.model.menuBar.refreshTrackingMenu(id: id) }
     }
 
     private func commands(_ items: [Menu.Item]) -> [MenuBarCommand] {
@@ -172,11 +174,18 @@ final class MacOSExtensionMenuBarCommand {
                 let modifiers: NSEvent.ModifierFlags = (item.shortcut?.modifiers ?? []).reduce(into: []) {
                     if let flag = masks[$1] { $0.insert(flag) }
                 }
-                return [.init(title: item.title ?? "", symbol: ExtensionPageIcon.symbol(item.icon), enabled: item.enabled == true,
-                    checked: item.checked == true, keyEquivalent: key.count == 1 ? key : "", keyModifiers: modifiers, action: { [weak self] in
-                        guard let self, self.snapshot?.items == expected?.items, item.enabled == true else { return }
-                        self.fetch(input: .init(), action: item.id, expected: expected)
-                    })]
+                @MainActor func make(_ leaf: Menu.Item, alternate: Bool) -> MenuBarCommand {
+                    .init(title: leaf.title ?? "", symbol: ExtensionPageIcon.symbol(leaf.icon), enabled: leaf.enabled == true,
+                        checked: leaf.checked == true, keyEquivalent: key.count == 1 ? key : "",
+                        keyModifiers: alternate ? modifiers.union(.option) : modifiers,
+                        subtitle: leaf.subtitle, tooltip: leaf.tooltip, isAlternate: alternate, action: { [weak self] in
+                            MainActor.assumeIsolated {
+                                guard let self, self.snapshot?.items == expected?.items, leaf.enabled == true else { return }
+                                self.fetch(input: .init(), action: leaf.id, expected: expected)
+                            }
+                        })
+                }
+                return [make(item, alternate: false)] + (item.alternates ?? []).map { make($0, alternate: true) }
             }
         }
     }

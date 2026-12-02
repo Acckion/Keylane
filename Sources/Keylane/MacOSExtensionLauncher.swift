@@ -100,6 +100,7 @@ extension Delegate {
                 }
                 store.launcherModules.removeValue(forKey: previousID)
                 store.discardMetadata(installationID: previousID)
+                UserDefaults.standard.removeObject(forKey: "extensions.confirmations." + previousID.uuidString)
             }
             guard let installation, store.launcherModules[installation.id]?.generation != installation.generation else { return }
             store.discardMetadata(installationID: installation.id)

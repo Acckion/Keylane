@@ -342,7 +342,11 @@ package enum MacOSReviewedRaycastViewAdapter {
       const web = typeof target === "string" && /^https?:/i.test(target) && app == null;
       await desktopOperation(web ? "browser" : "open", web ? "desktop.web.open" : "files.selection.open", { target, application: app });
     }
-    async function showInFinder(target) { desktop("reveal", { target }); }
+    async function showInFinder(target) {
+      if (typeof target !== "string" || !/^\/selection\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(target))
+        throw new TypeError("Choose a selected file");
+      await desktopOperation("reveal", "files.selection.open", { target });
+    }
     async function trash(target) {
       const targets = Array.isArray(target) ? target : [target];
       if (targets.length < 1 || targets.length > 8 || new Set(targets).size !== targets.length ||
@@ -400,7 +404,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     Action.PickDate.Type = DateType;
     Action.PickDate.isFullDay = isFullDay;
     function confirmAlert(options) {
-      if (alert || options.rememberUserChoice) throw new Error("Unsupported confirmation");
+      if (alert) throw new Error("Unsupported confirmation");
       return new Promise(resolve => { alert = { options: { ...options }, resolve }; });
     }
     class Toast {
@@ -588,7 +592,8 @@ package enum MacOSReviewedRaycastViewAdapter {
         actions: panel ? actions(panel, "a", 0, 0, { next: 0 }, projected?.quickLookPath) : [],
         confirmation: alert && { title: alert.options.title, message: alert.options.message,
           acceptTitle: alert.options.primaryAction?.title ?? "OK", cancelTitle: alert.options.dismissAction?.title,
-          destructive: alert.options.primaryAction?.style === "destructive" },
+          destructive: alert.options.primaryAction?.style === "destructive", icon: artwork(alert.options.icon),
+          rememberUserChoice: alert.options.rememberUserChoice === true },
         toast: toast && { title: toast.title, message: toast.message, style: String(toast.style).toLowerCase(),
           primary: toastAction("toast-primary", toast.primaryAction),
           secondary: toastAction("toast-secondary", toast.secondaryAction) },
@@ -647,7 +652,7 @@ package enum MacOSReviewedRaycastViewAdapter {
           observe(handlers.get((event.kind === "formSubmit" ? "submit:" : "pick:") + event.actionID)?.(
             event.kind === "formSubmit" ? event.values : event.values.date));
         } else if (event.kind === "menuAction") {
-          observe(handlers.get("menu:" + event.actionID)?.());
+          observe(handlers.get("menu:" + event.actionID)?.({ type: "left-click" }));
         } else if (event.kind === "tag") {
           observe(handlers.get("tag:" + event.actionID)?.());
         } else if (event.kind === "search") {
