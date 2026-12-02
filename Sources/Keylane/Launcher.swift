@@ -163,6 +163,10 @@ struct Launcher: View {
         let showsSearchBar = argumentTarget == nil && page?.contentPlacement != .form && page?.contentPlacement != .conversation
         let compactSurface = model.presentedLauncherHeight <= VisualStyle.launcherTopInset + 0.5
         let reveal = model.launcherBackdropOpacity
+        // The filter and compact shortcuts share the same space. Wait for the
+        // merge, then fade the filter in with the first half of the backdrop reveal.
+        let typeFilterOpacity = model.windowMode != "compact" ? 1
+            : model.compactBarMergeProgress < 1 ? 0 : min(1, reveal * 2)
         return ZStack(alignment: .top) {
             Group {
                 if let target = argumentTarget { argumentEditor(target) }
@@ -242,6 +246,9 @@ struct Launcher: View {
             if showsSearchBar && showsTypeFilter {
                 typeFilter.frame(maxWidth: .infinity, alignment: .topTrailing)
                     .padding(VisualStyle.launcherEdgeInset)
+                    .opacity(typeFilterOpacity)
+                    .allowsHitTesting(typeFilterOpacity == 1)
+                    .accessibilityHidden(typeFilterOpacity < 1)
             }
             if let insertion = inlineEmojiTarget {
                 Color.clear.contentShape(Rectangle()).onTapGesture { closeMenus() }
