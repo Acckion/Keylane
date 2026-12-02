@@ -9,9 +9,11 @@ public final class SyncedShortcutInbox {
         public let shortcut: Shortcut?
         public let localBinding: Shortcut?
         public var invalidReceipt: String?
+        public var contentVersion: String?
+        public var contentSummary: String?
     }
     public static let storageKey = "sync.shortcutInbox"
-    private static let gate = NSRecursiveLock()
+    static let gate = NSRecursiveLock()
     private let defaults: UserDefaults
     public init(defaults: UserDefaults) { self.defaults = defaults }
 
@@ -31,10 +33,29 @@ public final class SyncedShortcutInbox {
         let data = try SyncHash.encode(value)
         if defaults.data(forKey: Self.storageKey) != data { defaults.set(data, forKey: Self.storageKey) }
     }
+    private func candidate(_ command: String, shortcut: Shortcut?, local: Shortcut?, previous: Candidate? = nil) throws -> Candidate {
+        let proof = shortcut != nil && ShortcutContentTrust.tracks(command) ? try ShortcutContentTrust(defaults: defaults).current(command) : nil
+        if let previous, previous.shortcut == shortcut, previous.localBinding == local,
+           previous.contentVersion == proof?.version, previous.invalidReceipt == nil { return previous }
+        return .init(id: UUID(), command: command, shortcut: shortcut, localBinding: local,
+                     contentVersion: proof?.version, contentSummary: proof?.summary)
+    }
+    private func refreshedInbox() throws -> [String: Candidate] {
+        let active = try activeBindings()
+        var inbox = try stored().filter { active[$0.key] == $0.value.localBinding }
+        for (command, old) in inbox where old.invalidReceipt == nil {
+            inbox[command] = try candidate(command, shortcut: old.shortcut, local: old.localBinding, previous: old)
+        }
+        let trust = ShortcutContentTrust(defaults: defaults)
+        for (command, binding) in active where ShortcutContentTrust.tracks(command) && inbox[command] == nil && !trust.isApproved(command, binding: binding) {
+            inbox[command] = try candidate(command, shortcut: binding, local: binding)
+        }
+        try persist(inbox)
+        return inbox
+    }
     public func pending() throws -> [Candidate] {
         Self.gate.lock(); defer { Self.gate.unlock() }
-        let active = try activeBindings()
-        return try stored().values.filter { active[$0.command] == $0.localBinding }.sorted { $0.command < $1.command }
+        return try refreshedInbox().values.sorted { $0.command < $1.command }
     }
     public func wireBindings() throws -> [String: Shortcut] {
         Self.gate.lock(); defer { Self.gate.unlock() }
@@ -50,7 +71,7 @@ public final class SyncedShortcutInbox {
     public func receive(command: String, data: Data?) throws {
         Self.gate.lock(); defer { Self.gate.unlock() }
         guard !command.isEmpty, command.utf8.count <= 4096 else { throw SyncError.invalidData }
-        var inbox = try stored()
+        var inbox = try refreshedInbox()
         let active = try activeBindings()
         let desired: Shortcut?
         do { desired = try data.map { try JSONDecoder().decode(Shortcut.self, from: $0) } }
@@ -66,15 +87,12 @@ public final class SyncedShortcutInbox {
             }
             throw SyncError.invalidData
         }
-        if desired == active[command] {
+        if desired == active[command], !ShortcutContentTrust.tracks(command) || ShortcutContentTrust(defaults: defaults).isApproved(command, binding: desired) || desired == nil {
             if inbox.removeValue(forKey: command) != nil { try persist(inbox) }
             return // Already explicitly active locally; no activation or new grant.
         }
-        let old = inbox[command]
-        if old?.shortcut != desired || old?.localBinding != active[command] || old?.invalidReceipt != nil || old == nil {
-            inbox[command] = .init(id: UUID(), command: command, shortcut: desired, localBinding: active[command])
-            try persist(inbox)
-        }
+        inbox[command] = try candidate(command, shortcut: desired, local: active[command], previous: inbox[command])
+        try persist(inbox)
         // Retain conflicting revisions as unapproved proposals, but preserve the
         // existing category failure/retry behavior and never change active bindings.
         try validate(desired)
@@ -87,16 +105,15 @@ public final class SyncedShortcutInbox {
         let active = try activeBindings()
         guard inbox[expected.command] == expected, active[expected.command] == expected.localBinding,
               expected.invalidReceipt == nil else { throw SyncError.cancelled }
+        if expected.shortcut != nil, ShortcutContentTrust.tracks(expected.command) {
+            guard let current = try ShortcutContentTrust(defaults: defaults).current(expected.command),
+                  current.version == expected.contentVersion else { throw SyncError.cancelled }
+        }
         try validate(expected.shortcut)
         var proposed = active; proposed[expected.command] = expected.shortcut
         if let conflict = ShortcutValidation.conflict(in: proposed) { throw ConfigurationError(conflict) }
         inbox[expected.command] = nil
-        let bindingData = try SyncHash.encode(proposed), inboxData = try SyncHash.encode(inbox)
-        // The host callback only performs synchronous registration, without publishing
-        // model/defaults state or reentering this inbox. Failure leaves both maps intact.
-        try activate(proposed)
-        defaults.set(bindingData, forKey: "shortcuts")
-        defaults.set(inboxData, forKey: Self.storageKey)
+        try activateLocally(proposed, inbox: inbox, content: [expected.command: expected.contentVersion], activate: activate)
         return proposed
     }
     public func saveLocal(_ proposed: [String: Shortcut], touched: Set<String> = [],
@@ -109,14 +126,39 @@ public final class SyncedShortcutInbox {
         var inbox = (try? stored()) ?? [:]
         let changed = Set(active.keys).union(proposed.keys).filter { active[$0] != proposed[$0] }
         for command in Set(changed).union(touched) { inbox[command] = nil }
-        let bindingData = try SyncHash.encode(proposed), inboxData = try SyncHash.encode(inbox)
-        try activate(proposed)
-        defaults.set(bindingData, forKey: "shortcuts")
-        defaults.set(inboxData, forKey: Self.storageKey)
+        var content: [String: String?] = [:]
+        for command in Set(changed).union(touched) where ShortcutContentTrust.tracks(command) {
+            if proposed[command] != nil {
+                guard let proof = try ShortcutContentTrust(defaults: defaults).current(command) else { throw SyncError.unavailable }
+                content[command] = .some(proof.version)
+            } else { content[command] = .some(nil) }
+        }
+        try activateLocally(proposed, inbox: inbox, content: content, activate: activate)
+    }
+    private func activateLocally(_ proposed: [String: Shortcut], inbox: [String: Candidate], content: [String: String?],
+                                 activate: ([String: Shortcut]) throws -> Void) throws {
+        let keys = ["shortcuts", Self.storageKey, ShortcutContentTrust.storageKey]
+        let before = keys.map { defaults.object(forKey: $0) }
+        do {
+            for (command, version) in content {
+                if let binding = proposed[command] { try ShortcutContentTrust(defaults: defaults).approve(command, binding: binding, expected: version) }
+                else { try ShortcutContentTrust(defaults: defaults).removeApproval(command) }
+            }
+            defaults.set(try SyncHash.encode(proposed), forKey: "shortcuts")
+            try persist(inbox)
+            // No model publication or reentrant content writes in this host callback.
+            try activate(proposed)
+        } catch {
+            for (key, value) in zip(keys, before) {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+            throw error
+        }
     }
     /// Explicit local configuration imports are applied before host registration.
     public func invalidatePendingAfterImport() throws {
         Self.gate.lock(); defer { Self.gate.unlock() }
         try persist([:])
+        try ShortcutContentTrust(defaults: defaults).invalidateApprovals()
     }
 }

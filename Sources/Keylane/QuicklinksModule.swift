@@ -73,6 +73,10 @@ enum QuicklinksModule {
                 guard let link = controller.links.first(where: { $0.id == id.rawValue }) else { return nil }
                 return { [weak model] in
                     guard let model else { return }
+                    if origin == .shortcut {
+                        guard let payload = try? ShortcutContentTrust.linkPayload(link),
+                              ShortcutContentTrust(defaults: .standard).approvedVersion(link.id, payload: payload) != nil else { return }
+                    }
                     argumentsReturn = model.pageID == listID ? listID : .root
                     if controller.launch(link, presentParameters: { model.openPage(argumentsID, origin: origin) }) {
                         (NSApp.delegate as? Delegate)?.hideLauncher()

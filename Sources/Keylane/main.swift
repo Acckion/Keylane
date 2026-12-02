@@ -1299,6 +1299,11 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 catch { self.model.error = error.localizedDescription }
             }.store(in: &shortcutRegistrationChanges)
         }
+        NotificationCenter.default.publisher(for: .keylaneShortcutContentChanged).receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.shortcuts.removeStaleRegistrations()
+                self?.model.cloudSync.refreshShortcutInbox()
+            }.store(in: &shortcutRegistrationChanges)
         shortcuts.fired = { [weak self] action in
             guard let self else { return }
             if action == "launcher" { self.show() }

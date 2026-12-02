@@ -418,3 +418,75 @@ func verifySyncedShortcutQuarantine(defaults: UserDefaults) throws {
     try check(deletion.shortcut == nil && deletion.id != stale.id)
     print("Production shortcut wire/inbox passed: active binding preserved, precise local approval, no trust upload or approval echo, remote deletion invalidates stale UI action; no registration or execution")
 }
+
+// Resolves synthetic command metadata only; never invokes the returned closures.
+func verifyDynamicShortcutContentVersions(defaults: UserDefaults) throws {
+    let suite = "org.keylane.tests.dynamic-shortcut-content." + UUID().uuidString
+    let preferences = UserDefaults(suiteName: suite)!
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let key = Shortcut(key: 2, modifiers: 2048)
+    let link = Quicklink(title: "Synthetic reference", template: "https://example.invalid/first")
+    let links = QuicklinksSyncParticipant(defaults: preferences), layouts = LayoutsSyncParticipant(defaults: preferences)
+    try QuicklinkLibrary(links: [link]).save(to: preferences)
+    var entry = WindowLayoutEntry(bundleID: "org.keylane.tests.synthetic-window"); entry.argument = .quicklink(link.id)
+    var layout = CustomWindowAction(windows: [entry]); layout.name = "Synthetic layout"
+    let layoutID = ShortcutContentTrust.windowPrefix + layout.id.uuidString
+    try WindowActionsArchive(actions: [layout]).save(to: preferences)
+    let saved: [String: Shortcut] = [link.id: key, layoutID: .init(key: 3, modifiers: 2048), "synthetic-static-action": .init(key: 4, modifiers: 2048)]
+    preferences.set(try SyncHash.encode(saved), forKey: "shortcuts")
+    let inbox = SyncedShortcutInbox(defaults: preferences), trust = ShortcutContentTrust(defaults: preferences)
+    let module = LauncherModule(id: .init(rawValue: "keylane.synthetic-content-fixture"), commands: [
+        .init(declaration: .init(id: .init(rawValue: "synthetic-static-action"), title: "Synthetic static", detail: "Synthetic", symbol: "circle", keywords: [], destination: .action), execute: { _ in })
+    ], providers: [
+        .init(namespace: .prefix("quicklink:"), entries: { _ in [] }, resolve: { _, _ in { } }),
+        .init(namespace: .prefix(ShortcutContentTrust.windowPrefix), entries: { _ in [] }, resolve: { _, _ in { } })
+    ])
+    let registry = try LauncherModuleRegistry(modules: [module], preferences: preferences)
+    let command = CommandID(rawValue: link.id), windowCommand = CommandID(rawValue: layoutID)
+    try check(registry.shortcutScope(for: command) == .unavailable)
+    try check(registry.resolve(command, origin: .shortcut, navigate: { _ in }) == nil)
+    try check(registry.resolve(command, origin: .search, navigate: { _ in }) != nil)
+    try check(registry.shortcutScope(for: .init(rawValue: "synthetic-static-action")) == .native)
+    let oldBindingBytes = preferences.data(forKey: "shortcuts")
+    let wireBefore = try CommandsSyncParticipant(defaults: preferences).snapshot().values
+    for candidate in try inbox.pending() { _ = try inbox.approve(candidate) { _ in } }
+    try check(try CommandsSyncParticipant(defaults: preferences).snapshot().values == wireBefore)
+    guard case .contentVersion = registry.shortcutScope(for: command) else { throw SyncFixtureFailure(line: #line) }
+    let queuedScope = registry.shortcutScope(for: command)
+    try check(registry.resolve(command, origin: .shortcut, navigate: { _ in }) != nil)
+    let restarted = try LauncherModuleRegistry(modules: [module], preferences: preferences)
+    try check(restarted.shortcutScope(for: command) == queuedScope)
+    var changed = link; changed.template = "https://example.invalid/second"
+    try links.apply(id: link.id, data: SyncHash.encode(changed))
+    try check(registry.shortcutScope(for: command) == .unavailable && registry.shortcutScope(for: windowCommand) == .unavailable)
+    try check(queuedScope != registry.shortcutScope(for: command)) // Enqueue uses this exact scoped equality check.
+    try check(registry.resolve(command, origin: .shortcut, navigate: { _ in }) == nil)
+    try check(registry.resolve(command, origin: .search, navigate: { _ in }) != nil)
+    try check(preferences.data(forKey: "shortcuts") == oldBindingBytes)
+    let controller = CloudSyncController(model: nil, defaults: preferences)
+    controller.refreshShortcutInbox()
+    let showing = try inbox.pending().first { $0.command == link.id }!
+    controller.reviewShortcut(showing)
+    try check(controller.shortcutReviewText(showing).contains(changed.template))
+    try check(controller.shortcutPendingDetail(showing).contains("已暂停"))
+    changed.openingApplicationID = "org.keylane.tests.synthetic-handler"
+    try links.apply(id: link.id, data: SyncHash.encode(changed))
+    do { _ = try inbox.approve(controller.shortcutApproval!) { _ in throw SyncFixtureFailure(line: #line) }; throw SyncFixtureFailure(line: #line) }
+    catch SyncError.cancelled { }
+    for candidate in try inbox.pending() { _ = try inbox.approve(candidate) { _ in } }
+    try check(trust.approvedVersion(link.id, payload: ShortcutContentTrust.linkPayload(link)) == nil)
+    try check(trust.approvedVersion(link.id, payload: ShortcutContentTrust.linkPayload(changed)) != nil)
+    try layouts.apply(id: layout.id.uuidString, data: nil)
+    try layouts.apply(id: layout.id.uuidString, data: SyncHash.encode(layout))
+    try check(restarted.shortcutScope(for: windowCommand) == .unavailable)
+    try links.apply(id: link.id, data: nil)
+    try links.apply(id: link.id, data: SyncHash.encode(link))
+    try check(restarted.shortcutScope(for: command) == .unavailable)
+    for participant in [links as SyncParticipant, layouts as SyncParticipant, CommandsSyncParticipant(defaults: preferences)] {
+        for data in try participant.snapshot().values.values {
+            let text = String(decoding: data, as: UTF8.self)
+            try check(!text.contains("contentVersion") && !text.contains("generation") && !text.contains("approvals"))
+        }
+    }
+    print("Dynamic shortcut production registry/participants passed: content-scoped resolution, queued-scope revocation, unchanged static/search paths, dependency invalidation, immutable confirmation and restart; no handler invoked")
+}

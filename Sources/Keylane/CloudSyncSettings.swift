@@ -28,9 +28,9 @@ struct CloudSyncSettings: View {
             if !sync.pendingShortcuts.isEmpty {
                 SettingsGroup("待批准的全局快捷键") {
                     ForEach(sync.pendingShortcuts) { candidate in
-                        SettingsRow(sync.shortcutTitle(candidate), detail: "命令：" + candidate.command + "\n本机：" + (candidate.localBinding?.label ?? "未绑定") + "；同步候选：" + (candidate.shortcut?.label ?? "移除绑定") + (candidate.invalidReceipt == nil ? "\n批准前保留本机现有绑定。" : "\n收到无效更新，请先在本机快捷键设置中调整。")) {
+                        SettingsRow(sync.shortcutTitle(candidate), detail: sync.shortcutPendingDetail(candidate)) {
                             Button(candidate.shortcut == nil ? "核对移除…" : "核对并批准…") { sync.reviewShortcut(candidate) }
-                                .disabled(candidate.invalidReceipt != nil)
+                                .disabled(candidate.invalidReceipt != nil || (candidate.shortcut != nil && ShortcutContentTrust.tracks(candidate.command) && candidate.contentVersion == nil))
                         }
                     }
                 }

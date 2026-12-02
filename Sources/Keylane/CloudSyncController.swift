@@ -13,7 +13,7 @@ final class CloudSyncController: ObservableObject {
     @Published private(set) var categories: Set<SyncCategory>
     @Published var shortcutApproval: SyncedShortcutInbox.Candidate?
     @Published private(set) var pendingShortcuts: [SyncedShortcutInbox.Candidate] = []
-    private var shortcutInboxCache: (inbox: Data?, active: Data?)?
+    private var shortcutInboxCache: (inbox: Data?, active: Data?, content: Data?)?
     private let defaults: UserDefaults
     private let local: URL
     private let deviceID: UUID
@@ -43,8 +43,8 @@ final class CloudSyncController: ObservableObject {
         local = localDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Keylane/Sync", isDirectory: true)
     }
     func refreshShortcutInbox() {
-        let marker = (inbox: defaults.data(forKey: SyncedShortcutInbox.storageKey), active: defaults.data(forKey: "shortcuts"))
-        if let cached = shortcutInboxCache, cached.inbox == marker.inbox, cached.active == marker.active { return }
+        let marker = (inbox: defaults.data(forKey: SyncedShortcutInbox.storageKey), active: defaults.data(forKey: "shortcuts"), content: defaults.data(forKey: ShortcutContentTrust.storageKey))
+        if let cached = shortcutInboxCache, cached.inbox == marker.inbox, cached.active == marker.active, cached.content == marker.content { return }
         shortcutInboxCache = marker
         do {
             let next = try SyncedShortcutInbox(defaults: defaults).pending()
@@ -56,11 +56,21 @@ final class CloudSyncController: ObservableObject {
         model?.launcherModules?.shortcutCommandGroups.flatMap(\.commands)
             .first { $0.declaration.id.rawValue == candidate.command }?.declaration.title ?? candidate.command
     }
+    func shortcutPendingDetail(_ candidate: SyncedShortcutInbox.Candidate) -> String {
+        let contentPaused = ShortcutContentTrust.tracks(candidate.command)
+            && !ShortcutContentTrust(defaults: defaults).isApproved(candidate.command, binding: candidate.localBinding)
+        let state = candidate.invalidReceipt != nil ? "收到无效更新，请先在本机快捷键设置中调整。" :
+            (contentPaused ? "已保存键位保留；动态内容尚未认可，快捷键已暂停。" : "批准前保留本机现有绑定。")
+        return ["命令：" + candidate.command,
+                "已保存：" + (candidate.localBinding?.label ?? "未绑定") + "；候选：" + (candidate.shortcut?.label ?? "移除绑定"), state].joined(separator: "\n")
+    }
     func reviewShortcut(_ candidate: SyncedShortcutInbox.Candidate) { shortcutApproval = candidate }
     func shortcutReviewText(_ candidate: SyncedShortcutInbox.Candidate) -> String {
         ["命令：" + candidate.command,
-         "本机当前：" + (candidate.localBinding?.label ?? "未绑定"),
+         "本机已保存：" + (candidate.localBinding?.label ?? "未绑定"),
          "将批准：" + (candidate.shortcut?.label ?? "移除本机绑定"),
+         candidate.contentSummary ?? (ShortcutContentTrust.tracks(candidate.command) && candidate.shortcut != nil ? "内容不存在或暂不可用。" : ""),
+         candidate.contentVersion.map { "内容版本：" + $0 } ?? "",
          "仅在这台 Mac 生效；候选或本机绑定变化后，此次确认失效。"].joined(separator: "\n")
     }
     func approveShortcut(_ expected: SyncedShortcutInbox.Candidate) {

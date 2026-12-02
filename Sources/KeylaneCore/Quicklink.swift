@@ -257,7 +257,7 @@ public struct QuicklinkLibrary: Codable, Equatable {
     }
 
     public func save(to defaults: UserDefaults) throws {
-        defaults.set(try JSONEncoder().encode(self), forKey: Self.storageKey)
+        try ShortcutContentTrust(defaults: defaults).writeDefinitions(Self.storageKey, data: JSONEncoder().encode(self))
     }
 }
 

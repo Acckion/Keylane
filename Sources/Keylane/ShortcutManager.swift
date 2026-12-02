@@ -6,6 +6,7 @@ enum ShortcutRegistrationScope: Equatable {
     case native
     case unavailable
     case extensionActivation(UUID)
+    case contentVersion(String)
 }
 
 final class ShortcutManager {
@@ -57,13 +58,15 @@ final class ShortcutManager {
     func apply(_ proposed: [String: Shortcut]) throws {
         if let reason = ShortcutValidation.conflict(in: proposed) { throw Failure(reason) }
         if suspended { specs = proposed; return }
+        removeStaleRegistrations()
         let existingByShortcut = Dictionary(uniqueKeysWithValues: registrations.values.map { ($0.shortcut, $0) })
         var additions: [String: Registration] = [:]
         var created: [Registration] = []
         do {
             for action in proposed.keys.sorted() {
-                guard let shortcut = proposed[action], specs[action] != shortcut else { continue }
+                guard let shortcut = proposed[action] else { continue }
                 let scope = scopeForAction(action)
+                guard specs[action] != shortcut || registrations[action]?.scope != scope else { continue }
                 guard scope != .unavailable else { continue }
                 if let existing = existingByShortcut[shortcut] {
                     // Carbon registers the chord. Its destination can change without releasing it.

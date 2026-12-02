@@ -127,6 +127,7 @@ public func runSyncSettingsFixture(_ argc: Int32, _ argv: UnsafeMutablePointer<U
         try verifySyncedSnippetApproval(defaults: defaults)
         try verifyCommandConflictCategoryIsolation()
         try verifySyncedShortcutQuarantine(defaults: defaults)
+        try verifyDynamicShortcutContentVersions(defaults: defaults)
     } catch {
         print("Isolated sync adapters failed: \(error)"); return 2
     }

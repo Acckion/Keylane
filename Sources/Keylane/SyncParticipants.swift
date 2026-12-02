@@ -158,7 +158,7 @@ final class LayoutsSyncParticipant: MainThreadSyncParticipant {
             let action = try JSONDecoder().decode(CustomWindowAction.self, from: data)
             guard action.id.uuidString == id, action.isValid else { throw SyncError.invalidData }; actions.append(action)
         }
-        defaults.set(try SyncHash.encode(WindowActionsArchive(actions: actions)), forKey: key)
+        try WindowActionsArchive(actions: actions).save(to: defaults)
     }
 }
 
