@@ -138,7 +138,7 @@
 | EXT-01 | 扩展发现、安装、启用、卸载与生命周期 | 部分实现；目录快照事务已随 #223 合入 | 固定真实扩展样本持续回归；#222 商店与 macOS 运行迁移见 EXT-01-a，安装版待验收 | [兼容范围](RAYCAST-COMPATIBILITY.md) |
 | EXT-01-a | 无 VM 的 macOS 扩展构建与运行迁移 | M0／M1首方签名验收通过；完整M1代码待合并 | 签名构建、Darwin依赖、schema2资源收据、受保护安装／更新／恢复完成；受限JSC，原Node仍blocked。M2已开始：无界面命令准入、真实签名 JavaScriptCore 进程与同宿主撤销已验证，签名测试宿主的统一调度和单配置互斥已验证，普通偏好、提示和文本复制的首方能力桥已验证，Launcher 与原生动作已接线，支持显式启用的传统钥匙串签名预览。扩展商店、首次配置确认和安装后命令登记已接线。正式签名配置、公开扩展安装与交互实测，以及跨宿主撤销转发待完成。M3–M5未开始，产品运行仍关闭，性能预算未验收 | [设计](MACOS-EXTENSION-RUNTIME.md)、[M1终审](MACOS-BUILD-M1.md) |
 | EXT-02 | no-view / view / menu-bar 三类命令 | 部分实现；第 07 批菜单栏与生命周期待合并 | 固定 Work Time Countdown 和签名样板已覆盖，实际菜单交互与休眠计时未验收 | [第 07 批](MACOS-RAYCAST-API-PLAN.md#第-07-批菜单栏命令生命周期与深链) |
-| EXT-03 | List / Grid / Detail / Form / Actions | 部分实现；第 05／06／08 批待合并 | 列表、详情、网格与表单已接入隔离运行路径；第 08 批接通原生选择面板、提交及受限桌面动作，完整兼容和安装版实机待验收 | [API 表](RAYCAST-API-COVERAGE.csv)、[第 05 批](MACOS-RAYCAST-API-PLAN.md#第-05-批list-与-detail) |
+| EXT-03 | List / Grid / Detail / Form / Actions | 部分实现；第 05／06／08 批待合并 | 列表、详情、网格与表单已接入隔离运行路径；第 06 批补接原生焦点请求和事件；第 08 批接通原生选择面板、提交及受限桌面动作，完整兼容和安装版实机待验收 | [API 表](RAYCAST-API-COVERAGE.csv)、[第 05 批](MACOS-RAYCAST-API-PLAN.md#第-05-批list-与-detail) |
 | EXT-04 | 存储、网络、文件、系统工具和 Utilities | 部分实现 | 用公开契约和隔离运行证据缩小 partial 项 | [API 表](RAYCAST-API-COVERAGE.csv) |
 | EXT-05 | 扩展 AI / Tool API | 未实现 | 当前兼容说明列为待覆盖，单独核对授权与执行 | [API 说明](RAYCAST-API-COVERAGE.md) |
 | EXT-06 | OAuth 与依赖 OAuth 的命令 | 待确认范围 | 现有兼容目标明确列为例外，保留差异并在开发前确认范围 | [兼容目标](RAYCAST-COMPATIBILITY.md) |
@@ -406,3 +406,5 @@
 维护记录：2026-12-02，EXT-01-a／第 04 批续作，草稿 #261。为 GET 顶层 JSON 数组接入按需拉取和增量解析；验证首块在完整响应前返回、分块解析、响应额度及撤权。嵌套 dataPath、大文件和安装版公网验收仍有限。
 
 维护记录：2026-12-02，EXT-01-a／第 04 批续作，草稿 #261。视图命令可通过当前文件选择引用查询独立只读 SQLite，扩展不接触原始路径和数据库字节。默认商店权限未扩展；安装版原生选择器、实时数据库和公网 TLS 尚未验收。
+
+维护记录：2026-12-02，EXT-03／第 06 批原生交互续作，草稿 #261。原生表单接通 `onFocus`、`onBlur`、字段 `ref.current.focus()` 与 `useForm().focus()`；焦点事件与编辑、提交经过同一页面会话，密码仍只在显式提交时发送。安装版 Tab、输入法及各控件实际聚焦待实机验收。

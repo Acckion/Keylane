@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Grid, Form, Action, ActionPanel, Detail, FormCheckbox, FormDatePicker, FormDropdown,
   FormDropdownItem, FormDropdownSection, FormSeparator, FormTagPicker, FormTagPickerItem, FormTextArea,
   FormTextField, SubmitFormAction, useNavigation } from "@raycast/api";
@@ -6,7 +6,9 @@ import { useForm, FormValidation } from "@raycast/utils";
 
 function Editor() {
   const { push } = useNavigation();
-  const { handleSubmit, itemProps, values } = useForm({
+  const [focusLog, setFocusLog] = useState("");
+  const nameRef = useRef<{ focus(): void }>(null);
+  const { handleSubmit, itemProps, values, focus } = useForm({
     initialValues: { name: "", note: "", accepted: false, kind: "a", tags: [], day: null, secret: "" },
     validation: { name: FormValidation.Required, secret: value => value.length < 3 ? "Too short" : undefined },
     onSubmit(values) {
@@ -16,9 +18,20 @@ function Editor() {
         values.day.toISOString(), "accepted"].join("|")} />);
     },
   });
-  return <Form navigationTitle={"Editor:" + values.name} actions={<ActionPanel><SubmitFormAction title="Save" onSubmit={handleSubmit} /></ActionPanel>}>
-    <Form.Description text="**Reviewed form**" />
-    <FormTextField title="Name" {...itemProps.name} accessory={<Form.LinkAccessory text="Help" target="https://example.com/help" />} />
+  return <Form navigationTitle={"Editor:" + values.name} actions={<ActionPanel><SubmitFormAction title="Save" onSubmit={handleSubmit} />
+    <Action title="Focus Name" onAction={() => nameRef.current?.focus()} />
+    <Action title="Focus Note" onAction={() => focus("note")} />
+    </ActionPanel>}>
+    <Form.Description text={focusLog || "**Reviewed form**"} />
+    <FormTextField title="Name" {...itemProps.name} ref={node => {
+      itemProps.name.ref(node);
+      nameRef.current = node;
+    }} autoFocus onFocus={event => setFocusLog(old => old + "focus:" + event.target.value + ";")}
+      onBlur={event => {
+        itemProps.name.onBlur(event);
+        setFocusLog(old => old + "blur:" + event.target.value + ";");
+      }}
+      accessory={<Form.LinkAccessory text="Help" target="https://example.com/help" />} />
     <FormTextArea title="Note" {...itemProps.note} />
     <FormCheckbox label="Accept" {...itemProps.accepted} />
     <FormDropdown title="Type" {...itemProps.kind}><FormDropdownSection title="Types">

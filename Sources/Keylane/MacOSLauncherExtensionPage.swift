@@ -15,7 +15,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     typealias FieldValue = MacOSReviewedViewSession.FieldValue
     @Published private var draft: [String: FieldValue] = [:]
     @Published private var picking: Snapshot.Action?
-    private var fieldEvents: [(id: String, value: FieldValue, blur: Bool)] = []
+    private enum FieldEventKind { case edit, blur, focus }
+    private var fieldEvents: [(id: String, value: FieldValue, kind: FieldEventKind)] = []
     private var submitID: String?
     private var externalSelection = MacOSReviewedFileSelection()
     private var fileSelection = MacOSReviewedFileSelection()
@@ -317,7 +318,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             if names != selectedFiles { selectedFiles = names }
             draft = Dictionary(uniqueKeysWithValues: form.fields.filter(\.input).map { field in
                 let existing = draft[field.id]
-                let isPending = fieldEvents.contains { $0.id == field.id && !$0.blur }
+                let isPending = fieldEvents.contains { $0.id == field.id && $0.kind == .edit }
                 return (field.id, (field.kind == .password || (field.filePicker != nil && fields.contains(field.id)) || (isPending && field.kind != .file)) ? existing ?? field.initial : field.initial)
             })
             flushForm()
@@ -669,23 +670,33 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         editForm(fieldID, value: .tags(refs.map(\.token)))
     }
 
-    private func editForm(_ id: String, value: FieldValue, blur: Bool = false) {
-        guard let frame, frame.detail.confirmation == nil, let field = frame.detail.form?.fields.first(where: { $0.id == id }) else { return }
+    private func fieldEvent(_ id: String, value: FieldValue, kind: FieldEventKind) -> Event {
+        switch kind {
+        case .edit: .formEdit(id, value: value)
+        case .blur: .formEdit(id, value: value, blur: true)
+        case .focus: .formFocus(id, value: value)
+        }
+    }
+
+    private func editForm(_ id: String, value: FieldValue, kind: FieldEventKind = .edit) {
+        guard let frame, frame.detail.confirmation == nil,
+              let field = frame.detail.form?.fields.first(where: { $0.id == id }) else { return }
         if field.kind == .password {
-            if !blur, value.text.utf8.count <= 1024 { draft[id] = value }
+            if kind == .edit, value.text.utf8.count <= 1024 { draft[id] = value }
             return
         }
-        let event = Event.formEdit(id, value: value, blur: blur)
+        let event = fieldEvent(id, value: value, kind: kind)
         guard event.allowed(in: frame.detail) else { return }
-        if !blur {
-            draft[id] = value
-            fieldEvents.removeAll { $0.id == id }
+        if kind == .edit {
+            let prior = fieldEvents.lastIndex(where: { $0.id == id })
+            if let prior, fieldEvents[prior].kind == .edit { fieldEvents.remove(at: prior) }
         }
-        if blur { fieldEvents.removeAll { $0.id == id && $0.blur } }
-        fieldEvents.append((id, value, blur))
+        guard fieldEvents.count < 96 else { return }
+        if kind == .edit { draft[id] = value }
+        fieldEvents.append((id, value, kind))
         formEditTask?.cancel()
         formEditTask = nil
-        if !blur, submitID == nil, field.kind == .text || field.kind == .area {
+        if kind == .edit, submitID == nil, field.kind == .text || field.kind == .area {
             formEditTask = Task { @MainActor [weak self] in
                 do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
                 guard let self else { return }
@@ -695,10 +706,21 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         } else { flushForm() }
     }
 
+    private func formFocusChanged(from previous: String?, to current: String?, frame source: Frame) {
+        guard let frame, frame.id == source.id, frame.detail.pageID == source.detail.pageID,
+              let form = frame.detail.form else { return }
+        if let previous, let field = form.fields.first(where: { $0.id == previous }), field.observesBlur {
+            editForm(previous, value: draft[previous] ?? field.initial, kind: .blur)
+        }
+        if let current, let field = form.fields.first(where: { $0.id == current }), field.observesFocus == true {
+            editForm(current, value: draft[current] ?? field.initial, kind: .focus)
+        }
+    }
+
     private func flushForm() {
         guard formEditTask == nil, let frame, let form = frame.detail.form, frame.detail.confirmation == nil else { return }
         while let first = fieldEvents.first {
-            let event = Event.formEdit(first.id, value: first.value, blur: first.blur)
+            let event = fieldEvent(first.id, value: first.value, kind: first.kind)
             if !event.allowed(in: frame.detail) { fieldEvents.removeFirst(); continue }
             if frame.mailbox.submit(.action(event), revision: frame.revision) { fieldEvents.removeFirst() }
             return
@@ -734,7 +756,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                         }
                     } else if let form = frame.detail.form {
                         MacOSLauncherExtensionForm(form: form, values: state.draft,
-                            change: { state.editForm($0, value: $1) }, blur: { state.editForm($0, value: $1, blur: true) },
+                            change: { state.editForm($0, value: $1) },
+                            focusChanged: { state.formFocusChanged(from: $0, to: $1, frame: frame) },
                             open: { _ = state.openLink($0, frame: frame) }, submit: { state.primary?.invoke() }, selectFiles: { state.chooseFiles($0) },
                             clearFiles: { state.setFiles($0, urls: []) }, selectedFiles: state.selectedFiles)
                         .id(frame.detail.pageID)

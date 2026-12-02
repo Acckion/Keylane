@@ -35,6 +35,18 @@ final class MacOSReviewedRaycastFormTests: XCTestCase {
         XCTAssertFalse(Session.Event.formSubmit("save", values: values.merging(["file": .tags(["invalid"])]) { _, new in new }).allowed(in: frame))
     }
 
+    func testFocusRequiresAnObservedNonSecretFieldAndTypedValue() throws {
+        let frame = try decode(fixture.replacingOccurrences(of: #""observesBlur":true"#,
+                                                             with: #""observesBlur":true,"observesFocus":true,"focusRequest":2"#))
+        XCTAssertTrue(frame.form?.valid == true)
+        XCTAssertTrue(Session.Event.formFocus("title", value: .text("输入")).allowed(in: frame))
+        XCTAssertFalse(Session.Event.formFocus("title", value: .toggle(true)).allowed(in: frame))
+        XCTAssertFalse(Session.Event.formFocus("secret", value: .text("pass")).allowed(in: frame))
+        XCTAssertFalse(Session.Event.formFocus("pick", value: .text("2026-11-04")).allowed(in: frame))
+        XCTAssertFalse(Session.Event.formFocus("retired", value: .text("")).allowed(in: frame))
+        XCTAssertFalse(try decode(fixture.replacingOccurrences(of: #""kind":"file""#, with: #""kind":"file","focusRequest":2"#)).form?.valid == true)
+    }
+
     func testDateOnlyBoundsAndValidGregorianDays() throws {
         let frame = try decode(fixture)
         XCTAssertTrue(Session.Event.pickDate("pick", value: "2026-11-01").allowed(in: frame))

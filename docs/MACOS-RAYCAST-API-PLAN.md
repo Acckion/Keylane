@@ -304,3 +304,15 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 这与 [Raycast useSQL](https://developers.raycast.com/utilities/react-hooks/usesql) 允许使用本机路径的入口有意不同。打开中的数据库、无界面命令查询用户文件和安装版原生选择器实机验收仍不在本次范围。
 
 验证：93 项签名检查均通过，其中新增 3 项覆盖合成数据库获权查询、缺少权限和选择撤销。定向 Swift 测试 20 项通过、1 项联网用例跳过，81 项发布脚本测试通过。见 [签名记录](evidence/macos-runtime-m2/batch-04-selected-sqlite-signed.json)。
+
+## 第 06 批续作：原生表单焦点
+
+2026-12-02 · EXT-03 · [草稿 PR #261](https://github.com/Acckion/Keylane/pull/261)。
+
+- 表单使用原生焦点状态触发已订阅的 `onFocus`／`onBlur`，保留当前值的类型。编辑不会移除排队的焦点事件，提交仍等待之前的字段事件。回调只投递到当前页面；发出密码字段的焦点、失焦、编辑事件均被拒绝，密码仍只经显式提交发送。
+- `autoFocus`、字段 `ref.current.focus()`、`useForm().focus()` 及校验失败自动聚焦共用原生焦点路径。显式请求按序编号，离开后再次请求同一字段也能执行；宿主会滚动到请求的字段。不增加扩展权限。
+- 本轮不包含字段 ref 的 `reset()`，未替换安装版。鼠标、Tab、中文输入法以及系统弹层中的实际焦点仍待实机验证。
+
+契约参考 [Raycast Form](https://developers.raycast.com/api-reference/user-interface/form) 和 [useForm](https://developers.raycast.com/utilities/react-hooks/useform)。
+
+验证：Mac 应用编译通过。37 项定向 Swift 用例中 36 项通过、1 项公网用例跳过；93 项 Apple Development 签名运行检查通过。第 06 批样板覆盖原生事件协议的聚焦、失焦、输入值、校验聚焦、同字段重复请求以及提交返回。此样板通过宿主模拟焦点事件，未注入实际鼠标或键盘。见 [签名记录](evidence/macos-runtime-m2/batch-06-native-form-focus-signed.json)。

@@ -159,7 +159,7 @@ package enum MacOSReviewedViewSession {
     }
 
     package struct Event: Encodable, Sendable {
-        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formSubmit, pickDate, menuAction }
+        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formFocus, formSubmit, pickDate, menuAction }
         private let kind: Kind
         fileprivate var allowsDesktopAction: Bool { [.action, .formSubmit, .confirm, .toastAction].contains(kind) }
         private let actionID: String?
@@ -179,6 +179,9 @@ package enum MacOSReviewedViewSession {
         package static func tag(_ id: String) -> Self { .init(kind: .tag, actionID: id) }
         package static func formEdit(_ id: String, value: FieldValue, blur: Bool = false) -> Self {
             .init(kind: blur ? .formBlur : .formEdit, actionID: id, values: [id: value])
+        }
+        package static func formFocus(_ id: String, value: FieldValue) -> Self {
+            .init(kind: .formFocus, actionID: id, values: [id: value])
         }
         package static func formSubmit(_ id: String, values: [String: FieldValue]) -> Self {
             .init(kind: .formSubmit, actionID: id, values: values)
@@ -210,10 +213,11 @@ package enum MacOSReviewedViewSession {
             case .tag:
                 let metadata = snapshot.list == nil ? snapshot.metadata : snapshot.list?.detail?.metadata
                 return metadata?.contains { $0.tags?.contains { $0.actionID == actionID && actionID != nil } == true } == true
-            case .formEdit, .formBlur:
+            case .formEdit, .formBlur, .formFocus:
                 guard let actionID, let values, values.count == 1, let value = values[actionID],
                       let field = snapshot.form?.fields.first(where: { $0.id == actionID }), field.kind != .password else { return false }
-                return (kind != .formBlur || field.observesBlur) && field.accepts(value)
+                return (kind != .formBlur || field.observesBlur)
+                    && (kind != .formFocus || field.observesFocus == true) && field.accepts(value)
             case .formSubmit:
                 guard let actionID, let values,
                       snapshot.actions.contains(where: { $0.leaf(actionID)?.submitsForm == true }),

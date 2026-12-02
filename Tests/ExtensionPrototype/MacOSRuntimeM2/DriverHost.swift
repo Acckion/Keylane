@@ -901,14 +901,33 @@ import os
                 send(.formEdit("name", value: .text("中文"))); return
             case 5:
                 guard frame.navigationTitle == "Editor:中文", frame.form?.fields.allSatisfy({ $0.error == nil }) == true else { break }
-                send(.formSubmit(save, values: input)); return
+                send(.formFocus("name", value: .text("中文"))); return
             case 6:
+                guard frame.form?.fields.first?.info == "focus:中文;", let refFocus = frame.actions.dropFirst().first else { break }
+                send(.action(refFocus.id)); return
+            case 7:
+                guard frame.form?.fields.first(where: { $0.id == "name" })?.focusRequest == 2 else { break }
+                send(.formEdit("name", value: .text("中文"), blur: true)); return
+            case 8:
+                guard frame.form?.fields.first?.info == "focus:中文;blur:中文;", let hookFocus = frame.actions.last else { break }
+                send(.action(hookFocus.id)); return
+            case 9:
+                guard frame.form?.fields.first(where: { $0.id == "note" })?.focusRequest == 3,
+                      let refFocus = frame.actions.dropFirst().first else { break }
+                send(.action(refFocus.id)); return
+            case 10:
+                guard frame.form?.fields.first(where: { $0.id == "name" })?.focusRequest == 4 else { break }
+                send(.formFocus("name", value: .text("中文"))); return
+            case 11:
+                guard frame.form?.fields.first?.info == "focus:中文;blur:中文;focus:中文;" else { break }
+                send(.formSubmit(save, values: input)); return
+            case 12:
                 guard frame.markdown == "中文|A\nB|true|b|one|2026-11-23T00:00:00.000Z|accepted" else { break }
                 send(.back); return
-            case 7:
+            case 13:
                 guard frame.form != nil else { break }
                 send(.back); return
-            case 8:
+            case 14:
                 ended = frame.list?.searchText == "火箭" && frame.list?.grid != nil
                 mailbox.submit(.finish, revision: revision)
                 return

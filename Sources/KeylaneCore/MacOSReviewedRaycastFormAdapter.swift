@@ -81,7 +81,8 @@ enum MacOSReviewedRaycastFormAdapter {
           placeholder: p.placeholder, info: p.text ?? p.info, autoFocus: p.autoFocus,
           error: p.kind === "password" ? (p.error ? "Invalid password" : undefined) : p.error, value: rendered, date, options: choice,
           link: accessory?.target, linkText: accessory?.text, observesChange: typeof p.onChange === "function",
-          observesBlur: typeof p.onBlur === "function" });
+          focusRequest: passive || (p.kind === "file" && !filePicker) ? undefined : node.focusRequest,
+          observesBlur: typeof p.onBlur === "function", observesFocus: typeof p.onFocus === "function" });
       }
       for (const key of saved.keys()) if (!fields.has(key)) saved.delete(key);
       activeFields = { fields, saved, wire };
@@ -93,7 +94,9 @@ enum MacOSReviewedRaycastFormAdapter {
           if (p.value === undefined) saved.set(field.id, typed);
           return p.onChange?.(typed);
         });
-        bind("blur:" + field.id, value => p.onBlur?.({ target: { value: field.date ? dateFrom(value, field.date) : value } }));
+        const eventFor = value => ({ target: { value: field.date ? dateFrom(value, field.date) : value } });
+        bind("blur:" + field.id, value => p.onBlur?.(eventFor(value)));
+        bind("focus:" + field.id, value => p.onFocus?.(eventFor(value)));
       }
       return { panel, form: { fields: wire } };
     }
@@ -106,13 +109,15 @@ enum MacOSReviewedRaycastFormAdapter {
     }
     """#
     static let utils = #"""
-    import { useState as useFormState } from "react";
+    import { useState as useFormState, useRef as useFormRef } from "react";
     export const FormValidation = Object.freeze({ Required: "required" });
     export function useForm({ onSubmit, initialValues = {}, validation = {} }) {
       const [initial] = useFormState(() => ({ ...initialValues }));
       const [values, update] = useFormState(() => ({ ...initial }));
       const [errors, setErrors] = useFormState({});
-      const [focused, focus] = useFormState(null);
+      const handles = useFormRef(new Map()).current;
+      const refs = useFormRef(new Map()).current;
+      const focus = key => handles.get(key)?.focus();
       const message = (key, value) => {
         const rule = Object.hasOwn(validation, key) ? validation[key] : undefined;
         if (typeof rule === "function") return rule(value);
@@ -124,15 +129,18 @@ enum MacOSReviewedRaycastFormAdapter {
       const itemProps = new Proxy(Object.create(null), {
         get(_, key) {
           if (typeof key !== "string") return undefined;
-          return { id: key, value: Object.hasOwn(values, key) ? values[key] : undefined,
-            error: Object.hasOwn(errors, key) ? errors[key] : undefined, autoFocus: focused === key,
+          if (!refs.has(key)) refs.set(key, node => {
+            if (node) handles.set(key, node); else handles.delete(key);
+          });
+          return { id: key, ref: refs.get(key), value: Object.hasOwn(values, key) ? values[key] : undefined,
+            error: Object.hasOwn(errors, key) ? errors[key] : undefined,
             onChange(value) { setValue(key, value); if (errors[key]) setValidationError(key, undefined); },
             onBlur(event) { setValidationError(key, message(key, event?.target?.value)); },
           };
         },
       });
       return { itemProps, values, setValue, setValidationError, focus,
-        reset(next = initial) { update({ ...next }); setErrors({}); focus(null); },
+        reset(next = initial) { update({ ...next }); setErrors({}); },
         handleSubmit(submitted) {
           const failures = Object.keys(validation).map(key => [key, message(key, submitted[key])]).filter(pair => !!pair[1]);
           setErrors(Object.fromEntries(failures));

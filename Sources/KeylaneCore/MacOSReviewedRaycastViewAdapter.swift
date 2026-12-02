@@ -166,6 +166,19 @@ package enum MacOSReviewedRaycastViewAdapter {
     const noop = () => {};
     const empty = Object.freeze({});
     const create = (type, props, _root, _context, handle) => ({ type, props, key: handle?.return?.key, children: [] });
+    let nextFieldFocus = 0;
+    const fieldHandles = new WeakMap();
+    function publicInstance(node) {
+      if (node.type !== "field") return null;
+      let handle = fieldHandles.get(node);
+      if (!handle) {
+        handle = Object.freeze({ focus() {
+          if (!node.detached && nextFieldFocus < 2147483647) node.focusRequest = ++nextFieldFocus;
+        } });
+        fieldHandles.set(node, handle);
+      }
+      return handle;
+    }
     const remove = (parent, child) => {
       const index = parent.children.indexOf(child);
       if (index !== -1) parent.children.splice(index, 1);
@@ -189,7 +202,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       isPrimaryRenderer: true,
       getRootHostContext: () => empty,
       getChildHostContext: () => empty,
-      getPublicInstance: () => null,
+      getPublicInstance: publicInstance,
       prepareForCommit: () => null,
       resetAfterCommit: noop,
       preparePortalMount: noop,
@@ -210,7 +223,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       clearContainer: target => { target.children.length = 0; },
       commitUpdate: (node, _type, _previous, props) => { node.props = props; },
       commitTextUpdate: (node, _previous, text) => { node.props.text = text; },
-      detachDeletedInstance: noop,
+      detachDeletedInstance: node => { node.detached = true; },
       hideInstance: node => { node.hidden = true; },
       unhideInstance: node => { node.hidden = false; },
       hideTextInstance: node => { node.hidden = true; },
@@ -625,8 +638,9 @@ package enum MacOSReviewedRaycastViewAdapter {
           pending.resolve(accepted);
         } else if (["listSelect", "listQuery", "listDropdown", "listDropdownQuery", "listMore"].includes(event.kind)) {
           observe(handlers.get(event.kind)?.(event.query ?? event.actionID));
-        } else if (event.kind === "formEdit" || event.kind === "formBlur") {
-          observe(handlers.get((event.kind === "formEdit" ? "edit:" : "blur:") + event.actionID)?.(event.values[event.actionID]));
+        } else if (["formEdit", "formBlur", "formFocus"].includes(event.kind)) {
+          const prefix = { formEdit: "edit:", formBlur: "blur:", formFocus: "focus:" }[event.kind];
+          observe(handlers.get(prefix + event.actionID)?.(event.values[event.actionID]));
         } else if (event.kind === "formSubmit" || event.kind === "pickDate") {
           observe(handlers.get((event.kind === "formSubmit" ? "submit:" : "pick:") + event.actionID)?.(
             event.kind === "formSubmit" ? event.values : event.values.date));
