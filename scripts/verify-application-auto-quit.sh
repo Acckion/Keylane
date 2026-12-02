@@ -5,7 +5,7 @@ task_directory="$(mktemp -d /private/tmp/keylane-auto-quit-check.XXXXXX)"
 trap 'rm -rf "$task_directory"' EXIT
 app="$task_directory/Keylane Auto Quit Fixture.app"
 mkdir -p "$app/Contents/MacOS"
-swiftc -swift-version 5 -O -target "$(uname -m)-apple-macos26.0" \
+swiftc -swift-version 5 -D KEYLANE_AUTO_QUIT_TESTING -O -target "$(uname -m)-apple-macos26.0" \
     -module-cache-path "$task_directory/cache" \
     Sources/Keylane/ApplicationAutoQuit.swift Tests/Integration/application-auto-quit-main.swift \
     -o "$task_directory/verify"
