@@ -1218,7 +1218,9 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         .sink { [weak self] _ in self?.updateLauncherGeometry() }
         updateLauncherGeometry()
         outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            guard let self, self.window.attachedSheet == nil else { return }
+            guard let self else { return }
+            FileActionsWindow.shared.dismissExtensionPresentation()
+            guard self.window.attachedSheet == nil else { return }
             if self.routeCompactShortcutClick(event, at: NSEvent.mouseLocation) { return }
             self.hideLauncher(reason: "outsideClick")
         }
@@ -1229,7 +1231,16 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             _ = self.handlePageScroll(event)
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            if let self, event.window !== self.window, self.window.attachedSheet == nil,
+            guard let self else { return event }
+            switch FileActionsWindow.shared.extensionClick(event.window) {
+            case .retain: return event
+            case .retireAndConsume:
+                FileActionsWindow.shared.dismissExtensionPresentation()
+                return nil
+            case .retireAndPass: FileActionsWindow.shared.dismissExtensionPresentation()
+            case .unrelated: break
+            }
+            if event.window !== self.window, self.window.attachedSheet == nil,
                !FilePreview.shared.owns(event.window) {
                 let location = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
                 if self.routeCompactShortcutClick(event, at: location) { return nil }
@@ -1445,6 +1456,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func hideLauncher(reason: String = "command", suspendReturn: Bool = false) {
+        FileActionsWindow.shared.dismissExtensionPresentation()
         if window.isVisible || reason == "outsideClick" {
             cancelLauncherPaste()
             if reason != "pasteDispatch" { model.clipboard.cancelPendingSequentialPaste() }

@@ -353,3 +353,11 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 
 - 宿主的 `SystemNavigation` 已有当前焦点窗口、屏幕可见窗口和窗口定位流程，可以复用。屏幕可见窗口不等同于完整的跨屏桌面清单，不能拿它的数据冒充 `getDesktops`。先接独立授权下的只读窗口投影，窗口调整再绑定当次原生窗口身份。参考 [窗口管理接口](https://developers.raycast.com/api-reference/window-management)。
 - 仓库当前没有供扩展读取标签页 DOM 的浏览器连接。该能力需要 Keylane 自己的连接、标签页授权和导航失效处理，不能用普通 HTTP 获取代替。参考 [浏览器接口](https://developers.raycast.com/api-reference/browser-extension)。本节是实现前核对，尚未接通第 09 批接口。
+
+### 第 08 批审查修复：打开方式的鼠标作用域
+
+2026-12-02 · [草稿 PR #261](https://github.com/Acckion/Keylane/pull/261) · 审查线程 `PRRT_kwDOVplZmc6-mauv`。
+
+- 启动器的本地点击监听只把仍有授权的扩展「打开方式」窗口和它确实挂载的选应用面板视为本次交互。选择应用和点「打开」不会因为落在独立窗口而撤销自己的作用域。内置文件操作窗口不获此豁免。
+- 点击其他窗口、隐藏启动器、撤权、切换会话或关闭面板均结束这次操作。取消关闭附属选择器，打开完成仍重新核对本次授权。
+- `bash scripts/verify-file-actions.sh --routing-only` 使用窗口身份替身覆盖有效窗口、确切子面板、外部点击、撤权、关闭和替换，无需打开任何窗口。安装版的物理鼠标操作仍待验证。

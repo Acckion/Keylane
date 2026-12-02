@@ -49,10 +49,18 @@ final class FileActionsModel: ObservableObject {
         guard isAvailable else { status = "文件已移走、删除或磁盘已断开。请重新搜索。"; return false }
         return true
     }
-    func chooseApplication() {
+    static func applicationPicker() -> NSOpenPanel {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.applicationBundle]; panel.directoryURL = URL(fileURLWithPath:"/Applications"); panel.prompt = "选择应用"
+        return panel
+    }
+    func chooseApplication() {
+        let panel = Self.applicationPicker()
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        if !applications.contains(url) { applications.append(url) }; selectedApplication = url.path
+        selectApplication(url)
+    }
+    func selectApplication(_ url: URL) {
+        if !applications.contains(url) { applications.append(url) }
+        selectedApplication = url.path
     }
     func openSelected() {
         guard !opening, validate(), !selectedApplication.isEmpty else { return }
@@ -65,6 +73,7 @@ final class FileActionsModel: ObservableObject {
                 defer { withExtendedLifetime(fileAccess) {} }
                 guard let self, self.generation == ticket else { return }
                 self.opening = false
+                guard self.authorization?() != false else { return }
                 guard error == nil, app != nil else { self.status = "无法用所选应用打开文件：" + (error?.localizedDescription ?? "应用未能启动。"); return }
                 self.status = "已交给所选应用打开"; self.opened?()
             }
@@ -91,10 +100,52 @@ final class FileActionsWindow: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var owner: FilePresentationOwner?
     private var completion: ((Bool) -> Void)?
+    private var extensionPicker: NSOpenPanel?
+
+    private var isExtensionOwned: Bool {
+        if case .extensionActivation? = owner { return true }
+        return false
+    }
+
+    func extensionClick(_ target: NSWindow?) -> ExtensionFileActionClickScope.Decision {
+        let attachedPicker = window?.attachedSheet === extensionPicker ? extensionPicker : nil
+        return ExtensionFileActionClickScope.decide(target: target, panel: window, attachedPicker: attachedPicker,
+            extensionOwned: isExtensionOwned, visible: window?.isVisible == true,
+            authorized: { !self.model.permitsSharing && self.model.isAvailable })
+    }
+
+    func dismissExtensionPresentation() {
+        guard isExtensionOwned, let owner else { return }
+        dismiss(owner: owner)
+    }
+
+    private func chooseApplication() {
+        guard isExtensionOwned else { model.chooseApplication(); return }
+        guard let window, window.isVisible, window.attachedSheet == nil, extensionPicker == nil,
+              let owner, !model.opening, model.validate() else { return }
+        let picker = FileActionsModel.applicationPicker()
+        extensionPicker = picker
+        picker.beginSheetModal(for: window) { [weak self, weak picker] result in
+            guard let self, let picker, self.extensionPicker === picker else { return }
+            self.extensionPicker = nil
+            guard self.owner == owner, result == .OK, let url = picker.url, self.model.validate() else { return }
+            self.model.selectApplication(url)
+        }
+    }
+
+    private func closeExtensionPicker() {
+        guard let picker = extensionPicker else { return }
+        extensionPicker = nil
+        if let parent = picker.sheetParent { parent.endSheet(picker, returnCode: .cancel) }
+    }
     func show(_ file: URL, page: String, owner: FilePresentationOwner? = nil) { show([file], page: page, owner: owner) }
 
     func show(_ files: [URL], page: String, retaining access: AnyObject? = nil, owner: FilePresentationOwner? = nil, authorization: (() -> Bool)? = nil,
               completion: ((Bool) -> Void)? = nil) {
+        if case .extensionActivation? = owner {
+            guard page == "open", authorization?() == true else { completion?(false); return }
+        }
+        closeExtensionPicker()
         settle(false)
         self.completion = completion
         self.owner = owner
@@ -102,7 +153,7 @@ final class FileActionsWindow: NSObject, NSWindowDelegate {
         if window == nil {
             let window = NSWindow(contentRect:NSRect(x:0,y:0,width:520,height:350),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
             window.title = "文件操作"; window.titlebarAppearsTransparent = true; window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: FileActionsView(model: model)
+            window.contentView = NSHostingView(rootView: FileActionsView(model: model, chooseApplication: { [weak self] in self?.chooseApplication() })
                 .onExitCommand { [weak self] in self?.onEscape?() })
             window.minSize = NSSize(width:450,height:300); window.center(); window.delegate = self
             self.window = window
@@ -120,6 +171,7 @@ final class FileActionsWindow: NSObject, NSWindowDelegate {
     }
     func dismiss(owner: FilePresentationOwner) {
         guard self.owner == owner else { return }
+        closeExtensionPicker()
         window?.close()
         window = nil
     }
@@ -131,6 +183,8 @@ final class FileActionsWindow: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSWindow, closed === window else { return }
+        closeExtensionPicker()
         settle(false)
         owner = nil
         model.releaseFiles()
@@ -138,6 +192,7 @@ final class FileActionsWindow: NSObject, NSWindowDelegate {
 }
 private struct FileActionsView: View {
     @ObservedObject var model: FileActionsModel
+    let chooseApplication: () -> Void
     var body: some View {
         VStack(alignment:.leading,spacing:18) {
             if let file = model.file {
@@ -157,7 +212,7 @@ private struct FileActionsView: View {
                     if model.applications.isEmpty { Text("请选择应用").tag("") }
                     ForEach(model.applications,id:\.path) { app in Text(model.applicationTitle(app)).tag(app.path) }
                 }.pickerStyle(.menu)
-                HStack { Button("其他应用…") { model.chooseApplication() }.buttonStyle(.glass); Spacer(); Button("打开") { model.openSelected() }.buttonStyle(.glassProminent).keyboardShortcut(.defaultAction).disabled(model.selectedApplication.isEmpty || model.opening || !model.isAvailable) }
+                HStack { Button("其他应用…", action: chooseApplication).buttonStyle(.glass); Spacer(); Button("打开") { model.openSelected() }.buttonStyle(.glassProminent).keyboardShortcut(.defaultAction).disabled(model.selectedApplication.isEmpty || model.opening || !model.isAvailable) }
                 Text("仅此次使用所选应用，不修改系统默认打开方式。").font(.caption).foregroundStyle(.secondary)
             } else {
                 NativeFileShareButton(model:model).frame(height:32)

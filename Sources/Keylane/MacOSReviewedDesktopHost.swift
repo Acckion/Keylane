@@ -188,7 +188,19 @@ extension Delegate {
             return current() && !Task.isCancelled ? done : nil
         case .openWith:
             extensionDesktopFocusHolds += 1
-            defer { extensionDesktopFocusHolds -= 1 }
+            let expiry = Task { @MainActor in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                    if !current() {
+                        FileActionsWindow.shared.dismiss(owner: owner)
+                        return
+                    }
+                }
+            }
+            defer {
+                expiry.cancel()
+                extensionDesktopFocusHolds -= 1
+            }
             let opened: Bool = await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
                     guard current(), !Task.isCancelled else { continuation.resume(returning: false); return }
