@@ -27,7 +27,7 @@
 | 编号 | 能力 | 实现状态 | 剩余差异与下一步 | 验收与证据 |
 | --- | --- | --- | --- | --- |
 | BASE-01 | 主搜索、应用/文件/命令统一检索 | 部分实现 | 持续核对排序、收藏、备用命令、中文输入与性能；查询合并及名称准备复用待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[细项](TODO.md) |
-| BASE-02 | 紧凑模式、展开/收起、横向页面切换 | 已实现 | 实际键盘、减少动态效果、多显示器回归 | 安装版观感待持续验收；[交互](LAUNCHER-COMPACT-NAVIGATION.md) |
+| BASE-02 | 紧凑模式、展开/收起、横向页面切换 | 已实现 | 实际键盘、减少动态效果、多显示器回归 | 静止时玻璃间隙的窗口截图回归通过，修复待合并、安装版待验收；[交互](LAUNCHER-COMPACT-NAVIGATION.md) |
 | BASE-03 | 标准操作面板、菜单搜索与键盘导航 | 部分实现 | 所有内置及第三方入口逐项接入公共组件；默认主题与返回按钮的中性玻璃修复待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md) |
 | BASE-04 | 命令别名、热键、启用状态 | 部分实现 | 确认左右修饰键、fn、冲突、IME 与实体键盘支持边界 | [实现](../Sources/Keylane/ShortcutSettingsPreferences.swift)、[细项](TODO.md) |
 | BASE-05 | Hyper Key、双击与导航绑定 | 部分实现 | 对照物理键映射、短按及 Secure Input 行为 | 实机待验收；[历史清单](archive/FEATURES.csv) |
@@ -66,7 +66,7 @@
 
 | 编号 | 能力 | 实现状态 | 剩余差异与下一步 | 验收与证据 |
 | --- | --- | --- | --- | --- |
-| TOOL-01 | Apple 快捷指令发现、运行、别名及热键 | 部分实现 | 实际指令执行、授权撤销、图标刷新及输入输出边界 | [细项](TODO.md)、[实现](../Sources/Keylane/NativeUtilities.swift) |
+| TOOL-01 | Apple 快捷指令发现、运行、别名及热键 | 部分实现 | 图标读取不再启动系统 App（修复待合并）；实际指令执行、授权撤销与输入输出边界待验收 | [细项](TODO.md)、[实现](../Sources/Keylane/NativeUtilities.swift) |
 | TOOL-02 | 计算器、单位和汇率换算 | 部分实现 | 核对自然语言、金融与更多函数/数据能力 | [换算](CALCULATOR-CONVERSIONS.md)、[对照](CALCULATOR-PARITY.md)、[Raycast](https://manual.raycast.com/calculator) |
 | TOOL-03 | 系统词典查询 | 部分实现 | 启用词库差异、真实按键与字典跳转 | [细项](TODO.md) |
 | TOOL-04 | Emoji 与符号搜索、常用、复制/粘贴 | 部分实现 | 实体按键、组合字符和跨应用粘贴验收 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/emoji-symbols) |
@@ -318,3 +318,8 @@
 维护记录：2026-11-30，EXTRA-01 / `feat/drop-shelf-context-menu`：浮动暂存架内容新增文件右键菜单，移除只处理对应暂存记录，待合并。
 
 维护记录：2026-11-28，EXTRA-02 / `fix/drop-shelf-listener-latency`：缩短自动入架监听延迟，截图复查仅探测候选，下载按最早稳定期限复查。合成验证见 [下载与暂存架联动](DOWNLOADS-SHELF.md)，未覆盖安装。
+
+维护记录：2026-12-02，TOOL-01：移除读取图标时启动系统「快捷指令」的路径，图标请求仅发送给已运行的进程；关闭时继续通过系统命令行读取目录，显示缓存图标或默认图标。修复分支 `fix/shortcuts-passive-launch`。605 项 Swift、80 项发布脚本测试与快捷指令合成目录／文件夹／执行回归通过；实机确认命令行可在系统 App 关闭时读取目录，修复版尚未安装，冷启动界面待验收。
+维护记录：2026-12-02，BASE-02 / `fix/compact-glass-gap`：紧凑栏停稳前逐步关闭玻璃融合，保留展开和收起的过渡。隔离原生窗口截图确认默认深浅外观和两种自定义主题的间隙透明，圆钮点击回归通过；待合并，未安装。
+
+维护记录：2026-12-02，BASE-02 / `fix/compact-glass-gap`：紧凑栏进入带筛选的扩展页时，筛选控件等待圆钮融合后随窗口淡入，完全显示后才接收点击或辅助功能焦点。待合并，安装版动画待验收。

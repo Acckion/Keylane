@@ -200,84 +200,69 @@ final class SystemShortcutsController: ObservableObject {
 
     private func refreshIcons(force: Bool) {
         guard active, loadsIcons, iconAccess != .loading, !entries.isEmpty else { return }
-        let ids = entries.map(\.id)
         let prompt = iconPermissionRequested
+        iconPermissionRequested = false
+        // Listing and running shortcuts use the CLI. Artwork is optional and must
+        // never start the graphical app, even when entering Shortcuts settings.
+        guard let application = ShortcutIconReader.runningApplication() else { return }
+        let ids = entries.map(\.id)
         let previousAccess = iconAccess
         let needsImages = force || prompt || previousAccess != .allowed || Set(ids) != Set(icons.keys)
-        iconPermissionRequested = false
         iconAccess = .loading
         let ticket = iconGeneration
         let request = DispatchWorkItem {}
         iconRequest = request
 
-        let load: () -> Void = { [weak self] in
-            guard let self, self.iconGeneration == ticket, self.active else { return }
-            self.iconQueue.async { [weak self] in
-                guard !request.isCancelled else { return }
-                let permission = ShortcutIconReader.permissionStatus(prompt: prompt)
-                guard permission == noErr else {
-                    DispatchQueue.main.async {
-                        guard let self, self.iconGeneration == ticket else { return }
-                        if !self.icons.isEmpty { self.icons = [:] }
-                        self.finishIconRefresh(permission == -1743 || permission == -1744 ? .denied : .unavailable,
-                                               ids: ids)
-                    }
-                    return
-                }
-                if !needsImages {
-                    DispatchQueue.main.async {
-                        guard let self, self.iconGeneration == ticket else { return }
-                        self.finishIconRefresh(.allowed, ids: ids)
-                    }
-                    return
-                }
-                var rendered: [String: CGImage] = [:]
-                var denied = false
-                for id in ids where !request.isCancelled {
-                    do { rendered[id] = try ShortcutIconReader.image(id: id) }
-                    catch let error as NSError {
-                        if error.code == -1743 || error.code == -1744 { denied = true; break }
-                        if error.code == -1712 || error.code == -600 { break }
-                    }
-                }
-                let result = rendered
-                let authorizationLost = denied
-                DispatchQueue.main.async {
-                    guard let self, self.iconGeneration == ticket, self.active else { return }
-                    if authorizationLost {
-                        self.icons = [:]
-                        self.finishIconRefresh(.denied, ids: ids)
-                        return
-                    }
-                    let currentIDs = Set(self.entries.map(\.id))
-                    self.icons = result.filter { currentIDs.contains($0.key) }.mapValues {
-                        NSImage(cgImage: $0, size: .zero)
-                    }
-                    self.finishIconRefresh(self.icons.isEmpty ? .unavailable : .allowed, ids: ids)
-                    UtilityVerification.record("shortcut-icons", count: self.icons.count)
-                }
-            }
-        }
-
-        let identifier = ShortcutIconReader.bundleIdentifier
-        if !NSRunningApplication.runningApplications(withBundleIdentifier: identifier).isEmpty {
-            load()
-        } else if !prompt && previousAccess != .inactive {
-            // A passive refresh must not launch Shortcuts just to check artwork.
-            iconAccess = previousAccess
-        } else if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) {
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.activates = false
-            configuration.addsToRecentItems = false
-            NSWorkspace.shared.openApplication(at: url, configuration: configuration) { [weak self] app, error in
+        iconQueue.async { [weak self] in
+            guard !request.isCancelled else { return }
+            let permission = ShortcutIconReader.permissionStatus(in: application, prompt: prompt)
+            guard permission == noErr else {
                 DispatchQueue.main.async {
                     guard let self, self.iconGeneration == ticket else { return }
-                    if app == nil || error != nil { self.iconAccess = .unavailable }
-                    else { load() }
+                    if permission == -1743 || permission == -1744 { self.icons = [:] }
+                    self.finishIconRefresh(permission == -1743 || permission == -1744 ? .denied : .unavailable,
+                                           ids: ids)
+                }
+                return
+            }
+            if !needsImages {
+                DispatchQueue.main.async {
+                    guard let self, self.iconGeneration == ticket else { return }
+                    self.finishIconRefresh(.allowed, ids: ids)
+                }
+                return
+            }
+            var rendered: [String: CGImage] = [:]
+            var denied = false
+            var disconnected = false
+            for id in ids where !request.isCancelled {
+                do { rendered[id] = try ShortcutIconReader.image(id: id, in: application) }
+                catch let error as NSError {
+                    if error.code == -1743 || error.code == -1744 { denied = true; break }
+                    if error.code == -1712 || error.code == -600 { disconnected = true; break }
                 }
             }
-        } else {
-            iconAccess = .unavailable
+            let result = rendered
+            let authorizationLost = denied
+            let targetDisconnected = disconnected
+            DispatchQueue.main.async {
+                guard let self, self.iconGeneration == ticket, self.active else { return }
+                if authorizationLost {
+                    self.icons = [:]
+                    self.finishIconRefresh(.denied, ids: ids)
+                    return
+                }
+                if targetDisconnected {
+                    self.finishIconRefresh(.unavailable, ids: ids)
+                    return
+                }
+                let currentIDs = Set(self.entries.map(\.id))
+                self.icons = result.filter { currentIDs.contains($0.key) }.mapValues {
+                    NSImage(cgImage: $0, size: .zero)
+                }
+                self.finishIconRefresh(self.icons.isEmpty ? .unavailable : .allowed, ids: ids)
+                UtilityVerification.record("shortcut-icons", count: self.icons.count)
+            }
         }
     }
 

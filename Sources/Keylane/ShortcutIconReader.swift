@@ -6,16 +6,30 @@ import ImageIO
 enum ShortcutIconReader {
     static let bundleIdentifier = "com.apple.shortcuts"
 
-    static func permissionStatus(prompt: Bool) -> OSStatus {
-        let target = NSAppleEventDescriptor(bundleIdentifier: bundleIdentifier)
+    static func runningApplication() -> NSRunningApplication? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+            .first { !$0.isTerminated && $0.processIdentifier > 0 }
+    }
+
+    private static func target(for application: NSRunningApplication) -> NSAppleEventDescriptor? {
+        guard application.bundleIdentifier == bundleIdentifier, !application.isTerminated,
+              application.processIdentifier > 0 else { return nil }
+        // A PID cannot be resolved into a fresh launch if Shortcuts quits.
+        return NSAppleEventDescriptor(processIdentifier: application.processIdentifier)
+    }
+
+    static func permissionStatus(in application: NSRunningApplication, prompt: Bool) -> OSStatus {
+        guard let target = target(for: application) else { return OSStatus(procNotFound) }
         let eventClass = code("core")
         let eventID = code("getd")
         return AEDeterminePermissionToAutomateTarget(target.aeDesc, eventClass, eventID, prompt)
     }
 
-    static func image(id: String) throws -> CGImage? {
+    static func image(id: String, in application: NSRunningApplication) throws -> CGImage? {
         guard UUID(uuidString: id) != nil else { return nil }
-        let target = NSAppleEventDescriptor(bundleIdentifier: bundleIdentifier)
+        guard let target = target(for: application) else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(procNotFound))
+        }
         let shortcut = specifier(class: "srct", form: "ID  ", key: NSAppleEventDescriptor(string: id),
                                  container: .null())
         let icon = specifier(class: "prop", form: "prop", key: .init(typeCode: code("sico")),

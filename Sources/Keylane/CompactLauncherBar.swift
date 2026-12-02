@@ -81,7 +81,9 @@ struct CompactLauncherBar<Search: View>: View, Animatable {
         ZStack(alignment: .topLeading) {
             // Glass samples the backdrop. Keep the text editor and glyphs out
             // of its compositing pass so the placeholder and caret stay crisp.
-            GlassEffectContainer(spacing: 12) {
+            // Keep the morph as controls approach, but stop blending before they settle
+            // into their 8-point gaps. Use presentation progress so reversals stay smooth.
+            GlassEffectContainer(spacing: 12 * (1 - range(progress, from: 0.88, to: 1))) {
                 ZStack(alignment: .topLeading) {
                     if glassOpacity > 0 {
                         CompactLauncherMaterial(shape: Capsule(), width: searchWidth, height: diameter, reduceTransparency: reduceTransparency)
