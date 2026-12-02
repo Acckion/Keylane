@@ -157,7 +157,14 @@ controller.endPresentation()
 RunLoop.current.run(until: Date().addingTimeInterval(0.15))
 precondition(controller.detail == nil && controller.thumbnail == nil && !controller.loadingDetail)
 controller.search("")
-wait("reopen after cancelling an in-flight preview") { controller.detail?.item.id == image.id && controller.thumbnail != nil }
+wait("reopen selects first result and replaces cancelled preview") { controller.selectedID == controller.items.first?.id && controller.detail?.item.id == controller.items.first?.id && !controller.loadingDetail }
+controller.select(controller.items.last!.id)
+let browsedID = controller.selectedID
+controller.reload()
+wait("refresh preserves current browsing selection") { !controller.searching && controller.detail?.item.id == browsedID }
+precondition(controller.selectedID == browsedID)
+controller.resetPresentationSelection()
+wait("launcher show resets selection to first result") { controller.selectedID == controller.items.first?.id && controller.detail?.item.id == controller.items.first?.id && !controller.loadingDetail }
 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 let file = root.appendingPathComponent("fixture.txt"); try Data("OWN FIXTURE".utf8).write(to: file)
 board.clearContents(); board.writeObjects([file as NSURL]); controller.poll()

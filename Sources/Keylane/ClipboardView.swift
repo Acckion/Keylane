@@ -46,7 +46,10 @@ struct ClipboardHistoryView: View {
                 }
             }
         }
-        .onAppear { controller.reload() }
+        .onAppear { controller.resetPresentationSelection() }
+        .onReceive(NotificationCenter.default.publisher(for: .launcherShown)) { _ in
+            controller.resetPresentationSelection()
+        }
         .onReceive(controller.$status.combineLatest(controller.$accessMessage)
             .map { status, accessMessage in accessMessage.isEmpty ? status : accessMessage }
             .removeDuplicates()) { message in
