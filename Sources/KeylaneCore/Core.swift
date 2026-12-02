@@ -310,8 +310,10 @@ public struct Record: Identifiable, Codable, Equatable {
 }
 public enum StoreError: Error { case sqlite(String); case incompatibleVersion(Int32) }
 public final class Store {
+    private let syncLock: NSRecursiveLock
     private var db: OpaquePointer?
     public init(url: URL) throws {
+        let gate = SyncMutationLock.database(url); syncLock = gate; gate.lock(); defer { gate.unlock() }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard sqlite3_open(url.path, &db) == SQLITE_OK else { throw StoreError.sqlite("Cannot open database") }
         do {
@@ -323,6 +325,7 @@ public final class Store {
                 PRAGMA busy_timeout=2000;
                 PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, updated REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS synced_snippet_approvals(id TEXT PRIMARY KEY, approved_digest TEXT);
                 CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(id UNINDEXED,title,body);
                 """)
             if version < 2 { try removeLegacyNotes() }
@@ -360,10 +363,21 @@ public final class Store {
     private func write(_ sql: String, _ values: [String]) throws { let stmt = try statement(sql, values); defer { sqlite3_finalize(stmt) }; guard sqlite3_step(stmt) == SQLITE_DONE else { throw StoreError.sqlite(String(cString: sqlite3_errmsg(db))) } }
     public func save(_ record: Record) throws { try save([record]) }
 
-    public func save(_ records: [Record]) throws {
+    public func save(_ records: [Record]) throws { try save(records, fromSync: false) }
+    public func saveSyncedSnippet(_ record: Record) throws {
+        guard record.kind == "snippet", record.id.hasPrefix("snippet:") else { throw SyncError.invalidData }
+        try save([record], fromSync: true)
+    }
+    private func save(_ records: [Record], fromSync: Bool) throws {
+        syncLock.lock(); defer { syncLock.unlock() }
+        defer { NotificationCenter.default.post(name: .keylaneSyncSourceChanged, object: nil) }
         try execute("BEGIN IMMEDIATE")
         do {
             for record in records {
+                if fromSync {
+                    let changed = try self.record(id: record.id) != record
+                    try write("INSERT INTO synced_snippet_approvals(id,approved_digest) VALUES(?,NULL) ON CONFLICT(id) DO UPDATE SET approved_digest=CASE WHEN ?='1' THEN NULL ELSE approved_digest END", [record.id, changed ? "1" : "0"])
+                }
                 let values = [record.id, record.kind, record.title, record.body, String(record.updated)]
                 try write("INSERT INTO records VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING", values)
                 if sqlite3_changes(db) == 0 {
@@ -379,7 +393,44 @@ public final class Store {
             throw error
         }
     }
-    public func remove(id: String) throws { try execute("BEGIN IMMEDIATE"); do { try write("DELETE FROM records WHERE id=?",[id]); try write("DELETE FROM records_fts WHERE id=?",[id]); try execute("COMMIT") } catch { try? execute("ROLLBACK"); throw error } }
+    public func remove(id: String) throws { syncLock.lock(); defer { syncLock.unlock() }; defer { NotificationCenter.default.post(name: .keylaneSyncSourceChanged, object: nil) }; try execute("BEGIN IMMEDIATE"); do { try write("DELETE FROM records WHERE id=?",[id]); try write("DELETE FROM records_fts WHERE id=?",[id]); try write("DELETE FROM synced_snippet_approvals WHERE id=?",[id]); try execute("COMMIT") } catch { try? execute("ROLLBACK"); throw error } }
+    // Approval is local metadata, never a Record field or transport payload. Binding it
+    // to the exact saved record invalidates it on either remote or local content changes.
+    public func snippetsRequiringExpansionApproval() throws -> Set<String> {
+        syncLock.lock(); defer { syncLock.unlock() }
+        return try Set(records(kind: "snippet").filter { try requiresExpansionApproval($0) }.map { String($0.id.dropFirst("snippet:".count)) })
+    }
+    private func requiresExpansionApproval(_ record: Record) throws -> Bool {
+        let stmt = try statement("SELECT approved_digest FROM synced_snippet_approvals WHERE id=?", [record.id])
+        defer { sqlite3_finalize(stmt) }
+        let status = sqlite3_step(stmt)
+        if status == SQLITE_DONE { return false } // Existing local snippets retain their behavior.
+        guard status == SQLITE_ROW else { throw StoreError.sqlite(String(cString: sqlite3_errmsg(db))) }
+        guard let digest = sqlite3_column_text(stmt, 0) else { return true }
+        return String(cString: digest) != SyncHash.digest(try SyncHash.encode(record))
+    }
+    public func snippetMayExpand(_ snippet: Snippet) throws -> Bool {
+        syncLock.lock(); defer { syncLock.unlock() }
+        guard let record = try record(id: "snippet:" + snippet.id), record.kind == "snippet",
+              try Snippet.fromRecord(record) == snippet else { return false }
+        return try !requiresExpansionApproval(record)
+    }
+    public func approveSyncedSnippetExpansion(_ expected: Snippet) throws {
+        syncLock.lock(); defer { syncLock.unlock() }
+        guard let record = try record(id: "snippet:" + expected.id), record.kind == "snippet",
+              try Snippet.fromRecord(record) == expected else { throw SyncError.cancelled }
+        try write("INSERT INTO synced_snippet_approvals(id,approved_digest) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET approved_digest=excluded.approved_digest",
+                  [record.id, SyncHash.digest(try SyncHash.encode(record))])
+    }
+    public func record(id: String) throws -> Record? {
+        let stmt = try statement("SELECT id,kind,title,body,updated FROM records WHERE id=?", [id])
+        defer { sqlite3_finalize(stmt) }
+        let status = sqlite3_step(stmt)
+        if status == SQLITE_DONE { return nil }
+        guard status == SQLITE_ROW else { throw StoreError.sqlite(String(cString: sqlite3_errmsg(db))) }
+        func text(_ index: Int32) -> String { String(cString: sqlite3_column_text(stmt, index)) }
+        return Record(id: text(0), kind: text(1), title: text(2), body: text(3), updated: sqlite3_column_double(stmt, 4))
+    }
     public func records(kind: String) throws -> [Record] {
         let stmt = try statement("SELECT id,kind,title,body,updated FROM records WHERE kind=? ORDER BY updated DESC,id ASC", [kind]); defer { sqlite3_finalize(stmt) }; var result: [Record] = []
         while true { let status = sqlite3_step(stmt); if status == SQLITE_DONE { break }; guard status == SQLITE_ROW else { throw StoreError.sqlite(String(cString: sqlite3_errmsg(db))) }; func text(_ index: Int32) -> String { String(cString: sqlite3_column_text(stmt,index)) }; result.append(Record(id: text(0), kind: text(1), title: text(2), body: text(3), updated: sqlite3_column_double(stmt,4))) }; return result

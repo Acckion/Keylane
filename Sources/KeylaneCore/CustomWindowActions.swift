@@ -124,6 +124,10 @@ public struct WindowActionsArchive: Codable {
         self.actions = actions
     }
 
+    public func save(to defaults: UserDefaults) throws {
+        guard isValid else { throw SyncError.invalidData }
+        try ShortcutContentTrust(defaults: defaults).writeDefinitions(ShortcutContentTrust.windowStorageKey, data: SyncHash.encode(self))
+    }
     public var isValid: Bool {
         version == 1 && actions.count <= 500 && Set(actions.map(\.id)).count == actions.count
             && actions.allSatisfy(\.isValid)

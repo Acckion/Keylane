@@ -7,7 +7,7 @@ final class WindowManagementController: ObservableObject {
     static let editorPage = PageID(rawValue: "WindowActionEditor")
     static let layoutPage = PageID(rawValue: "WindowLayoutEditor")
     static let coordinatesPage = PageID(rawValue: "WindowCoordinates")
-    static let customPrefix = "window-custom:"
+    static let customPrefix = ShortcutContentTrust.windowPrefix
 
     let preferences = WindowManagementPreferences()
     @Published private(set) var actions: [CustomWindowAction] = []
@@ -40,6 +40,7 @@ final class WindowManagementController: ObservableObject {
     private var layoutPathPanel: NSOpenPanel?
     private var grid: WindowGridPanel?
     private var gridRequest: NavigationScanRequest?
+    private var syncChanges: AnyCancellable?
     private let storageKey = "windowManagement.customActions"
 
     init(model: Model, permission: PermissionFeature) {
@@ -48,6 +49,12 @@ final class WindowManagementController: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: storageKey),
            let archive = try? JSONDecoder().decode(WindowActionsArchive.self, from: data), archive.isValid {
             actions = archive.actions
+        }
+        syncChanges = NotificationCenter.default.publisher(for: .keylaneSyncApplied).sink { [weak self] note in
+            guard let self, let categories = note.userInfo?["categories"] as? Set<SyncCategory>, categories.contains(.layouts),
+                  let data = UserDefaults.standard.data(forKey: self.storageKey),
+                  let archive = try? JSONDecoder().decode(WindowActionsArchive.self, from: data), archive.isValid else { return }
+            self.actions = archive.actions
         }
     }
 
@@ -112,7 +119,20 @@ final class WindowManagementController: ObservableObject {
 
     func run(_ item: CustomWindowAction, origin: LauncherCommandOrigin) {
         guard permission.available, let delegate = NSApp.delegate as? Delegate else { return }
-        if origin == .shortcut { delegate.rememberPreviousApplication() }
+        if origin == .shortcut {
+            let trust = ShortcutContentTrust(defaults: .standard)
+            guard let payload = try? ShortcutContentTrust.windowPayload(item), trust.approvedVersion(item.commandID, payload: payload) != nil else { return }
+            delegate.rememberPreviousApplication()
+            if item.windows != nil {
+                guard let windows = try? trust.freezeLayout(item, resolving: { [weak model] id in
+                    guard let model, let link = model.quicklinks.links.first(where: { $0.id == id }),
+                          trust.matches(id, payload: try ShortcutContentTrust.linkPayload(link)) else { throw SyncError.cancelled }
+                    return try model.quicklinks.resolvedLayoutURL(id: id).absoluteString
+                }) else { return }
+                applyLayout(windows, layout: item)
+                return
+            }
+        }
         if let geometry = item.geometry { manage(.place(.custom(geometry)), app: delegate.previousApplication) }
         else if let windows = item.windows { applyLayout(windows, layout: item) }
     }
@@ -287,7 +307,8 @@ final class WindowManagementController: ObservableObject {
     private func persist(_ next: [CustomWindowAction]) -> Bool {
         let archive = WindowActionsArchive(actions: next)
         guard archive.isValid, let data = try? JSONEncoder().encode(archive) else { return false }
-        UserDefaults.standard.set(data, forKey: storageKey)
+        do { try ShortcutContentTrust(defaults: .standard).writeDefinitions(storageKey, data: data) }
+        catch { self.error = "无法保存窗口动作内容版本。"; return false }
         actions = next
         return true
     }

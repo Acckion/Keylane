@@ -16,6 +16,7 @@ final class Model: ObservableObject {
     }()
 
     let updates = KeylaneReleaseCheck()
+    lazy var cloudSync = CloudSyncController(model: self)
     private let dataStoreURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Keylane/data.sqlite")
     @Published var error = ""
@@ -231,6 +232,48 @@ final class Model: ObservableObject {
             return nil
         }
     }()
+    func syncDidApply(_ categories: Set<SyncCategory>) {
+        let defaults = UserDefaults.standard
+        if categories.contains(.preferences) {
+            appearance = defaults.string(forKey: "appearance") ?? "system"
+            interfaceSize = defaults.string(forKey: "interfaceSize") ?? "medium"
+            windowMode = defaults.string(forKey: "windowMode") ?? "expanded"
+            placement = defaults.string(forKey: "placement") ?? "activeScreen"
+            navigation = defaults.string(forKey: "navigation") ?? "arrows"
+            launcherReturnDelay = LauncherReturnDelay(rawValue: defaults.integer(forKey: "launcherReturnDelay")) ?? .after90Seconds
+            launcherEscapeBehavior = LauncherEscapeBehavior(rawValue: defaults.string(forKey: "launcherEscapeBehavior") ?? "") ?? .backOrClose
+            windowActivationBehavior = WindowActivationBehavior(rawValue: defaults.string(forKey: "windowActivationBehavior") ?? "") ?? .systemDefault
+            pageNavigationKeys = PageNavigationKeys(rawValue: defaults.string(forKey: "pageNavigationKeys") ?? "") ?? .brackets
+            escapeClosesUtilityWindows = defaults.object(forKey: "escapeClosesUtilityWindows") as? Bool ?? true
+            rootSearchSensitivity = LauncherSearchRanking.Sensitivity(rawValue: defaults.string(forKey: "rootSearchSensitivity") ?? "") ?? .low
+        }
+        if categories.contains(.commands) {
+            aliases = defaults.dictionary(forKey: "aliases") as? [String: String] ?? [:]
+            favorites = Set(defaults.stringArray(forKey: "favorites") ?? [])
+            favoriteOrder = defaults.stringArray(forKey: "favoriteOrder") ?? []
+            cloudSync.refreshShortcutInbox()
+        }
+        if categories.contains(.quicklinks) { quicklinks.load() }
+        if categories.contains(.snippets) { snippets.reloadFromSync() }
+        if categories.contains(.clipboard) { clipboard.reloadFromSync() }
+        if categories.contains(.extensions) {
+            clipboard.primaryAction = ClipboardPrimaryAction(rawValue: defaults.string(forKey: "clipboardPrimaryAction") ?? "") ?? .paste
+            clipboard.prefersPlainText = defaults.bool(forKey: "clipboardPrefersPlainText")
+            clipboard.showsLinkVisuals = defaults.object(forKey: "clipboardShowsLinkVisuals") as? Bool ?? true
+            let timeout = defaults.integer(forKey: "clipboardSequenceTimeout")
+            clipboard.sequenceTimeout = ClipboardController.sequenceTimeouts.contains(timeout) ? timeout : 30
+            clipboard.sequenceAddsNewline = defaults.bool(forKey: "clipboardSequenceAddsNewline")
+            let columns = defaults.integer(forKey: "emojiColumns")
+            emoji.columns = EmojiSearchController.columnCounts.contains(columns) ? columns : 8
+            let tone = defaults.integer(forKey: "emojiSkinTone")
+            emoji.skinTone = EmojiSearchController.skinTones.indices.contains(tone) ? tone : 0
+            emoji.primaryAction = EmojiSearchController.PrimaryAction(rawValue: defaults.string(forKey: "emojiPrimaryAction") ?? "") ?? .paste
+            let screenshotColumns = defaults.integer(forKey: "screenshotColumns")
+            screenshots.columns = ScreenshotLibrary.columnCounts.contains(screenshotColumns) ? screenshotColumns : ScreenshotLibrary.columnCounts.lowerBound
+        }
+        rootSearchUpdates.send()
+    }
+
     func setModuleEnabled(_ id: ModuleID, _ enabled: Bool) {
         guard let registry = launcherModules, registry.setModuleEnabled(id, enabled) else { return }
         commandSearch.invalidate()
@@ -584,14 +627,22 @@ final class Model: ObservableObject {
     func updateShortcut(_ action: String, value: Shortcut?) throws {
         var proposed = bindings
         proposed[action] = value
-        try updateShortcuts(proposed)
+        try updateShortcuts(proposed, touched: [action])
     }
 
-    func updateShortcuts(_ proposed: [String: Shortcut]) throws {
-        let data = try JSONEncoder().encode(proposed)
-        try (NSApp.delegate as? Delegate)?.shortcuts.apply(proposed)
+    func updateShortcuts(_ proposed: [String: Shortcut], touched: Set<String> = []) throws {
+        try SyncedShortcutInbox(defaults: .standard).saveLocal(proposed, touched: touched) {
+            try (NSApp.delegate as? Delegate)?.shortcuts.apply($0)
+        }
         bindings = proposed
-        UserDefaults.standard.set(data, forKey: "shortcuts")
+        cloudSync.refreshShortcutInbox()
+    }
+    func approveSyncedShortcut(_ expected: SyncedShortcutInbox.Candidate) throws {
+        let inbox = SyncedShortcutInbox(defaults: .standard)
+        guard try inbox.activeBindings() == bindings else { throw ConfigurationError("本机快捷键配置已改变，请重新载入后核对。") }
+        bindings = try inbox.approve(expected) {
+            try (NSApp.delegate as? Delegate)?.shortcuts.apply($0)
+        }
     }
     func setHyperKey(_ value: Bool) {
         if value {
@@ -1248,6 +1299,11 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 catch { self.model.error = error.localizedDescription }
             }.store(in: &shortcutRegistrationChanges)
         }
+        NotificationCenter.default.publisher(for: .keylaneShortcutContentChanged).receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.shortcuts.removeStaleRegistrations()
+                self?.model.cloudSync.refreshShortcutInbox()
+            }.store(in: &shortcutRegistrationChanges)
         shortcuts.fired = { [weak self] action in
             guard let self else { return }
             if action == "launcher" { self.show() }

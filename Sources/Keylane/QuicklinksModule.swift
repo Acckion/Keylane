@@ -73,6 +73,10 @@ enum QuicklinksModule {
                 guard let link = controller.links.first(where: { $0.id == id.rawValue }) else { return nil }
                 return { [weak model] in
                     guard let model else { return }
+                    if origin == .shortcut {
+                        guard let payload = try? ShortcutContentTrust.linkPayload(link),
+                              ShortcutContentTrust(defaults: .standard).approvedVersion(link.id, payload: payload) != nil else { return }
+                    }
                     argumentsReturn = model.pageID == listID ? listID : .root
                     if controller.launch(link, presentParameters: { model.openPage(argumentsID, origin: origin) }) {
                         (NSApp.delegate as? Delegate)?.hideLauncher()
@@ -233,6 +237,7 @@ enum QuicklinksModule {
            providers: [provider(.exact(.init(rawValue: QuicklinkLibrary.legacyID))), provider(.prefix("quicklink:")),
                        googleSearch(controller)],
            pages: [list, editPage, arguments], settings: [settings], services: [.init(start: controller.load, stop: controller.stop)],
+           syncContributions: [.init(category: .quicklinks, make: { _ in QuicklinksSyncParticipant() })],
            searchUpdates: [ViewObservation.changes(controller.$links)],
            dynamicCommandSettings: .init(
                model: model, items: { controller.links }, title: \.title, commandID: \.id,

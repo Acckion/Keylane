@@ -33,6 +33,9 @@ jobs:
           sw_vers
           swift --version
           test "$(uname -m)" = arm64
+          # Same job only, with exact input/output verification by the helper.
+          # No cross-run cache or release/SwiftPM/Swift Build object reuse.
+          printf 'KEYLANE_FILE_TEST_CACHE=%s/keylane-file-core-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: Validate version and branch policy
         id: version
         run: python3 scripts/check-version.py --sync-policy
@@ -85,6 +88,10 @@ jobs:
         run: |
           swiftc -O scripts/sample-process-resources.swift -o /private/tmp/keylane-resource-sampler
           /private/tmp/keylane-resource-sampler --self-check
+      - name: iCloud sync isolated conversation integration
+        env:
+          KEYLANE_SYNC_HEADLESS: "1"
+        run: bash scripts/verify-icloud-sync-ui.sh
       - name: AI shared conversation and vision integration
         run: bash scripts/verify-file-ai.sh
       - name: AI native file tools and approval integration
