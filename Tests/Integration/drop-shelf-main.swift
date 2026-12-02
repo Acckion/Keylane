@@ -188,7 +188,11 @@ for (index, name) in ["promise-one.txt", "promise-two.txt"].enumerated() {
 let failing = ShelfTestPromise("failed.txt", fail: true)
 expect(window.receivePromises([failing]), "failed import accepted asynchronously")
 for _ in 0..<100 where !window.feedbackText.contains("synthetic promise failure") { drain(0.05) }
-expect(window.feedbackText.contains("synthetic promise failure") && populatedBadge.isHidden, "provider failure replaces the spinner with an error")
+expect(window.feedbackText.contains("synthetic promise failure") && populatedBadge.isHidden && window.frame == populatedLoadingFrame,
+       "provider failure replaces the spinner with an error without resizing")
+expect(descendantViews(window.contentView!).compactMap { $0 as? NSTextField }.contains {
+    !$0.isHiddenOrHasHiddenAncestor && $0.stringValue.contains("synthetic promise failure")
+}, "provider failure feedback is still visibly displayed")
 expect(shelves.store!.shelf(window.shelfID)!.items.count == 6, "failure adds no false file")
 let slow = ShelfTestPromise("cancelled.txt", delay: 0.4)
 expect(window.receivePromises([slow]), "cancelled import starts")
