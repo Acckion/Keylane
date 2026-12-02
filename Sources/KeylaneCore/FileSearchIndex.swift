@@ -804,15 +804,21 @@ public final class FileSearchIndex {
                 """)
     }
 
-    /// Drop only this root's proof before posting any non-atomic index changes.
-    /// A crash cannot leave a partial scan looking complete.
-    public func beginVolumeRecovery(root: String, requiring prior: VolumeRecoveryRecord? = nil) throws -> VolumeRecoveryScan? {
+    /// Drop this root's proof on reconciliation or startup recovery. A shallow
+    /// live replay can retain its previous *historical* point while doing no
+    /// metadata work: the triggers retire it atomically with any actual mutation.
+    /// The previous point never covers new work; restart still validates the
+    /// anchor and replays device history from that point.
+    public func beginVolumeRecovery(root: String, requiring prior: VolumeRecoveryRecord? = nil,
+                                    retainingPriorDuringShallowReplay: Bool = false) throws -> VolumeRecoveryScan? {
         guard activeVolumeRecoveryScans[root] == nil else { return nil }
         var scan: VolumeRecoveryScan?
         try transaction {
             if let prior, try volumeRecovery(root: root) != prior { return }
             try prepareVolumeRecoveryProtection()
-            try invalidateVolumeRecovery(root: root)
+            if !retainingPriorDuringShallowReplay || prior == nil {
+                try invalidateVolumeRecovery(root: root)
+            }
             scan = .init(root: root, id: UUID(), owner: ObjectIdentifier(self), dataVersion: try dataVersion(), prior: prior)
         }
         activeVolumeRecoveryScans[root] = scan?.id
@@ -839,8 +845,12 @@ public final class FileSearchIndex {
         var saved = false
         try transaction {
             guard isCurrent(), try dataVersion() == scan.dataVersion, isCurrent() else { return }
-            let json = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
-            try write("INSERT INTO file_volume_recovery(root,state) VALUES(?,?) ON CONFLICT(root) DO UPDATE SET state=excluded.state", [scan.root, json])
+            // Compare the decoded record, not JSON byte order (retry paths are
+            // a Set). A metadata mutation may already have retired the old row.
+            if try volumeRecovery(root: scan.root) != record {
+                let json = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
+                try write("INSERT INTO file_volume_recovery(root,state) VALUES(?,?) ON CONFLICT(root) DO UPDATE SET state=excluded.state", [scan.root, json])
+            }
             saved = true
         }
         return saved

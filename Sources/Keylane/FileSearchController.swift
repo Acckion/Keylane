@@ -1446,7 +1446,12 @@ final class FileSearchController: ObservableObject {
         restoringIndex = false
         indexFailure = nil
         indexing = true; indexStatus = paths == nil ? "正在建立文件索引…" : "正在更新文件索引…"; inaccessible = []
-        let session = FileScanSession(token: token, options: config, usesTransientSeen: paths == nil)
+        // Real shallow notifications still reconcile removed/replaced paths, so
+        // keep the same transactional marks, but never persist the scratch rows.
+        let shallowLiveScan = reason == "file-events" && startupVolumes == nil && !force
+            && paths != nil && recursivePaths?.isEmpty == true
+            && paths?.isDisjoint(with: config.roots) == true
+        let session = FileScanSession(token: token, options: config, usesTransientSeen: paths == nil || shallowLiveScan)
         scanSession = session
         scanWork.submit { [weak self] _ in
             guard let self else { return }
@@ -1509,7 +1514,8 @@ final class FileSearchController: ObservableObject {
             }
             do {
                 for (root, seed) in seeds {
-                    if let scan = try write({ try $0.beginVolumeRecovery(root: root, requiring: seed.prior) }) {
+                    if let scan = try write({ try $0.beginVolumeRecovery(root: root, requiring: seed.prior,
+                        retainingPriorDuringShallowReplay: shallowLiveScan && retainingNativeCursor) }) {
                         nativeScans.append((seed, scan))
                     } else if seed.prior != nil && !retainingNativeCursor {
                         DispatchQueue.main.async {
