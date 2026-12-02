@@ -251,9 +251,7 @@ final class Model: ObservableObject {
             aliases = defaults.dictionary(forKey: "aliases") as? [String: String] ?? [:]
             favorites = Set(defaults.stringArray(forKey: "favorites") ?? [])
             favoriteOrder = defaults.stringArray(forKey: "favoriteOrder") ?? []
-            if let data = defaults.data(forKey: "shortcuts"), let proposed = try? JSONDecoder().decode([String: Shortcut].self, from: data) {
-                do { try updateShortcuts(proposed) } catch { self.error = "同步的快捷键存在冲突，请在快捷键设置中检查。" }
-            }
+            cloudSync.refreshShortcutInbox()
         }
         if categories.contains(.quicklinks) { quicklinks.load() }
         if categories.contains(.snippets) { snippets.reloadFromSync() }
@@ -629,14 +627,22 @@ final class Model: ObservableObject {
     func updateShortcut(_ action: String, value: Shortcut?) throws {
         var proposed = bindings
         proposed[action] = value
-        try updateShortcuts(proposed)
+        try updateShortcuts(proposed, touched: [action])
     }
 
-    func updateShortcuts(_ proposed: [String: Shortcut]) throws {
-        let data = try JSONEncoder().encode(proposed)
-        try (NSApp.delegate as? Delegate)?.shortcuts.apply(proposed)
+    func updateShortcuts(_ proposed: [String: Shortcut], touched: Set<String> = []) throws {
+        try SyncedShortcutInbox(defaults: .standard).saveLocal(proposed, touched: touched) {
+            try (NSApp.delegate as? Delegate)?.shortcuts.apply($0)
+        }
         bindings = proposed
-        UserDefaults.standard.set(data, forKey: "shortcuts")
+        cloudSync.refreshShortcutInbox()
+    }
+    func approveSyncedShortcut(_ expected: SyncedShortcutInbox.Candidate) throws {
+        let inbox = SyncedShortcutInbox(defaults: .standard)
+        guard try inbox.activeBindings() == bindings else { throw ConfigurationError("本机快捷键配置已改变，请重新载入后核对。") }
+        bindings = try inbox.approve(expected) {
+            try (NSApp.delegate as? Delegate)?.shortcuts.apply($0)
+        }
     }
     func setHyperKey(_ value: Bool) {
         if value {

@@ -11,6 +11,9 @@ final class CloudSyncController: ObservableObject {
     @Published private(set) var counts: [SyncCategory: Int] = [:]
     @Published private(set) var folderName: String
     @Published private(set) var categories: Set<SyncCategory>
+    @Published var shortcutApproval: SyncedShortcutInbox.Candidate?
+    @Published private(set) var pendingShortcuts: [SyncedShortcutInbox.Candidate] = []
+    private var shortcutInboxCache: (inbox: Data?, active: Data?)?
     private let defaults: UserDefaults
     private let local: URL
     private let deviceID: UUID
@@ -39,10 +42,40 @@ final class CloudSyncController: ObservableObject {
         folderName = defaults.string(forKey: "sync.folderName") ?? "未选择"
         local = localDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Keylane/Sync", isDirectory: true)
     }
+    func refreshShortcutInbox() {
+        let marker = (inbox: defaults.data(forKey: SyncedShortcutInbox.storageKey), active: defaults.data(forKey: "shortcuts"))
+        if let cached = shortcutInboxCache, cached.inbox == marker.inbox, cached.active == marker.active { return }
+        shortcutInboxCache = marker
+        do {
+            let next = try SyncedShortcutInbox(defaults: defaults).pending()
+            if pendingShortcuts != next { pendingShortcuts = next }
+        }
+        catch { pendingShortcuts = []; status = "无法读取本机快捷键待批准记录。" }
+    }
+    func shortcutTitle(_ candidate: SyncedShortcutInbox.Candidate) -> String {
+        model?.launcherModules?.shortcutCommandGroups.flatMap(\.commands)
+            .first { $0.declaration.id.rawValue == candidate.command }?.declaration.title ?? candidate.command
+    }
+    func reviewShortcut(_ candidate: SyncedShortcutInbox.Candidate) { shortcutApproval = candidate }
+    func shortcutReviewText(_ candidate: SyncedShortcutInbox.Candidate) -> String {
+        ["命令：" + candidate.command,
+         "本机当前：" + (candidate.localBinding?.label ?? "未绑定"),
+         "将批准：" + (candidate.shortcut?.label ?? "移除本机绑定"),
+         "仅在这台 Mac 生效；候选或本机绑定变化后，此次确认失效。"].joined(separator: "\n")
+    }
+    func approveShortcut(_ expected: SyncedShortcutInbox.Candidate) {
+        defer { shortcutApproval = nil; refreshShortcutInbox() }
+        guard let model else { return }
+        do {
+            try model.approveSyncedShortcut(expected)
+            status = expected.shortcut == nil ? "已批准移除此本机绑定。" : "已批准此命令的本机快捷键。"
+        } catch { status = (error as? LocalizedError)?.errorDescription ?? "绑定或候选已改变，请重新核对后批准。" }
+    }
     func start() {
         guard !started else { return }; started = true
+        refreshShortcutInbox()
         let signal = DispatchSource.makeUserDataAddSource(queue: .main)
-        signal.setEventHandler { [weak self] in self?.schedule() }; signal.resume(); changeSignal = signal
+        signal.setEventHandler { [weak self] in self?.refreshShortcutInbox(); self?.schedule() }; signal.resume(); changeSignal = signal
         // Notifications originate on database queues. Merge them without synchronously waiting
         // on the UI or allocating one main-queue callback for each imported history row.
         changes = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: nil) { _ in signal.add(data: 1) }

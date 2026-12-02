@@ -353,7 +353,68 @@ func verifyCommandConflictCategoryIsolation() throws {
     bDefaults.set(try SyncHash.encode(["synthetic-local-command": Shortcut(key: 13, modifiers: 2048)]), forKey: "shortcuts")
     _ = try SyncEngine.run(local: lb, transport: transport, participants: [bCommands, bChat, bSnippets], name: "B")
     let bindings = try JSONDecoder().decode([String: Shortcut].self, from: bDefaults.data(forKey: "shortcuts")!)
-    try check(bindings["synthetic-remote-command"] == key && bindings["synthetic-local-command"]?.key == 13)
+    try check(bindings["synthetic-remote-command"] == nil && bindings["synthetic-local-command"]?.key == 13)
+    let inbox = SyncedShortcutInbox(defaults: bDefaults)
+    let candidate = try inbox.pending().first { $0.command == "synthetic-remote-command" }!
+    let approved = try inbox.approve(candidate) { proposed in
+        try check(proposed["synthetic-remote-command"] == key)
+    }
+    try check(approved["synthetic-remote-command"] == key)
     try check(try files.contentsOfDirectory(atPath: lb.appendingPathComponent("Intents").path).isEmpty)
     print("Production command adapter conflict/retry isolation passed; chats/snippets proceed; no system hotkeys registered")
+}
+
+func verifySyncedShortcutQuarantine(defaults: UserDefaults) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("keylane-sync-shortcut-wire-" + UUID().uuidString)
+    let suite = "org.keylane.tests.synced-shortcut-peer." + UUID().uuidString
+    let peerDefaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: root); peerDefaults.removePersistentDomain(forName: suite) }
+    let command = "synthetic-state-only-action"
+    let old = Shortcut(key: 1, modifiers: 2048), next = Shortcut(key: 2, modifiers: 4096)
+    defaults.set(try SyncHash.encode([command: old]), forKey: "shortcuts")
+    defer { defaults.removeObject(forKey: "shortcuts"); defaults.removeObject(forKey: SyncedShortcutInbox.storageKey) }
+    peerDefaults.set(try SyncHash.encode([command: next]), forKey: "shortcuts")
+    let source = CommandsSyncParticipant(defaults: peerDefaults), target = CommandsSyncParticipant(defaults: defaults)
+    let local = root.appendingPathComponent("local"), peer = root.appendingPathComponent("peer")
+    let transport = try SyncDriveTransport(directory: root.appendingPathComponent("cloud"))
+    _ = try SyncEngine.run(local: peer, transport: transport, participants: [source], name: "Synthetic peer")
+    _ = try SyncEngine.run(local: local, transport: transport, participants: [target], name: "Synthetic local")
+    let inbox = SyncedShortcutInbox(defaults: defaults)
+    try check(try inbox.activeBindings()[command] == old && inbox.wireBindings()[command] == next)
+    let candidate = try inbox.pending().first { $0.command == command }!
+    let controller = CloudSyncController(model: nil, defaults: defaults, localDirectory: root.appendingPathComponent("Sync"))
+    controller.refreshShortcutInbox()
+    try check(controller.pendingShortcuts.contains(candidate))
+    let before = try target.current(id: "shortcut/" + command)
+    let originalStamps = try transport.manifests().flatMap(\.entries).filter { $0.id == "shortcut/" + command }.map(\.stamp)
+    _ = try inbox.approve(candidate) { proposed in try check(proposed[command] == next) }
+    controller.refreshShortcutInbox()
+    try check(controller.pendingShortcuts.isEmpty)
+    try check(try target.current(id: "shortcut/" + command) == before)
+    _ = try SyncEngine.run(local: local, transport: transport, participants: [target], name: "Synthetic local")
+    let stamps = try transport.manifests().flatMap(\.entries).filter { $0.id == "shortcut/" + command }.map(\.stamp)
+    try check(stamps.sorted() == originalStamps.sorted())
+    for payload in try target.snapshot().values.values {
+        let text = String(decoding: payload, as: UTF8.self)
+        try check(!text.contains(candidate.id.uuidString) && !text.contains("localBinding") && !text.contains("invalidReceipt"))
+    }
+    // A peer change stays a new local proposal; a deletion invalidates its old UI action.
+    peerDefaults.set(try SyncHash.encode([command: old]), forKey: "shortcuts")
+    _ = try SyncEngine.run(local: peer, transport: transport, participants: [source], name: "Synthetic peer")
+    _ = try SyncEngine.run(local: local, transport: transport, participants: [target], name: "Synthetic local")
+    let stale = try inbox.pending().first { $0.command == command }!
+    controller.refreshShortcutInbox()
+    controller.reviewShortcut(stale)
+    try check(controller.shortcutReviewText(stale).contains(command) && controller.shortcutReviewText(stale).contains(old.label))
+    peerDefaults.set(try SyncHash.encode([String: Shortcut]()), forKey: "shortcuts")
+    _ = try SyncEngine.run(local: peer, transport: transport, participants: [source], name: "Synthetic peer")
+    _ = try SyncEngine.run(local: local, transport: transport, participants: [target], name: "Synthetic local")
+    controller.refreshShortcutInbox()
+    try check(controller.shortcutApproval == stale) // Confirmation data never retargets to a new candidate.
+    do { _ = try inbox.approve(controller.shortcutApproval!) { _ in throw SyncFixtureFailure(line: #line) }; throw SyncFixtureFailure(line: #line) }
+    catch SyncError.cancelled { }
+    try check(try inbox.activeBindings()[command] == next)
+    let deletion = try inbox.pending().first { $0.command == command }!
+    try check(deletion.shortcut == nil && deletion.id != stale.id)
+    print("Production shortcut wire/inbox passed: active binding preserved, precise local approval, no trust upload or approval echo, remote deletion invalidates stale UI action; no registration or execution")
 }

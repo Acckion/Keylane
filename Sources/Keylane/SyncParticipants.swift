@@ -171,10 +171,8 @@ final class CommandsSyncParticipant: MainThreadSyncParticipant {
         for (id, alias) in defaults.dictionary(forKey: "aliases") as? [String: String] ?? [:] {
             values["alias/" + id] = try SyncHash.encode(alias)
         }
-        if let data = defaults.data(forKey: "shortcuts") {
-            for (id, shortcut) in try JSONDecoder().decode([String: Shortcut].self, from: data) {
-                values["shortcut/" + id] = try SyncHash.encode(shortcut)
-            }
+        for (id, shortcut) in try SyncedShortcutInbox(defaults: defaults).wireBindings() {
+            values["shortcut/" + id] = try SyncHash.encode(shortcut)
         }
         if let order = defaults.stringArray(forKey: "favoriteOrder") { values["favorite-order"] = try SyncHash.encode(order) }
         for id in defaults.stringArray(forKey: "favorites") ?? [] {
@@ -188,12 +186,7 @@ final class CommandsSyncParticipant: MainThreadSyncParticipant {
             aliases[command] = try data.map { try JSONDecoder().decode(String.self, from: $0) }
             defaults.set(aliases, forKey: "aliases")
         } else if id.hasPrefix("shortcut/") {
-            let command = String(id.dropFirst(9))
-            var bindings = try defaults.data(forKey: "shortcuts").map { try JSONDecoder().decode([String: Shortcut].self, from: $0) } ?? [:]
-            let shortcut = try data.map { try JSONDecoder().decode(Shortcut.self, from: $0) }
-            bindings[command] = shortcut
-            guard ShortcutValidation.conflict(in: bindings) == nil else { throw ConfigurationError("同步快捷键与本机快捷键冲突，请先在快捷键设置中调整。") }
-            defaults.set(try SyncHash.encode(bindings), forKey: "shortcuts")
+            try SyncedShortcutInbox(defaults: defaults).receive(command: String(id.dropFirst(9)), data: data)
         } else if id == "favorite-order" {
             if let data {
                 let order = try JSONDecoder().decode([String].self, from: data)

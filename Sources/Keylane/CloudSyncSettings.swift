@@ -25,6 +25,16 @@ struct CloudSyncSettings: View {
                     }
                 }
             }
+            if !sync.pendingShortcuts.isEmpty {
+                SettingsGroup("待批准的全局快捷键") {
+                    ForEach(sync.pendingShortcuts) { candidate in
+                        SettingsRow(sync.shortcutTitle(candidate), detail: "命令：" + candidate.command + "\n本机：" + (candidate.localBinding?.label ?? "未绑定") + "；同步候选：" + (candidate.shortcut?.label ?? "移除绑定") + (candidate.invalidReceipt == nil ? "\n批准前保留本机现有绑定。" : "\n收到无效更新，请先在本机快捷键设置中调整。")) {
+                            Button(candidate.shortcut == nil ? "核对移除…" : "核对并批准…") { sync.reviewShortcut(candidate) }
+                                .disabled(candidate.invalidReceipt != nil)
+                        }
+                    }
+                }
+            }
             if !sync.devices.isEmpty {
                 SettingsGroup("已同步的设备") {
                     ForEach(sync.devices, id: \.device) { device in
@@ -40,8 +50,17 @@ struct CloudSyncSettings: View {
                 SettingsRow("iCloud Drive 隐私", detail: "同步文件包含你选择的内容；有权访问共享文件夹的人可以读取。iCloud 的传输与账户保护由 Apple 提供。") { EmptyView() }
             }
         }.settingsAnchor(SettingsItem.cloudSync)
+            .confirmationDialog("批准同步全局快捷键？", isPresented: Binding(
+                get: { sync.shortcutApproval != nil },
+                set: { if !$0 { sync.shortcutApproval = nil } }
+            ), titleVisibility: .visible, presenting: sync.shortcutApproval) { candidate in
+                Button(candidate.shortcut == nil ? "批准移除" : "批准此组合键") { sync.approveShortcut(candidate) }
+                Button("取消", role: .cancel) { sync.shortcutApproval = nil }
+            } message: { candidate in Text(sync.shortcutReviewText(candidate)) }
+            .onDisappear { sync.shortcutApproval = nil }
     }
     private func detail(_ category: SyncCategory) -> String? {
+        if category == .commands { return "远端快捷键先作为候选保留，须在这台 Mac 批准当前命令和准确组合键后才启用。" }
         if category == .clipboard { return "独立选择是否同步文字、富文本、图片及文件引用；不会上传引用的原文件。" }
         if category == .snippets { return "同步内容可查看和手动使用；首次导入或远端修改后，须在本机允许该片段自动展开。" }
         if category == .chats { return "包含对话文字、标题、置顶和项目；聊天附件、项目目录授权和模型连接保留在本机。" }

@@ -153,6 +153,7 @@ enum ConfigurationTransfer {
                         read: { defaults.persistentDomain(forName: domain) ?? [:] }, persist: { value in
                             defaults.setPersistentDomain(value, forName: domain); return defaults.synchronize()
                         })
+                    try SyncedShortcutInbox(defaults: defaults).invalidatePendingAfterImport()
                     try? FileManager.default.removeItem(at: directory.appendingPathComponent("last-import.plist"))
                     notice("已应用 Raycast 导入", "资料已在启动前合并。请检查导入结果；可在高级设置中撤销上次导入。")
                 } catch {
@@ -167,6 +168,7 @@ enum ConfigurationTransfer {
                 }
             }
             if try ConfigurationTransaction.finish(defaults: defaults, domain: domain, directory: directory) {
+                try SyncedShortcutInbox(defaults: defaults).invalidatePendingAfterImport()
                 try? FileManager.default.removeItem(at: directory.appendingPathComponent("raycast-last.plist"))
                 notice("已应用待处理配置", "配置已在启动前恢复。可在高级设置中撤销上次导入；请检查热键与链接是否符合预期。")
             }
