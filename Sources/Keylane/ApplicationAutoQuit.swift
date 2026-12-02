@@ -17,6 +17,7 @@ final class ApplicationAutoQuit: ObservableObject {
 
     static let intervals = [1, 3, 5, 10, 15, 30, 60, 120]
     static let useDefault = -1
+    private static let protectionCheckInterval: TimeInterval = 5
     private static let defaultKey = "applicationAutoQuitDefaultMinutes"
     private static let key = "applicationAutoQuitRules"
     @Published private(set) var rules: [String: Rule]
@@ -25,6 +26,9 @@ final class ApplicationAutoQuit: ObservableObject {
     private let workspace = NSWorkspace.shared
     private var observations: [NSObjectProtocol] = []
     private var timer: Timer?
+    #if KEYLANE_AUTO_QUIT_TESTING
+    var testHasScheduledCheck: Bool { timer?.isValid == true }
+    #endif
     private let protectionQueue = DispatchQueue(label: "org.keylane.applications.auto-quit.protection", qos: .utility)
     private var protectionRequest: DispatchWorkItem?
     private var checkAgain = false
@@ -68,7 +72,7 @@ final class ApplicationAutoQuit: ObservableObject {
             guard let path = $0.value.application.bundleURL?.resolvingSymlinksInPath().path else { return false }
             return rules[path]?.minutes != nil || $0.value.requested
         }
-        updateTimer()
+        check()
     }
 
     func setMinutes(_ minutes: Int, for url: URL) {
@@ -95,14 +99,15 @@ final class ApplicationAutoQuit: ObservableObject {
             $0.value.application.bundleURL?.resolvingSymlinksInPath().path != path
                 || (rules[path] != nil && $0.value.requested)
         }
-        updateTimer()
+        check()
     }
 
     func start(enabled: @escaping () -> Bool) {
         guard observations.isEmpty else { return }
         self.enabled = enabled
         let center = workspace.notificationCenter
-        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didActivateApplicationNotification,
+                     NSWorkspace.didTerminateApplicationNotification] {
             observations.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                 if let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
                     self?.inactivity.removeValue(forKey: app.processIdentifier)
@@ -122,9 +127,10 @@ final class ApplicationAutoQuit: ObservableObject {
                 case NSWorkspace.sessionDidResignActiveNotification: self.sessionActive = false
                 default: self.sessionActive = true
                 }
+                self.check()
             })
         }
-        updateTimer()
+        check()
     }
 
     func stop() {
@@ -143,22 +149,16 @@ final class ApplicationAutoQuit: ObservableObject {
         checkAgain = false
     }
 
-    private func updateTimer() {
-        guard !observations.isEmpty, !rules.isEmpty else {
-            timer?.invalidate()
-            timer = nil
-            return
-        }
-        if timer == nil {
-            let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in self?.check() }
-            RunLoop.main.add(timer, forMode: .common)
-            self.timer = timer
-        }
-        check()
+    private func scheduleCheck(after delay: TimeInterval) {
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in self?.check() }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     func check() {
-        guard sessionActive, !sleeping, enabled(), !rules.isEmpty,
+        timer?.invalidate()
+        timer = nil
+        guard !observations.isEmpty, sessionActive, !sleeping, enabled(), !rules.isEmpty,
               let foregroundPID = workspace.frontmostApplication?.processIdentifier else {
             cancelProtectionCheck()
             inactivity.removeAll()
@@ -175,10 +175,13 @@ final class ApplicationAutoQuit: ObservableObject {
                   let bundleID = app.bundleIdentifier, bundleID != "com.apple.finder", configuredBundleIDs.contains(bundleID),
                   let url = app.bundleURL?.resolvingSymlinksInPath(), let rule = rules[url.path],
                   rule.bundleID == bundleID, rule.minutes.map(Self.intervals.contains) ?? true else { return nil }
+            if let state = inactivity[app.processIdentifier], state.application == app, state.requested { return nil }
             return (app, url, rule.minutes ?? defaultMinutes)
         }
-        let running = Set(candidates.map { $0.0.processIdentifier })
-        inactivity = inactivity.filter { running.contains($0.key) }
+        let pending = Set(candidates.map { $0.0.processIdentifier })
+        inactivity = inactivity.filter { pid, state in
+            pending.contains(pid) || (state.requested && !state.application.isTerminated && pid != foregroundPID)
+        }
         guard !candidates.isEmpty else { return }
         let request = DispatchWorkItem {}
         protectionRequest = request
@@ -191,35 +194,48 @@ final class ApplicationAutoQuit: ObservableObject {
                 self.protectionRequest = nil
                 let repeatCheck = self.checkAgain
                 self.checkAgain = false
-                self.apply(media, to: candidates, at: self.uptime())
-                if repeatCheck { self.check() }
+                if repeatCheck {
+                    // Rebuild the candidate list after a workspace change before acting.
+                    self.check()
+                } else if let delay = self.apply(media, to: candidates, at: self.uptime()) {
+                    self.scheduleCheck(after: delay)
+                }
             }
         }
     }
 
     private func apply(_ media: ApplicationAutoQuitProtection, to candidates: [(NSRunningApplication, URL, Int)],
-                       at now: TimeInterval) {
+                       at now: TimeInterval) -> TimeInterval? {
         guard sessionActive, !sleeping, enabled(),
-              let foregroundPID = workspace.frontmostApplication?.processIdentifier else { return }
+              let foregroundPID = workspace.frontmostApplication?.processIdentifier else { return nil }
+        var nextDelay: TimeInterval?
+        func consider(_ delay: TimeInterval) { nextDelay = min(nextDelay ?? delay, delay) }
         for (app, url, minutes) in candidates {
             let pid = app.processIdentifier
             guard !app.isTerminated, !app.isActive, pid != foregroundPID else { continue }
             if media.protects(pid: pid, bundleID: app.bundleIdentifier) {
-                if inactivity[pid]?.requested != true { inactivity.removeValue(forKey: pid) }
+                inactivity.removeValue(forKey: pid)
+                consider(Self.protectionCheckInterval)
                 continue
             }
             if inactivity[pid]?.application != app {
                 inactivity[pid] = Inactivity(application: app, since: now)
             }
-            guard var state = inactivity[pid], !state.requested,
-                  now - state.since >= TimeInterval(minutes * 60),
-                  !app.isActive, workspace.frontmostApplication?.processIdentifier != pid else { continue }
+            guard var state = inactivity[pid], !state.requested else { continue }
+            let remaining = TimeInterval(minutes * 60) - (now - state.since)
+            if remaining > 0 {
+                // A protection interval before the deadline must still reset the idle clock.
+                consider(min(remaining, Self.protectionCheckInterval))
+                continue
+            }
+            guard !app.isActive, workspace.frontmostApplication?.processIdentifier != pid else { continue }
             state.requested = true
             inactivity[pid] = state
             if !app.terminate() {
                 (NSApp.delegate as? Delegate)?.toast.show("无法自动退出「\(app.localizedName ?? url.lastPathComponent)」。", style: .failure)
             }
         }
+        return nextDelay
     }
 }
 

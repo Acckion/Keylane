@@ -24,6 +24,33 @@ final class ScreenshotCatalogTests: XCTestCase {
         XCTAssertEqual(media.items.filter { $0.kind == .movie }.count, 1)
     }
 
+    func testIncomingProbeReadsFreshMetadataAndRejectsRemovedOrLinkedFiles() throws {
+        let fm = FileManager.default
+        let fixture = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = fixture.appendingPathComponent("watched", isDirectory: true)
+        let child = root.appendingPathComponent("child", isDirectory: true)
+        let outside = fixture.appendingPathComponent("outside", isDirectory: true)
+        try fm.createDirectory(at: child, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: fixture) }
+        let rewritten = root.appendingPathComponent("Screenshot rewritten.png")
+        let removed = root.appendingPathComponent("Screenshot removed.png")
+        let replaced = root.appendingPathComponent("Screenshot replaced.png")
+        let escaped = child.appendingPathComponent("Screenshot escaped.png")
+        for url in [rewritten, removed, replaced, escaped] { try Data([1]).write(to: url) }
+        let initial = ScreenshotCatalog.scan(folders: [root], includeAllMedia: false).items.map {
+            IncomingFile(url: $0.url, modified: $0.modified, size: Int64($0.size))
+        }
+        try Data([1, 2, 3]).write(to: rewritten)
+        try fm.removeItem(at: removed)
+        try fm.removeItem(at: replaced)
+        try fm.createSymbolicLink(at: replaced, withDestinationURL: rewritten)
+        try fm.moveItem(at: child, to: outside)
+        try fm.createSymbolicLink(at: child, withDestinationURL: outside)
+        let confirmed = try ScreenshotCatalog.recheckIncoming(initial, in: [root])
+        XCTAssertEqual(confirmed.map { $0.url.lastPathComponent }, [rewritten.lastPathComponent])
+        XCTAssertEqual(confirmed.first?.size, 3)
+    }
+
     func testRelativeDatesUseLocalCalendarWithExclusiveEnd() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.firstWeekday = 2

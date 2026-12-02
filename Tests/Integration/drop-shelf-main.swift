@@ -1031,6 +1031,72 @@ if CommandLine.arguments.contains("--manager-preview") {
     }
     previewWindow.close(); previewModel.dropShelf.stop(); previewModel.menuBar.shutdown(); NSApp.delegate = nil
 }
+// Exercise the actual handoff into an AppKit shelf from production folder watchers.
+do {
+    let watch = fixtures.appendingPathComponent("WatchLatency", isDirectory: true)
+    let shots = watch.appendingPathComponent("Shots", isDirectory: true)
+    let downloads = watch.appendingPathComponent("Downloads", isDirectory: true)
+    let oldShot = shots.appendingPathComponent("Screenshot baseline.png")
+    let oldDownload = downloads.appendingPathComponent("baseline.txt")
+    let screenshot = shots.appendingPathComponent("Screenshot latency.png")
+    let temporary = downloads.appendingPathComponent("latency.zip.crdownload")
+    let completed = downloads.appendingPathComponent("latency.zip")
+    for folder in [shots, downloads] {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    let bytes = try Data(contentsOf: imageURL)
+    try bytes.write(to: oldShot)
+    try Data([0]).write(to: oldDownload)
+    let suite = "org.keylane.test.shelf-latency." + UUID().uuidString
+    let configuration = UserDefaults(suiteName: suite)!
+    defer { configuration.removePersistentDomain(forName: suite) }
+    try configuration.set(JSONEncoder().encode([ScreenshotScope(path: shots.path, bookmark: nil)]), forKey: "screenshotScopes")
+    try configuration.set(JSONEncoder().encode(ScreenshotScope(path: downloads.path, bookmark: nil)), forKey: "downloads.folder")
+    let library = ScreenshotLibrary(defaults: configuration)
+    let downloader = DownloadsController(defaults: configuration)
+    defer { library.enabled = false; downloader.setEnabled(false) }
+    var handoff: [String: TimeInterval] = [:]
+    func add(_ urls: [URL], source: DropShelfController.AutomaticSource) -> Bool {
+        for url in urls { handoff[url.lastPathComponent] = ProcessInfo.processInfo.systemUptime }
+        return shelves.addAutomaticFiles(urls, source: source)
+    }
+    library.addToShelf = { add($0, source: .screenshot) }
+    downloader.addAutomaticallyToShelf = { add($0, source: .download) }
+    library.autoShelf = true; library.enabled = true; library.start()
+    downloader.autoShelf = true; downloader.setEnabled(true)
+    func waitFor(_ condition: () -> Bool) {
+        let deadline = ProcessInfo.processInfo.systemUptime + 8
+        while !condition(), ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+    }
+    waitFor { library.results.count == 1 && downloader.files.count == 1 }
+    expect(library.results.count == 1 && downloader.files.count == 1 && handoff.isEmpty, "watch latency fixture seeds baseline without opening shelves")
+    library.stop()
+
+    func measure(_ url: URL, action: () throws -> Void) throws {
+        let began = ProcessInfo.processInfo.systemUptime
+        try action()
+        func visibleShelf() -> DropShelfWindow? {
+            NSApp.windows.compactMap { $0 as? DropShelfWindow }.first { panel in
+                panel.controller === shelves && panel.isVisible && panel.alphaValue > 0.5
+                    && shelves.store?.shelf(panel.shelfID)?.items.contains { $0.title == url.lastPathComponent } == true
+            }
+        }
+        waitFor { visibleShelf() != nil }
+        guard let panel = visibleShelf(), let delivered = handoff[url.lastPathComponent] else {
+            expect(false, "watcher opens a populated, visible shelf")
+            return
+        }
+        let visible = ProcessInfo.processInfo.systemUptime
+        print(String(format: "MEASURE watcher %@: handoff %.3f s, populated window %.3f s, window stage %.3f s",
+                     url.lastPathComponent, delivered - began, visible - began, visible - delivered))
+        shelves.removeManagedShelf(panel.shelfID)
+    }
+    try measure(screenshot) { try bytes.write(to: screenshot, options: .atomic) }
+    try Data([1]).write(to: temporary)
+    try measure(completed) { try FileManager.default.moveItem(at: temporary, to: completed) }
+}
 if CommandLine.arguments.contains("--image-preview") {
     try shelves.store!.remove(window.shelfID)
     try shelves.store!.addFile(imageURL, to: window.shelfID)
