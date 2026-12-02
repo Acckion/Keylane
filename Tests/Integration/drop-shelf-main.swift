@@ -51,7 +51,7 @@ final class ShelfTestMultiPromise: DropShelfReceiving {
 final class ShelfTestDragInfo: NSObject, NSDraggingInfo {
     var draggingDestinationWindow: NSWindow?
     let draggingPasteboard: NSPasteboard
-    var draggingSource: Any? { nil }
+    var draggingSource: Any?
     var draggingSourceOperationMask: NSDragOperation { .copy }
     var draggingLocation: NSPoint = .zero
     var draggedImageLocation: NSPoint { .zero }
@@ -293,6 +293,48 @@ expect(!emptyDragShelf.isVisible, "unused drag-triggered empty shelf closes when
 expect(populatedDragShelf.isVisible, "populated drag-triggered shelf remains open")
 expect(manualEmptyShelf.isVisible, "manually opened empty shelf is not auto-closed")
 populatedDragShelf.close(); manualEmptyShelf.close()
+do {
+    let reorderShelf = shelves.create()!
+    let store = shelves.store!
+    try store.addText("first", to: reorderShelf.shelfID)
+    try store.addText("second", to: reorderShelf.shelfID)
+    reorderShelf.refresh()
+    let originalIDs = store.shelf(reorderShelf.shelfID)!.items.map(\.id)
+    let reorderBoard = NSPasteboard(name: .init("org.keylane.test.shelf-reorder." + UUID().uuidString))
+    let reorderItem = NSPasteboardItem()
+    reorderItem.setString(originalIDs[0].uuidString, forType: DropShelfController.marker)
+    reorderBoard.writeObjects([reorderItem])
+    let info = ShelfTestDragInfo(window: reorderShelf, board: reorderBoard)
+    info.draggingSource = reorderShelf.table
+    let dragPreview = descendantViews(reorderShelf.contentView!).compactMap { $0 as? DropShelfPreview }.first!
+    let archive = store.directory.appendingPathComponent("shelves.json")
+    let backup = store.directory.appendingPathComponent("shelves-before-reorder-test.json")
+    try FileManager.default.moveItem(at: archive, to: backup)
+    let rejected: Bool
+    let feedbackBeforeFinishing: String
+    let feedbackAfterFinishing: String
+    do {
+        defer {
+            try! FileManager.default.removeItem(at: archive)
+            try! FileManager.default.moveItem(at: backup, to: archive)
+        }
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: false)
+        rejected = !reorderShelf.tableView(reorderShelf.table, acceptDrop: info, row: originalIDs.count, dropOperation: .above)
+        feedbackBeforeFinishing = reorderShelf.feedbackText
+        dragPreview.ended?([])
+        feedbackAfterFinishing = reorderShelf.feedbackText
+    }
+    expect(rejected && store.shelf(reorderShelf.shelfID)!.items.map(\.id) == originalIDs,
+           "a failed internal reorder is rejected and rolls back its provisional order")
+    expect(!feedbackBeforeFinishing.isEmpty && feedbackAfterFinishing == feedbackBeforeFinishing &&
+           !feedbackAfterFinishing.contains("已调整暂存顺序"), "drag completion preserves reorder failure feedback")
+    expect(reorderShelf.tableView(reorderShelf.table, acceptDrop: info, row: originalIDs.count, dropOperation: .above),
+           "internal reorder can succeed after restoring storage")
+    dragPreview.ended?(.move)
+    expect(reorderShelf.feedbackText == "已调整暂存顺序" && store.shelf(reorderShelf.shelfID)!.items.map(\.id) == Array(originalIDs.reversed()),
+           "only persisted internal reorder reports success")
+    reorderShelf.close()
+}
 let glassButtons = descendantViews(window.contentView!).compactMap { $0 as? NSButton }.filter { $0.action == NSSelectorFromString("closeShelf") || $0.action == NSSelectorFromString("disclosureAction") }
 expect(window.contentView is LauncherGlassView, "shelf uses the shared Launcher window glass at the root")
 expect(glassButtons.count == 2 && glassButtons.allSatisfy { !$0.isBordered && $0.superview?.subviews.count == 2 }, "corner actions overlay the shared glass surface without a second bezel")
@@ -741,12 +783,32 @@ expect(screenshotShelf.table.selectedRowIndexes.isEmpty, "clicking grid padding 
 expect(screenshotShelf.dropOverlay.primaryMouseTarget(at: finderLabelPoint) === finderButton,
        "the Finder control still keeps its click action")
 
+// This fixture stays on the background resource budget (no persistent grid thumbnails).
+// An unchanged poll must keep the rendered tile alive rather than relying on a cache hit.
 screenshotShelf.refreshFiles()
 screenshotShelf.contentView!.layoutSubtreeIfNeeded()
-let rebuiltScreenshotRow = screenshotGrid.view(atColumn: 0, row: 0, makeIfNecessary: true) as! NSStackView
-let rebuiltScreenshotPreview = (rebuiltScreenshotRow.arrangedSubviews[0] as! DropShelfTile).preview!
-let rebuiltSize = rebuiltScreenshotPreview.imageView.image!.size
-expect(abs(rebuiltSize.width / rebuiltSize.height - 1.6) < 0.03, "reference polling keeps a decoded screenshot visible immediately after the grid is rebuilt")
+let unchangedRow = screenshotGrid.view(atColumn: 0, row: 0, makeIfNecessary: true) as! NSStackView
+let unchangedPreview = (unchangedRow.arrangedSubviews[0] as! DropShelfTile).preview!
+expect(unchangedPreview === screenshotPreview && abs(unchangedPreview.imageView.image!.size.width /
+       unchangedPreview.imageView.image!.size.height - 1.6) < 0.03,
+       "unchanged reference polling preserves the rendered grid tile and its decoded thumbnail")
+
+let changedImage = NSImage(size: NSSize(width: 80, height: 160), flipped: false) { rect in
+    NSColor.systemOrange.setFill(); rect.fill(); return true
+}
+let changedFile = fixtures.appendingPathComponent("Screenshot-1.png")
+try NSBitmapImageRep(data: changedImage.tiffRepresentation!)!.representation(using: .png, properties: [:])!.write(to: changedFile)
+try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: changedFile.path)
+screenshotShelf.refreshFiles()
+screenshotShelf.contentView!.layoutSubtreeIfNeeded()
+let changedRow = screenshotGrid.view(atColumn: 0, row: 0, makeIfNecessary: true) as! NSStackView
+let changedPreview = (changedRow.arrangedSubviews[0] as! DropShelfTile).preview!
+func hasChangedThumbnail() -> Bool {
+    guard let size = changedPreview.imageView.image?.size, size.height > 0 else { return false }
+    return abs(size.width / size.height - 0.5) < 0.03
+}
+for _ in 0..<40 where !hasChangedThumbnail() { drain(0.05) }
+expect(hasChangedThumbnail(), "polling still refreshes the thumbnail after a real source edit")
 
 let currentGridRow = screenshotGrid.view(atColumn: 0, row: 0, makeIfNecessary: true) as! NSStackView
 currentGridRow.layoutSubtreeIfNeeded()

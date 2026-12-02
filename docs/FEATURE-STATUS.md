@@ -167,7 +167,7 @@
 | TEAM-02 | 企业 SSO、SCIM、MDM 和管理控制 | 待确认范围 | 调查所需服务、身份及设备管理基础设施，再确定批次 | [Raycast 企业功能目录](https://manual.raycast.com/) |
 | SERVICE-01 | 账号、计费与 AI Credits | 待确认范围 | Keylane 当前以用户自己的模型连接为主，商业服务方案另定 | [提供方](AI-PROVIDERS.md)、[Raycast AI Credits](https://manual.raycast.com/ai/ai-credits) |
 | EXTRA-01 | 暂存架、内容投放与桌面管理 | 部分实现 | 网格管理、显式关闭空架后保留、搜索中横向选卡待合并；真实 Finder 拖放待验收 | [暂存架](DROP-SHELF.md)、[PR #211](https://github.com/Acckion/Keylane/pull/211) |
-| EXTRA-02 | 下载扩展及截图/下载自动入架 | 部分实现；独立分组与窗口避让已合入；监听延迟优化待合并 | 真实下载完成识别、首次授权及自动投放安装版验收 | [下载联动](DOWNLOADS-SHELF.md) |
+| EXTRA-02 | 下载扩展及截图/下载自动入架 | 部分实现；独立分组、窗口避让和监听延迟优化已合入 | 真实下载完成识别、首次授权及自动投放安装版验收 | [下载联动](DOWNLOADS-SHELF.md) |
 
 ## 下一步执行
 
@@ -365,3 +365,5 @@
 
 维护记录：2026-12-02，CLIP-01：剪贴板历史每次进入页面或隐藏后重新唤起 Launcher 时，默认选择当前过滤列表第一条，并重新加载对应预览；普通后台刷新保留浏览中的选择。`fix/clipboard-reopen-selection` 待合并，安装版重开及滚动定位待验收。
 验证记录：该分支完整 Debug 编译、605 项 Swift 测试及专用测试剪贴板集成回归通过；覆盖取消在途预览后重开、Launcher 重显的选择重置入口和普通刷新保留选择。尚未安装或进行前台 UI 验收。
+
+维护记录：2026-12-02，EXTRA-01 / `fix/drop-shelf-runtime-cleanup`：移除缩略图的遗留拖入回调，保留整架、窗口兜底、列表排序和刘海投放；参考未变时不重建列表/网格，排序仅在写盘成功后显示成功，待合并。

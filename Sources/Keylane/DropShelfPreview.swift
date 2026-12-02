@@ -494,8 +494,8 @@ private final class DropShelfPreviewImageView: NSImageView {
     }
 }
 
-/// Compact preview, serving as both a drop destination and drag source.
-final class DropShelfPreview: DropShelfDropView, NSDraggingSource {
+/// Item preview for display and outgoing drags; incoming drops use the shelf overlay.
+final class DropShelfPreview: NSView, NSDraggingSource {
     let imageView: NSImageView = DropShelfPreviewImageView()
     private let backImages: [NSImageView] = [DropShelfPreviewImageView(), DropShelfPreviewImageView()]
     func setImages(_ images: [NSImage]) {

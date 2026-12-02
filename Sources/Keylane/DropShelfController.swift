@@ -549,12 +549,22 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         NSWorkspace.shared.open(url, configuration: .init()) { _, error in completion(error) }
     }
     private var heldAccess: [URL] = []
-    private var dragItems: [UUID] = []
+    private var isDraggingItems = false
     private(set) var receivedDrop = false
     private(set) var receivingDrag = false
     private var receivedSequence: Int?
     private var refreshInProgress = false
-    private var internalReorder = false
+    private enum ReorderResult { case saved, failed }
+    private var reorderResult: ReorderResult?
+    private struct FileVersion: Equatable {
+        let modified: Date?
+        let size: Int64?
+        init(_ attributes: [FileAttributeKey: Any]) {
+            modified = attributes[.modificationDate] as? Date
+            size = (attributes[.size] as? NSNumber)?.int64Value
+        }
+    }
+    private var fileVersions: [UUID: FileVersion] = [:]
     var keepVisibleAfterDrop = false
     private let shelfChrome = NSStackView()
     private let entryPrompt = NSTextField(labelWithString: "放置你的内容项")
@@ -571,17 +581,16 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     private var outsideMonitors: [Any] = []
     private var detailWidth: NSLayoutConstraint?
     private let compactThumbnails = DropShelfThumbnails()
-    private var dropSurface: DropShelfDropView? { dropOverlay }
     func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard contentView?.bounds.contains(sender.draggingLocation) == true else { dropSurface?.draggingExited(sender); return [] }
-        return dropSurface?.draggingEntered(sender) ?? []
+        guard contentView?.bounds.contains(sender.draggingLocation) == true else { dropOverlay.draggingExited(sender); return [] }
+        return dropOverlay.draggingEntered(sender)
     }
     func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
-    func draggingExited(_ sender: NSDraggingInfo?) { dropSurface?.draggingExited(sender) }
-    func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { dropSurface?.prepareForDragOperation(sender) ?? false }
-    func performDragOperation(_ sender: NSDraggingInfo) -> Bool { dropSurface?.performDragOperation(sender) ?? false }
-    func concludeDragOperation(_ sender: NSDraggingInfo?) { dropSurface?.concludeDragOperation(sender) }
-    func draggingEnded(_ sender: NSDraggingInfo) { dropSurface?.draggingEnded(sender) }
+    func draggingExited(_ sender: NSDraggingInfo?) { dropOverlay.draggingExited(sender) }
+    func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { dropOverlay.prepareForDragOperation(sender) }
+    func performDragOperation(_ sender: NSDraggingInfo) -> Bool { dropOverlay.performDragOperation(sender) }
+    func concludeDragOperation(_ sender: NSDraggingInfo?) { dropOverlay.concludeDragOperation(sender) }
+    func draggingEnded(_ sender: NSDraggingInfo) { dropOverlay.draggingEnded(sender) }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.contains(.command), key(event) { return true }
         return super.performKeyEquivalent(with: event)
@@ -604,10 +613,9 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         card.autoresizingMask = [.width, .height]
         effect.contentView = card
         contentView = effect
-        let surface = DropShelfDropView(frame: card.bounds)
+        let surface = NSView(frame: card.bounds)
         surface.autoresizingMask = [.width, .height]
         card.addSubview(surface)
-        surface.unregisterDraggedTypes()
         dropOverlay.frame = card.bounds; dropOverlay.autoresizingMask = [.width, .height]
         dropOverlay.underlying = surface
         dropOverlay.willMoveShelf = { [weak self] in
@@ -652,9 +660,6 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         filename.wantsLayer = true; filename.layer?.cornerRadius = 14
         filename.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
         filename.setAccessibilityLabel("展开暂存内容")
-        preview.receive = { [weak self] in self?.receive($0, isDrag: true) ?? false }
-        preview.unregisterDraggedTypes()
-        preview.dragActivity = { [weak self] in self?.receivingDrag = $0 }
         preview.itemContextMenu = { [weak self] in
             guard let self else { return nil }
             if self.rows.count > 1 {
@@ -751,11 +756,28 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         table.setDraggingSourceOperationMask(operations, forLocal: false)
         table.setDraggingSourceOperationMask(operations, forLocal: true)
     }
+    private func displayRows() -> [DropShelfStore.Item] {
+        var values = store.shelf(shelfID)?.items ?? []
+        if sortMode == 1 { values.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending } }
+        if sortMode == 2 { values.sort { $0.kind.rawValue < $1.kind.rawValue } }
+        return values
+    }
+
     func refresh() {
         let selected = Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
-        rows = store.shelf(shelfID)?.items ?? []
-        if sortMode == 1 { rows.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending } }
-        if sortMode == 2 { rows.sort { $0.kind.rawValue < $1.kind.rawValue } }
+        rows = displayRows()
+        let ids = Set(rows.map(\.id))
+        fileVersions = fileVersions.filter { ids.contains($0.key) }
+        // Seed only new references so polling knows whether their first check changed anything.
+        for item in rows where fileVersions[item.id] == nil && (item.kind == .file || item.asset != nil) {
+            guard let url = try? store.resolve(item) else { continue }
+            let access = DropShelfFileAccess(url)
+            withExtendedLifetime(access) {
+                if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) {
+                    fileVersions[item.id] = FileVersion(attributes)
+                }
+            }
+        }
         table.reloadData(); gridTable.reloadData()
         table.selectRowIndexes(IndexSet(rows.indices.filter { selected.contains(rows[$0].id) }), byExtendingSelection: false)
         updateCompactPreview()
@@ -933,7 +955,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
                 drag.setDraggingFrame(NSRect(x: point.x - 35 + CGFloat(index % 4) * 3, y: point.y - 30, width: 70, height: 60), contents: preview.imageView.image)
                 items.append(drag)
             }
-            dragItems = rows.map(\.id)
+            isDraggingItems = !items.isEmpty
             if !items.isEmpty { dropOverlay.isHidden = true }
         } catch { releaseAccess(); message(error.localizedDescription, failed: true); return [] }
         return items
@@ -947,7 +969,6 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
             }
             let item = rows[index]
             let icon = DropShelfPreview(frame: NSRect(x: 0, y: 0, width: 110, height: 82))
-            icon.unregisterDraggedTypes()
             icon.placeholder.isHidden = true
             gridPreviews.setObject(icon, forKey: item.id as NSUUID)
             icon.showSelection(table.selectedRowIndexes.contains(index))
@@ -965,8 +986,6 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
                 self.table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
                 return self.fileContextMenu(for: self.rows[index])
             }
-            icon.receive = { [weak self] in self?.receive($0, isDrag: true) ?? false }
-            icon.dragActivity = { [weak self] in self?.receivingDrag = $0 }
             icon.operations = { [weak self] in self?.controller?.copyByDefault == true ? .copy : [.copy, .move] }
             icon.begin = { [weak self, weak icon] event in
                 guard let self, let icon else { return [] }
@@ -978,7 +997,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
                         drag.setDraggingFrame(NSRect(x: point.x - 35, y: point.y - 30, width: 70, height: 60), contents: icon.imageView.image)
                         return drag
                     }
-                    self.dragItems = selected.map(\.id)
+                    self.isDraggingItems = !items.isEmpty
                     if !items.isEmpty { self.dropOverlay.isHidden = true }
                     return items
                 } catch { self.message(error.localizedDescription, failed: true); return [] }
@@ -1299,8 +1318,16 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
         if info.draggingSource as? NSTableView === table {
             guard let text = info.draggingPasteboard.string(forType: DropShelfController.marker), let id = UUID(uuidString: text) else { return false }
-            do { internalReorder = true; try store.reorder(shelfID, item: id, before: rows.indices.contains(row) ? rows[row].id : nil); refresh(); return true }
-            catch { message(error.localizedDescription, failed: true); return false }
+            do {
+                try store.reorder(shelfID, item: id, before: rows.indices.contains(row) ? rows[row].id : nil)
+                reorderResult = .saved
+                refresh()
+                return true
+            } catch {
+                reorderResult = .failed
+                message(error.localizedDescription, failed: true)
+                return false
+            }
         }
         guard receivedSequence != info.draggingSequenceNumber else { return true }
         receivedSequence = info.draggingSequenceNumber
@@ -1438,15 +1465,19 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     }
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
         dropOverlay.isHidden = true
-        dragItems = rowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil }
+        isDraggingItems = !rowIndexes.isEmpty
     }
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         finishDrag(operation)
     }
     private func finishDrag(_ operation: NSDragOperation) {
         dropOverlay.isHidden = false
-        releaseAccess(); dragItems = []
-        if internalReorder { internalReorder = false; message("已调整暂存顺序"); return }
+        releaseAccess(); isDraggingItems = false
+        if let result = reorderResult {
+            reorderResult = nil
+            if result == .saved { message("已调整暂存顺序") }
+            return
+        }
         if !operation.isEmpty {
             refreshFiles()
             message(operation.contains(.move) ? "已由目标接收（移动）" : "已由目标接收（复制）")
@@ -1503,10 +1534,11 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         return false
     }
     func refreshFiles() {
-        guard !refreshInProgress, dragItems.isEmpty else { return }
+        guard !refreshInProgress, !isDraggingItems else { return }
         refreshInProgress = true; defer { refreshInProgress = false }
         // Resolve bookmarks again rather than retaining a stale path after a Finder move/rename.
         var missing = Set<UUID>()
+        var changedFiles = Set<UUID>()
         for item in rows where item.kind == .file || item.asset != nil {
             do {
                 let resolved: URL?
@@ -1527,7 +1559,8 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                     // Boolean existence checks also return false for permission/volume errors.
                     // Let the error-aware path below remove only definite missing-file errors.
-                    _ = try FileManager.default.attributesOfItem(atPath: url.path)
+                    let version = FileVersion(try FileManager.default.attributesOfItem(atPath: url.path))
+                    if fileVersions.updateValue(version, forKey: item.id) != version { changedFiles.insert(item.id) }
                     try store.refreshReference(item, in: shelfID, resolved: url)
                 }
             } catch {
@@ -1536,11 +1569,12 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
                 else { message(error.localizedDescription, failed: true) }
             }
         }
-        refresh()
         if !missing.isEmpty {
-            do { try store.remove(shelfID, items: missing); refresh(); message("\(missing.count) 项文件已消失，已从暂存架移除", failed: true) }
+            do { try store.remove(shelfID, items: missing); message("\(missing.count) 项文件已消失，已从暂存架移除", failed: true) }
             catch { message(error.localizedDescription, failed: true) }
         }
+        if rows.prefix(3).contains(where: { changedFiles.contains($0.id) }) { compactThumbnails.cancel() }
+        if !changedFiles.isEmpty || displayRows() != rows { refresh() }
     }
     var feedbackText: String { status.stringValue }
     private func message(_ text: String, failed: Bool = false) {
