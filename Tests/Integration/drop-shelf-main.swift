@@ -683,6 +683,9 @@ expect(gridWindow.table.selectedRowIndexes == IndexSet(integer: 1), "filename in
 nativeGrid.keyDown(with: deleteKey)
 expect(shelves.store!.shelf(gridWindow.shelfID)!.items.map(\.id) == [gridIDs[0], gridIDs[2]], "Delete removes only the filename-selected tile")
 gridWindow.close()
+// This isolated fixture does not start the app lifecycle that selects the
+// foreground resource budget. Exercise the immediate rebuild assertion with
+// foreground retention enabled; the background cache intentionally keeps nothing.
 ResourceCaches.setBackground(false)
 let screenshotShelf = shelves.create()!
 for index in 1...4 {
@@ -730,6 +733,12 @@ clickFile(at: screenshotLabel, on: screenshotShelf)
 expect(gridOpened.map(\.lastPathComponent) == ["Screenshot-1.png"], "grid filename double-click opens only its own file")
 clickFile(at: screenshotPoint, on: screenshotShelf)
 expect(gridOpened.count == 2, "the grid thumbnail is also an open target")
+let shiftedLabel = NSPoint(x: screenshotLabel.x + 3, y: screenshotLabel.y + 2)
+screenshotShelf.dropOverlay.mouseDown(with: fileClick(.leftMouseDown, at: screenshotLabel, on: screenshotShelf))
+screenshotShelf.dropOverlay.mouseDragged(with: fileClick(.leftMouseDragged, at: shiftedLabel, on: screenshotShelf))
+screenshotShelf.dropOverlay.mouseUp(with: fileClick(.leftMouseUp, at: shiftedLabel, on: screenshotShelf))
+expect(gridOpened.count == 3, "grid filename double-click survives small pointer movement")
+
 expect(contextTitles(contextMenu(at: screenshotLabel, on: screenshotShelf)) == expectedFileOptions,
        "grid file name routes to the item context menu")
 
@@ -746,11 +755,26 @@ expect(compactOpened.map(\.lastPathComponent) == [source.lastPathComponent], "co
 expect(contextTitles(contextMenu(at: compactOpenPoint, on: compactOpenShelf)) == expectedFileOptions,
        "compact single file has a context menu")
 let originalBegin = compactFilePreview.begin
-compactFilePreview.begin = { _ in [] }
-compactOpenShelf.dropOverlay.mouseDown(with: fileClick(.leftMouseDown, at: compactOpenPoint, on: compactOpenShelf))
-compactOpenShelf.dropOverlay.mouseDragged(with: fileClick(.leftMouseDragged, at: compactOpenPoint, on: compactOpenShelf))
-compactOpenShelf.dropOverlay.mouseUp(with: fileClick(.leftMouseUp, at: compactOpenPoint, on: compactOpenShelf))
-expect(compactOpened.count == 1, "a second click that becomes a drag never opens the file")
+var compactDragAttempts = 0
+compactFilePreview.begin = { _ in compactDragAttempts += 1; return [] }
+func moveDuringCompactClick(count: Int, offsets: [NSPoint], release: NSPoint) {
+    func pointForOffset(_ offset: NSPoint) -> NSPoint {
+        NSPoint(x: compactOpenPoint.x + offset.x, y: compactOpenPoint.y + offset.y)
+    }
+    compactOpenShelf.dropOverlay.mouseDown(with: fileClick(.leftMouseDown, at: compactOpenPoint, on: compactOpenShelf, count: count))
+    for offset in offsets {
+        compactOpenShelf.dropOverlay.mouseDragged(with: fileClick(.leftMouseDragged, at: pointForOffset(offset), on: compactOpenShelf, count: count))
+    }
+    compactOpenShelf.dropOverlay.mouseUp(with: fileClick(.leftMouseUp, at: pointForOffset(release), on: compactOpenShelf, count: count))
+}
+moveDuringCompactClick(count: 1, offsets: [.init(x: 2, y: 1)], release: .zero)
+expect(compactOpened.count == 1 && compactDragAttempts == 0, "first-click jitter neither opens nor begins dragging")
+moveDuringCompactClick(count: 2, offsets: [.init(x: 2, y: 1), .init(x: 4, y: 2)], release: .init(x: 4, y: 2))
+expect(compactOpened.count == 2 && compactDragAttempts == 0, "double-click survives multiple subthreshold drag events")
+moveDuringCompactClick(count: 2, offsets: [.init(x: 3, y: 0), .init(x: 6, y: 0), .init(x: 8, y: 0)], release: .zero)
+expect(compactOpened.count == 2 && compactDragAttempts == 1, "crossing the drag threshold begins once and returning cannot reopen the file")
+moveDuringCompactClick(count: 1, offsets: [.init(x: 9, y: 0)], release: .zero)
+expect(compactDragAttempts == 2 && compactOpened.count == 2, "an intentional drag still works from the first press")
 compactFilePreview.begin = originalBegin
 try shelves.store!.addFile(imageURL, to: compactOpenShelf.shelfID)
 compactOpenShelf.refresh()
@@ -760,7 +784,7 @@ expect(contextTitles(contextMenu(at: compactStackPoint, on: compactOpenShelf)) =
        "stack context menu expands rather than targeting an ambiguous item")
 clickFile(at: compactStackPoint, on: compactOpenShelf)
 drain(0.25)
-expect(compactOpenShelf.frame.width > DropShelfWindow.compactSize.width && compactOpened.count == 1,
+expect(compactOpenShelf.frame.width > DropShelfWindow.compactSize.width && compactOpened.count == 2,
        "double-clicking a compact stack opens details rather than launching multiple files")
 compactOpenShelf.close()
 let screenshotTile = screenshotRow.arrangedSubviews[0]

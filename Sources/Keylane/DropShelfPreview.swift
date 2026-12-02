@@ -557,7 +557,10 @@ final class DropShelfPreview: DropShelfDropView, NSDraggingSource {
     var selected: ((NSEvent) -> Void)?
     var doubleClicked: (() -> Void)?
     var itemContextMenu: (() -> NSMenu?)?
-    private var pendingDoubleClick: NSPoint?
+    // A drag event alone can be ordinary hand jitter. Measure cumulative motion
+    // from mouse-down before handing the gesture to AppKit's drag session.
+    private static let fileDragThreshold: CGFloat = 6
+    private var press: (point: NSPoint, opensOnRelease: Bool)?
     var begin: ((NSEvent) -> [NSDraggingItem])?
     var ended: ((NSDragOperation) -> Void)?
     var operations: () -> NSDragOperation = { [.copy, .move] }
@@ -598,18 +601,25 @@ final class DropShelfPreview: DropShelfDropView, NSDraggingSource {
         let windowPoint = superview?.convert(point, to: nil) ?? point
         return containsImage(at: windowPoint) ? self : nil
     }
+    private func reachedDragThreshold(from start: NSPoint, to point: NSPoint) -> Bool {
+        hypot(start.x - point.x, start.y - point.y) >= Self.fileDragThreshold
+    }
     override func mouseDown(with event: NSEvent) {
-        pendingDoubleClick = event.clickCount == 2 ? event.locationInWindow : nil
+        press = (event.locationInWindow, opensOnRelease: event.clickCount == 2)
         window?.makeFirstResponder(self); selected?(event)
     }
     override func mouseUp(with event: NSEvent) {
-        defer { pendingDoubleClick = nil }
-        guard let start = pendingDoubleClick,
-              hypot(start.x - event.locationInWindow.x, start.y - event.locationInWindow.y) < 4 else { return }
+        let completed = press
+        press = nil
+        guard let completed, completed.opensOnRelease,
+              !reachedDragThreshold(from: completed.point, to: event.locationInWindow) else { return }
         doubleClicked?()
     }
     override func mouseDragged(with event: NSEvent) {
-        pendingDoubleClick = nil
+        guard let press, reachedDragThreshold(from: press.point, to: event.locationInWindow) else { return }
+        // Once committed to dragging, returning to the starting point must not
+        // reopen the file or start another drag on the same mouse press.
+        self.press = nil
         guard let items = begin?(event), !items.isEmpty else { return }
         let session = beginDraggingSession(with: items, event: event, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = true
