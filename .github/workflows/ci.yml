@@ -33,6 +33,9 @@ jobs:
           sw_vers
           swift --version
           test "$(uname -m)" = arm64
+          # Same job only, with exact input/output verification by the helper.
+          # No cross-run cache or release/SwiftPM/Swift Build object reuse.
+          printf 'KEYLANE_FILE_TEST_CACHE=%s/keylane-file-core-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: Validate version and branch policy
         id: version
         run: python3 scripts/check-version.py --sync-policy
