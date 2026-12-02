@@ -39,9 +39,12 @@ public enum IncomingFiles {
 /// This is a filesystem heuristic, not a browser download-completion API.
 public struct IncomingFileTracker {
     private var known: Set<String>?
-    private var pending: [String: (file: IncomingFile, since: Date)] = [:]
+    private var pending: [String: (file: IncomingFile, since: Date, order: Int)] = [:]
     public init() {}
     public var needsRescan: Bool { !pending.isEmpty }
+    public var pendingFiles: [IncomingFile] {
+        pending.values.sorted { $0.order < $1.order }.map(\.file)
+    }
     public mutating func reset() { known = nil; pending = [:] }
     public mutating func update(_ files: [IncomingFile], now: Date = Date(), settle: TimeInterval = 2) -> [IncomingFile] {
         update(files, now: now, settleFor: { _ in settle })
@@ -58,16 +61,33 @@ public struct IncomingFileTracker {
                                 settleFor: (IncomingFile) -> TimeInterval) -> [IncomingFile] {
         let paths = Set(files.map(\.id))
         guard let old = known else { known = paths; return [] }
+        known = old.intersection(paths)
+        return advance(files.filter { !old.contains($0.id) }, now: now, settleFor: settleFor)
+    }
+
+    /// Recheck only the outstanding candidates. A missing candidate disappears without
+    /// discarding the baseline of already seen files that are not part of this probe.
+    public mutating func recheckPending(_ files: [IncomingFile], now: Date = Date(),
+                                      settleFor: (IncomingFile) -> TimeInterval) -> [IncomingFile] {
+        advance(files.filter { pending[$0.id] != nil }, now: now, settleFor: settleFor)
+    }
+
+    private mutating func advance(_ files: [IncomingFile], now: Date,
+                                  settleFor: (IncomingFile) -> TimeInterval) -> [IncomingFile] {
+        let candidates = files.filter { IncomingFiles.isCompleteName($0.url) }
+        let paths = Set(candidates.map(\.id))
         pending = pending.filter { paths.contains($0.key) }
         var ready: [IncomingFile] = []
-        for file in files where !old.contains(file.id) && IncomingFiles.isCompleteName(file.url) {
+        for (order, file) in candidates.enumerated() {
             if let previous = pending[file.id], previous.file == file {
                 if now.timeIntervalSince(max(previous.since, file.modified)) >= settleFor(file) {
                     ready.append(file); pending.removeValue(forKey: file.id)
+                } else {
+                    pending[file.id]?.order = order
                 }
-            } else { pending[file.id] = (file, now) }
+            } else { pending[file.id] = (file, now, order) }
         }
-        known = old.intersection(paths).union(ready.map(\.id))
+        known?.formUnion(ready.map(\.id))
         return ready
     }
 }
