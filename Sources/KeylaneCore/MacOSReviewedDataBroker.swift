@@ -10,6 +10,8 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
         let url: String?
         let method: String?
         let headers: [String: String]?
+        let body: Data?
+        let redirect: String?
     }
 
     struct Reply: Encodable, Sendable {
@@ -27,14 +29,17 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
     private var lastID = 0
     private var closed = false
     private let authorized: @Sendable () -> Bool
+    private let writeAuthorized: @Sendable () -> Bool
     private let fileAuthorized: @Sendable () -> Bool
     private let transport: MacOSReviewedHTTP?
 
     init(transport: MacOSReviewedHTTP?, fileAuthorized: @escaping @Sendable () -> Bool = { false },
+         writeAuthorized: @escaping @Sendable () -> Bool = { false },
          authorized: @escaping @Sendable () -> Bool) {
         self.transport = transport
         self.authorized = authorized
         self.fileAuthorized = fileAuthorized
+        self.writeAuthorized = writeAuthorized
     }
 
     func validate(_ commands: [Command]) throws {
@@ -45,6 +50,9 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
             var occupied = Set(tasks.keys).union(completed.map(\.id))
             for command in commands {
                 guard (1...64).contains(command.id) else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                if command.kind != .fetch, command.body != nil || command.redirect != nil {
+                    throw MacOSReviewedViewSession.Failure.invalidReply
+                }
                 switch command.kind {
                 case .cancel:
                     guard command.id <= issued, command.url == nil, command.method == nil, command.headers == nil else {
@@ -69,7 +77,8 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                 case .fetch:
                     guard command.id > issued, let url = command.url, url.utf8.count <= 2048,
                           let method = command.method, method.count <= 8,
-                          let headers = command.headers, headers.count <= 3,
+                          let headers = command.headers, headers.count <= MacOSReviewedHTTP.requestHeaderLimit,
+                      (command.body?.count ?? 0) <= MacOSReviewedHTTP.requestBodyLimit,
                           headers.allSatisfy({ $0.key.utf8.count <= 32 && $0.value.utf8.count <= 512 }),
                           occupied.count < 8 else { throw MacOSReviewedViewSession.Failure.invalidReply }
                     occupied.insert(command.id)
@@ -131,7 +140,8 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
             case .fetch:
                 guard let url = command.url, url.utf8.count <= 2048,
                       let method = command.method, method.count <= 8,
-                      let headers = command.headers, headers.count <= 3,
+                      let headers = command.headers, headers.count <= MacOSReviewedHTTP.requestHeaderLimit,
+                      (command.body?.count ?? 0) <= MacOSReviewedHTTP.requestBodyLimit,
                       headers.allSatisfy({ $0.key.utf8.count <= 32 && $0.value.utf8.count <= 512 })
                 else { throw MacOSReviewedViewSession.Failure.invalidReply }
                 try lock.withLock {
@@ -142,15 +152,16 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                         completed.append(.init(id: command.id, error: transport == nil ? "denied" : "limit"))
                         return
                     }
-                    let request = MacOSReviewedHTTP.Request(url: url, method: method, headers: headers)
-                    tasks[command.id] = Task.detached(priority: .utility) { [weak self, authorized] in
+                    let request = MacOSReviewedHTTP.Request(url: url, method: method, headers: headers, body: command.body, redirect: command.redirect)
+                    let permitted = request.writes ? writeAuthorized : authorized
+                    tasks[command.id] = Task.detached(priority: .utility) { [weak self, permitted] in
                         let result: Reply
                         do {
                             try Task.checkCancellation()
-                            guard authorized() else { throw MacOSReviewedHTTP.Failure.denied }
-                            let value = try await transport.fetch(request)
+                            guard permitted() else { throw MacOSReviewedHTTP.Failure.denied }
+                            let value = try await transport.fetch(request, authorized: permitted)
                             try Task.checkCancellation()
-                            guard authorized() else { throw MacOSReviewedHTTP.Failure.denied }
+                            guard permitted() else { throw MacOSReviewedHTTP.Failure.denied }
                             result = .init(id: command.id, status: value.status, headers: value.headers, body: value.body, url: value.url)
                         } catch is CancellationError { return }
                         catch {

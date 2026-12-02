@@ -176,12 +176,12 @@ enum MacOSReviewedRaycastDataHooks {
       return useOperation(fn, args, options);
     }
 
-    export function useCachedPromise(fn, args = [], options = {}) {
+    export function useCachedPromise(fn, args = [], options = {}, persist = true) {
       const source = Function.prototype.toString.call(fn);
       const signature = argumentSignature(args);
       const cache = cacheNamespace("promise", source);
       const key = signature === undefined ? undefined : lookupHash(signature);
-      return useOperation(fn, args, options, {
+      return useOperation(fn, args, options, persist ? {
         read() {
           const cached = key === undefined ? missing : readCache(cache, key);
           return cached !== missing && cached?.source === source && cached?.signature === signature ? cached : missing;
@@ -189,7 +189,7 @@ enum MacOSReviewedRaycastDataHooks {
         write(value) {
           if (key !== undefined) remember(cache, key, { source, signature, value });
         },
-      });
+      } : undefined);
     }
 
     export function useCachedState(key, initialState, { cacheNamespace: namespace = "" } = {}) {

@@ -8,6 +8,13 @@ import Security
 /// SNI and TLS trust name. No ambient cookies, credentials or proxies are used.
 struct MacOSReviewedHTTP: Sendable {
     static let capability = "data.http.read"
+    static let writeCapability = "data.http.write"
+    static let readMethods: Set<String> = ["GET", "HEAD", "OPTIONS"]
+    static let writeMethods: Set<String> = ["POST", "PUT", "PATCH", "DELETE"]
+    static let requestBodyLimit = 4 * 1024
+    static let requestHeaderLimit = 8
+    static let requestHeaders: Set<String> = ["accept", "accept-language", "content-type", "if-none-match",
+        "if-modified-since", "if-match", "if-unmodified-since", "idempotency-key"]
     static let bodyLimit = 64 * 1024
     static let headerLimit = 12 * 1024
 
@@ -24,6 +31,9 @@ struct MacOSReviewedHTTP: Sendable {
         let url: String
         let method: String
         let headers: [String: String]
+        var body: Data? = nil
+        var redirect: String? = nil
+        var writes: Bool { MacOSReviewedHTTP.writeMethods.contains(method) }
     }
 
     struct Destination: Sendable {
@@ -59,9 +69,10 @@ struct MacOSReviewedHTTP: Sendable {
                 && label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
         }
 
-        func wire(method: String, headers: [String: String]) -> Data {
+        func wire(method: String, headers: [String: String], body: Data?) -> Data {
             let fields = headers.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)\r\n" }.joined()
-            return Data("\(method) \(target) HTTP/1.1\r\nHost: \(host)\r\nConnection: close\r\nAccept-Encoding: identity\r\n\(fields)\r\n".utf8)
+            let length = body.map { "Content-Length: \($0.count)\r\n" } ?? ""
+            return Data("\(method) \(target) HTTP/1.1\r\nHost: \(host)\r\nConnection: close\r\nAccept-Encoding: identity\r\n\(fields)\(length)\r\n".utf8) + (body ?? Data())
         }
     }
 
@@ -78,33 +89,48 @@ struct MacOSReviewedHTTP: Sendable {
         self.exchange = exchange
     }
 
-    func fetch(_ input: Request) async throws -> Reply {
-        guard ["GET", "HEAD"].contains(input.method), input.headers.count <= 3 else { throw Failure.denied }
+    func fetch(_ input: Request, authorized: @Sendable () -> Bool = { true }) async throws -> Reply {
+        guard Self.readMethods.contains(input.method) || input.writes,
+              input.headers.count <= Self.requestHeaderLimit,
+              input.body == nil || input.writes,
+              input.redirect == nil || input.redirect == "follow" || input.redirect == "error" else { throw Failure.denied }
+        guard (input.body?.count ?? 0) <= Self.requestBodyLimit else { throw Failure.limit }
         var headers: [String: String] = [:]
         for (name, value) in input.headers {
             let lower = name.lowercased()
-            guard ["accept", "if-none-match", "if-modified-since"].contains(lower),
+            guard Self.requestHeaders.contains(lower),
                   headers[lower] == nil, value.utf8.count <= 512,
                   value.utf8.allSatisfy({ (32...126).contains($0) }) else { throw Failure.denied }
             headers[lower] = value
         }
         var destination = try Destination(input.url, allowing: hosts)
         let origin = destination.host
+        guard !input.writes || destination.scheme == "https" else { throw Failure.denied }
+        var method = input.method
+        var body = input.body
         for hop in 0...2 {
             try Task.checkCancellation()
+            guard authorized() else { throw Failure.denied }
             let answers = try await resolve(destination.host)
             try Task.checkCancellation()
-            guard !answers.isEmpty, answers.count <= 16, answers.allSatisfy(Self.isPublic),
+            guard authorized(), !answers.isEmpty, answers.count <= 16, answers.allSatisfy(Self.isPublic),
                   let address = answers.first else { throw Failure.denied }
-            let wire = try await exchange(destination, address, destination.wire(method: input.method, headers: headers))
+            let wire = try await exchange(destination, address, destination.wire(method: method, headers: headers, body: body))
             try Task.checkCancellation()
-            let reply = try Self.decode(wire, url: destination.url.absoluteString, head: input.method == "HEAD")
+            let reply = try Self.decode(wire, url: destination.url.absoluteString, head: method == "HEAD")
             guard [301, 302, 303, 307, 308].contains(reply.status) else { return reply }
-            guard hop < 2, let location = reply.headers["location"], !location.contains("\\"),
+            guard input.redirect != "error", hop < 2, let location = reply.headers["location"], !location.contains("\\"),
                   location.utf8.allSatisfy({ (33...126).contains($0) }),
                   let redirect = URL(string: location, relativeTo: destination.url)?.absoluteURL else { throw Failure.denied }
             let next = try Destination(redirect.absoluteString, allowing: hosts)
             guard next.host == origin, destination.scheme != "https" || next.scheme == "https" else { throw Failure.denied }
+            if ((reply.status == 301 || reply.status == 302) && method == "POST") ||
+                (reply.status == 303 && method != "GET" && method != "HEAD") {
+                method = "GET"
+                body = nil
+                headers.removeValue(forKey: "content-type")
+                headers.removeValue(forKey: "idempotency-key")
+            }
             destination = next
         }
         throw Failure.denied

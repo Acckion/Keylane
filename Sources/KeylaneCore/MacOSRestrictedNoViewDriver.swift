@@ -67,10 +67,11 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             preferencesJSON = try String(decoding: JSONEncoder().encode(ticket.launchContext.macOSPreferences(includeSecrets: false)), as: UTF8.self)
         } else { preferencesJSON = nil }
         let hosts = MacOSReviewedRaycastCommand.entry(forCommandID: ticket.commandID)?.networkHosts ?? []
-        let transport: MacOSReviewedHTTP? = ticket.capabilities.contains(MacOSReviewedHTTP.capability)
+        let transport: MacOSReviewedHTTP? = !ticket.capabilities.isDisjoint(with: [MacOSReviewedHTTP.capability, MacOSReviewedHTTP.writeCapability])
             ? network ?? (hosts.isEmpty ? nil : .init(hosts: hosts)) : nil
         let artwork = MacOSReviewedViewSession.ArtworkAccess(ticket: ticket, network: transport)
-        let broker = MacOSReviewedDataBroker(transport: transport, fileAuthorized: { ticket.allowsEffect("files.selection.read") }) {
+        let broker = MacOSReviewedDataBroker(transport: transport, fileAuthorized: { ticket.allowsEffect("files.selection.read") },
+            writeAuthorized: { ticket.allowsEffect(MacOSReviewedHTTP.writeCapability) }) {
             ticket.allowsEffect(MacOSReviewedHTTP.capability)
         }
         defer { broker.stop() }

@@ -124,6 +124,83 @@ final class MacOSReviewedHTTPTests: XCTestCase {
         XCTAssertNil(broker.take())
     }
 
+    func testPostSendsExactBinaryBodyAndRedirectRewritesMethod() async throws {
+        let bytes = Data([0, 13, 10, 255])
+        let ip = try XCTUnwrap(IPv4Address("93.184.216.34"))
+        let client = MacOSReviewedHTTP(hosts: ["example.com"], resolve: { _ in [ip] }, exchange: { destination, _, request in
+            if destination.target == "/initial" {
+                XCTAssertTrue(request.starts(with: Data("POST /initial HTTP/1.1".utf8)))
+                XCTAssertNotNil(request.range(of: Data("Content-Length: 4\r\n\r\n".utf8)))
+                XCTAssertEqual(request.suffix(4), bytes)
+                return Data("HTTP/1.1 303 See Other\r\nLocation: /land\r\nContent-Length: 0\r\n\r\n".utf8)
+            }
+            XCTAssertTrue(request.starts(with: Data("GET /land HTTP/1.1".utf8)))
+            XCTAssertNil(request.range(of: Data("content-type:".utf8)))
+            XCTAssertNil(request.range(of: Data("Content-Length:".utf8)))
+            return Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".utf8)
+        })
+        let value = try await client.fetch(.init(url: "https://example.com/initial", method: "POST",
+                                                 headers: ["content-type": "application/octet-stream"], body: bytes))
+        XCTAssertEqual(value.status, 200)
+        XCTAssertEqual(value.body, Data("ok".utf8))
+    }
+
+    func test307RetainsWriteBodyOnlyAtApprovedOrigin() async throws {
+        let ip = try XCTUnwrap(IPv4Address("93.184.216.34"))
+        let trace = Trace()
+        let client = MacOSReviewedHTTP(hosts: ["example.com", "example.net"], resolve: { _ in [ip] },
+            exchange: { destination, _, bytes in
+                await trace.append(destination.host + destination.target)
+                XCTAssertTrue(String(decoding: bytes, as: UTF8.self).hasSuffix("\r\n\r\npayload"))
+                XCTAssertTrue(bytes.starts(with: Data("PUT ".utf8)))
+                switch destination.target {
+                case "/same": return Data("HTTP/1.1 307 Temporary Redirect\r\nLocation: /target\r\nContent-Length: 0\r\n\r\n".utf8)
+                case "/outside": return Data("HTTP/1.1 307 Temporary Redirect\r\nLocation: https://example.net/target\r\nContent-Length: 0\r\n\r\n".utf8)
+                default: return Data("HTTP/1.1 204 No Content\r\n\r\n".utf8)
+                }
+            })
+        let input = MacOSReviewedHTTP.Request(url: "https://example.com/same", method: "PUT", headers: [:], body: Data("payload".utf8))
+        let result = try await client.fetch(input)
+        XCTAssertEqual(result.status, 204)
+        for (path, redirect) in [("same", "error"), ("outside", "follow")] {
+            do {
+                _ = try await client.fetch(.init(url: "https://example.com/" + path, method: "PUT",
+                    headers: [:], body: input.body, redirect: redirect))
+                XCTFail("Must not follow this redirect")
+            } catch { XCTAssertEqual(error as? MacOSReviewedHTTP.Failure, .denied) }
+        }
+        let events = await trace.events
+        XCTAssertEqual(events, ["example.com/same", "example.com/target", "example.com/same", "example.com/outside"])
+    }
+
+    func testWriteDenialAndInvalidBodyNeverDial() async throws {
+        let ip = try XCTUnwrap(IPv4Address("93.184.216.34"))
+        let client = MacOSReviewedHTTP(hosts: ["example.com"], resolve: { _ in [ip] }, exchange: { _, _, _ in
+            XCTFail("Denied requests must not reach the network")
+            return Data()
+        })
+        for (url, method, headers, body, expected) in [
+            ("http://example.com/", "POST", [:], Data(), MacOSReviewedHTTP.Failure.denied),
+            ("https://example.com/", "PUT", ["content-length": "1"], Data(), .denied),
+            ("https://example.com/", "PATCH", [:], Data(repeating: 0, count: 4097), .limit),
+            ("https://example.com/", "GET", [:], Data(), .denied),
+        ] {
+            do {
+                _ = try await client.fetch(.init(url: url, method: method, headers: headers, body: body))
+                XCTFail("Expected rejection")
+            } catch { XCTAssertEqual(error as? MacOSReviewedHTTP.Failure, expected) }
+        }
+        let broker = MacOSReviewedDataBroker(transport: client, authorized: { true })
+        defer { broker.stop() }
+        let frame = Data(#"[{"kind":"fetch","id":1,"url":"https://example.com/","method":"POST","headers":{},"body":"eA=="}]"#.utf8)
+        try broker.accept(JSONDecoder().decode([MacOSReviewedDataBroker.Command].self, from: frame))
+        for _ in 0..<50 {
+            if let reply = broker.take() { XCTAssertEqual(reply.error, "denied"); return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("No authorization result")
+    }
+
     func testOptionalRealPublicHTTPS() async throws {
         guard ProcessInfo.processInfo.environment["KEYLANE_TEST_PUBLIC_HTTP"] == "1" else {
             throw XCTSkip("Opt-in public endpoint smoke test")

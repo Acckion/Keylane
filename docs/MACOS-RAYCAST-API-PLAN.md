@@ -257,3 +257,15 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 尚未替换固定审核名单。根据源码和依赖自动判定未知扩展、将单条编译失败隔离并给出具体 API 或依赖诊断，是下一段工作。没有扩大剪贴板、文件或其他宿主能力的默认授权。
 
 验证：25 项定向 Swift、81 项发布脚本检查和 15 项临时签名宿主观察通过。签名样本用同一个构建计划编译无界面、视图和菜单栏，保留 React MIT 通知，核对无界面产物没有打入 React。安装、重开、禁用和卸载由首方样本验证，不等于混合扩展已经走完商店安装。见 [签名报告](evidence/macos-runtime-m2/batch-00-command-admission-signed.json)。
+
+### 第 04 批续作：受控请求方法与正文
+
+2026-12-02 · [草稿 PR #261](https://github.com/Acckion/Keylane/pull/261)。
+
+- GET、HEAD、OPTIONS 使用原读取权限。POST、PUT、PATCH、DELETE 只走 HTTPS，且要求命令有独立的 `data.http.write` 授权。除文本外，支持最多 4 KiB 的 ArrayBuffer 和类型化数组正文。宿主自行生成 Content-Length，不接受来宾声明分帧。请求头限下列业务用途：Content-Type、Accept/Accept-Language、条件请求和幂等键；仍不使用 Cookie、自动凭据或代理。
+- 使用同一站点授权、每跳地址校验和取消路径。禁止跨主机和 HTTPS 降级。301/302 的 POST 与 303 的写请求按 Fetch 规则转 GET 并丢弃正文，保留 307/308 的同源方法与正文，可选择遇到重定向即报错。写请求不写入 hooks 的持久缓存。
+- 公网复验：系统解析 example.com 得到保留网段，宿主正确拒绝。真实公网 TLS 成功路径仍未取得证据。本轮不修改系统 DNS 或扩展商店默认权限。流式大响应、显式认证和用户授权的 SQLite 数据库均待续接。
+
+[Raycast useFetch](https://developers.raycast.com/utilities/react-hooks/usefetch) · [Fetch 重定向语义](https://fetch.spec.whatwg.org/#http-redirect-fetch)
+
+验证：签名运行器 86 项检查全部通过，新增允许写请求的二进制正文回传和只读授权拒绝。定向 Swift 14 项通过、1 项公网用例默认跳过，单独运行公网用例如上未通过。见 [签名观察](evidence/macos-runtime-m2/batch-04-http-methods-signed.json)。

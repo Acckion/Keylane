@@ -500,7 +500,8 @@ package enum MacOSReviewedRaycastViewAdapter {
     let dataSequence = 0;
     function requestData(request, signals, desktop) {
       const kind = desktop?.interactive ? "interaction" : desktop ? "desktop" : "fetch";
-      if (!grants.has(desktop?.capability ?? "data.http.read")) return Promise.reject(new Error("Reviewed HTTP access was not granted"));
+      const capability = desktop?.capability ?? (["GET", "HEAD", "OPTIONS"].includes(request.method) ? "data.http.read" : "data.http.write");
+      if (!grants.has(capability)) return Promise.reject(new Error("Reviewed request access was not granted"));
       const active = [...new Set(signals.filter(Boolean))];
       const aborted = active.find(signal => signal.aborted);
       if (aborted) return Promise.reject(aborted.reason ?? new Error("Operation aborted"));

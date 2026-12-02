@@ -49,23 +49,52 @@ enum MacOSReviewedRaycastDataAPI {
     static let view = #"""
     import reviewedRuntime from "@keylane/reviewed-view";
 
+    const readHTTPMethods = ["GET", "HEAD", "OPTIONS"];
+    const writeHTTPMethods = ["POST", "PUT", "PATCH", "DELETE"];
+    const HTTPHeaders = ["accept", "accept-language", "content-type", "if-none-match", "if-modified-since",
+      "if-match", "if-unmodified-since", "idempotency-key"];
+
+    function encodeRequestBody(bytes) {
+      if (bytes.byteLength > 4096) throw new RangeError("HTTP request body exceeds 4 KiB");
+      let result = "";
+      for (let i = 0; i < bytes.length; i += 3) {
+        const a = bytes[i], b = bytes[i+1] ?? 0, c = bytes[i+2] ?? 0;
+        result += base64Alphabet[a >> 2] + base64Alphabet[((a & 3) << 4) | (b >> 4)] +
+          (i+1 < bytes.length ? base64Alphabet[((b & 15) << 2) | (c >> 6)] : "=") +
+          (i+2 < bytes.length ? base64Alphabet[c & 63] : "=");
+      }
+      return result;
+    }
+
     function fetchOptions(options) {
-      if (options.body !== undefined || options.credentials === "include" ||
-          options.redirect === "manual" || options.redirect === "error") throw new TypeError("Unsupported fetch options");
+      if (options.credentials === "include" || options.redirect === "manual") throw new TypeError("Unsupported fetch options");
       const method = String(options.method ?? "GET").toUpperCase();
-      if (!["GET", "HEAD"].includes(method)) throw new TypeError("Only reviewed GET and HEAD requests are available");
+      if (![...readHTTPMethods, ...writeHTTPMethods].includes(method)) throw new TypeError("Unsupported HTTP method");
       const raw = options.headers ?? {};
       const entries = Array.isArray(raw) ? raw : Object.entries(raw);
-      if (entries.length > 3) throw new TypeError("Unsupported HTTP headers");
+      if (entries.length > 8) throw new TypeError("Too many HTTP headers");
       const headers = Object.create(null);
       for (const [name, value] of entries) {
         const key = String(name).toLowerCase();
-        if (!["accept", "if-none-match", "if-modified-since"].includes(key) || Object.hasOwn(headers, key)) {
-          throw new TypeError("Unsupported HTTP header");
-        }
+        if (!HTTPHeaders.includes(key) || Object.hasOwn(headers, key)) throw new TypeError("Unsupported HTTP header");
         headers[key] = String(value);
       }
-      return { method, headers };
+      let body;
+      if (options.body != null) {
+        if (!writeHTTPMethods.includes(method)) throw new TypeError("Unexpected body for HTTP method");
+        let bytes;
+        if (typeof options.body === "string") {
+          if (options.body.length > 4096) throw new RangeError("HTTP request body exceeds 4 KiB");
+          bytes = new TextEncoder().encode(options.body);
+          if (!Object.hasOwn(headers, "content-type") && entries.length < 8) headers["content-type"] = "text/plain;charset=UTF-8";
+        } else if (options.body instanceof ArrayBuffer) {
+          bytes = new Uint8Array(options.body);
+        } else if (ArrayBuffer.isView(options.body)) {
+          bytes = new Uint8Array(options.body.buffer, options.body.byteOffset, options.body.byteLength);
+        } else throw new TypeError("Unsupported HTTP body");
+        body = encodeRequestBody(bytes);
+      }
+      return { method, headers, body, redirect: options.redirect };
     }
 
     function decodeText(base64) {
@@ -74,10 +103,10 @@ enum MacOSReviewedRaycastDataAPI {
       return text;
     }
 
-    async function scopedFetch(input, options = {}, implicitSignal) {
+    async function scopedFetch(input, request, signals) {
       const url = typeof input === "string" ? input : input?.href;
       if (typeof url !== "string" || !/^https?:\/\//iu.test(url) || url.length > 2048) throw new TypeError("Expected an HTTP(S) URL");
-      const value = await reviewedRuntime.requestData({ url, ...fetchOptions(options) }, [options.signal, implicitSignal]);
+      const value = await reviewedRuntime.requestData({ url, ...request }, signals);
       const headers = Object.freeze({
         get(name) { const key = String(name).toLowerCase(); return Object.hasOwn(value.headers, key) ? value.headers[key] : null; },
         has(name) { return Object.hasOwn(value.headers, String(name).toLowerCase()); },
@@ -99,7 +128,7 @@ enum MacOSReviewedRaycastDataAPI {
       const abortable = useRef();
       const request = hookHTTPOptions(options);
       return useCachedPromise(async (source, init) => {
-        const response = await scopedFetch(source, { ...init, signal: options.signal }, abortable.current?.signal);
+        const response = await scopedFetch(source, init, [options.signal, abortable.current?.signal]);
         let parsed;
         if (options.parseResponse) {
           parsed = await options.parseResponse(response);
@@ -110,8 +139,11 @@ enum MacOSReviewedRaycastDataAPI {
         }
         return options.mapResult ? options.mapResult(parsed).data : parsed;
       }, [url, request, options.parseResponse?.toString(), options.mapResult?.toString()], {
-        ...options, abortable, onWillExecute: args => options.onWillExecute?.(args.slice(0, 2)),
-      });
+        ...options, abortable,
+        onWillExecute: options.onWillExecute ? args => options.onWillExecute([args[0], {
+          method: request.method, headers: request.headers, body: options.body, redirect: request.redirect, signal: options.signal,
+        }]) : undefined,
+      }, readHTTPMethods.includes(request.method));
     }
 
     function arraysAt(root, path) {
@@ -164,7 +196,7 @@ enum MacOSReviewedRaycastDataAPI {
             }
             root = JSON.parse(raw);
           } else {
-            const response = await scopedFetch(input, { ...init, signal: options.signal }, abortable.current?.signal);
+            const response = await scopedFetch(input, init, [options.signal, abortable.current?.signal]);
             if (!response.ok) throw new Error("HTTP " + response.status);
             root = await response.json();
           }
@@ -192,7 +224,7 @@ enum MacOSReviewedRaycastDataAPI {
         return { data: rows, cursor: (cursor ?? 0) + rows.length, hasMore: !state.next.done };
       }, [url, request, pageSize, dataPath, options.filter?.toString(), options.transform?.toString()], {
         ...options, abortable, onWillExecute: args => options.onWillExecute?.(args.slice(0, 2)),
-      });
+      }, readHTTPMethods.includes(request.method));
     }
 
     export function useSQL(databasePath, query, options = {}) {
