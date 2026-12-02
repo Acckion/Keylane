@@ -9,6 +9,7 @@ import Security
 struct MacOSReviewedHTTP: Sendable {
     static let capability = "data.http.read"
     static let writeCapability = "data.http.write"
+    static let authenticationCapability = "data.http.authenticate"
     static let readMethods: Set<String> = ["GET", "HEAD", "OPTIONS"]
     static let writeMethods: Set<String> = ["POST", "PUT", "PATCH", "DELETE"]
     static let requestBodyLimit = 4 * 1024
@@ -34,6 +35,7 @@ struct MacOSReviewedHTTP: Sendable {
         var body: Data? = nil
         var redirect: String? = nil
         var writes: Bool { MacOSReviewedHTTP.writeMethods.contains(method) }
+        var authenticated: Bool { headers.keys.contains { $0.lowercased() == "authorization" } }
     }
 
     struct Destination: Sendable {
@@ -89,7 +91,24 @@ struct MacOSReviewedHTTP: Sendable {
         self.exchange = exchange
     }
 
-    func fetch(_ input: Request, authorized: @Sendable () -> Bool = { true }) async throws -> Reply {
+    private static func validAuthorization(_ value: String) -> Bool {
+        let parts = value.split(separator: " ", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[1].isEmpty else { return false }
+        switch parts[0].lowercased() {
+        case "basic":
+            guard let decoded = Data(base64Encoded: String(parts[1])), decoded.contains(58) else { return false }
+            return decoded.allSatisfy { $0 >= 32 && $0 != 127 }
+        case "bearer":
+            let token = parts[1].prefix { $0 != "=" }
+            return !token.isEmpty &&
+                token.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [45, 46, 95, 126, 43, 47].contains($0) } &&
+                parts[1].dropFirst(token.count).allSatisfy { $0 == "=" }
+        default: return false
+        }
+    }
+
+    func fetch(_ input: Request, allowAuthentication: Bool = false,
+               authorized: @Sendable () -> Bool = { true }) async throws -> Reply {
         guard Self.readMethods.contains(input.method) || input.writes,
               input.headers.count <= Self.requestHeaderLimit,
               input.body == nil || input.writes,
@@ -98,14 +117,16 @@ struct MacOSReviewedHTTP: Sendable {
         var headers: [String: String] = [:]
         for (name, value) in input.headers {
             let lower = name.lowercased()
-            guard Self.requestHeaders.contains(lower),
-                  headers[lower] == nil, value.utf8.count <= 512,
+            guard headers[lower] == nil, value.utf8.count <= 512,
                   value.utf8.allSatisfy({ (32...126).contains($0) }) else { throw Failure.denied }
+            if lower == "authorization" {
+                guard allowAuthentication, Self.validAuthorization(value) else { throw Failure.denied }
+            } else if !Self.requestHeaders.contains(lower) { throw Failure.denied }
             headers[lower] = value
         }
         var destination = try Destination(input.url, allowing: hosts)
         let origin = destination.host
-        guard !input.writes || destination.scheme == "https" else { throw Failure.denied }
+        guard !(input.writes || input.authenticated) || destination.scheme == "https" else { throw Failure.denied }
         var method = input.method
         var body = input.body
         for hop in 0...2 {

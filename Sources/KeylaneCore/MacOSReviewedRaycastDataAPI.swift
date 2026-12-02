@@ -52,7 +52,10 @@ enum MacOSReviewedRaycastDataAPI {
     const readHTTPMethods = ["GET", "HEAD", "OPTIONS"];
     const writeHTTPMethods = ["POST", "PUT", "PATCH", "DELETE"];
     const HTTPHeaders = ["accept", "accept-language", "content-type", "if-none-match", "if-modified-since",
-      "if-match", "if-unmodified-since", "idempotency-key"];
+      "if-match", "if-unmodified-since", "idempotency-key", "authorization"];
+    function mayPersistHTTP(request) {
+      return readHTTPMethods.includes(request.method) && !Object.hasOwn(request.headers, "authorization");
+    }
 
     function encodeRequestBody(bytes) {
       if (bytes.byteLength > 4096) throw new RangeError("HTTP request body exceeds 4 KiB");
@@ -143,7 +146,7 @@ enum MacOSReviewedRaycastDataAPI {
         onWillExecute: options.onWillExecute ? args => options.onWillExecute([args[0], {
           method: request.method, headers: request.headers, body: options.body, redirect: request.redirect, signal: options.signal,
         }]) : undefined,
-      }, readHTTPMethods.includes(request.method));
+      }, mayPersistHTTP(request));
     }
 
     function arraysAt(root, path) {
@@ -224,7 +227,7 @@ enum MacOSReviewedRaycastDataAPI {
         return { data: rows, cursor: (cursor ?? 0) + rows.length, hasMore: !state.next.done };
       }, [url, request, pageSize, dataPath, options.filter?.toString(), options.transform?.toString()], {
         ...options, abortable, onWillExecute: args => options.onWillExecute?.(args.slice(0, 2)),
-      }, readHTTPMethods.includes(request.method));
+      }, mayPersistHTTP(request));
     }
 
     export function useSQL(databasePath, query, options = {}) {

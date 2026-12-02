@@ -7,7 +7,8 @@ package enum MacOSReviewedViewSession {
     package static let capability = "view.render"
     static let supported = MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union(MacOSReviewedDesktopAction.capabilities).union(MacOSReviewedDesktopAction.queryCapabilities).union([
         capability, "files.select", MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.preferences, MacOSNoViewCapabilities.openPreferences, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
-        MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite, MacOSReviewedHTTP.capability, MacOSReviewedHTTP.writeCapability
+        MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite, MacOSReviewedHTTP.capability, MacOSReviewedHTTP.writeCapability,
+        MacOSReviewedHTTP.authenticationCapability
     ])
 
     static func canRun(_ capabilities: Set<String>) -> Bool {

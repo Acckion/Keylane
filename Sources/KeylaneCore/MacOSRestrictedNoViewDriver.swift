@@ -71,7 +71,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             ? network ?? (hosts.isEmpty ? nil : .init(hosts: hosts)) : nil
         let artwork = MacOSReviewedViewSession.ArtworkAccess(ticket: ticket, network: transport)
         let broker = MacOSReviewedDataBroker(transport: transport, fileAuthorized: { ticket.allowsEffect("files.selection.read") },
-            writeAuthorized: { ticket.allowsEffect(MacOSReviewedHTTP.writeCapability) }) {
+            writeAuthorized: { ticket.allowsEffect(MacOSReviewedHTTP.writeCapability) },
+            authenticationAuthorized: { ticket.allowsEffect(MacOSReviewedHTTP.authenticationCapability) }) {
             ticket.allowsEffect(MacOSReviewedHTTP.capability)
         }
         defer { broker.stop() }

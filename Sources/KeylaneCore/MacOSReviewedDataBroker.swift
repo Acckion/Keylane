@@ -29,17 +29,20 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
     private var lastID = 0
     private var closed = false
     private let authorized: @Sendable () -> Bool
+    private let authenticationAuthorized: @Sendable () -> Bool
     private let writeAuthorized: @Sendable () -> Bool
     private let fileAuthorized: @Sendable () -> Bool
     private let transport: MacOSReviewedHTTP?
 
     init(transport: MacOSReviewedHTTP?, fileAuthorized: @escaping @Sendable () -> Bool = { false },
          writeAuthorized: @escaping @Sendable () -> Bool = { false },
+         authenticationAuthorized: @escaping @Sendable () -> Bool = { false },
          authorized: @escaping @Sendable () -> Bool) {
         self.transport = transport
         self.authorized = authorized
         self.fileAuthorized = fileAuthorized
         self.writeAuthorized = writeAuthorized
+        self.authenticationAuthorized = authenticationAuthorized
     }
 
     func validate(_ commands: [Command]) throws {
@@ -153,13 +156,17 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                         return
                     }
                     let request = MacOSReviewedHTTP.Request(url: url, method: method, headers: headers, body: command.body, redirect: command.redirect)
-                    let permitted = request.writes ? writeAuthorized : authorized
+                    let methodAuthorized = request.writes ? writeAuthorized : authorized
+                    let authenticationAuthorized = self.authenticationAuthorized
+                    let permitted: @Sendable () -> Bool = {
+                        methodAuthorized() && (!request.authenticated || authenticationAuthorized())
+                    }
                     tasks[command.id] = Task.detached(priority: .utility) { [weak self, permitted] in
                         let result: Reply
                         do {
                             try Task.checkCancellation()
                             guard permitted() else { throw MacOSReviewedHTTP.Failure.denied }
-                            let value = try await transport.fetch(request, authorized: permitted)
+                            let value = try await transport.fetch(request, allowAuthentication: request.authenticated, authorized: permitted)
                             try Task.checkCancellation()
                             guard permitted() else { throw MacOSReviewedHTTP.Failure.denied }
                             result = .init(id: command.id, status: value.status, headers: value.headers, body: value.body, url: value.url)

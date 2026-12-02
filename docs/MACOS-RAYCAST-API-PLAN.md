@@ -269,3 +269,16 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 [Raycast useFetch](https://developers.raycast.com/utilities/react-hooks/usefetch) · [Fetch 重定向语义](https://fetch.spec.whatwg.org/#http-redirect-fetch)
 
 验证：签名运行器 86 项检查全部通过，新增允许写请求的二进制正文回传和只读授权拒绝。定向 Swift 14 项通过、1 项公网用例默认跳过，单独运行公网用例如上未通过。见 [签名观察](evidence/macos-runtime-m2/batch-04-http-methods-signed.json)。
+
+### 第 04 批续作：显式 HTTP 认证
+
+2026-12-02 · [草稿 PR #261](https://github.com/Acckion/Keylane/pull/261)。
+
+- 扩展可在请求选项中显式提供 `Authorization: Basic …` 或 `Authorization: Bearer …`。只有原读／写权限与独立 `data.http.authenticate` 同时有效时，才可向已授权 HTTPS 站点发送。
+- 扩展不能让宿主自动读取钥匙串、浏览器 Cookie 或代理凭据。认证头只允许同源 HTTPS 跳转，仍逐跳核对地址和当次授权。不接受跨站跳转、明文 HTTP、不支持的认证格式或包含控制字符的头。
+- 携带认证头的 `useFetch` 与 `useStreamJSON` 不读取或写入持久 hooks 缓存，包括请求参数和返回数据。不将认证头作为诊断或验收证据保存。没有改变公开商店的默认权限。
+- 流式大响应、用户授权的只读 SQLite 和公网 TLS 成功路径仍待续接；本轮签名认证使用离线夹具。
+
+[HTTP Basic 契约](https://www.rfc-editor.org/rfc/rfc7617.html) · [Bearer 请求头契约](https://www.rfc-editor.org/rfc/rfc6750.html)
+
+验证：88 项签名检查均通过。新增用例验证获权发送、拒绝未获权读取，以及即使有 Cache 权限也不写入缓存。16 项定向 Swift 测试通过，公网用例按默认配置跳过。81 项发布脚本检查通过。见 [签名记录](evidence/macos-runtime-m2/batch-04-http-auth-signed.json)。

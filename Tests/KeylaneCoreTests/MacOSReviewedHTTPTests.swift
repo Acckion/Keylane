@@ -201,6 +201,64 @@ final class MacOSReviewedHTTPTests: XCTestCase {
         XCTFail("No authorization result")
     }
 
+    func testExplicitAuthRequiresHTTPSAndNeverFollowsOtherOrigin() async throws {
+        let ip = try XCTUnwrap(IPv4Address("93.184.216.34"))
+        let trace = Trace()
+        let client = MacOSReviewedHTTP(hosts: ["example.com", "example.net"], resolve: { host in
+            await trace.append("resolve:" + host)
+            return [ip]
+        }, exchange: { destination, _, data in
+            await trace.append("exchange:" + destination.host + destination.target)
+            let wire = String(decoding: data, as: UTF8.self)
+            XCTAssertTrue(wire.contains("authorization: "))
+            if destination.target == "/outside" {
+                return Data("HTTP/1.1 302 Found\r\nLocation: https://example.net/other\r\nContent-Length: 0\r\n\r\n".utf8)
+            }
+            return Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".utf8)
+        })
+        for (scheme, header, allowed) in [
+            ("https", "Bearer synthetic-only", false),
+            ("http", "Bearer synthetic-only", true),
+            ("https", "Bearer wrong=padding", true),
+            ("https", "Basic bm9jb2xvbg==", true),
+            ("https", "Bearer value\r\nCookie: fixture", true),
+        ] {
+            do {
+                _ = try await client.fetch(.init(url: "\(scheme)://example.com/", method: "GET", headers: ["authorization": header]),
+                    allowAuthentication: allowed)
+                XCTFail("Expected authentication rejection")
+            } catch { XCTAssertEqual(error as? MacOSReviewedHTTP.Failure, .denied) }
+        }
+        let before = await trace.events
+        XCTAssertTrue(before.isEmpty)
+        let accepted = try await client.fetch(.init(url: "https://example.com/", method: "GET", headers: ["Authorization": "Basic Zml4dHVyZTpwdXJlbHktc3ludGhldGlj"]),
+                                              allowAuthentication: true)
+        XCTAssertEqual(accepted.status, 200)
+        do {
+            _ = try await client.fetch(.init(url: "https://example.com/outside", method: "GET", headers: ["authorization": "Bearer synthetic-only"]),
+                allowAuthentication: true)
+            XCTFail("A credential must not cross origin")
+        } catch { XCTAssertEqual(error as? MacOSReviewedHTTP.Failure, .denied) }
+        let events = await trace.events
+        XCTAssertEqual(events, ["resolve:example.com", "exchange:example.com/", "resolve:example.com", "exchange:example.com/outside"])
+    }
+
+    func testAuthGrantDoesNotReplaceReadOrWriteGrant() async throws {
+        let network = MacOSReviewedHTTP(hosts: ["example.com"], resolve: { _ in
+            XCTFail("An authentication grant is not a method grant")
+            throw MacOSReviewedHTTP.Failure.denied
+        })
+        let broker = MacOSReviewedDataBroker(transport: network, authenticationAuthorized: { true }, authorized: { false })
+        defer { broker.stop() }
+        let frame = Data(#"[{"kind":"fetch","id":1,"url":"https://example.com/","method":"GET","headers":{"Authorization":"Bearer synthetic"}}]"#.utf8)
+        try broker.accept(JSONDecoder().decode([MacOSReviewedDataBroker.Command].self, from: frame))
+        for _ in 0..<50 {
+            if let reply = broker.take() { XCTAssertEqual(reply.error, "denied"); return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("No authorization result")
+    }
+
     func testOptionalRealPublicHTTPS() async throws {
         guard ProcessInfo.processInfo.environment["KEYLANE_TEST_PUBLIC_HTTP"] == "1" else {
             throw XCTSkip("Opt-in public endpoint smoke test")
