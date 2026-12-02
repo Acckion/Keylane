@@ -294,3 +294,13 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 适配目标参考 [Raycast useStreamJSON](https://developers.raycast.com/utilities/react-hooks/usestreamjson)。本实现不会把远端资源完整写入扩展支持目录。
 
 验证：90 项签名检查均通过，新增用例验证约 140 KiB 的多页 Unicode 数组和无授权拒绝。15 项定向 Swift 用例通过，1 项公网用例默认跳过；81 项发布脚本检查通过。见 [签名记录](evidence/macos-runtime-m2/batch-04-http-stream-signed.json)。
+
+### 第 04 批续作：用户选中的只读 SQLite
+
+2026-12-02 · [草稿 PR #261](https://github.com/Acckion/Keylane/pull/261)。
+
+- `useSQL` 与 `executeSQL` 可查询用户在当前扩展表单中选择的数据库。扩展需要文件选择与独立的 `data.sqlite.selection.read` 能力，只能传入选择器返回的临时引用。页面离开、选择更新或授权撤销后，旧引用不能用于新的查询。
+- 只接受不超过 512 KiB 的独立 SQLite 文件。拒绝 WAL 格式、存在 journal／WAL／SHM 附属文件、读取期间变化的文件以及原始本机路径。宿主只复制快照，签名辅助进程在内存内执行受限的单条只读查询，扩展只收到查询结果。不会开启全盘访问，也不改变商店默认授权和无界面命令的签名资源能力。
+- 这与 [Raycast useSQL](https://developers.raycast.com/utilities/react-hooks/usesql) 允许使用本机路径的入口有意不同。打开中的数据库、无界面命令查询用户文件和安装版原生选择器实机验收仍不在本次范围。
+
+验证：93 项签名检查均通过，其中新增 3 项覆盖合成数据库获权查询、缺少权限和选择撤销。定向 Swift 测试 20 项通过、1 项联网用例跳过，81 项发布脚本测试通过。见 [签名记录](evidence/macos-runtime-m2/batch-04-selected-sqlite-signed.json)。

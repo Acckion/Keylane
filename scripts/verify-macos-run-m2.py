@@ -106,7 +106,7 @@ def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batc
     subprocess.run([str(host), 'reviewed-view-adapter', str(view)], check=True, timeout=10)
     fixtures = ['Batch03NativeView', 'Batch03LegacyRender', 'Batch03ViewEffects']
     if batch04:
-        fixtures.extend(['Batch04DataHooks', 'Batch04DataAccess', 'Batch04HTTPMethods', 'Batch04HTTPAuth', 'Batch04Stream'])
+        fixtures.extend(['Batch04DataHooks', 'Batch04DataAccess', 'Batch04HTTPMethods', 'Batch04HTTPAuth', 'Batch04Stream', 'Batch04SelectedSQLite'])
     if batch07:
         fixtures.append("Batch07Menu")
     if countdown:
@@ -281,6 +281,14 @@ def main():
             with sqlite3.connect(task/'batch-04-fixture.sqlite') as fixture:
                 fixture.execute('CREATE TABLE records (id INTEGER, title TEXT, bytes BLOB)')
                 fixture.execute('INSERT INTO records VALUES (?, ?, ?)', (1, '测试', bytes([0, 128, 255])))
+            fixture.close()
+            shutil.copyfile(task/'batch-04-fixture.sqlite', task/'batch-04-selected.sqlite')
+            with sqlite3.connect(task/'batch-04-selected.sqlite') as fixture:
+                fixture.execute("CREATE TABLE padding (bytes BLOB)")
+                fixture.execute("INSERT INTO padding VALUES (zeroblob(131072))")
+            fixture.close()
+            if not 128 * 1024 < (task/'batch-04-selected.sqlite').stat().st_size <= 512 * 1024:
+                raise ValueError('Selected SQLite fixture did not exceed the ordinary reply frame')
         if args.batch_03_react_archives:
             bundle_react_fixture(task, args.batch_03_react_archives)
             bundle_native_view_fixtures(host, task, args.batch_04, args.batch_05, args.batch_05_chmod_source, args.batch_06, args.batch_07, args.batch_07_countdown, args.batch_08)
@@ -293,7 +301,9 @@ def main():
                               'view-production-b04-data-allowed', 'view-production-b04-data-denied',
                               'view-production-b04-data-close', 'view-production-b04-write-allowed', 'view-production-b04-write-denied',
                               'view-production-b04-auth-allowed', 'view-production-b04-auth-denied',
-                              'view-production-b04-stream-allowed', 'view-production-b04-stream-denied'])
+                              'view-production-b04-stream-allowed', 'view-production-b04-stream-denied',
+                              'view-production-b04-selected-sqlite-allowed', 'view-production-b04-selected-sqlite-denied',
+                              'view-production-b04-selected-sqlite-revoked'])
             if args.batch_05:
                 modes.extend(['view-production-b05-list', 'view-production-b05-stale', 'view-production-b05-denied',
                               'view-production-b05-persist', 'view-production-b05-persist-denied'])

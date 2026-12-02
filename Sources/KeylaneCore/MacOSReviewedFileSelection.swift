@@ -77,16 +77,31 @@ package struct MacOSReviewedFileSelection {
 
     /// Capture the approved identity now, then open and read off the main thread.
     package func prepareRead(token: String) -> (@Sendable () -> Data?)? {
+        prepareBytes(token: token, limit: 8 * 1024, database: false)
+    }
+
+    package func prepareSQLite(token: String) -> (@Sendable () -> Data?)? {
+        prepareBytes(token: token, limit: 512 * 1024, database: true)
+    }
+
+    private func prepareBytes(token: String, limit: Int, database: Bool) -> (@Sendable () -> Data?)? {
         guard !retired,
               let selection = fields.values.lazy.flatMap({ $0 }).first(where: { $0.reference.token == token }),
               let identity = selection.identity else { return nil }
         let path = selection.file.path
         return {
+            func noSidecars() -> Bool {
+                for suffix in ["-wal", "-journal", "-shm"] {
+                    var ignored = stat()
+                    guard lstat(path + suffix, &ignored) != 0, errno == ENOENT else { return false }
+                }
+                return true
+            }
+            guard !database || noSidecars() else { return nil }
             let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             guard descriptor >= 0 else { return nil }
             defer { close(descriptor) }
             var info = stat()
-            let limit = 8 * 1024
             guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
                   Identity(info) == identity, (0...off_t(limit)).contains(info.st_size) else { return nil }
             var bytes = [UInt8](repeating: 0, count: limit + 1)
@@ -95,12 +110,28 @@ package struct MacOSReviewedFileSelection {
                 let count = bytes.withUnsafeMutableBytes { buffer in
                     Darwin.read(descriptor, buffer.baseAddress?.advanced(by: offset), buffer.count - offset)
                 }
-                if count == 0 { return Data(bytes.prefix(offset)) }
+                if count == 0 {
+                    if database {
+                        var after = stat()
+                        guard offset >= 512, offset == info.st_size, fstat(descriptor, &after) == 0,
+                              after.st_size == info.st_size,
+                              Self.sameTime(info.st_mtimespec, after.st_mtimespec),
+                              Self.sameTime(info.st_ctimespec, after.st_ctimespec), noSidecars(),
+                              Identity(URL(fileURLWithPath: path)) == identity,
+                              bytes.prefix(16).elementsEqual("SQLite format 3\0".utf8),
+                              bytes[18] == 1, bytes[19] == 1 else { return nil }
+                    }
+                    return Data(bytes.prefix(offset))
+                }
                 guard count > 0 else { return nil }
                 offset += count
             }
             return nil
         }
+    }
+
+    private static func sameTime(_ a: timespec, _ b: timespec) -> Bool {
+        a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec
     }
 
     static func isToken(_ value: String) -> Bool {

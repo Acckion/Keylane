@@ -120,7 +120,21 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                     try storage.write(cache: writes.cache, localStorage: writes.localStorage, for: ticket)
                                                 }
                                                 var scheduledInteraction = false
-                                                try broker.accept(requests, interaction: { request in
+                                                try broker.accept(requests, sqlite: { request in
+                                                    guard ticket.launchContext.mode == .view,
+                                                          ticket.capabilities.contains(MacOSReviewedViewSession.selectedSQLite),
+                                                          let token = request.url, let statement = request.statement,
+                                                          let read = presentation.prepareSQLite(token) else { return nil }
+                                                    return {
+                                                        let id = request.id
+                                                        guard !Task.isCancelled, ticket.allowsEffect(MacOSReviewedViewSession.selectedSQLite),
+                                                              let database = read(), !Task.isCancelled,
+                                                              await presentation.isSQLiteSelectionCurrent(token),
+                                                              ticket.allowsEffect(MacOSReviewedViewSession.selectedSQLite)
+                                                        else { return .init(id: id, error: "unavailable") }
+                                                        return .init(id: id, sqlite: .init(database: database, statement: statement))
+                                                    }
+                                                }, interaction: { request in
                                                     guard !scheduledInteraction, desktop.isEmpty, snapshot.allowsDesktopAction,
                                                           ticket.launchContext.mode == .view,
                                                           let interaction = MacOSReviewedDesktopAction.Interaction(method: request.method, payload: request.url),

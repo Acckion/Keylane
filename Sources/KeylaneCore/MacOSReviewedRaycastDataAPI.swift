@@ -19,14 +19,25 @@ enum MacOSReviewedRaycastDataAPI {
       return result;
     }
 
+    let selectAuthorizedSQLite;
     export async function executeSQL(databasePath, query) {
-      if (typeof databasePath !== "string" || !databasePath.startsWith("/assets/") || typeof query !== "string") {
-        throw new TypeError("Expected a reviewed SQLite asset and a read-only SQL query");
+      return scopedSQL(databasePath, query);
+    }
+
+    async function scopedSQL(databasePath, query, signal) {
+      if (typeof databasePath !== "string" || typeof query !== "string" || !query.length ||
+          new TextEncoder().encode(query).length > 4096 || query.includes("\0")) {
+        throw new TypeError("Expected a database reference and a read-only SQL query");
       }
-      const select = globalThis.keylane.querySQLite;
-      if (typeof select !== "function") throw new Error("SQLite asset access was not granted");
-      const raw = select(databasePath, query);
-      if (typeof raw !== "string") throw new Error("SQLite asset query could not run");
+      let raw;
+      if (databasePath.startsWith("/assets/")) {
+        const select = globalThis.keylane.querySQLite;
+        if (typeof select !== "function") throw new Error("SQLite asset access was not granted");
+        raw = select(databasePath, query);
+      } else if (/^\/selection\/[0-9a-f-]{36}$/iu.test(databasePath) && selectAuthorizedSQLite) {
+        raw = await selectAuthorizedSQLite(databasePath, query, signal);
+      } else throw new TypeError("Choose a SQLite file in this extension first");
+      if (typeof raw !== "string") throw new Error("SQLite query could not run");
       return JSON.parse(raw).map(row => Object.fromEntries(Object.entries(row).map(([name, value]) =>
         [name, value && typeof value === "object" && typeof value.$bytes === "string" ? decodeData(value.$bytes) : value])));
     }
@@ -99,6 +110,12 @@ enum MacOSReviewedRaycastDataAPI {
       }
       return { method, headers, body, redirect: options.redirect };
     }
+
+    selectAuthorizedSQLite = async (url, statement, signal) => {
+      const reply = await reviewedRuntime.requestData({ url, statement }, [signal],
+        { capability: "data.sqlite.selection.read" }, "sqlite");
+      return decodeText(reply.body);
+    };
 
     function decodeText(base64) {
       const text = globalThis.keylane.decodeDataText(base64);
@@ -322,7 +339,9 @@ enum MacOSReviewedRaycastDataAPI {
     }
 
     export function useSQL(databasePath, query, options = {}) {
-      return { ...usePromise(executeSQL, [databasePath, query], options), permissionView: undefined };
+      const abortable = useRef();
+      return { ...usePromise((path, statement) => scopedSQL(path, statement, abortable.current?.signal),
+        [databasePath, query], { ...options, abortable }), permissionView: undefined };
     }
     """#
 }

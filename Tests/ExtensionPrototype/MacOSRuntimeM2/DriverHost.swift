@@ -27,7 +27,7 @@ import os
                     try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try file.body.write(to: path, options: .withoutOverwriting)
                 }
-                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch04HTTPMethods", "Batch04HTTPAuth", "Batch04Stream", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch07Menu", "Batch07Countdown", "Batch08Desktop"] {
+                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch04HTTPMethods", "Batch04HTTPAuth", "Batch04Stream", "Batch04SelectedSQLite", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch07Menu", "Batch07Countdown", "Batch08Desktop"] {
                     try MacOSReviewedRaycastViewAdapter.wrapper(command: name + ".tsx")
                         .write(to: scratch.appendingPathComponent(name + "Entry.mjs"), options: .withoutOverwriting)
                 }
@@ -1175,6 +1175,7 @@ import os
         if let viewMode {
             let file = if viewMode.hasSuffix("legacy") { "Batch03LegacyRender.js" }
                 else if viewMode.contains("effects") { "Batch03ViewEffects.js" }
+                else if viewMode.hasPrefix("view-production-b04-selected-sqlite-") { "Batch04SelectedSQLite.js" }
                 else if viewMode.hasPrefix("view-production-b04-stream-") { "Batch04Stream.js" }
                 else if viewMode.hasPrefix("view-production-b04-auth-") { "Batch04HTTPAuth.js" }
                 else if viewMode.hasPrefix("view-production-b04-write-") { "Batch04HTTPMethods.js" }
@@ -1195,6 +1196,9 @@ import os
         let grants = if viewMode == "view-production-no-grant" { Set<String>() }
             else if viewMode == "view-production-effects" {
                 MacOSNoViewCapabilities.navigation.union([MacOSReviewedViewSession.capability, MacOSNoViewCapabilities.toast])
+            } else if viewMode?.hasPrefix("view-production-b04-selected-sqlite-") == true {
+                Set([MacOSReviewedViewSession.capability] +
+                    (viewMode?.hasSuffix("-denied") == true ? [] : [MacOSReviewedViewSession.selectedSQLite]))
             } else if viewMode?.hasPrefix("view-production-b04-stream-") == true {
                 Set([MacOSReviewedViewSession.capability] +
                     (viewMode?.hasSuffix("-allowed") == true ? [MacOSReviewedHTTP.capability] : []))
@@ -1388,6 +1392,39 @@ import os
         }
         if let viewMode, viewMode.hasPrefix("view-production-b05-") {
             try await exerciseList(mode: viewMode, admission: admission, context: context, profileID: id, seal: seal, driver: driver)
+            return
+        }
+        if let viewMode, viewMode.hasPrefix("view-production-b04-selected-sqlite-") {
+            let allowed = viewMode.hasSuffix("-allowed")
+            let revoked = viewMode.hasSuffix("-revoked")
+            let mailbox = MacOSReviewedViewSession.Mailbox()
+            let token = "/selection/00000000-0000-0000-0000-000000000001"
+            let url = scratch.appendingPathComponent("batch-04-selected.sqlite")
+            var selection = MacOSReviewedFileSelection()
+            guard let reference = selection.replace(field: "db", picks: [url])?.first,
+                  let read = selection.prepareSQLite(token: reference.token) else { throw CocoaError(.fileReadCorruptFile) }
+            var done = false
+            var probed = false
+            var prepared = 0
+            let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, prepareSQLite: { candidate in
+                guard candidate == token else { return nil }
+                prepared += 1
+                return read
+            }, isSQLiteSelectionCurrent: { $0 == token && !revoked }) { snapshot, revision in
+                let result = snapshot.markdown
+                if result == "pending" { return }
+                if result == "测试:0,128,255", allowed, !probed, let action = snapshot.actions.first {
+                    probed = mailbox.submit(.action(.action(action.id)), revision: revision)
+                    return
+                }
+                if result == "测试:0,128,255", probed { return }
+                done = result == (allowed ? "rows-only" : "sqlite-denied")
+                mailbox.submit(.finish, revision: revision)
+            }
+            try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
+                try await admission.start(context, profileID: id, seal: seal, driver: driver)
+            }
+            guard done, prepared == (allowed ? 4 : revoked ? 1 : 0) else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
             return
         }
         if let viewMode, viewMode.hasPrefix("view-production-b04-stream-") {

@@ -51,6 +51,38 @@ final class MacOSReviewedFileSelectionTests: XCTestCase {
         XCTAssertNil(selection.resolve(token: file.path))
     }
 
+    func testSQLiteReadUsesPickedIdentityAndRejectsJournalOrWALFormat() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("fixture.sqlite")
+        var bytes = Data(repeating: 0, count: 128 * 1024)
+        let header = Data("SQLite format 3\0".utf8)
+        bytes.replaceSubrange(0..<header.count, with: header)
+        bytes[18] = 1
+        bytes[19] = 1
+        try bytes.write(to: file)
+        var selection = MacOSReviewedFileSelection()
+        let token = try XCTUnwrap(selection.replace(field: "db", picks: [file])?.first?.token)
+        let read = try XCTUnwrap(selection.prepareSQLite(token: token))
+        XCTAssertEqual(read(), bytes)
+        XCTAssertNil(selection.prepareSQLite(token: file.path))
+        XCTAssertNil(selection.prepareRead(token: token)?())
+        let journal = URL(fileURLWithPath: file.path + "-journal")
+        try Data([1]).write(to: journal)
+        XCTAssertNil(read())
+        try FileManager.default.removeItem(at: journal)
+        bytes[18] = 2
+        bytes[19] = 2
+        try bytes.write(to: file)
+        XCTAssertNil(read())
+        try FileManager.default.moveItem(at: file, to: folder.appendingPathComponent("old"))
+        bytes[18] = 1
+        bytes[19] = 1
+        try bytes.write(to: file)
+        XCTAssertNil(read())
+    }
+
     func testInvalidSelectionKeepsThePreviousSelection() throws {
         var selection = MacOSReviewedFileSelection()
         let file = URL(fileURLWithPath: "/tmp/fixture.txt")

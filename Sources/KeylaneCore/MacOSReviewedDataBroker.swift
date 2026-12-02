@@ -4,7 +4,7 @@ import Foundation
 /// grants and the active ticket are checked again before network I/O.
 final class MacOSReviewedDataBroker: @unchecked Sendable {
     struct Command: Decodable, Equatable, Sendable {
-        enum Kind: String, Decodable, Sendable { case fetch, cancel, desktop, interaction, streamOpen, streamRead, streamClose }
+        enum Kind: String, Decodable, Sendable { case fetch, cancel, desktop, interaction, streamOpen, streamRead, streamClose, sqlite }
         let kind: Kind
         let id: Int
         let url: String?
@@ -13,6 +13,7 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
         let body: Data?
         let redirect: String?
         let stream: Int?
+        let statement: String?
     }
 
     struct Reply: Encodable, Sendable {
@@ -22,6 +23,12 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
         var body: Data?
         var url: String?
         var error: String?
+        var sqlite: SQLitePayload? = nil
+    }
+
+    struct SQLitePayload: Encodable, Sendable {
+        let database: Data
+        let statement: String
     }
 
     private let lock = NSLock()
@@ -29,6 +36,7 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
     private var streams: [Int: MacOSReviewedHTTPBodyStream] = [:]
     private var completed: [Reply] = []
     private var lastID = 0
+    private var sqliteRequests = 0
     private var closed = false
     private let authorized: @Sendable () -> Bool
     private let authenticationAuthorized: @Sendable () -> Bool
@@ -56,7 +64,8 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
             for command in commands {
                 guard (1...64).contains(command.id) else { throw MacOSReviewedViewSession.Failure.invalidReply }
                 if (command.kind != .fetch && command.kind != .streamOpen && (command.body != nil || command.redirect != nil)) ||
-                    (command.kind != .streamRead && command.stream != nil) {
+                    (command.kind != .streamRead && command.stream != nil) ||
+                    (command.kind != .sqlite && command.statement != nil) {
                     throw MacOSReviewedViewSession.Failure.invalidReply
                 }
                 switch command.kind {
@@ -65,6 +74,13 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                         throw MacOSReviewedViewSession.Failure.invalidReply
                     }
                     occupied.remove(command.id)
+                case .sqlite:
+                    guard command.id > issued, occupied.count < 8, command.method == nil, command.headers == nil,
+                          let token = command.url, MacOSReviewedFileSelection.isToken(token),
+                          let statement = command.statement, (1...4096).contains(statement.utf8.count), !statement.utf8.contains(0)
+                    else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                    occupied.insert(command.id)
+                    issued = command.id
                 case .interaction:
                     guard command.id > issued, occupied.count < 8, command.headers == nil,
                           MacOSReviewedDesktopAction.Interaction(method: command.method, payload: command.url) != nil
@@ -101,6 +117,7 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
     }
 
     func accept(_ commands: [Command],
+                sqlite: (Command) -> (@Sendable () async -> Reply)? = { _ in nil },
                 interaction: (Command) -> (@Sendable () async -> Reply)? = { _ in nil },
                 fileRead: (Command) -> (@Sendable () -> Data?)? = { _ in nil }, desktop: (Command) -> Reply = { .init(id: $0.id, error: "denied") }) throws {
         try validate(commands)
@@ -112,12 +129,20 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     streams.removeValue(forKey: command.id)?.close()
                     completed.removeAll { $0.id == command.id }
                 }
-            case .interaction:
-                let perform = interaction(command)
+            case .interaction, .sqlite:
+                let isSQLite = command.kind == .sqlite
+                let perform = isSQLite ? sqlite(command) : interaction(command)
                 try lock.withLock {
                     guard !closed, command.id > lastID, tasks.count + completed.count < 8
                     else { throw MacOSReviewedViewSession.Failure.invalidReply }
                     lastID = command.id
+                    if isSQLite {
+                        guard sqliteRequests < 8, tasks.count < 4 else {
+                            completed.append(.init(id: command.id, error: "limit"))
+                            return
+                        }
+                        sqliteRequests += 1
+                    }
                     if let perform {
                         tasks[command.id] = Task { [weak self] in
                             guard !Task.isCancelled else { return }

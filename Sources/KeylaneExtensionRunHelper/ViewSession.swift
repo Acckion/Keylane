@@ -34,9 +34,15 @@ enum ViewSession {
         let body: Data?
         let url: String?
         let error: String?
+        let sqlite: SQLiteInput?
+
+        struct SQLiteInput: Decodable {
+            let database: Data
+            let statement: String
+        }
 
         var payload: [String: Any]? {
-            guard (1...64).contains(id) else { return nil }
+            guard sqlite == nil, (1...64).contains(id) else { return nil }
             if let error {
                 guard ["denied", "unavailable", "response", "limit", "timeout"].contains(error),
                       status == nil, body == nil, headers == nil, url == nil else { return nil }
@@ -46,6 +52,16 @@ enum ViewSession {
                   let headers, headers.count <= 4, let url, url.utf8.count <= 2048 else { return nil }
             return ["id": id, "status": status, "headers": headers, "body": body.base64EncodedString(), "url": url]
         }
+    }
+
+    private static func selectedSQLitePayload(_ frame: DataReply, _ input: DataReply.SQLiteInput) -> [String: Any]? {
+        guard (1...64).contains(frame.id), frame.status == nil, frame.headers == nil,
+              frame.body == nil, frame.url == nil, frame.error == nil else { return nil }
+        guard let rows = try? RuntimeSQLite.select(input.database, input.statement) else {
+            return ["id": frame.id, "error": "response"]
+        }
+        return ["id": frame.id, "status": 200, "headers": [String: String](),
+                "body": rows.base64EncodedString(), "url": "sqlite"]
     }
 
     private struct StorageSeed: Decodable {
@@ -116,11 +132,13 @@ enum ViewSession {
         var dirtyStorage: Data?
         installRuntimeTextEncoder(in: context)
         var bytes = [UInt8](repeating: 0, count: 16384)
+        var selectedSQLiteAllowed = false
+        var selectedSQLiteRemaining = 8
         while true {
             let count = bytes.withUnsafeMutableBytes { Darwin.read(STDIN_FILENO, $0.baseAddress, $0.count) }
             if count < 0, errno == EINTR { continue }
             if count == 0 { break }
-            let limit = session == nil ? 8 * 1024 * 1024 : 128 * 1024
+            let limit = session == nil ? 8 * 1024 * 1024 : selectedSQLiteAllowed ? 768 * 1024 : 128 * 1024
             guard count > 0, count <= limit - buffer.count else { return false }
             buffer.append(contentsOf: bytes.prefix(count))
             guard let newline = buffer.firstIndex(of: 10) else { continue }
@@ -148,14 +166,22 @@ enum ViewSession {
                 payload["query"] = input.query
                 payload["values"] = input.values?.mapValues(\.content)
                 if let data = request.data {
-                    guard let value = data.payload else { return false }
-                    payload["data"] = value
+                    if let sqlite = data.sqlite {
+                        guard selectedSQLiteAllowed, selectedSQLiteRemaining > 0,
+                              let value = selectedSQLitePayload(data, sqlite) else { return false }
+                        selectedSQLiteRemaining -= 1
+                        payload["data"] = value
+                    } else {
+                        guard let value = data.payload else { return false }
+                        payload["data"] = value
+                    }
                 }
                 event = payload
             } else {
                 guard request.event == nil, request.data == nil, let source = request.source, !source.isEmpty,
                       source.utf8.count <= 4 * 1024 * 1024 else { return false }
                 let capabilities = request.capabilities ?? []
+                selectedSQLiteAllowed = request.mode == "view" && capabilities.contains("data.sqlite.selection.read")
                 guard capabilities.count <= 12, capabilities.allSatisfy({ $0.utf8.count <= 64 }) else { return false }
                 guard let api = JSValue(newObjectIn: context) else { return false }
                 let decodeDataText: @convention(block) (JSValue) -> NSString? = { value in

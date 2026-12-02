@@ -145,6 +145,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             guard let self, let delegate = self.delegate else { return false }
             return self.visit == id && delegate.model.pageID == self.id && delegate.window?.isVisible == true
         }, artwork: { [weak self] artwork in self?.artwork = artwork },
+           prepareSQLite: { [weak self] token in self?.fileSelection.prepareSQLite(token: token) },
+           isSQLiteSelectionCurrent: { [weak self] token in
+               guard let self, self.visit == id, self.delegate?.window?.isVisible == true,
+                     self.delegate?.model.pageID == self.id else { return false }
+               return self.fileSelection.resolve(token: token) != nil
+           },
            prepareFileRead: { [weak self] token in
                self?.fileSelection.prepareRead(token: token) ?? self?.externalSelection.prepareRead(token: token)
            },

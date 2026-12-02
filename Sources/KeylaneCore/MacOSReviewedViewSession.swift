@@ -5,9 +5,10 @@ import os
 /// native host events are sent to the guest, and only bounded view data returns.
 package enum MacOSReviewedViewSession {
     package static let capability = "view.render"
+    package static let selectedSQLite = "data.sqlite.selection.read"
     static let supported = MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union(MacOSReviewedDesktopAction.capabilities).union(MacOSReviewedDesktopAction.queryCapabilities).union([
         capability, "files.select", MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.preferences, MacOSNoViewCapabilities.openPreferences, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
-        MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite, MacOSReviewedHTTP.capability, MacOSReviewedHTTP.writeCapability,
+        MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite, selectedSQLite, MacOSReviewedHTTP.capability, MacOSReviewedHTTP.writeCapability,
         MacOSReviewedHTTP.authenticationCapability
     ])
 
@@ -19,6 +20,8 @@ package enum MacOSReviewedViewSession {
         package let mailbox: Mailbox
         private let isActive: @MainActor @Sendable () -> Bool
         private let artwork: @MainActor @Sendable (ArtworkAccess) -> Void
+        let prepareSQLite: @MainActor @Sendable (String) -> (@Sendable () -> Data?)?
+        let isSQLiteSelectionCurrent: @MainActor @Sendable (String) -> Bool
         let prepareFileRead: @MainActor @Sendable (String) -> (@Sendable () -> Data?)?
         let resolveFile: @MainActor @Sendable (String) -> URL?
         let desktop: @MainActor @Sendable (MacOSReviewedDesktopAction, URL?, @escaping @Sendable () -> Bool) -> Void
@@ -28,6 +31,8 @@ package enum MacOSReviewedViewSession {
 
         package init(mailbox: Mailbox, isActive: @escaping @MainActor @Sendable () -> Bool = { true },
                      artwork: @escaping @MainActor @Sendable (ArtworkAccess) -> Void = { _ in },
+                     prepareSQLite: @escaping @MainActor @Sendable (String) -> (@Sendable () -> Data?)? = { _ in nil },
+                     isSQLiteSelectionCurrent: @escaping @MainActor @Sendable (String) -> Bool = { _ in false },
                      prepareFileRead: @escaping @MainActor @Sendable (String) -> (@Sendable () -> Data?)? = { _ in nil },
                      resolveFile: @escaping @MainActor @Sendable (String) -> URL? = { _ in nil },
                      desktop: @escaping @MainActor @Sendable (MacOSReviewedDesktopAction, URL?, @escaping @Sendable () -> Bool) -> Void = { _, _, _ in },
@@ -38,6 +43,8 @@ package enum MacOSReviewedViewSession {
             self.isActive = isActive
             self.publish = publish
             self.prepareFileRead = prepareFileRead
+            self.prepareSQLite = prepareSQLite
+            self.isSQLiteSelectionCurrent = isSQLiteSelectionCurrent
             self.resolveFile = resolveFile
             self.desktop = desktop
             self.desktopQuery = desktopQuery
@@ -344,7 +351,7 @@ package enum MacOSReviewedViewSession {
         var allowsDesktopAction = false
         var completedData: MacOSReviewedDataBroker.Reply?
         _ = try process.run(helper: helper, input: message(sequence: sequence, source: source),
-                            timeout: timeout, outputLimit: 192 * 1024, ownership: ownership, frameInputLimit: 128 * 1024,
+                            timeout: timeout, outputLimit: 192 * 1024, ownership: ownership, frameInputLimit: capabilities.contains(selectedSQLite) ? 768 * 1024 : 128 * 1024,
                             arguments: ["--reviewed-view-session"], nextFrame: { data in
             guard isCurrent() else { throw Failure.retired }
             let reply = try decoder.decode(Reply.self, from: data)
