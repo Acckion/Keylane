@@ -1590,26 +1590,43 @@ let cliConnection = AIConnection(name: "Fixture subscription", model: "fixture-c
 precondition(cliConnection.isConfigured && AIConfiguration.credentialQueries(for: cliConnection).isEmpty)
 var cliFinished = false
 var cliAnswer = ""
+// One bound per protocol scenario. A cold launch on the shared runner must
+// not consume the remaining budget of unrelated launches later in the fixture.
+let cliClock = ContinuousClock()
+let cliStarted = cliClock.now
+var cliPhase = "schedule protocol fixture"
+var cliPhaseStarted = cliStarted
+@MainActor func beginCLIPhase(_ phase: String) {
+    cliPhase = phase
+    cliPhaseStarted = cliClock.now
+}
 Task { @MainActor in
+    beginCLIPhase("read Codex account")
     let status = try! await AISubscriptionTransport.status(cliConnection)
     precondition(status.account.contains("fixture@example.invalid"))
+    beginCLIPhase("read Codex usage")
     let usage = try! await AISubscriptionTransport.status(cliConnection, usage: true)
     precondition(usage.windows.first?.usedPercent == 42 && usage.availableResets == 2 && usage.accountID == cliConnection.subscriptionAccountID)
+    beginCLIPhase("list Codex models")
     let models = try! await AISubscriptionTransport.models(cliConnection)
     precondition(models == ["fixture-codex"])
+    beginCLIPhase("consume initial reset credit")
     try! await AISubscriptionTransport.reset(cliConnection, expectedAccountID: usage.accountID, idempotencyKey: UUID().uuidString)
     let consumeLog = cliDirectory.appendingPathComponent("reset-consumes")
     let consumesBeforeChange = try! Data(contentsOf: consumeLog)
     let accountFile = cliDirectory.appendingPathComponent("active-account")
     try! "other@example.invalid".write(to: accountFile, atomically: true, encoding: .utf8)
+    beginCLIPhase("reject reset after account switch")
     do {
         try await AISubscriptionTransport.reset(cliConnection, expectedAccountID: usage.accountID, idempotencyKey: UUID().uuidString)
         preconditionFailure("Reset consumed after active account changed")
     } catch AISubscriptionError.accountChanged { }
     catch { preconditionFailure("Unexpected reset error") }
     precondition(try! Data(contentsOf: consumeLog) == consumesBeforeChange)
+    beginCLIPhase("read usage after account switch")
     let refreshed = try! await AISubscriptionTransport.status(cliConnection, usage: true)
     precondition(refreshed.accountID == "other@example.invalid")
+    beginCLIPhase("reject reset before reconnect")
     do {
         try await AISubscriptionTransport.reset(cliConnection, expectedAccountID: refreshed.accountID, idempotencyKey: UUID().uuidString)
         preconditionFailure("Reset accepted without reconnecting changed account")
@@ -1617,26 +1634,31 @@ Task { @MainActor in
     catch { preconditionFailure("Unexpected reset error") }
     var reconnected = cliConnection
     reconnected.subscriptionAccountID = refreshed.accountID
+    beginCLIPhase("reject obsolete confirmation after reconnect")
     do {
         try await AISubscriptionTransport.reset(reconnected, expectedAccountID: usage.accountID, idempotencyKey: UUID().uuidString)
         preconditionFailure("Reset accepted stale confirmation after reconnect")
     } catch AISubscriptionError.accountChanged { }
     catch { preconditionFailure("Unexpected reset error") }
     precondition(try! Data(contentsOf: consumeLog) == consumesBeforeChange)
+    beginCLIPhase("consume reconnected account reset credit")
     try! await AISubscriptionTransport.reset(reconnected, expectedAccountID: refreshed.accountID, idempotencyKey: UUID().uuidString)
     precondition(try! String(contentsOf: consumeLog, encoding: .utf8) == "fixture@example.invalid\nother@example.invalid\n")
     try! FileManager.default.removeItem(at: accountFile)
+    beginCLIPhase("generate normal Codex response")
     _ = try! await AISubscriptionTransport.generate(cliConnection, messages: [.init(role: .user, content: "fixture prompt")]) { delta in
         await MainActor.run { cliAnswer += delta }
     }
     precondition(cliAnswer == "CLI fixture answer")
     try! Data().write(to: cliDirectory.appendingPathComponent("split-notification"))
     cliAnswer = ""
+    beginCLIPhase("generate first warm translation")
     _ = try! await AISubscriptionTransport.generate(cliConnection, messages: [.init(role: .user, content: "fixture translation")], effort: "low") { delta in
         await MainActor.run { cliAnswer += delta }
     }
     precondition(cliAnswer == "CLI fixture answer")
     cliAnswer = ""
+    beginCLIPhase("reuse warm worker with split UTF-8")
     _ = try! await AISubscriptionTransport.generate(cliConnection, messages: [.init(role: .user, content: "fixture second translation")], effort: "low") { delta in
         await MainActor.run { cliAnswer += delta }
     }
@@ -1644,6 +1666,7 @@ Task { @MainActor in
     let workerCalls = try! String(contentsOf: cliDirectory.appendingPathComponent("fast-generations"), encoding: .utf8)
         .split(separator: "\n").map { $0.split(separator: " ") }
     precondition(workerCalls.count == 2 && workerCalls[0][0] == workerCalls[1][0] && workerCalls[0][1] != workerCalls[1][1])
+    beginCLIPhase("cancel in-flight warm translation")
     let cancelledWarmRequest = Task {
         _ = try await AISubscriptionTransport.generate(cliConnection, messages: [.init(role: .user, content: "slow-fixture translation")], effort: "low") { _ in }
     }
@@ -1653,6 +1676,7 @@ Task { @MainActor in
     catch is CancellationError { }
     catch { preconditionFailure("Unexpected warm cancellation error") }
     cliAnswer = ""
+    beginCLIPhase("generate with a fresh worker after cancellation")
     _ = try! await AISubscriptionTransport.generate(cliConnection, messages: [.init(role: .user, content: "fixture after cancellation")], effort: "low") { delta in
         await MainActor.run { cliAnswer += delta }
     }
@@ -1660,27 +1684,36 @@ Task { @MainActor in
     let afterCancellation = try! String(contentsOf: cliDirectory.appendingPathComponent("fast-generations"), encoding: .utf8)
         .split(separator: "\n").map { $0.split(separator: " ") }
     precondition(afterCancellation.last![0] != workerCalls[0][0])
+    beginCLIPhase("shut down idle translation worker")
     await AISubscriptionTransport.closeTranslationWorker()
     print("PASS warm worker cancellation discards the process; next translation uses a fresh process")
     print("PASS fast translation: lean startup, disabled MCP, low reasoning, split UTF-8 notification across reused requests, fresh threads and shutdown; normal AI unchanged")
     var otherAccount = cliConnection
     otherAccount.subscriptionAccountID = "different@example.invalid"
+    beginCLIPhase("reject generation for a different account")
     do {
         _ = try await AISubscriptionTransport.generate(otherAccount, messages: [.init(role: .user, content: "fixture")]) { _ in }
         preconditionFailure("Changed subscription account was accepted")
     } catch { }
     var claude = cliConnection
     claude.wireProtocol = .claudeCode
+    beginCLIPhase("read Claude account")
     let account = try! await AISubscriptionTransport.status(claude)
     precondition(account.account.contains("fixture@example.invalid"))
     cliAnswer = ""
+    beginCLIPhase("generate Claude response")
     _ = try! await AISubscriptionTransport.generate(claude, messages: [.init(role: .user, content: "fixture")]) { delta in
         await MainActor.run { cliAnswer += delta }
     }
     precondition(cliAnswer == "CLI fixture answer")
     cliFinished = true
 }
-wait("Official CLI protocol fixture") { cliFinished }
+while !cliFinished {
+    let now = cliClock.now
+    let elapsed = cliPhaseStarted.duration(to: now)
+    precondition(elapsed < .seconds(5), "Official CLI protocol fixture stalled at '\(cliPhase)' after \(elapsed) (total \(cliStarted.duration(to: now)))")
+    RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+}
 print("PASS subscription fixture: account selection, models, usage, reset outcome, account isolation and text-only generation; no real accounts")
 
 var cancelledCLI = false
