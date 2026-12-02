@@ -155,7 +155,7 @@
 | DATA-02 | Raycast 配置迁移 | 部分实现 | 基础配置已有；分类数据扩展见 DATA-02-a（待合并），尚非完整兼容 | [配置迁移](CONFIGURATION-MIGRATION.md)、[分类支持进度](RAYCAST-IMPORT-COVERAGE.md) |
 | DATA-02-a | Raycast 分类数据导入、预览与启动恢复 | 待合并 | 片段、文本剪贴板、AI 只读历史/命令、Emoji、专注分类；笔记暂缓，未支持内容不保存；实际导入/重启/撤销待验收 | [PR #219](https://github.com/Acckion/Keylane/pull/219)；补充 12 个强制退出恢复场景及附件轮次回归；[范围及验证](RAYCAST-IMPORT-COVERAGE.md) |
 | DATA-02-b | 分类迁移：校验与安装之间的目标占用保护 | 待合并 | 将校验快照中的目标缺失状态传入安装；意外出现的合法库拒绝覆盖并保留恢复记录；实机场景待验收 | [PR #225](https://github.com/Acckion/Keylane/pull/225)、[实现 d27da3f](https://github.com/Acckion/Keylane/commit/d27da3f)、[竞态回归与验证](RAYCAST-IMPORT-COVERAGE.md#校验至安装之间的目标占用竞态) |
-| DATA-03 | 跨设备设置、聊天与剪贴板同步 | 待合并 | iCloud Drive 方案 PR #201，合并前不计为已有云同步 | [PR #201](https://github.com/Acckion/Keylane/pull/201)、[Raycast Cloud Sync](https://manual.raycast.com/cloud-sync) |
+| DATA-03 | 跨设备设置、聊天与剪贴板同步 | 待合并 | iCloud Drive 草稿 PR #201，适配共享会话／项目；活动草稿暂缓合并，附件与授权仅本机。临时双库回归通过，尚待完整检查和双 Mac 验收，合并前不计为已有云同步 | [PR #201](https://github.com/Acckion/Keylane/pull/201)、[Raycast Cloud Sync](https://manual.raycast.com/cloud-sync) |
 | DATA-04 | 完整用户数据备份与恢复 | 待核对 | 配置备份之外，核对聊天、历史、附件及冲突恢复范围 | [配置边界](CONFIGURATION-MIGRATION.md)、[原计划](archive/FEATURES.csv) |
 | RELEASE-01 | GitHub 更新检查、测试版渠道与更新日志 | 部分实现 | 真实下载/替换/重启、签名迁移和失败恢复验收 | [应用工具](APP-UTILITIES.md)、[发行](CI-RELEASE.md) |
 | RELEASE-02 | Developer ID、公证与可信自动更新发行 | 部分实现 | 流程已有实现，实际凭据配置、发行包及端到端更新需独立验证 | [签名](SIGNING.md)、[发行](CI-RELEASE.md) |
@@ -365,3 +365,5 @@
 
 维护记录：2026-12-02，CLIP-01：剪贴板历史每次进入页面或隐藏后重新唤起 Launcher 时，默认选择当前过滤列表第一条，并重新加载对应预览；普通后台刷新保留浏览中的选择。`fix/clipboard-reopen-selection` 待合并，安装版重开及滚动定位待验收。
 验证记录：该分支完整 Debug 编译、605 项 Swift 测试及专用测试剪贴板集成回归通过；覆盖取消在途预览后重开、Launcher 重显的选择重置入口和普通刷新保留选择。尚未安装或进行前台 UI 验收。
+
+维护记录：2026-12-02，DATA-03 / PR #201：同步 dev `bbee4c88`，保留统一会话、模块 AI 登记和项目架构；移除旧 QuickAIController 同步依赖，导出独立文本／项目投影。活动会话及队列回调保留写入租约，暂缓项持久重试；本机附件和目录书签不上传。当前仍为草稿，临时双库与生产会话入口验证见 [同步验证](ICLOUD-SYNC-VALIDATION.md)，不连接真实 iCloud、不安装或发布。

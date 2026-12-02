@@ -208,6 +208,12 @@ final class ClipboardController: ObservableObject {
         }
     }
 
+    func reloadFromSync() {
+        guard runtime != nil else { return }
+        generation += 1; detailRequest?.cancel(); detail = nil; thumbnail = nil
+        reload()
+    }
+
     func startRuntime() {
         guard runtime == nil else { return }
         let token = ImageTextRecognitionWork()

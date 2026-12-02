@@ -269,6 +269,12 @@ struct SettingsWindowCatalog {
     func item(_ id: String) -> SettingsItem? { itemsByID[id] }
 }
 
+struct LauncherSyncContribution {
+    let category: SyncCategory
+    /// Constructed only on the sync executor after opt-in, never while reading the catalog.
+    let make: (URL) -> SyncParticipant
+}
+
 struct LauncherModule {
     struct Command {
         struct Arguments {
@@ -340,6 +346,7 @@ struct LauncherModule {
     var aiTools: [AIToolRegistration] = []
     var aiContexts: [AIContextRegistration] = []
     var aiInstructions: AIInstructionDefinition?
+    var syncContributions: [LauncherSyncContribution] = []
     var searchUpdates: [AnyPublisher<Void, Never>] = []
     var launcherShown: (() -> Void)?
     var launcherHidden: (() -> Void)?
@@ -542,6 +549,7 @@ final class LauncherModuleRegistry {
     var aiActions: [AIActionDefinition] { modules.filter { isModuleEnabled($0.id) }.flatMap(\.aiActions) }
     private var modules: [LauncherModule] { catalog.modules }
     private var disableableModules: Set<ModuleID> { catalog.disableableModules }
+    var syncContributions: [LauncherSyncContribution] { modules.filter { isModulePresent($0.id) }.flatMap(\.syncContributions) }
     private let preferences: UserDefaults
     static let disabledModulesPreferenceKey = "disabledLauncherModules"
     private var disabledModules: Set<ModuleID>

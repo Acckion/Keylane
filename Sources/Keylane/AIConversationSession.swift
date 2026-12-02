@@ -68,7 +68,7 @@ final class AIConversationSession: ObservableObject {
     @Published private(set) var running = false
     @Published private(set) var status = ""
     @Published private(set) var projects: [AIChatProject] = []
-    @Published private(set) var currentProjectID: UUID?
+    @Published private(set) var currentProjectID: UUID? { didSet { renewSyncReservation() } }
     @Published private(set) var projectError = ""
     var currentProject: AIChatProject? { projects.first { $0.id == currentProjectID } }
     var effectiveInstructions: String? {
@@ -76,7 +76,7 @@ final class AIConversationSession: ObservableObject {
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
     @Published private(set) var chats: [AIChatSummary] = []
-    @Published private(set) var chatID: UUID?
+    @Published private(set) var chatID: UUID? { didSet { renewSyncReservation() } }
     @Published private(set) var loadingChat = false
     @Published private(set) var historyError = ""
     @Published private(set) var chatTitle = ""
@@ -104,6 +104,12 @@ final class AIConversationSession: ObservableObject {
     @Published private(set) var presentation = Presentation.quick
     var isInChat: Bool { presentation == .chat }
 
+    private var syncReservation: ConversationSyncLease?
+    private var syncChanges: AnyCancellable?
+    private func renewSyncReservation() {
+        syncReservation = history?.reserveSync(chatID: chatID, projectID: currentProjectID)
+    }
+
     init(configuration: AIConfiguration, runtime: AIRuntime, history: AIConversationRepository? = nil,
          observesDefaultConnection: Bool = true, preferredQuickModel: (() -> UUID?)? = nil,
          validateVisualInput: @escaping ([AIMessage], AIConnection) throws -> Void = { try AIVisualInputPolicy.validate($0, connection: $1) },
@@ -117,6 +123,15 @@ final class AIConversationSession: ObservableObject {
         composer.observeResourceAvailability(configuration.$state.map(\.enabled).removeDuplicates().eraseToAnyPublisher())
         refreshProjects()
         refreshHistory(restoreLatest: false)
+        if let history {
+            syncChanges = NotificationCenter.default.publisher(for: .keylaneConversationSyncApplied)
+                .filter { ($0.object as? URL) == history.syncURL.standardizedFileURL }
+                .debounce(for: .milliseconds(100), scheduler: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.refreshProjects()
+                    self?.refreshHistory(restoreLatest: false)
+                }
+        }
         guard observesDefaultConnection else { return }
         configurationChanges = configuration.$state.dropFirst()
             .sink { [weak self] next in

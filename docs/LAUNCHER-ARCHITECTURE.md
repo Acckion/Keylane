@@ -72,3 +72,9 @@
 系统组合来自 `CopySymbolicHotKeys`，只纳入已启用且能表示的组合。该 API 不返回操作名称，界面明确显示未知名称；含 Fn 等尚未表示的组合会说明覆盖不完整。不会通过批量注册探测其他应用。未发现已知冲突不代表组合一定空闲。设置中的快捷键录制器复用同一检查，在完成前刷新结果并确认系统或应用重叠。Carbon 的重复注册错误与其他注册失败分开提示，不推断未知所属应用。
 
 验证：`ShortcutMapTests` 验证菜单修饰键编码、应用作用域、禁用项和注册错误分类。`Tests/Integration/shortcut-map-main.swift` 与 `SystemNavigation.swift`、`ShortcutMapController.swift` 及 KeylaneCore 一同编译，验证取消、过期回调、超时、权限、排除项和拒绝把宿主当目标。集成检查使用隔离偏好设置和注入扫描，不执行其他应用命令。真实应用菜单和界面仍需在有辅助功能权限的安装版交互验收。
+
+### iCloud 同步贡献
+
+模块通过 `LauncherModule.syncContributions` 登记 `LauncherSyncContribution`。注册目录只读取类别与工厂，不创建数据库、不申请权限、不访问 iCloud。同步总开关和类别启用后，工厂才在专用执行器上创建 `SyncParticipant`。
+
+参与者提供快照、按 ID 验证与应用、单条当前值及轻量指纹。正文可由 `SyncPayload.read` 延迟加载；未变化的图片不重复解码或编码。大型资料库须实现单条 `current`／`fingerprint` 查询；片段、聊天和剪贴板已使用按主键读取，避免每应用一条记录都扫描整个历史。宿主统一处理文件协调、逻辑版本、删除标记、恢复副本与中断意图，模块继续拥有数据格式和本机数据库。当前每类别有一个登记所有者，重复类别会报错。同步后台服务随宿主停止，权限与采集开关不作为可同步偏好。协议、范围和验收边界见 [iCloud Drive 同步](ICLOUD-SYNC.md)。

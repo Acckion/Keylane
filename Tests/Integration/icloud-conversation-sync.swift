@@ -1,0 +1,193 @@
+import Foundation
+import AppKit
+import KeylaneCore
+@testable import Keylane
+
+private final class FixtureFlag: @unchecked Sendable {
+    // Only accessed by the main-loop fixture and repository completions on that loop.
+    var value = false
+}
+private struct SyncFixtureFailure: Error { let line: UInt }
+private func check(_ value: @autoclosure () throws -> Bool, line: UInt = #line) throws {
+    if try !value() { throw SyncFixtureFailure(line: line) }
+}
+private func deferred(_ operation: () throws -> Void, line: UInt = #line) throws {
+    do { try operation(); throw SyncFixtureFailure(line: line) } catch SyncError.deferred { }
+}
+private func spin(until predicate: () -> Bool, line: UInt = #line) throws {
+    let deadline = Date().addingTimeInterval(4)
+    while !predicate(), Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+    try check(predicate(), line: line)
+}
+private func drain(_ repository: AIConversationRepository) throws {
+    let finished = FixtureFlag()
+    repository.perform({ _ in true }) { _ in finished.value = true }
+    try spin { finished.value }
+}
+
+/// Production repository, session and transport; never Model, NSApplication or a provider request.
+func verifyConversationSync(defaults: UserDefaults) throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent("keylane-conversation-sync-" + UUID().uuidString)
+    try files.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: root) }
+    let aURL = root.appendingPathComponent("A/AI/history.sqlite")
+    let bURL = root.appendingPathComponent("B/AI/history.sqlite")
+    let a = AIConversationRepository(url: aURL), b = AIConversationRepository(url: bURL)
+    let controller = CloudSyncController(model: nil, defaults: defaults)
+    try check(!controller.enabled && !controller.categories.contains(.clipboard))
+    let connection = AIConnection(name: "Synthetic", endpoint: "https://synthetic-private-endpoint.invalid/token", model: "fixture", mode: .complete)
+    var project = AIChatProject()
+    project.name = "Synthetic project"; project.instructions = "Synthetic instructions"
+    project.directory = root.appendingPathComponent("local-only-directory")
+    project.directoryBookmark = Data("synthetic-bookmark-never-export".utf8)
+    try a.saveProject(project)
+    var attachment = AIConversationAttachment(title: "Synthetic private attachment", text: "synthetic-attachment-body-never-export")
+    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8,
+                                  samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 4, bitsPerPixel: 32)!
+    let image = try AIImageInput(data: bitmap.representation(using: .png, properties: [:])!, mediaType: "image/png", width: 1, height: 1)
+    attachment.image = image
+    attachment.visualSource = .init(application: "Synthetic private app", windowTitle: "Synthetic private window", windowID: 1, capturedAt: Date(), usedAccessibility: true)
+    var turn = AIConversationTurn(question: "Synthetic question", attachments: [attachment])
+    turn.answer = "Synthetic answer"; turn.complete = true
+    let id = UUID()
+    let record = AIChatRecord(id: id, content: .init(model: .init(connection), turns: [turn], instructions: "Synthetic chat instructions"))
+    try a.save(record, title: "Synthetic title", projectID: project.id)
+    let payloads = try a.snapshot().values
+    let chatData = payloads[id.uuidString]!, projectData = payloads["project:" + project.id.uuidString]!
+    let wire = String(decoding: chatData + projectData, as: UTF8.self)
+    for prohibited in ["attachments", "files", "image", "visualSource", "resourceSnapshot", "directory", "directoryBookmark", "synthetic-private-endpoint", "synthetic-attachment-body", "synthetic-bookmark", connection.id.uuidString] {
+        try check(!wire.contains(prohibited))
+    }
+    try check(!wire.contains(image.data.base64EncodedString()))
+    // Arrival before its project is durable/deferred, never silently ungrouped.
+    try deferred { try b.apply(id: id.uuidString, data: chatData) }
+    try b.apply(id: "project:" + project.id.uuidString, data: projectData)
+    try b.apply(id: id.uuidString, data: chatData)
+    try check(try b.list().first?.projectID == project.id)
+    try check(try b.projects().first?.directory == nil && b.projects().first?.directoryBookmark == nil)
+    try check(try b.load(id)?.content.turns.first?.attachments == nil)
+    try check(try b.load(id)?.content.model.endpoint == "keylane-sync:unavailable")
+    try check(try b.current(id: id.uuidString) == chatData)
+    // Legacy wire omits projectID and every attachment; preserve both local-only fields.
+    var legacy = try JSONSerialization.jsonObject(with: chatData) as! [String: Any]
+    legacy["syncVersion"] = nil; legacy["projectID"] = nil; legacy["title"] = "Legacy title"
+    let legacyData = try JSONSerialization.data(withJSONObject: legacy)
+    try a.apply(id: id.uuidString, data: legacyData)
+    try check(try a.list().first?.projectID == project.id)
+    try check(try a.load(id)?.content.turns.first?.attachments == [attachment])
+    try check(try a.load(id)?.content.model == .init(connection))
+    // A changed question/removal cannot rebind or discard a local attachment.
+    var destructive = legacy
+    var content = destructive["content"] as! [String: Any]
+    content["turns"] = []; destructive["content"] = content
+    try deferred { try a.apply(id: id.uuidString, data: JSONSerialization.data(withJSONObject: destructive)) }
+    try check(try a.load(id)?.content.turns.first?.attachments == [attachment])
+    var future = legacy; future["syncVersion"] = 3
+    do { try a.apply(id: id.uuidString, data: JSONSerialization.data(withJSONObject: future)); throw SyncFixtureFailure(line: #line) }
+    catch SyncError.newerVersion { }
+    // Project changes preserve the target Mac's directory grant.
+    var projectJSON = try JSONSerialization.jsonObject(with: projectData) as! [String: Any]
+    projectJSON["name"] = "Remote project name"
+    try a.apply(id: "project:" + project.id.uuidString, data: JSONSerialization.data(withJSONObject: projectJSON))
+    try check(try a.projects().first?.directoryBookmark == project.directoryBookmark)
+    // Use the same open-history entry point as Quick AI and independent Chat.
+    for observe in [true, false] {
+        let configuration = AIConfiguration(preferences: defaults)
+        var session: AIConversationSession? = AIConversationSession(configuration: configuration, runtime: AIRuntime(), history: a,
+                                                                   observesDefaultConnection: observe, readKey: { _ in throw SyncFixtureFailure(line: #line) })
+        session!.openChat(id)
+        try spin { session?.chatID == id && session?.loadingChat == false }
+        session!.composer.text = "Synthetic unsent draft"
+        session!.composer.attachments = [attachment]
+        let draftID = session!.composer.draftID
+        let before = session!.turns
+        // A separately constructed sync repository must see the active reservation too.
+        let importer = AIConversationRepository(url: aURL)
+        // Another imported chat refreshes the sidebar without reloading this active draft.
+        let otherID = UUID()
+        var other = legacy; other["id"] = otherID.uuidString
+        try importer.apply(id: otherID.uuidString, data: JSONSerialization.data(withJSONObject: other))
+        try spin { session!.chats.contains { $0.id == otherID } }
+        try deferred { try importer.apply(id: id.uuidString, data: chatData) }
+        try deferred { try importer.apply(id: "project:" + project.id.uuidString, data: nil) }
+        try deferred { try importer.apply(id: id.uuidString, data: nil) }
+        try check(session!.turns == before && session!.composer.text == "Synthetic unsent draft")
+        try check(session!.composer.draftID == draftID && session!.composer.attachments == [attachment])
+        weak let released = session
+        session = nil
+        try spin { released == nil }
+        try drain(a)
+        try importer.apply(id: id.uuidString, data: legacyData)
+    }
+    // A queued load/save remains protected through its main-loop completion.
+    let started = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+    let completed = FixtureFlag()
+    a.perform({ _ in started.signal(); resume.wait(); return true }) { _ in completed.value = true }
+    try check(started.wait(timeout: .now() + 2) == .success)
+    try deferred { try bReservationImport(aURL, id: id, data: legacyData) }
+    resume.signal()
+    try spin { completed.value }
+    try bReservationImport(aURL, id: id, data: legacyData)
+    // Deletion preserves the entire local record (including image) outside the sync folder.
+    try a.apply(id: id.uuidString, data: nil)
+    try check(try a.load(id) == nil)
+    let recovery = aURL.deletingLastPathComponent().appendingPathComponent("SyncRecovery")
+    let backups = try files.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil)
+    try check(try backups.contains { String(decoding: try Data(contentsOf: $0), as: UTF8.self).contains("synthetic-attachment-body-never-export") })
+    for file in backups {
+        let mode = try files.attributesOfItem(atPath: file.path)[.posixPermissions] as! NSNumber
+        try check(mode.intValue == 0o600)
+    }
+    // Actual two-library transport: project-first dependency recovers on the next pass.
+    try a.save(record, title: "Synthetic title", projectID: project.id)
+    let transport = try SyncDriveTransport(directory: root.appendingPathComponent("SyntheticDrive"))
+    let la = root.appendingPathComponent("A/Sync"), lb = root.appendingPathComponent("B/Sync")
+    let contribution = LauncherSyncContribution(category: .chats, make: { AIConversationRepository(url: $0.appendingPathComponent("AI/history.sqlite")) })
+    let deviceA = UUID(), deviceB = UUID()
+    _ = try CloudSyncController.synchronize(local: la, journalID: "synthetic", deviceID: deviceA, transport: transport,
+                                          contributions: [contribution], categories: [.chats], name: "Synthetic A")
+    do {
+        _ = try CloudSyncController.synchronize(local: lb, journalID: "synthetic", deviceID: deviceB, transport: transport,
+                                              contributions: [contribution], categories: [.chats], name: "Synthetic B")
+    } catch SyncError.deferred { }
+    _ = try CloudSyncController.synchronize(local: lb, journalID: "synthetic", deviceID: deviceB, transport: transport,
+                                          contributions: [contribution], categories: [.chats], name: "Synthetic B")
+    try check(try b.list().first?.projectID == project.id)
+    try check(try b.load(id)?.content.turns.first?.attachments == nil)
+    var active: AIConversationSession? = AIConversationSession(configuration: AIConfiguration(preferences: defaults), runtime: AIRuntime(), history: b,
+                                                               observesDefaultConnection: false, readKey: { _ in throw SyncFixtureFailure(line: #line) })
+    active!.openChat(id)
+    try spin { active?.chatID == id && active?.loadingChat == false }
+    active!.composer.text = "Draft survives restarted sync"
+    active!.composer.attachments = [attachment]
+    let activeDraft = active!.composer.draftID
+    try a.update(id, change: .rename("Remote title after initial synchronization"))
+    _ = try CloudSyncController.synchronize(local: la, journalID: "synthetic", deviceID: deviceA, transport: transport,
+                                          contributions: [contribution], categories: [.chats], name: "Synthetic A")
+    for _ in 0..<2 {
+        try deferred {
+            _ = try CloudSyncController.synchronize(local: lb, journalID: "synthetic", deviceID: deviceB, transport: transport,
+                                                  contributions: [contribution], categories: [.chats], name: "Synthetic B")
+        }
+        try check(active!.composer.text == "Draft survives restarted sync" && active!.composer.draftID == activeDraft)
+        try check(active!.composer.attachments == [attachment])
+        try check(try files.contentsOfDirectory(atPath: lb.appendingPathComponent("synthetic/Intents").path).count == 1)
+    }
+    active = nil
+    try drain(b)
+    _ = try CloudSyncController.synchronize(local: lb, journalID: "synthetic", deviceID: deviceB, transport: transport,
+                                          contributions: [contribution], categories: [.chats], name: "Synthetic B")
+    try check(try b.summary(id)?.title == "Remote title after initial synchronization")
+    try check(try files.contentsOfDirectory(atPath: lb.appendingPathComponent("synthetic/Intents").path).isEmpty)
+    let enumerator = files.enumerator(at: root.appendingPathComponent("SyntheticDrive"), includingPropertiesForKeys: [.isRegularFileKey])!
+    for case let file as URL in enumerator where (try file.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true {
+        let bytes = try Data(contentsOf: file)
+        let text = String(decoding: bytes, as: UTF8.self)
+        try check(!text.contains("synthetic-attachment-body") && !text.contains("synthetic-bookmark") && !text.contains("synthetic-private-endpoint"))
+    }
+    print("Conversation sync: portable text/project wire, legacy attachment preservation, active Quick/Chat drafts, queued operations, local recovery and two-library transport passed")
+}
+private func bReservationImport(_ url: URL, id: UUID, data: Data) throws {
+    try AIConversationRepository(url: url).apply(id: id.uuidString, data: data)
+}
