@@ -41,3 +41,5 @@ showInFinder,受限接入,view-production-b08-submit;view-production-b08-forged;
 trash,受限接入,view-production-b08-trash;view-production-b08-trash-cancel;view-production-b08-trash-partial;batch-08-no-view-allowed;batch-08-no-view-background;batch-08-no-view-denied,前台视图、单次有效用户动作与独立收据授权；安装版待验；仅有效的用户选择引用；最多八个不同文件；系统报告全批成功才触发回调；用户启动的无界面命令也可用，后台拒绝
 Form.FilePicker,受限接入,view-production-b08-submit;view-production-b08-no-grant;MacOSReviewedFileSelectionTests,合成提交已验；原生选择面板实机待验
 node:fs/promises.readFile,受限接入,view-production-b08-read-file;MacOSReviewedFileSelectionTests,临时引用和普通文件；8 KiB；只读
+__keylanePreviewSelectedFile,Keylane 扩展接口,batch-08-no-view-file-ui-accepted;batch-08-no-view-file-ui-cancelled;batch-08-no-view-file-ui-revoked,仅前台无界面命令；当次选择引用；预览关闭后完成；安装版待验
+__keylaneOpenSelectedFileWith,Keylane 扩展接口,batch-08-no-view-file-ui-accepted;batch-08-no-view-file-ui-cancelled;batch-08-no-view-file-ui-revoked,仅前台无界面命令；当次选择引用；系统确认成功后回执；安装版待验

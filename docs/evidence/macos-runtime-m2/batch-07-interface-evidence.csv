@@ -1,6 +1,6 @@
 interface,status,verification,boundary
 MenuBarExtra,受限接入,view-production-b07-menu;view-production-b07-countdown,加载、缓存和短期会话；安装版计时、能耗待验
-MenuBarExtra.Item,受限接入,view-production-b07-menu;view-production-b07-invalid;view-production-b07-countdown,可用动作、普通字符快捷键；右键与 alternate 未接
+MenuBarExtra.Item,受限接入,view-production-b07-menu;view-production-b07-invalid;view-production-b07-countdown;view-production-b07-alternate;view-production-b07-right-click,原生视图捕获左右键并绑定快照；支持 Option 备用项；安装版实机待验
 MenuBarExtra.Section,受限接入,view-production-b07-menu,组内排序和原生标题；安装版样式待验
 MenuBarExtra.Separator,受限接入,view-production-b07-menu,有界树内分隔线；安装版样式待验
 MenuBarExtra.Submenu,受限接入,view-production-b07-menu,有限层级与回调；动态跟踪式菜单未接

@@ -348,3 +348,8 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 安装版状态栏物理右键、Option 样式、菜单跟踪刷新，以及 Quick Look／打开方式窗口与应用焦点仍待实机验收。文件或无法验证的富文本粘贴、Markdown 实时高亮仍是实现差异，并非已交付接口。
 
 验证：102 项 Apple Development 签名运行检查通过，新增 4 项覆盖右键回调及文件面板成功、取消和撤权。另有 AppKit 合成事件检查确认右键、移出后松手取消、无障碍按下与 Option 元数据；未实际打开用户菜单。61 项 Swift 定向测试（外加 1 项公网用例跳过）和 81 项发布脚本测试通过。见 [签名报告](evidence/macos-runtime-m2/batch-07-08-secondary-click-file-ui-signed.json)。
+
+### 第 09 批起步核对
+
+- 宿主的 `SystemNavigation` 已有当前焦点窗口、屏幕可见窗口和窗口定位流程，可以复用。屏幕可见窗口不等同于完整的跨屏桌面清单，不能拿它的数据冒充 `getDesktops`。先接独立授权下的只读窗口投影，窗口调整再绑定当次原生窗口身份。参考 [窗口管理接口](https://developers.raycast.com/api-reference/window-management)。
+- 仓库当前没有供扩展读取标签页 DOM 的浏览器连接。该能力需要 Keylane 自己的连接、标签页授权和导航失效处理，不能用普通 HTTP 获取代替。参考 [浏览器接口](https://developers.raycast.com/api-reference/browser-extension)。本节是实现前核对，尚未接通第 09 批接口。
