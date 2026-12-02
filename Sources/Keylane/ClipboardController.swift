@@ -309,12 +309,20 @@ final class ClipboardController: ObservableObject {
         presentationActive = true
         query = value; searching = true; pendingSearch?.cancel(); pendingReload?.cancel(); generation += 1
         if opening {
+            select(nil)
             reload()
             return
         }
         let work = DispatchWorkItem { [weak self] in self?.reload() }; pendingSearch = work
         DispatchQueue.main.asyncAfter(deadline:.now()+0.06,execute:work)
     }
+    /// A new presentation starts at the first result; ordinary refreshes preserve selection.
+    func resetPresentationSelection() {
+        guard presentationActive else { return }
+        select(nil)
+        reload()
+    }
+
     /// Closing the page ends preview work; capture and storage remain independent.
     func endPresentation() {
         textDraft = nil
