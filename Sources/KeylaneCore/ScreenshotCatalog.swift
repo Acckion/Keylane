@@ -72,6 +72,35 @@ public enum ScreenshotCatalog {
         }, inaccessibleFolders: unreadable.count)
     }
 
+    /// Fresh metadata for a known pending capture, without re-enumerating its library.
+    public static func recheckIncoming(_ candidates: [IncomingFile], in folders: [URL]) throws -> [IncomingFile] {
+        let access = folders.filter { $0.startAccessingSecurityScopedResource() }
+        defer { access.forEach { $0.stopAccessingSecurityScopedResource() } }
+        let rootPrefixes = folders.map { folder in
+            let path = folder.resolvingSymlinksInPath().path
+            return path == "/" ? "/" : path + "/"
+        }
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey,
+            .fileSizeKey, .fileAllocatedSizeKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
+        return try candidates.compactMap { file in
+            try Task.checkCancellation()
+            // Reconstruct the URL so Foundation cannot use resource values cached by enumeration.
+            let url = URL(fileURLWithPath: file.url.path)
+            // A nested folder may have been replaced by a symlink since discovery.
+            let path = url.resolvingSymlinksInPath().path
+            guard rootPrefixes.contains(where: { path.hasPrefix($0) }) else { return nil }
+            let values: URLResourceValues
+            do { values = try url.resourceValues(forKeys: keys) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                return nil
+            }
+            guard values.isRegularFile == true, values.isSymbolicLink != true,
+                  !needsCloudAccess(url, values: values), isSystemCapture(url) else { return nil }
+            return .init(url: url, modified: values.contentModificationDate ?? .distantPast,
+                         size: Int64(values.fileSize ?? 0))
+        }
+    }
+
     public static func needsCloudAccess(_ url: URL, values: URLResourceValues) -> Bool {
         (values.isUbiquitousItem == true && values.ubiquitousItemDownloadingStatus != .current
          && values.ubiquitousItemDownloadingStatus != .downloaded)
