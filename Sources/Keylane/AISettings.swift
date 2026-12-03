@@ -44,7 +44,7 @@ enum AIModule {
             guard let model, let quickAI else { return [] }
             let tools = (model.launcherModules?.availableAITools ?? []) + AIFileToolProvider.registrations(
                 preferences: model.aiFileAccess, project: quickAI.currentProject,
-                currentProject: { [weak quickAI] in quickAI?.currentProject }, index: model.fileSearch.aiToolIndexSource()) + [AILocalCommandTool.registration]
+                currentProject: { [weak quickAI] in quickAI?.currentProject }, index: model.fileSearch.aiToolIndexSource()) + [AILocalCommandTool.registration, AIPublicWebTool.registration()]
             return tools.map { registration in
                 var copy = registration
                 if copy.owner == nil { copy.owner = .init(rawValue: "keylane.ai"); copy.ownerTitle = "AI"; copy.moduleInstructions = toolInstructions }
@@ -237,7 +237,7 @@ private struct AIInteractionSettings: View {
             Divider()
             toggle("AI Chat 窗口置顶", value: $preferences.chatFloating)
             Divider()
-            toggle("允许 AI 调用基础工具", detail: "可查询时间、计算、应用与日程。文件访问与创建须另行启用并授权目录；披露、创建、打开应用与运行固定本地命令均逐次确认。结果发送给所选模型。", value: $preferences.toolsEnabled)
+            toggle("允许 AI 调用基础工具", detail: "可查询时间、计算、应用与日程。文件访问与创建须另行启用并授权目录；披露、创建、打开应用与运行固定本地命令与读取公开网页均逐次确认。结果发送给所选模型。", value: $preferences.toolsEnabled)
         }
     }
 
