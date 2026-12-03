@@ -183,7 +183,7 @@ actor AIToolRun {
         guard budget.resultBytes <= 131_072 - 32_768 else { throw AIToolContractError.limitReached }
         try budget.admit([call])
         if toolUseConcluded {
-            let blocked = try AIToolResult(text: "读取网页后，本轮工具已关闭。请直接回答用户的问题。", isError: true)
+            let blocked = try AIToolResult(text: "读取外部内容后，本轮工具已关闭。请直接回答用户的问题。", isError: true)
             try budget.record(blocked, for: call.id)
             return blocked
         }
@@ -258,7 +258,7 @@ actor AIToolRun {
         await progress(.tool(id: ledgerID, name: name, arguments: arguments, state: result.isError ? .failed : .completed))
         // Do not render arbitrary webpage text in the native tool-progress UI.
         let visible = registration?.concludesToolUseOnSuccess == true && !result.isError
-            ? "已读取网页正文并交给所选模型。本轮工具已关闭。" : result.text
+            ? "已读取外部内容并交给所选模型。本轮工具已关闭。" : result.text
         await progress(.toolResult(id: ledgerID, text: visible))
         return result
     }
