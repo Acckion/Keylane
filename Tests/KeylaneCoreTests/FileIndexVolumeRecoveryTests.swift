@@ -120,4 +120,61 @@ final class FileIndexVolumeRecoveryTests: XCTestCase {
         XCTAssertEqual(try db.volumeRecovery(root: root), replacement)
     }
 
+    func testExclusionTransitionPurgesOnlyCertifiedAdditionsInPublication() throws {
+        struct Config: Encodable {
+            let version = 2
+            let rootIdentities: [String] = []
+            let options: FileSearchOptions
+            let restored: [String] = []
+            let exclusions: [String]
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let root = "/fixture/a", peer = "/fixture/b", cache = root + "/cache", sibling = root + "/cache-old"
+        let old = record(root)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let options = FileSearchOptions(roots: [root, peer])
+        func config(_ exclusions: [String], options: FileSearchOptions) throws -> String {
+            String(decoding: try encoder.encode(Config(options: options, exclusions: exclusions)), as: UTF8.self)
+        }
+        let fingerprint = try config([], options: options)
+        let next = try config([cache], options: options)
+        XCTAssertEqual(FileSearchIndex.volumeExclusionsToReconcile(from: fingerprint, to: next, root: root), [cache])
+        XCTAssertEqual(FileSearchIndex.volumeExclusionsToReconcile(from: fingerprint, to: next, root: peer), [])
+        XCTAssertNil(FileSearchIndex.volumeExclusionsToReconcile(from: next, to: fingerprint, root: root))
+        XCTAssertNil(FileSearchIndex.volumeExclusionsToReconcile(from: fingerprint, to: try config([cache], options: .init(roots: [root])), root: root))
+        func proof(_ key: String) -> FileSearchIndex.VolumeRecoveryRecord {
+            .init(point: .init(identity: old.point.identity, configuration: key, eventID: 10))
+        }
+        let db = try FileSearchIndex(url: dir.appendingPathComponent("db.sqlite"))
+        for folder in [cache, sibling] {
+            let row = FileIndexRecord(path: folder + "/sentinel.txt", name: "sentinel.txt", volume: "/",
+                                      modified: 1, directory: false, symlink: false)
+            try db.put(row, root: root, epoch: "n:fixture")
+        }
+        let baseline = try XCTUnwrap(db.beginVolumeRecovery(root: root))
+        XCTAssertTrue(try db.completeVolumeRecovery(baseline, record: proof(fingerprint), whileCurrent: { true }))
+        XCTAssertFalse(try db.canApplyLiveVolumePatch(root: root, scan: nil))
+        let rejected = try XCTUnwrap(db.beginVolumeRecovery(root: root, requiring: proof(fingerprint),
+                                                           retainingPriorDuringShallowReplay: true))
+        XCTAssertTrue(try db.canApplyLiveVolumePatch(root: root, scan: rejected))
+        XCTAssertFalse(try db.completeVolumeRecovery(rejected, record: proof(next),
+                                                     reconciledExclusions: [cache, sibling], whileCurrent: { true }))
+        XCTAssertEqual(try db.stats().entries, 2)
+        XCTAssertEqual(try db.volumeRecovery(root: root), proof(fingerprint))
+        let cancelled = try XCTUnwrap(db.beginVolumeRecovery(root: root, requiring: proof(fingerprint),
+                                                            retainingPriorDuringShallowReplay: true))
+        var checks = 0
+        XCTAssertThrowsError(try db.completeVolumeRecovery(cancelled, record: proof(next),
+                                                           reconciledExclusions: [cache], whileCurrent: { checks += 1; return checks < 4 }))
+        XCTAssertEqual(try db.stats().entries, 2)
+        XCTAssertEqual(try db.volumeRecovery(root: root), proof(fingerprint))
+        let scan = try XCTUnwrap(db.beginVolumeRecovery(root: root, requiring: proof(fingerprint)))
+        XCTAssertTrue(try db.completeVolumeRecovery(scan, record: proof(next), reconciledExclusions: [cache], whileCurrent: { true }))
+        XCTAssertEqual(try db.search("sentinel", options: options).map(\.id), [sibling + "/sentinel.txt"])
+        XCTAssertEqual(try db.volumeRecovery(root: root), proof(next))
+        XCTAssertFalse(try db.canApplyLiveVolumePatch(root: root, scan: scan))
+    }
+
 }

@@ -829,9 +829,34 @@ public final class FileSearchIndex {
         if scan.owner == ObjectIdentifier(self), scan.id == activeVolumeRecoveryScans[scan.root] { activeVolumeRecoveryScans.removeValue(forKey: scan.root) }
     }
 
+    /// A live patch may write an unproved owner, or one already enrolled in
+    /// the current reconciliation. Otherwise leave its proof for its own scan.
+    public func canApplyLiveVolumePatch(root: String, scan: VolumeRecoveryScan?) throws -> Bool {
+        if let scan, scan.root == root, scan.owner == ObjectIdentifier(self),
+           activeVolumeRecoveryScans[root] == scan.id { return true }
+        let s = try statement("SELECT 1 FROM file_volume_recovery WHERE root=?", [root])
+        defer { sqlite3_finalize(s) }
+        switch sqlite3_step(s) {
+        case SQLITE_ROW: return false
+        case SQLITE_DONE: return true
+        default: throw FileIndexError.database
+        }
+    }
+
+    public func indexedOwner(of path: String) throws -> String? {
+        let s = try statement("SELECT root FROM files WHERE path=?", [path])
+        defer { sqlite3_finalize(s) }
+        switch sqlite3_step(s) {
+        case SQLITE_ROW: return text(s, 0)
+        case SQLITE_DONE: return nil
+        default: throw FileIndexError.database
+        }
+    }
+
     /// Publish only after the writer finishes the entire scan / replay and its
     /// cleanup. Other connections or a retired generation cannot bless its work.
     public func completeVolumeRecovery(_ scan: VolumeRecoveryScan, record: VolumeRecoveryRecord,
+                                       reconciledExclusions: Set<String> = [],
                                        whileCurrent isCurrent: () -> Bool) throws -> Bool {
         guard scan.owner == ObjectIdentifier(self), scan.id == activeVolumeRecoveryScans[scan.root] else { return false }
         defer { activeVolumeRecoveryScans.removeValue(forKey: scan.root) }
@@ -839,12 +864,27 @@ public final class FileSearchIndex {
         guard point.identity.path == scan.root, point.eventID > 0, point.eventID < UInt64.max,
               record.retryPaths.allSatisfy({ FileSearchLocation.contains($0, in: scan.root) }) else { return false }
         if let prior = scan.prior {
-            guard prior.point.identity == point.identity, prior.point.configuration == point.configuration,
-                  point.eventID >= prior.point.eventID else { return false }
+            guard prior.point.identity == point.identity, point.eventID >= prior.point.eventID else { return false }
+            if prior.point.configuration != point.configuration {
+                guard Self.validNativeExclusionTransition(from: prior.point.configuration, to: point.configuration,
+                                                          root: scan.root, reconciled: reconciledExclusions)
+                else { return false }
+            }
+        }
+        if scan.prior == nil || scan.prior?.point.configuration == point.configuration {
+            guard reconciledExclusions.isEmpty else { return false }
         }
         var saved = false
         try transaction {
             guard isCurrent(), try dataVersion() == scan.dataVersion, isCurrent() else { return }
+            if !reconciledExclusions.isEmpty {
+                let deletionEpoch = UUID().uuidString
+                for path in reconciledExclusions.sorted() {
+                    guard isCurrent(), path != scan.root, FileSearchLocation.contains(path, in: scan.root) else { throw CancellationError() }
+                    try removeUnseen(root: scan.root, subtree: path, epoch: deletionEpoch)
+                }
+                guard isCurrent() else { throw CancellationError() }
+            }
             // Compare the decoded record, not JSON byte order (retry paths are
             // a Set). A metadata mutation may already have retired the old row.
             if try volumeRecovery(root: scan.root) != record {
@@ -854,6 +894,41 @@ public final class FileSearchIndex {
             saved = true
         }
         return saved
+    }
+
+    /// The native fingerprint is structured. Only an automatic exclusion
+    /// change can preserve history, and newly excluded paths in this root must
+    /// be purged in the same transaction that publishes the new fingerprint.
+    private struct NativeIndexConfiguration: Decodable {
+        let version: Int
+        let options: FileSearchOptions
+        let restored: [String]
+        let exclusions: [String]
+        let rootIdentities: [String]
+    }
+
+    public static func volumeExclusionsToReconcile(from previous: String, to next: String, root: String) -> Set<String>? {
+        if previous == next { return [] }
+        let decoder = JSONDecoder()
+        guard let a = try? decoder.decode(NativeIndexConfiguration.self, from: Data(previous.utf8)),
+              let b = try? decoder.decode(NativeIndexConfiguration.self, from: Data(next.utf8)),
+              a.version == 2, b.version == 2, a.rootIdentities.isEmpty, b.rootIdentities.isEmpty,
+              a.options == b.options, a.restored == b.restored else { return nil }
+        let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library").path
+        func applies(_ path: String) -> Bool {
+            FileSearchLocation.contains(root, in: path)
+                || FileIndexVolumeHistory.ownsIndexPath(path, root: root, skippedLibrary: library)
+        }
+        let old = Set(a.exclusions.filter(applies)), new = Set(b.exclusions.filter(applies))
+        guard old.isSubset(of: new) else { return nil }
+        let added = new.subtracting(old)
+        guard added.allSatisfy({ $0 != root && FileSearchLocation.contains($0, in: root) }) else { return nil }
+        return added
+    }
+
+    private static func validNativeExclusionTransition(from previous: String, to next: String,
+                                                       root: String, reconciled: Set<String>) -> Bool {
+        volumeExclusionsToReconcile(from: previous, to: next, root: root) == reconciled
     }
 
     private func dataVersion() throws -> Int64 {

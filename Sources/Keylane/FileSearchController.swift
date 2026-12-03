@@ -25,7 +25,12 @@ private final class FileScanSession: @unchecked Sendable {
     var removed = Set<String>()
     let usesTransientSeen: Bool
     var transientSeenFinished = false // Writer queue only.
-    init(token: FileScanCancellation, options: FileSearchOptions, usesTransientSeen: Bool) {
+    let protectsVolumeRecovery: Bool
+    var nativePatchSealed = false // Writer queue only.
+    var nativeVolumeScans: [String: FileSearchIndex.VolumeRecoveryScan] = [:] // Writer queue only.
+    init(token: FileScanCancellation, options: FileSearchOptions, usesTransientSeen: Bool,
+         protectsVolumeRecovery: Bool) {
+        self.protectsVolumeRecovery = protectsVolumeRecovery
         self.usesTransientSeen = usesTransientSeen
         self.token = token; self.options = options
         epoch = (options.contentSearch ? "c:" : "n:") + UUID().uuidString
@@ -1361,7 +1366,8 @@ final class FileSearchController: ObservableObject {
             for (root, volume) in eligible where !token.cancelled && !watcher.cancelled {
                 let point = try? self.writer.sync { try self.writeDB?.volumeRecovery(root: root) }
                 guard let fingerprint, let point,
-                      let id = volume.replayPosition(point.point, configuration: fingerprint, upperEventID: UInt64.max - 1),
+                      FileSearchIndex.volumeExclusionsToReconcile(from: point.point.configuration, to: fingerprint, root: root)?.isEmpty == true,
+                      let id = volume.replayPosition(point.point, configuration: point.point.configuration, upperEventID: UInt64.max - 1),
                       let anchors = point.point.anchors, !anchors.isEmpty, anchors.count <= 8,
                       let oldest = anchors.map(\.eventID).min(), oldest > 1,
                       anchors.allSatisfy({ $0.eventID <= id && Self.ownsScanPath($0.path, root: root, homeLibrary: library) }) else { continue }
@@ -1473,7 +1479,8 @@ final class FileSearchController: ObservableObject {
         let shallowLiveScan = reason == "file-events" && startupVolumes == nil && !force
             && paths != nil && recursivePaths?.isEmpty == true
             && paths?.isDisjoint(with: config.roots) == true
-        let session = FileScanSession(token: token, options: config, usesTransientSeen: paths == nil || shallowLiveScan)
+        let session = FileScanSession(token: token, options: config, usesTransientSeen: paths == nil || shallowLiveScan,
+                                      protectsVolumeRecovery: usesNativeVolumeRecoveryForScan)
         scanSession = session
         scanWork.submit { [weak self] _ in
             guard let self else { return }
@@ -1521,7 +1528,8 @@ final class FileSearchController: ObservableObject {
                let fingerprint = try? Self.nativeRecoveryConfiguration(options: config, restored: restored, exclusions: automatic) {
                 for root in config.roots where paths.contains(where: { Self.ownsScanPath($0, root: root, homeLibrary: homeLibrary) }) {
                     guard let prior = try? write({ try $0.volumeRecovery(root: root) }),
-                          prior.point.configuration == fingerprint, let anchors = prior.point.anchors, !anchors.isEmpty,
+                          FileSearchIndex.volumeExclusionsToReconcile(from: prior.point.configuration, to: fingerprint, root: root) != nil,
+                          let anchors = prior.point.anchors, !anchors.isEmpty,
                           let volume = FileIndexVolumeHistory(authorizedRoot: root), volume.identity == prior.point.identity else { continue }
                     // Replay may revisit our changes. Do not advance to a
                     // host event ID or invent proof for an unverified scope.
@@ -1531,13 +1539,19 @@ final class FileSearchController: ObservableObject {
             var nativeScans: [(VolumeScanSeed, FileSearchIndex.VolumeRecoveryScan)] = []
             defer {
                 self.writer.sync {
+                    session.nativePatchSealed = true
                     for (_, scan) in nativeScans { self.writeDB?.abandonVolumeRecovery(scan) }
+                    session.nativeVolumeScans.removeAll()
                 }
             }
             do {
                 for (root, seed) in seeds {
-                    if let scan = try write({ try $0.beginVolumeRecovery(root: root, requiring: seed.prior,
-                        retainingPriorDuringShallowReplay: shallowLiveScan && retainingNativeCursor) }) {
+                    if let scan = try write({ db in
+                        let scan = try db.beginVolumeRecovery(root: root, requiring: seed.prior,
+                            retainingPriorDuringShallowReplay: shallowLiveScan && retainingNativeCursor)
+                        session.nativeVolumeScans[root] = scan
+                        return scan
+                    }) {
                         nativeScans.append((seed, scan))
                     } else if seed.prior != nil && !retainingNativeCursor {
                         DispatchQueue.main.async {
@@ -1864,6 +1878,9 @@ final class FileSearchController: ObservableObject {
                 #if KEYLANE_FILE_EVENT_TESTING
                 checkpointResult?(eventID, publishedCheckpoint)
                 #endif
+                // No queued live patch may retire a newly published point, or
+                // reinsert an excluded row after the final reconciliation.
+                try write { _ in session.nativePatchSealed = true }
                 if !nativeScans.isEmpty, let lifetime, !lifetime.cancelled, !token.cancelled,
                    let nativeFingerprint = try? Self.nativeRecoveryConfiguration(options: config, restored: restored,
                        exclusions: Array(Set(automatic + auto.map(\.path)))) {
@@ -1871,11 +1888,21 @@ final class FileSearchController: ObservableObject {
                     for (seed, scan) in nativeScans {
                         let root = seed.volume.identity.path
                         guard eligibleNow[root] == seed.volume else { continue }
-                        let retries = Set(repairPaths.filter { Self.ownsScanPath($0, root: root, homeLibrary: homeLibrary) })
+                        var newlyExcluded: Set<String> = []
+                        if let prior = seed.prior {
+                            guard let additions = FileSearchIndex.volumeExclusionsToReconcile(
+                                from: prior.point.configuration, to: nativeFingerprint, root: root) else { continue }
+                            newlyExcluded = additions
+                        }
+                        let retries = Set(repairPaths.filter { path in
+                            Self.ownsScanPath(path, root: root, homeLibrary: homeLibrary)
+                                && !newlyExcluded.contains { FileSearchLocation.contains(path, in: $0) }
+                        })
                         let point = FileIndexVolumeHistory.Checkpoint(identity: seed.volume.identity,
                                                                       configuration: nativeFingerprint, eventID: seed.eventID,
                                                                       anchors: seed.anchors)
                         _ = try write { try $0.completeVolumeRecovery(scan, record: .init(point: point, retryPaths: retries),
+                            reconciledExclusions: newlyExcluded,
                             whileCurrent: { !token.cancelled && !lifetime.cancelled && seed.volume.isCurrent() }) }
                     }
                 }
@@ -1949,6 +1976,7 @@ final class FileSearchController: ObservableObject {
         let exclusions = config.excludedPaths + automaticExclusions.map(\.path)
         #if KEYLANE_FILE_EVENT_TESTING
         let clock = testLiveBatchClock ?? { ProcessInfo.processInfo.systemUptime }
+        let didDecideLivePatch = testDidDecideLivePatch
         #else
         let clock = { ProcessInfo.processInfo.systemUptime }
         #endif
@@ -1977,13 +2005,36 @@ final class FileSearchController: ObservableObject {
                 do {
                     try self.writer.sync {
                         guard !session.token.cancelled, let db = self.writeDB else { throw CancellationError() }
+                        guard !session.nativePatchSealed else { return }
+                        var permits: [String: Bool] = [:]
+                        func permitsPatch(_ root: String) throws -> Bool {
+                            if let cached = permits[root] { return cached }
+                            let allowed = try db.canApplyLiveVolumePatch(root: root, scan: session.nativeVolumeScans[root])
+                            permits[root] = allowed
+                            return allowed
+                        }
+                        func deletionOwners(_ path: String) -> [String] {
+                            config.roots.filter { FileSearchLocation.contains(path, in: $0) || FileSearchLocation.contains($0, in: path) }
+                        }
                         var remaining = max(0, Self.maxQueuedEvents - session.updated.count - session.removed.count)
-                        let accepted = staged.filter { change in
+                        let accepted = try staged.filter { change in
+                            if session.protectsVolumeRecovery {
+                                if change.record != nil {
+                                    guard try permitsPatch(change.root) else { return false }
+                                    if config.roots.count > 1, let priorOwner = try db.indexedOwner(of: change.path),
+                                       priorOwner != change.root, try !permitsPatch(priorOwner) { return false }
+                                } else {
+                                    for root in deletionOwners(change.path) where try !permitsPatch(root) { return false }
+                                }
+                            }
                             if session.updated.contains(change.path) || session.removed.contains(change.path) { return true }
                             guard remaining > 0 else { return false }
                             remaining -= 1
                             return true
                         }
+                        #if KEYLANE_FILE_EVENT_TESTING
+                        didDecideLivePatch?(staged.map(\.path), Set(accepted.map(\.path)))
+                        #endif
                         guard !accepted.isEmpty else { return }
                         if session.usesTransientSeen {
                             guard !session.transientSeenFinished else { return }
@@ -1998,7 +2049,9 @@ final class FileSearchController: ObservableObject {
                                                                  contentSearch: config.contentSearch, wakeFromEvent: change.wakeFromEvent,
                                                                  proof: change.proof, isCancelled: { session.token.cancelled })
                                 } else {
-                                    for owner in config.roots { try db.removeUnseen(root: owner, subtree: change.path, epoch: deletionEpoch) }
+                                    for owner in deletionOwners(change.path) {
+                                        try db.removeUnseen(root: owner, subtree: change.path, epoch: deletionEpoch)
+                                    }
                                 }
                             }
                             guard !session.token.cancelled else { throw CancellationError() }
@@ -2427,6 +2480,7 @@ final class FileSearchController: ObservableObject {
     var testWriterTransactions: UInt64 { writer.sync { writeDB?.writeDiagnostics.transactions ?? 0 } }
     var testWatchIdentity: ObjectIdentifier? { watchLifetime.map(ObjectIdentifier.init) }
     var testLiveBatchClock: (() -> Double)?
+    var testDidDecideLivePatch: (([String], Set<String>) -> Void)?
     var testBeforeClassifyingEvents: (() -> Void)?
     var testPendingRepairPaths: Set<String> { pendingRepairPaths }
     var testBeforeLocalQuery: ((String) -> Void)?

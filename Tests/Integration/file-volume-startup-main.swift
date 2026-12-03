@@ -91,6 +91,8 @@ if mode == nil {
     Thread.sleep(forTimeInterval: 1)
     try successfulChild("replaced")
     print("PASS independent processes recover, reject an impossible cursor and isolate a replaced peer")
+    try successfulChild("cursor-loss")
+    try successfulChild("proof-next-restart")
 } else {
     let controller = FileSearchController(directory: store, preferences: prefs, defaultOptions: options, startImmediately: false)
     if mode == "baseline" {
@@ -106,6 +108,23 @@ if mode == nil {
         }
         initial.stopRuntime()
         print("PASS first process seeded scopes from real device history")
+    } else if mode == "proof-next-restart" {
+        let db = try FileSearchIndex(url: dbURL)
+        let initiallyA = try db.volumeRecovery(root: first.path)
+        let initiallyB = try db.volumeRecovery(root: second.path)
+        precondition(initiallyA != nil && initiallyB != nil)
+        let lock = NSLock()
+        var enumerated = false
+        controller.testBeforeEnumeratingDirectory = { _ in lock.withLock { enumerated = true } }
+        var completed = false
+        controller.testScanCompleted = { _, _ in completed = true }
+        controller.startRuntime()
+        controller.search("renamed-offline", standalone: false)
+        try eventually("Restart after guarded updates did not finish") {completed && !controller.indexing }
+        let found = try db.search("peer-while-first-scans", options: options)
+        precondition(controller.testFullIndexScans == 0 && !lock.withLock { enumerated } && !found.isEmpty)
+        print("PASS guarded peer update and cache exclusion both survive cold startup without directory enumeration")
+        controller.stopRuntime()
     } else {
         let lock = NSLock()
         var traversed = Set<String>()
@@ -163,6 +182,67 @@ if mode == nil {
             let live = try db.search("native-live-after-recovery", options: options)
             precondition(live.map(\.id) == [file(first, "native-live-after-recovery.txt").path])
             print("PASS new process reuses both proofs after a shallow notification")
+        }
+        if mode == "cursor-loss" {
+            // Both real volume checkpoints exist after cold startup.
+            let a = try db.volumeRecovery(root: first.path)
+            let b = try db.volumeRecovery(root: second.path)
+            precondition(a != nil && b != nil, "Need two proved scopes")
+            let gate = DispatchSemaphore(value: 0)
+            let lock = NSLock()
+            var held = false
+            let original = file(first, "ordinary-fixture-0.txt")
+            controller.testBeforeCommitMetadata = { path in
+                guard path == first.path else { return }
+                let firstHit = lock.withLock { let firstHit = !held; held = true; return firstHit }
+                if firstHit { _ = gate.wait(timeout: .now()+15) }
+            }
+
+            // Hold the first root's metadata scan after its tokens are seeded.
+            // A native filesystem event in the other root still uses live patch.
+            let startScans = scans
+            controller.testIndexEvents(paths: [original.path], flags: [FSEventStreamEventFlags(
+                kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)])
+            try eventually("First root scan did not reach barrier") { lock.withLock { held } }
+            let heldB = try db.volumeRecovery(root: second.path)
+            precondition(heldB == b, "Unchanged second scope was already invalidated")
+            let newB = file(second,"peer-while-first-scans.txt")
+            var patchAccepted: Bool?
+            controller.testDidDecideLivePatch = { staged, accepted in
+                if staged.contains(newB.path) { lock.withLock { patchAccepted = accepted.contains(newB.path) } }
+            }
+            try write(second,newB.lastPathComponent)
+            try eventually("Native peer live patch decision was not reached") {
+                controller.indexing && lock.withLock { patchAccepted != nil }
+            }
+            let patchedB = try db.volumeRecovery(root: second.path)
+            let patchedA = try db.volumeRecovery(root: first.path)
+            precondition(lock.withLock { patchAccepted == false } && patchedB == b && patchedA == a,
+                         "Early write invalidated a proof it did not own")
+            gate.signal()
+            try eventually("Peer follow-up did not complete") {
+                try scans >= startScans + 2 && controller.testEventPipelineIdle
+                    && db.search("peer-while-first-scans", options: options).count == 1
+            }
+            let settledB = try db.volumeRecovery(root: second.path)
+            let settledA = try db.volumeRecovery(root: first.path)
+            precondition(settledB?.point == b?.point && settledA?.point == a?.point)
+            print("PASS a live peer patch waits for its own reconciliation and preserves both proved cursors")
+
+            // Reproduce separately with the first scope's healthy proof.
+            // The scanner discovers a built-in ignored directory after begin.
+            let beforeCache = scans
+            let cache = first.appendingPathComponent("node_modules")
+            try fm.createDirectory(at: cache, withIntermediateDirectories: false)
+            try eventually("Automatic cache exclusion did not settle") {
+                scans > beforeCache && controller.testEventPipelineIdle &&
+                    controller.automaticExclusions.contains { $0.path == cache.path }
+            }
+            let afterCache = try db.volumeRecovery(root: first.path)
+            let cacheResults = try db.search("node_modules", options: options)
+            precondition(afterCache?.point.eventID == settledA?.point.eventID
+                         && afterCache?.point.configuration != settledA?.point.configuration && cacheResults.isEmpty)
+            print("PASS discovery of a new automatic exclusion purges the subtree and preserves the historic event position")
         }
         controller.stopRuntime()
         print("PASS \(mode!): no crawl of known root; processed appropriate fallback paths")
