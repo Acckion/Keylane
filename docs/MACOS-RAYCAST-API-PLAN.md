@@ -420,3 +420,4 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 复用 `AIToolRun` 和 `AIToolApprovalBroker`，同一调用的参数、直接接收方和模型在确认中显示，缺接收方或旧批准不能运行。成功结果保留授权检查到调用完成及传输前验证；进度不显示原始文本，模型接收外部工具内容后不再调用其他工具。
 - 9 条 Apple Development 签名首方用例覆盖允许、拒绝、缺接收方、旧批准、错误摘要、运行中撤权、取消、超时和结果交付前撤权。已启动的用例核对该次确切子进程已被回收。复验使用 `scripts/verify-macos-run-m2.py --products <SwiftPM 调试产物目录> --batch-10-tools --report <新报告路径>`。[签名记录](evidence/macos-runtime-m2/batch-10-signed-tools.json)
 - 夹具在测试宿主显式登记工具、模拟点击原生批准 broker 的按钮，未显示 App UI，未联网或调用真实模型。尚未接商店 Tool 构建及安装收据、用户授权设置及产品对话的工具发现，也未支持 Raycast Tool 的异步 JavaScript 与 `confirmation` 导出。未更改第 09 批限制、#268 或兼容计数。
+- 整合 `dev 49c97bd4` 时保留 #268 的独立 MCP 功能，仅将其准备步骤接到共用的完整调用参数，并保留 MCP 与 Finder 选择两项集成编译依赖。
