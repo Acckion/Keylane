@@ -21,6 +21,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private var fieldEvents: [(id: String, value: FieldValue, kind: FieldEventKind)] = []
     private var submitID: String?
     private var externalSelection = MacOSReviewedFileSelection()
+    private var reviewedBrowser = MacOSReviewedBrowserSession()
     private var reviewedWindows = SystemNavigation.ReviewedWindowScope()
     private var windowQueryTarget: NSRunningApplication?
     private var fileSelection = MacOSReviewedFileSelection()
@@ -122,6 +123,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             self.reviewedWindows.retire()
             self.reviewedWindows = .init()
             self.windowQueryTarget = nil
+            self.retireReviewedBrowser()
             self.frame = nil
         }
         result.badgeTitle = { self.frame?.detail.navigationTitle ?? self.command.title }
@@ -308,6 +310,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         let current = frame
         let pageID = newFrame.detail.pageID
         if pageID != current?.detail.pageID {
+            retireReviewedBrowser()
             reviewedWindows.retire()
             reviewedWindows = .init()
             clearForm()
@@ -593,6 +596,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
     }
 
+    private func retireReviewedBrowser() {
+        let previous = reviewedBrowser
+        reviewedBrowser = .init()
+        Task { await previous.revoke() }
+    }
+
     private func performDesktopInteraction(_ action: MacOSReviewedDesktopAction.Interaction,
                                            current: @escaping @Sendable () -> Bool) async -> Data? {
         guard let visit, let frame, let delegate, let window = delegate.window, window.isVisible else { return nil }
@@ -606,6 +615,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         case .query(let query, nil) where query.readsWindows:
             return await delegate.extensionDesktopWindows(query, target: windowQueryTarget, scope: reviewedWindows, current: active)
         case .query: return nil
+        case .browserTabs, .browserText:
+            return await delegate.extensionDesktopBrowser(action, session: reviewedBrowser, lease: current, current: active)
         case .setWindowBounds(let change):
             return await delegate.extensionDesktopWindowChange(change, target: windowQueryTarget, scope: reviewedWindows,
                                                                lease: current, current: active)

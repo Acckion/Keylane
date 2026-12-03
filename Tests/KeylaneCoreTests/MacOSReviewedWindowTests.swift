@@ -67,4 +67,16 @@ final class MacOSReviewedWindowTests: XCTestCase {
         XCTAssertNil(decode(#"{"position":{"x":500000}}"#))
         XCTAssertNil(decode(#""fullscreen""#, extra: #","desktopId":"foreign""#))
     }
+    func testDisablingTheHostInvalidatesQueuedLeasesEvenAfterReenable() throws {
+        let authorization = MacOSReviewedWindowHostAuthorization()
+        XCTAssertNil(authorization.lease())
+        authorization.setEnabled(true)
+        let old = try XCTUnwrap(authorization.lease())
+        XCTAssertTrue(old())
+        authorization.setEnabled(false)
+        XCTAssertFalse(old())
+        authorization.setEnabled(true)
+        XCTAssertFalse(old())
+        XCTAssertTrue(try XCTUnwrap(authorization.lease())())
+    }
 }

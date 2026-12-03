@@ -187,13 +187,16 @@ private func evaluate() throws -> Bool {
     }
 
     if framed {
-        guard let grants = request["desktopGrants"] as? [String], (1...11).contains(grants.count),
+        // The production host independently validates the exact command grants.
+        // This transport ceiling leaves room for all reviewed families.
+        guard let grants = request["desktopGrants"] as? [String], (1...32).contains(grants.count),
+              Set(grants).count == grants.count, grants.allSatisfy({ (1...96).contains($0.utf8.count) }),
               let grantObject = try frozenRecord(grants) else { return false }
         api.setObject(grantObject, forKeyedSubscript: "desktopGrants" as NSString)
         var sequence = 0
         let desktop: @convention(block) (JSValue, JSValue) -> String? = { methodValue, payloadValue in
             guard !failed, sequence < 8, methodValue.isString, payloadValue.isString,
-                  let method = methodValue.toString(), ["operation", "query", "clipboardHistory", "trash", "setWindowBounds"].contains(method),
+                  let method = methodValue.toString(), ["operation", "query", "clipboardHistory", "trash", "setWindowBounds", "browserTabs", "browserText"].contains(method),
                   let payload = payloadValue.toString(), payload.utf8.count <= 16 * 1024 else { return nil }
             do {
                 sequence += 1

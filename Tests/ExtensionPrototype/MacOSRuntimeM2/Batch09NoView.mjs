@@ -1,5 +1,26 @@
-import { WindowManagement, environment } from "@raycast/api";
+import { BrowserExtension, WindowManagement, environment } from "@raycast/api";
 export default async function run({ arguments: { mode } }) {
+  if (mode.startsWith("browser-")) {
+    const allowed = mode === "browser-allowed" || mode === "browser-all-grants";
+    const rejects = async task => { try { await task(); return false; } catch { return true; } };
+    if (await rejects(() => BrowserExtension.getContent({ format: "html" })) !== true)
+      throw new Error("HTML was accidentally exposed");
+    if (!allowed && mode !== "browser-revoked") {
+      if (!(await rejects(BrowserExtension.getTabs)) || !(await rejects(() => BrowserExtension.getContent())))
+        throw new Error("Unapproved browser data");
+      return;
+    }
+    const tabs = await BrowserExtension.getTabs();
+    if (tabs.length !== 1 || tabs[0].url !== "https://fixture.example" || !tabs[0].active)
+      throw new Error("Wrong approved origin");
+    if (allowed) {
+      if (await BrowserExtension.getContent({ tabId: tabs[0].id, format: "text" }) !== "Synthetic page")
+        throw new Error("Wrong tab content");
+    } else if (!(await rejects(() => BrowserExtension.getContent({ tabId: tabs[0].id })))) {
+      throw new Error("Revoked document should not be readable");
+    }
+    return;
+  }
   const allowed = mode === "allowed";
   const supportsRead = mode === "no-window" || allowed || mode.startsWith("write-");
   const supportsWrite = mode === "write-allowed" || mode === "write-stale";

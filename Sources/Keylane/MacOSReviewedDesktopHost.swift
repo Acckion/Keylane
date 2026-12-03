@@ -9,6 +9,7 @@ extension Delegate {
         let target = previousApplication
         var selection = MacOSReviewedFileSelection()
         let windows = SystemNavigation.ReviewedWindowScope()
+        let browser = MacOSReviewedBrowserSession() // No installed connector in this build.
         let owner = FilePresentationOwner.extensionActivation(UUID())
         return { [weak self] interaction, current in
             guard let self, scope(), current(), !Task.isCancelled else { return nil }
@@ -34,6 +35,11 @@ extension Delegate {
                     }
                 }
                 return await self.extensionDesktopOperation(action, url: url, target: target, current: { current() && scope() })
+            case .browserTabs, .browserText:
+                guard let window = self.window, window.isVisible else { return nil }
+                return await self.extensionDesktopBrowser(interaction, session: browser, lease: current) {
+                    scope() && window.isVisible
+                }
             case .setWindowBounds(let change):
                 guard let window = self.window, window.isVisible else { return nil }
                 return await self.extensionDesktopWindowChange(change, target: target, scope: windows, lease: current) {
@@ -136,6 +142,18 @@ extension Delegate {
         return try? JSONEncoder().encode(result)
     }
 
+    @MainActor func extensionDesktopBrowser(_ interaction: MacOSReviewedDesktopAction.Interaction,
+        session: MacOSReviewedBrowserSession, lease: @escaping @Sendable () -> Bool, current: () -> Bool) async -> Data? {
+        guard current(), lease(), !Task.isCancelled else { return nil }
+        let result: Data?
+        switch interaction {
+        case .browserTabs: result = await session.tabs(authorized: lease)
+        case .browserText(let options): result = await session.text(options, authorized: lease)
+        default: return nil
+        }
+        return current() && lease() && !Task.isCancelled ? result : nil
+    }
+
     @MainActor private func extensionWindowAccessAllowed(_ target: NSRunningApplication?) -> Bool {
         AXIsProcessTrusted() && UserDefaults.standard.bool(forKey: WindowManagementModule.permissionKey)
             && model.launcherModules?.isModuleEnabled(.init(rawValue: WindowManagementModule.id)) == true
@@ -146,9 +164,17 @@ extension Delegate {
         scope: SystemNavigation.ReviewedWindowScope, lease: @escaping @Sendable () -> Bool, current: () -> Bool) async -> Data? {
         guard let target, target.activationPolicy == .regular,
               target.processIdentifier != ProcessInfo.processInfo.processIdentifier,
-              await SystemNavigation.shared.changeReviewedWindow(change, in: target, scope: scope, current: {
-                  current() && lease() && self.extensionWindowAccessAllowed(target)
-              }, lease: lease) else { return nil }
+              let hostLease = WindowManagementModule.reviewedAuthorization.lease() else { return nil }
+        let featureKey = WindowManagementModule.permissionKey
+        let disabledKey = LauncherModuleRegistry.disabledModulesPreferenceKey
+        let moduleID = WindowManagementModule.id
+        let completeLease: @Sendable () -> Bool = {
+            lease() && hostLease() && UserDefaults.standard.bool(forKey: featureKey)
+                && UserDefaults.standard.stringArray(forKey: disabledKey)?.contains(moduleID) != true
+        }
+        guard await SystemNavigation.shared.changeReviewedWindow(change, in: target, scope: scope, current: {
+            current() && completeLease() && self.extensionWindowAccessAllowed(target)
+        }, lease: completeLease) else { return nil }
         return Data("{}".utf8)
     }
 

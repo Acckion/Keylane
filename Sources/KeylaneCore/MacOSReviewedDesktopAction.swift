@@ -48,11 +48,14 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
         case operation(MacOSReviewedDesktopAction)
         case query(Query, String?)
         case setWindowBounds(MacOSReviewedWindowChange)
+        case browserTabs
+        case browserText(MacOSReviewedBrowserSession.Read)
 
-        static let noViewCapabilities: Set<String> = ["clipboard.write", "clipboard.paste", "clipboard.clear",
+        package static let noViewCapabilities: Set<String> = ["clipboard.write", "clipboard.paste", "clipboard.clear",
             "clipboard.read", "desktop.web.open", "files.selection.open", "desktop.applications.read",
             "desktop.selection.read", "desktop.finder.selection", "clipboard.history.read", "files.selection.trash",
-            Query.activeWindow.capability, Query.visibleWindows.capability, MacOSReviewedWindowChange.capability]
+            Query.activeWindow.capability, Query.visibleWindows.capability, MacOSReviewedWindowChange.capability,
+            MacOSReviewedBrowserSession.tabsCapability, MacOSReviewedBrowserSession.contentCapability]
 
         init?(method: String?, payload: String?) {
             guard let payload else { return nil }
@@ -71,6 +74,14 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
                       let action = try? JSONDecoder().decode(MacOSReviewedDesktopAction.self, from: Data(payload.utf8)),
                       action.valid, [.copy, .paste, .clear, .open, .openWith, .browser, .reveal, .preview].contains(action.kind) else { return nil }
                 self = .operation(action)
+            case "browserTabs":
+                guard payload == "{}" else { return nil }
+                self = .browserTabs
+            case "browserText":
+                guard payload.utf8.count <= 256,
+                      let request = try? JSONDecoder().decode(MacOSReviewedBrowserSession.Read.self, from: Data(payload.utf8))
+                else { return nil }
+                self = .browserText(request)
             case "setWindowBounds":
                 guard payload.utf8.count <= 512,
                       let change = try? JSONDecoder().decode(MacOSReviewedWindowChange.self, from: Data(payload.utf8)) else { return nil }
@@ -93,11 +104,14 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
             case .operation(let action): action.capability
             case .query(let query, _): query.capability
             case .setWindowBounds: MacOSReviewedWindowChange.capability
+            case .browserTabs: MacOSReviewedBrowserSession.tabsCapability
+            case .browserText: MacOSReviewedBrowserSession.contentCapability
             }
         }
     }
 
-    static let queryCapabilities: Set<String> = ["clipboard.read", "desktop.selection.read", "desktop.applications.read", "desktop.finder.selection", "files.selection.read", "clipboard.history.read", Query.activeWindow.capability, Query.visibleWindows.capability, MacOSReviewedWindowChange.capability]
+    static let queryCapabilities: Set<String> = ["clipboard.read", "desktop.selection.read", "desktop.applications.read", "desktop.finder.selection", "files.selection.read", "clipboard.history.read", Query.activeWindow.capability, Query.visibleWindows.capability, MacOSReviewedWindowChange.capability,
+            MacOSReviewedBrowserSession.tabsCapability, MacOSReviewedBrowserSession.contentCapability]
 
     var valid: Bool {
         if let application {

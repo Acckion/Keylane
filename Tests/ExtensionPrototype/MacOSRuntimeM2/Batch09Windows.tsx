@@ -1,4 +1,4 @@
-import { Action, ActionPanel, Detail, WindowManagement, environment } from "@raycast/api";
+import { Action, ActionPanel, BrowserExtension, Detail, WindowManagement, environment } from "@raycast/api";
 import { useEffect, useState } from "react";
 
 export default function WindowRead() {
@@ -8,6 +8,11 @@ export default function WindowRead() {
     WindowManagement.getActiveWindow().then(() => setState("unexpected"), () => setState("ready"));
   }, []);
   return <Detail markdown={state} actions={<ActionPanel>
+    <Action title="Read approved browser text" onAction={async () => {
+      try {
+        setState(await BrowserExtension.getContent({ format: "text" }) === "Synthetic page" ? "browser-ok" : "unexpected");
+      } catch { setState("browser-denied"); }
+    }} />
     <Action title="Read active" onAction={async () => {
       try {
         const result = await WindowManagement.getActiveWindow();

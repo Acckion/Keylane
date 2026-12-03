@@ -326,6 +326,14 @@ package enum MacOSReviewedRaycastAPI {
     export const copyTextToClipboard = Clipboard.copy;
     export const pasteText = Clipboard.paste;
     export const clearClipboard = Clipboard.clear;
+    export const BrowserExtension = Object.freeze({
+      async getTabs() { return desktopRequest("browserTabs", "browser.tabs.approved.read", "{}"); },
+      async getContent(options = {}) {
+        if (options.cssSelector != null || (options.format != null && options.format !== "text"))
+          throw new TypeError("Only approved plain text is supported");
+        return desktopRequest("browserText", "browser.document.text.read", JSON.stringify({ tabId: options.tabId, format: "text" }));
+      },
+    });
     const windowWrite = "desktop.windows.write";
     const reviewedWindow = window => globalThis.keylane.desktopGrants?.includes(windowWrite) ? window :
       { ...window, positionable: false, resizable: false, fullScreenSettable: false };

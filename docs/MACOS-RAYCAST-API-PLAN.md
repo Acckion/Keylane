@@ -387,3 +387,13 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 支持部分位置或尺寸参数（保留其余轴），以及进入全屏。不将窗口移到屏幕外。写入按阶段重验系统授权、命令租约和焦点身份，只有系统回读确认目标后才报告成功。系统拒绝或中途撤权可能留下已完成的部分修改，不在撤权后强行回滚。
 - 不接受 `desktopId`，未接跨虚拟桌面修改与桌面枚举。不激活其他应用，不返回隐私字段，未更改商店默认授权。浏览器连接仍是独立工作。参考 [Raycast 窗口接口](https://developers.raycast.com/api-reference/window-management)。
 - 验证：Mac 构建、66 项定向 Swift 测试（1 项可选公网用例跳过）、81 项发布脚本测试以及 113 项 Apple Development 签名检查通过。新增夹具覆盖视图写入、无界面位置及全屏请求、缺写权限与过期 ID。只使用合成窗口，不实际改变用户的窗口或安装版。见 [签名记录](evidence/macos-runtime-m2/batch-09-scoped-window-write-signed.json)。
+
+### 第 09 批续作：桌面枚举核对与浏览器只读桥
+
+2026-12-03 · EXT-01-a · [草稿 PR #261](https://github.com/Acckion/Keylane/pull/261)。
+
+- **虚拟桌面枚举保持未支持。** Apple 的公开接口能通知 Space 切换，或提供显示器与窗口，未找到公开接口能列出所有当前和非当前虚拟桌面并分配稳定 ID。不把显示器编号、窗口布局或通知计数伪装成桌面 ID，也不调用私有窗口服务。[Space 切换通知](https://developer.apple.com/documentation/appkit/nsworkspace/activespacedidchangenotification) · [ScreenCaptureKit 公开数据](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos)
+- **浏览器先接主机协议与最小读取。** 两项独立授权分别读取获准标签元数据和纯文本。只接受浏览器侧明确批准的单文档、短期临时 ID 与 HTTPS 来源；不返回路径、标题、查询参数或片段。正文至多 3 KiB，回复至多 8 KiB。在读前、读后核对连接和文档代次，同源导航也淘汰旧文档。无连接、无权限、已撤销、CSS、HTML 和 Markdown 均拒绝。视图须用户动作，后台不开放。
+- **只有合成连接。** 产品尚未安装或接通真实浏览器连接器，因此不会读任何实际标签页，也不宣称浏览器 API 已可日常使用。正式连接要由浏览器侧明确取得当前标签页的授权，浏览器安装和连接握手单独交付。这与 AI Chat／Quick AI 的公开网页读取 [#267](https://github.com/Acckion/Keylane/pull/267) 无共用数据入口。[Raycast 浏览器接口](https://developers.raycast.com/api-reference/browser-extension)
+- **窗口复审修复。** 窗口模块停用或开关关闭会同步撤销跨线程的宿主租约，AX 队列每次修改前检查完整授权；关掉再打开不会复活已发出的请求。运行助手提高桌面授权传输容量，仍逐项检查命令授权，回归覆盖同时授予当前全部桌面能力。
+- 验证：Mac 构建、71 项定向 Swift 测试（另 1 项可选联网用例跳过）、81 项发布脚本测试。签名首轮两条旧夹具未过，复跑 120 项全过，包括新增七条浏览器与全能力授权用例。只用合成标签页，不读取真实浏览器或替换安装版。见 [签名报告](evidence/macos-runtime-m2/batch-09-browser-permission-signed.json)。

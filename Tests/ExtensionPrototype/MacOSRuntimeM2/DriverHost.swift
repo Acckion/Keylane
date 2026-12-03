@@ -69,6 +69,12 @@ import os
                 launch.invocation = .init(type: scenario == "background" ? .background : .userInitiated)
                 let grants: Set<String>
                 switch scenario {
+                case "browser-all-grants":
+                    grants = MacOSReviewedDesktopAction.Interaction.noViewCapabilities
+                    guard grants.count > 11 else { throw CocoaError(.fileReadUnknown) }
+                case "browser-allowed", "browser-revoked", "browser-no-connection":
+                    grants = [MacOSReviewedBrowserSession.tabsCapability, MacOSReviewedBrowserSession.contentCapability]
+                case "browser-denied": grants = ["desktop.applications.read"]
                 case "no-window", "write-denied": grants = ["desktop.windows.active.read"]
                 case "write-allowed", "write-stale": grants = ["desktop.windows.active.read", "desktop.windows.write"]
                 case "denied": grants = ["desktop.applications.read"]
@@ -78,9 +84,24 @@ import os
                 let ticket = StoreGuestRunTicket(id: UUID(), profileID: UUID(), installation: installation, receipt: receipt,
                     commandID: "extension:raycast:fixture/windows/run", capabilities: grants,
                     launchContext: launch, macOSLease: lease, liveLease: { lease.withLock { $0 } })
+                let browserURL = URL(string: "https://fixture.example/hidden?token=synthetic")!
+                let browserDoc = MacOSReviewedBrowserSession.Document(connection: UUID(), generation: UUID(), url: browserURL)!
+                let browser = MacOSReviewedBrowserSession(source: scenario == "browser-no-connection" ? nil : { _, body in
+                    .init(document: browserDoc, text: body ? "Synthetic page" : nil)
+                })
+                await browser.approve(browserDoc)
                 var calls = 0
                 let desktop: MacOSNoViewCapabilities.Desktop = { action, current in
                     calls += 1
+                    if scenario.hasPrefix("browser-") {
+                        switch action {
+                        case .browserTabs: return await browser.tabs(authorized: current)
+                        case .browserText(let options):
+                            if scenario == "browser-revoked" { await browser.revoke() }
+                            return await browser.text(options, authorized: current)
+                        default: return nil
+                        }
+                    }
                     guard current(), scenario == "allowed" || scenario.hasPrefix("write-") else { return nil }
                     switch action {
                     case .query(let query, nil): return windowFixture(query, writable: scenario.hasPrefix("write-"))
@@ -101,7 +122,8 @@ import os
                 try await MacOSNoViewCapabilities.$desktop.withValue(desktop) {
                     try await driver.run(bytes: bytes, ticket: ticket)
                 }
-                let expected = ["allowed": 2, "no-window": 1, "write-allowed": 3, "write-denied": 1, "write-stale": 2]
+                let expected = ["allowed": 2, "no-window": 1, "write-allowed": 3, "write-denied": 1, "write-stale": 2,
+                                "browser-allowed": 2, "browser-all-grants": 2, "browser-revoked": 2, "browser-no-connection": 2]
                 exit(calls == expected[scenario, default: 0] ? 0 : 1)
             } catch {
                 FileHandle.standardError.write(Data(String(describing: error).utf8))
@@ -1366,7 +1388,8 @@ import os
                 Set([MacOSReviewedViewSession.capability] +
                     (viewMode == "view-production-b09-allowed" ? ["desktop.windows.active.read", "desktop.windows.visible.read"] :
                         viewMode == "view-production-b09-active-only" ? ["desktop.windows.active.read"] :
-                        viewMode == "view-production-b09-write" ? ["desktop.windows.active.read", "desktop.windows.write"] : []))
+                        viewMode == "view-production-b09-write" ? ["desktop.windows.active.read", "desktop.windows.write"] :
+                        viewMode?.hasPrefix("view-production-b09-browser-") == true ? [MacOSReviewedBrowserSession.contentCapability] : []))
             } else if viewMode?.hasPrefix("view-production-b08-") == true && viewMode != "view-production-b08-no-grant" {
                 Set([MacOSReviewedViewSession.capability, "files.select", "files.selection.open", "files.selection.read", "clipboard.read", "clipboard.paste"] +
                     (viewMode == "view-production-b08-history-no-cap" ? [] : ["clipboard.history.read", "files.selection.trash"]))
@@ -1446,6 +1469,39 @@ import os
                                                                  artifact: artifact, registry: registry)
         if let viewMode, viewMode.hasPrefix("view-production-b07-") {
             try await exerciseMenu(mode: viewMode, admission: admission, context: context, profileID: id, seal: seal, driver: driver)
+            return
+        }
+        if let viewMode, viewMode.hasPrefix("view-production-b09-browser-") {
+            typealias Session = MacOSReviewedViewSession
+            let mailbox = Session.Mailbox()
+            let allowed = viewMode.hasSuffix("-allowed")
+            let doc = MacOSReviewedBrowserSession.Document(connection: UUID(), generation: UUID(),
+                url: URL(string: "https://fixture.example/path")!)!
+            let browser = MacOSReviewedBrowserSession { _, body in
+                .init(document: doc, text: body ? "Synthetic page" : nil)
+            }
+            await browser.approve(doc)
+            var sent = false
+            var completed = false
+            var calls = 0
+            let presentation = Session.Presentation(mailbox: mailbox, desktopInteraction: { action, current in
+                guard case .browserText(let options) = action else { return nil }
+                calls += 1
+                if !allowed { await browser.revoke() }
+                return await browser.text(options, authorized: current)
+            }) { frame, revision in
+                if !sent, frame.markdown == "ready",
+                   let item = frame.actions.first(where: { $0.title == "Read approved browser text" }) {
+                    sent = mailbox.submit(.action(.action(item.id)), revision: revision)
+                } else if frame.markdown == "browser-ok" || frame.markdown == "browser-denied" {
+                    completed = frame.markdown == (allowed ? "browser-ok" : "browser-denied")
+                    mailbox.submit(.finish, revision: revision)
+                }
+            }
+            try await Session.$presentation.withValue(presentation) {
+                try await admission.start(context, profileID: id, seal: seal, driver: driver)
+            }
+            guard completed, calls == 1 else { throw CocoaError(.fileReadCorruptFile) }
             return
         }
         if let viewMode, viewMode.hasPrefix("view-production-b09-") {

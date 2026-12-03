@@ -3,10 +3,10 @@ WindowManagement,受限命名空间,view-production-b09-allowed;batch-09-no-view
 WindowManagement.DesktopType,未接入,,与真实桌面枚举一同交付
 WindowManagement.DesktopType.FullScreen,未接入,,与真实桌面枚举一同交付
 WindowManagement.DesktopType.User,未接入,,与真实桌面枚举一同交付
-BrowserExtension,未接入,,独立浏览器连接
+BrowserExtension,合成桥接验证,view-production-b09-browser-allowed;batch-09-no-view-browser-allowed,无真实浏览器连接；产品端关闭
 WindowManagement.getActiveWindow,受限只读接入,view-production-b09-allowed;view-production-b09-active-only;view-production-b09-denied;batch-09-no-view-allowed;batch-09-no-view-no-window,限定当前命令授权和启动器之前的应用；不返回桌面 ID；安装版待验
 WindowManagement.getWindowsOnActiveDesktop,受限只读接入,view-production-b09-allowed;view-production-b09-active-only;view-production-b09-denied;batch-09-no-view-allowed;batch-09-no-view-background,只列举可唯一确认在屏幕上的非最小化窗口；最多 16 个；安装版待验
-WindowManagement.getDesktops,未接入,,不使用伪造标识或私有桌面接口
+WindowManagement.getDesktops,公开接口受阻,,系统公开 API 不提供稳定的虚拟桌面枚举与 ID；不伪造标识
 WindowManagement.setWindowBounds,受限写入,view-production-b09-write;batch-09-no-view-write-allowed;batch-09-no-view-write-denied;batch-09-no-view-write-stale,仅此前应用中仍聚焦的同一临时 ID；部分坐标与尺寸和进入全屏；不支持跨桌面；安装版待复验
-BrowserExtension.getTabs,未接入,,单独实现浏览器连接及标签页授权
-BrowserExtension.getContent,未接入,,单独实现浏览器连接及标签页授权
+BrowserExtension.getTabs,合成桥接验证,batch-09-no-view-browser-allowed;batch-09-no-view-browser-all-grants;batch-09-no-view-browser-no-connection,仅单个明确批准文档的来源与临时 ID；无生产连接
+BrowserExtension.getContent,合成桥接验证,view-production-b09-browser-allowed;view-production-b09-browser-revoked;batch-09-no-view-browser-revoked;batch-09-no-view-browser-denied,仅批准文档纯文本；拒绝撤权及导航变化；无生产连接
