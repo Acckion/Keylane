@@ -1,0 +1,37 @@
+import Darwin
+import Foundation
+import JavaScriptCore
+
+enum ReviewedAITool {
+    static func run() throws -> Bool {
+        var cpu = rlimit(rlim_cur: 4, rlim_max: 4)
+        guard setrlimit(RLIMIT_CPU, &cpu) == 0 else { return false }
+        alarm(6)
+        let inputLimit = 384 * 1024
+        var bytes = Data()
+        while let chunk = try FileHandle.standardInput.read(upToCount: min(16 * 1024, inputLimit + 1 - bytes.count)),
+              !chunk.isEmpty {
+            bytes.append(chunk)
+            guard bytes.count <= inputLimit else { return false }
+        }
+        guard let request = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              Set(request.keys) == ["source", "input"],
+              let source = request["source"] as? String, (1...256 * 1024).contains(source.utf8.count),
+              let input = request["input"] as? [String: Any],
+              let context = JSContext() else { return false }
+        let json = try JSONSerialization.data(withJSONObject: input)
+        guard json.count <= 16 * 1024 else { return false }
+        let literal = try JSONEncoder().encode(String(decoding: json, as: UTF8.self))
+        context.isInspectable = false
+        var failed = false
+        context.exceptionHandler = { _, _ in failed = true }
+        // Pure synchronous computation. No host objects, imports, timers,
+        // filesystem, network, settings or desktop capabilities are bound.
+        guard let argument = context.evaluateScript("Object.freeze(JSON.parse(" + String(decoding: literal, as: UTF8.self) + "))"),
+              let function = context.evaluateScript(source), !failed,
+              let result = function.call(withArguments: [argument]), !failed,
+              result.isString, let string = result.toString(), string.utf8.count <= 8192 else { return false }
+        try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(["text": string]))
+        return true
+    }
+}

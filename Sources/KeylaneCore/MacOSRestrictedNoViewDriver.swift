@@ -46,6 +46,38 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         deliver != nil || capabilities.isDisjoint(with: MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union([MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.openPreferences]))
     }
 
+    /// Experimental pure-JS Tool transport. The caller must resolve an entry
+    /// from its trusted admission scope; there is no Store Tool admission yet.
+    package func runTool(bytes: Data, entry: MacOSReviewedExtensionAITools.Entry,
+                         arguments: [String: AIToolValue], didStart: (@Sendable (Int32) -> Void)? = nil) async throws -> String {
+        struct Request: Encodable {
+            let source: String
+            let input: [String: AIToolValue]
+        }
+        struct Reply: Decodable { let text: String }
+        guard (1...256 * 1024).contains(bytes.count), MacOSExtensionBuild.hash(bytes) == entry.artifactDigest,
+              let source = String(data: bytes, encoding: .utf8) else { throw Failure.invalidArtifact }
+        let request = try JSONEncoder().encode(Request(source: source, input: arguments))
+        guard request.count <= 384 * 1024 else { throw Failure.rejected }
+        let process = MacOSOwnedHelperProcess()
+        let reply: Data = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(with: Result {
+                        let helper = try verifiedHelper()
+                        return try process.run(helper: helper, input: request, timeout: .seconds(5), outputLimit: 64 * 1024,
+                                               ownership: ownership?.descriptor, arguments: ["--reviewed-ai-tool"], didStart: didStart)
+                    })
+                }
+            }
+        } onCancel: { process.cancel() }
+        try Task.checkCancellation()
+        let result = try JSONDecoder().decode(Reply.self, from: reply)
+        guard result.text.utf8.count <= 8192 else { throw Failure.rejected }
+        return result.text
+    }
+
     package func runView(bytes: Data, ticket: StoreGuestRunTicket,
                          presentation: MacOSReviewedViewSession.Presentation) async throws {
         guard MacOSReviewedViewSession.canRun(ticket.capabilities), canDeliver(capabilities: ticket.capabilities),

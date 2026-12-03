@@ -17,7 +17,7 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
     }
     private var isCancelled: Bool { lock.withLock { cancelled } }
     func run(helper: URL, input: Data, timeout: Duration, outputLimit: Int, ownership: Int32? = nil, frameInputLimit: Int = 4096,
-             arguments: [String] = [], nextFrame: ((Data) throws -> FrameStep)? = nil,
+             arguments: [String] = [], didStart: (@Sendable (pid_t) -> Void)? = nil, nextFrame: ((Data) throws -> FrameStep)? = nil,
              pollFrame: (() throws -> FrameStep)? = nil) throws -> Data {
         guard !input.isEmpty else { throw Failure.transport }
         if isCancelled { throw lock.withLock { cancellationFailure } ?? CancellationError() }
@@ -58,6 +58,7 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
             posix_spawn(&pid,helper.path,&actions,&attributes,a.baseAddress!,e.baseAddress!)
         } }
         guard error == 0, pid > 0 else { throw Failure.transport }
+        didStart?(pid)
         release(incoming[0]); release(outgoing[1]); release(diagnostics[1]); release(lifetime[0])
         for fd in [incoming[1],outgoing[0],diagnostics[0]] { _ = fcntl(fd,F_SETFL,O_NONBLOCK) }
         var position = 0, output = Data(), diagnosticBytes = 0

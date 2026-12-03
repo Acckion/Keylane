@@ -57,6 +57,15 @@ import os
                                                  storage: mode.hasPrefix("batch-02-") || mode.hasPrefix("view-production-b04-")
                                                     || mode.hasPrefix("batch-04-cache-") || mode.hasPrefix("view-production-b04-auth-") || mode.hasPrefix("view-production-b05-persist") || mode.hasPrefix("view-production-b06-form-state") ? .init(root: scratch) : nil,
                                                  network: network)
+        #if BATCH_10_FIXTURE
+        if mode.hasPrefix("batch-10-") {
+            do { try await Batch10ToolFixture.run(String(mode.dropFirst("batch-10-".count)), driver: driver); exit(0) }
+            catch {
+                FileHandle.standardError.write(Data(String(describing: error).utf8))
+                exit(1)
+            }
+        }
+        #endif
         if mode.hasPrefix("batch-09-no-view-") {
             do {
                 let scenario = String(mode.dropFirst("batch-09-no-view-".count))

@@ -13,6 +13,7 @@ struct AIToolPreparedOperation: Sendable {
     let displayArguments: String
     let approvalArguments: String
     var isCurrent: @MainActor @Sendable () -> Bool = { true }
+    var resultIsCurrent: (@Sendable () async -> Bool)? = nil
     var impact: AIActionImpact = .unspecified
     let perform: @MainActor @Sendable () async throws -> AIToolResult
 }
@@ -26,8 +27,9 @@ struct AIToolRegistration: Sendable {
     var requiresConfirmation = false
     // Once untrusted external text enters a model turn, it cannot lead to tool effects.
     var concludesToolUseOnSuccess = false
+    var successProgressMessage: String? = nil
     var impact: AIActionImpact = .unspecified
-    var prepare: (@MainActor @Sendable ([String: AIToolValue], AIToolRecipient?) async throws -> AIToolPreparedOperation)? = nil
+    var prepare: (@MainActor @Sendable (AIToolCall, AIToolRecipient?) async throws -> AIToolPreparedOperation)? = nil
     var available: @MainActor @Sendable () -> Bool = { true }
     var snapshotAvailability: (@MainActor @Sendable () -> (@MainActor @Sendable () -> Bool))? = nil
     var confirmationDetail: (@MainActor @Sendable ([String: AIToolValue], AIToolRunScope) throws -> String)? = nil
@@ -35,7 +37,7 @@ struct AIToolRegistration: Sendable {
     var perform: @MainActor @Sendable ([String: AIToolValue]) async throws -> AIToolResult = { _ in throw AIToolContractError.unavailable }
 
     init(definition: AIToolDefinition, requiresConfirmation: Bool = false, impact: AIActionImpact = .unspecified,
-         prepare: (@MainActor @Sendable ([String: AIToolValue], AIToolRecipient?) async throws -> AIToolPreparedOperation)? = nil,
+         prepare: (@MainActor @Sendable (AIToolCall, AIToolRecipient?) async throws -> AIToolPreparedOperation)? = nil,
          available: @escaping @MainActor @Sendable () -> Bool = { true },
          perform: @escaping @MainActor @Sendable ([String: AIToolValue]) async throws -> AIToolResult) {
         self.definition = definition; self.requiresConfirmation = requiresConfirmation; self.impact = impact
@@ -131,6 +133,7 @@ actor AIToolRun {
     private let runScope = AIToolRunScope()
     private var budget = AIToolRunBudget()
     private var sourceGuards: [@MainActor @Sendable () -> Bool] = []
+    private var resultGuards: [@Sendable () async -> Bool] = []
     private var toolUseConcluded = false
     private var executing = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -171,6 +174,7 @@ actor AIToolRun {
         try Task.checkCancellation()
         guard await isCurrent() else { throw CancellationError() }
         for source in sourceGuards { guard await source() else { throw CancellationError() } }
+        for result in resultGuards { guard await result() else { throw CancellationError() } }
     }
 
     func execute(_ call: AIToolCall, scope: String,
@@ -183,7 +187,7 @@ actor AIToolRun {
         guard budget.resultBytes <= 131_072 - 32_768 else { throw AIToolContractError.limitReached }
         try budget.admit([call])
         if toolUseConcluded {
-            let blocked = try AIToolResult(text: "读取网页后，本轮工具已关闭。请直接回答用户的问题。", isError: true)
+            let blocked = try AIToolResult(text: "接收外部工具内容后，本轮工具已关闭。请直接回答用户的问题。", isError: true)
             try budget.record(blocked, for: call.id)
             return blocked
         }
@@ -195,7 +199,7 @@ actor AIToolRun {
         do {
             try catalog.validate(call)
             guard let tool = registrations[call.name], await tool.available() else { throw AIToolContractError.unavailable }
-            let prepared = try await tool.prepare?(call.arguments, recipient)
+            let prepared = try await tool.prepare?(call, recipient)
             if let prepared { arguments = prepared.displayArguments; sourceGuards.append(prepared.isCurrent) }
             try await validateCurrent()
             guard await tool.available() else { throw AIToolContractError.unavailable }
@@ -234,6 +238,7 @@ actor AIToolRun {
                 return try await tool.perform(call.arguments)
             }
             result = try await invoke()
+            if !result.isError, let checkResult = prepared?.resultIsCurrent { resultGuards.append(checkResult) }
             try await validateCurrent()
             guard await tool.available() else { throw AIToolContractError.unavailable }
             if tool.concludesToolUseOnSuccess, !result.isError { toolUseConcluded = true }
@@ -256,10 +261,12 @@ actor AIToolRun {
         }
         try budget.record(result, for: call.id)
         await progress(.tool(id: ledgerID, name: name, arguments: arguments, state: result.isError ? .failed : .completed))
-        // Do not render arbitrary webpage text in the native tool-progress UI.
+        // Do not render untrusted external text in the native tool-progress UI.
         let visible = registration?.concludesToolUseOnSuccess == true && !result.isError
-            ? "已读取网页正文并交给所选模型。本轮工具已关闭。" : result.text
+            ? registration?.successProgressMessage ?? "已读取网页正文并交给所选模型。本轮工具已关闭。" : result.text
+        if !resultGuards.isEmpty { try await validateCurrent() }
         await progress(.toolResult(id: ledgerID, text: visible))
+        if !resultGuards.isEmpty { try await validateCurrent() }
         return result
     }
 }

@@ -20,6 +20,9 @@ private func evaluate() throws -> Bool {
     if CommandLine.arguments == [CommandLine.arguments[0], "--reviewed-view-session"] {
         return try ViewSession.run()
     }
+    if CommandLine.arguments.dropFirst() == ["--reviewed-ai-tool"] {
+        return try ReviewedAITool.run()
+    }
     let framed = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-desktop"]
     guard CommandLine.arguments.count == 1 || framed else { return false }
     if framed {

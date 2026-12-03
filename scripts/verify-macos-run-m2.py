@@ -187,10 +187,16 @@ def main():
     parser.add_argument('--batch-05-chmod-source', type=Path, help='Pinned public files from CHMOD Lookup')
     parser.add_argument("--batch-08", action="store_true")
     parser.add_argument("--batch-09", action="store_true")
+    parser.add_argument("--batch-10-tools", action="store_true", help="Run the first-party signed AI Tool and approval fixture only")
     parser.add_argument("--batch-06", action="store_true")
     parser.add_argument("--batch-07", action="store_true")
     parser.add_argument("--batch-07-countdown", nargs=2, type=Path, metavar=("SOURCES", "DATE_FNS_ARCHIVE"))
     args = parser.parse_args()
+    if args.batch_10_tools and any(vars(args)[name] for name in (
+        'batch_01', 'batch_02', 'batch_03', 'batch_03_react_archives', 'batch_04', 'batch_05',
+        'batch_05_chmod_source', 'batch_06', 'batch_07', 'batch_07_countdown', 'batch_08', 'batch_09'
+    )):
+        parser.error("--batch-10-tools runs without any older extension inputs")
     if args.batch_07 and not (args.batch_03 and args.batch_03_react_archives):
         parser.error("--batch-07 requires --batch-03-react-archives")
     if args.batch_07_countdown and not args.batch_07:
@@ -245,16 +251,35 @@ def main():
         requirement = f'anchor apple generic and identifier "org.keylane.tests.runtime-m2.helper" and certificate leaf = H"{identity}"'
         constants.write_text('enum FixtureSigning { static let digest = ' + json.dumps(digest)
                              + '; static let requirement = ' + json.dumps(requirement) + ' }\n')
+        extra_sources = ['-D', 'BATCH_10_FIXTURE', str(ROOT/'Sources/Keylane/AIToolRuntime.swift'),
+                         str(ROOT/'Sources/Keylane/AIReviewedExtensionTool.swift'),
+                         str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/Batch10ToolFixture.swift')] if args.batch_10_tools else []
         compile_result = subprocess.run(['swiftc', '-parse-as-library', '-target', 'arm64-apple-macos26.0',
                         '-package-name', args.package_name, '-I', str(args.products),
                         str(args.products/'KeylaneCore.o'), str(constants),
-                        str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/DriverHost.swift'),
+                        str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/DriverHost.swift'), *extra_sources,
                         '-o', str(host)], capture_output=True, text=True)
         if compile_result.returncode:
             raise RuntimeError(compile_result.stderr)
         subprocess.run([*sign, '--entitlements', str(empty), str(app)], check=True, capture_output=True)
         broker.m0.verify_signature(runtime, identity, rights)
         broker.m0.verify_signature(app, identity, {})
+        if args.batch_10_tools:
+            for scenario in ['allowed', 'denied', 'no-recipient', 'stale', 'wrong-digest',
+                             'revoke', 'cancel', 'timeout', 'revoke-publication']:
+                mode = 'batch-10-' + scenario
+                result = subprocess.run([str(host), mode, str(task)], timeout=10, capture_output=True, text=True)
+                if result.returncode:
+                    print(f'{mode}: {result.stderr}')
+                cases[mode] = result.returncode == 0
+            broker.m0.verify_signature(runtime, identity, rights)
+            broker.m0.verify_signature(app, identity, {})
+            report = {'fixtureOnly': True, 'scope': 'Batch 10 signed pure-JS tools and native approval broker', 'cases': cases,
+                      'gate': 'incomplete' if all(cases.values()) else 'blocked'}
+            with args.report.open('x') as output:
+                json.dump(report, output, indent=2)
+            print(json.dumps(report))
+            return 0 if all(cases.values()) else 2
         rows_verified = None
         if args.batch_01:
             rows_verified = verify_batch_01(host, task, *args.batch_01)
