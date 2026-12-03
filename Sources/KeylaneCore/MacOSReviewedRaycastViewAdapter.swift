@@ -247,7 +247,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     const root = renderer.createContainer(tree, 1, null, false, null, "keylane-view", report, report, report, noop);
     const stack = [];
     const panels = new Map();
-    let alert, toast, handlers = new Map(), fallback;
+    let alert, toast, handlers = new Map(), fallback, userActionPage;
     const update = () => {
       renderer.updateContainerSync(stack.map(({ node, id }, index) =>
         h(Page.Provider, { key: id, value: id },
@@ -257,11 +257,13 @@ package enum MacOSReviewedRaycastViewAdapter {
     const navigation = Object.freeze({
       push(node, onPop) {
         if (stack.length >= 16 || !React.isValidElement(node)) throw new Error("Invalid destination");
+        retireAIRequests(stack.at(-1)?.id);
         stack.push({ node, id: ++nextPage, onPop }); update();
       },
       pop() {
         if (stack.length <= 1) return;
         const leaving = stack.pop();
+        retireAIRequests(leaving.id);
         panels.delete(leaving.id);
         listState.delete(leaving.id);
         formValues.delete(leaving.id);
@@ -566,18 +568,24 @@ package enum MacOSReviewedRaycastViewAdapter {
       return new Promise((resolve, reject) => {
         const id = ++dataSequence;
         const clear = () => active.forEach(signal => signal.removeEventListener("abort", abort));
-        const abort = () => {
+        const abort = () => retire(active.find(signal => signal.aborted)?.reason);
+        function retire(reason) {
           if (!requestedData.delete(id)) return;
           clear();
           const queued = dataRequests.findIndex(command => command.id === id && command.kind === kind);
           if (queued !== -1) dataRequests.splice(queued, 1);
           else dataRequests.push({ kind: "cancel", id });
-          reject(active.find(signal => signal.aborted)?.reason ?? new Error("Operation aborted"));
-        };
+          reject(reason ?? Object.assign(new Error("Operation aborted"), { name: "AbortError" }));
+        }
         for (const signal of active) signal.addEventListener("abort", abort, { once: true });
-        requestedData.set(id, { resolve, reject, clear, page: desktop ? stack.at(-1)?.id : undefined });
+        requestedData.set(id, { resolve, reject, clear, kind, retire, page: desktop ? stack.at(-1)?.id : undefined });
         dataRequests.push({ kind, id, ...request });
       });
+    }
+    function retireAIRequests(page) {
+      for (const pending of requestedData.values()) {
+        if (pending.kind === "aiAsk" && pending.page === page) pending.retire();
+      }
     }
     function closeDataStream(id) {
       if (Number.isInteger(id) && id > 0 && id <= dataSequence && dataRequests.length < 8) {
@@ -693,7 +701,9 @@ package enum MacOSReviewedRaycastViewAdapter {
         } else if (event.kind === "search") {
           observe(handlers.get("search:" + event.actionID)?.(event.query));
         } else if (event.kind === "action" || event.kind === "toastAction") {
-          observe(handlers.get(event.actionID)?.());
+          if (event.kind === "action") userActionPage = stack.at(-1)?.id;
+          try { observe(handlers.get(event.actionID)?.()); }
+          finally { userActionPage = undefined; }
         } else throw new Error("Unknown view event");
       });
       return settle();
@@ -705,6 +715,9 @@ package enum MacOSReviewedRaycastViewAdapter {
       FormTextArea: Form.TextArea, FormTextField: Form.TextField, ListItem: List.Item, ListSection: List.Section, ActionPanelItem: Action, ActionPanelSection: ActionPanel.Section,
       ActionPanelSubmenu: ActionPanel.Submenu, PushAction: Action.Push, confirmAlert, Toast, ToastStyle: Toast.Style, showToast, render,
       PopToRootType, showHUD, closeMainWindow, clearSearchBar, popToRoot,
-      useNavigation: () => navigation, useActionPanel, useId: React.useId, requestData, closeDataStream, start, onEvent };
+      useNavigation: () => navigation, useActionPanel, useId: React.useId, requestData, closeDataStream,
+      useAIPage: () => React.useContext(Page), isAIAvailable: () => grants.has("synthetic.ai.ask"),
+      isAIAction: page => page !== undefined && page === userActionPage && page === stack.at(-1)?.id,
+      start, onEvent };
     """#
 }

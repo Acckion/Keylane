@@ -104,7 +104,7 @@ def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batc
     for name in ['react', 'react-reconciler', 'scheduler']:
         shutil.copytree(task/'node_modules'/name, view/'node_modules'/name)
     subprocess.run([str(host), 'reviewed-view-adapter', str(view)], check=True, timeout=10)
-    fixtures = ['Batch10AIAsk'] if batch10_ask else ['Batch03NativeView', 'Batch03LegacyRender', 'Batch03ViewEffects']
+    fixtures = ['Batch10AIAsk', 'Batch10UseAI'] if batch10_ask else ['Batch03NativeView', 'Batch03LegacyRender', 'Batch03ViewEffects']
     if batch04:
         fixtures.extend(['Batch04DataHooks', 'Batch04DataAccess', 'Batch04HTTPMethods', 'Batch04HTTPAuth', 'Batch04Stream', 'Batch04SelectedSQLite'])
     if batch07:
@@ -262,7 +262,8 @@ def main():
                          str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/Batch10ToolFixture.swift')] if args.batch_10_tools else []
         if args.batch_10_ask:
             extra_sources += ['-D', 'BATCH_10_ASK_FIXTURE', str(ROOT/'Sources/Keylane/AIToolRuntime.swift'),
-                              str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/Batch10AIAskFixture.swift')]
+                              str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/Batch10AIAskFixture.swift'),
+                              str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/Batch10UseAIFixture.swift')]
         compile_result = subprocess.run(['swiftc', '-parse-as-library', '-target', 'arm64-apple-macos26.0',
                         '-package-name', args.package_name, '-I', str(args.products),
                         str(args.products/'KeylaneCore.o'), str(constants),
@@ -283,10 +284,15 @@ def main():
                 if result.returncode:
                     print(f'{name}: {result.stderr}')
                 cases[name] = result.returncode == 0
+            for name in ('allow', 'deny', 'no-bridge', 'change-before-approval', 'change', 'push', 'unmount', 'disable', 'revoke', 'close'):
+                result = subprocess.run([str(host), 'batch-10-use-ai-' + name, str(task)], timeout=12, capture_output=True, text=True)
+                if result.returncode:
+                    print(f'useAI {name}: {result.stderr}')
+                cases['use-ai-' + name] = result.returncode == 0
             broker.m0.verify_signature(runtime, identity, rights)
             broker.m0.verify_signature(app, identity, {})
             with args.report.open('x') as output:
-                json.dump({'fixtureOnly': True, 'scope': 'Signed view AI.ask with local synthetic provider', 'cases': cases,
+                json.dump({'fixtureOnly': True, 'scope': 'Signed view AI.ask and useAI with local synthetic provider', 'cases': cases,
                            'gate': 'incomplete' if all(cases.values()) else 'blocked'}, output, indent=2)
             print(json.dumps(cases))
             return 0 if all(cases.values()) else 2

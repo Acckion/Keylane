@@ -464,3 +464,12 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 复用原生审批 broker，被批准对象绑定完整提示词、命令、安装代次、HTTPS 端点和模型。端点、模型或许可变化后，旧同意不发出请求。发出后取消、撤权、超时及迟到结果会终止或丢弃，在送回视图前再次核对会话与授权。
 - 定向回归用纯内存提供方，不联网或读取凭据。复验入口是 `scripts/verify-macos-run-m2.py --products <SwiftPM 调试产物> --batch-10-ask <固定编译器归档> <固定 React 归档目录> --report <新路径>`。签名宿主不显示用户窗口。未接生产模型映射、账户、网络、无界面命令、流式 `.on` 或 `useAI`。[签名夹具记录](evidence/macos-runtime-m2/batch-10-ai-ask-local-signed.json)
 - 集成工作树复验通过 8 项 AI.ask 和 16 项原有签名 Tool 检查，结果与原记录一致。177 项定向 Swift 及 81 项发布脚本测试通过，1 项可选公网用例跳过。前序 `8ace2cdc` 的 [GitHub CI 第 2 次运行](https://github.com/Acckion/Keylane/actions/runs/47125522059/attempts/2) 已通过，不作为本提交远端 CI 的结果。
+
+### 第 10 批原型：手动非流式 useAI
+
+2026-12-04 · EXT-01-a · 草稿 #261 · 前序 `88e83ccf`。
+
+- `useAI` 复用同一条 `AI.ask` 请求与原生批准链，仅支持最终文本与 `data/error/isLoading`。调用方必须显式使用 `execute: true`，再由当前页面的明确用户 Action 同步调用 `revalidate`。挂载、重渲染、启用开关以及 React effects 不发送请求。在途重复点击合并，完成后再次调用打开一条新的逐次批准。
+- 参数变更、关闭启用、组件卸载和导航离开会取消相应请求，并清除旧输入的加载/结果状态。撤权、停止和超时沿用宿主检查。没有桥时明确报告不可用，不打开批准窗口或调用提供方。
+- 10 项首方签名 `useAI` 场景及 8 项既有 `AI.ask` 回归通过。验证双调用不重发、重渲染保留结果、同一 Action 改提示词时移除旧请求、批准前及执行中切换输入、切页返回、卸载重挂、停用、撤权及关闭。仅内存假提供方，未开放应用生产桥；未联网、读凭据或操作安装版。[合成签名记录](evidence/macos-runtime-m2/batch-10-use-ai-signed.json)
+- 与上游不同，本原型不在渲染或输入变化后自动执行，不默认流式输出，只接受 `execute` 和 `stream: false`，不实现回调、失败 Toast 配置、模型选项或自动重试。[Raycast useAI](https://developers.raycast.com/utilities/react-hooks/useai)

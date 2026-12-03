@@ -2,8 +2,9 @@
 /// while its invocation owns this mounted hook. It does not use host polling.
 enum MacOSReviewedRaycastDataHooks {
     static let source = #"""
-    import { useEffect, useMemo, useRef, useState } from "react";
-    import { LocalStorage } from "@raycast/api";
+    import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+    import { AI, LocalStorage } from "@raycast/api";
+    import viewRuntime from "@keylane/reviewed-view";
 
     class ViewAbortSignal {
       #listeners = new Map();
@@ -33,6 +34,50 @@ enum MacOSReviewedRaycastDataHooks {
     class ViewAbortController {
       signal = new ViewAbortSignal();
       abort(reason) { this.signal.abort(reason); }
+    }
+
+    // Deliberately manual: unlike usePromise, render/effects cannot schedule an
+    // operation with disclosure implications. They can only retire one.
+    export function useAI(prompt, options = {}) {
+      const page = viewRuntime.useAIPage();
+      const enabled = options?.execute === true;
+      const supported = options != null && typeof options === "object" && !Array.isArray(options)
+        && Object.keys(options).every(key => key === "execute" || key === "stream")
+        && (options.stream === undefined || options.stream === false)
+        && (options.execute === undefined || typeof options.execute === "boolean");
+      const input = useMemo(() => ({ prompt, enabled, supported, page }), [prompt, enabled, supported, page]);
+      const current = useRef();
+      const [result, setResult] = useState();
+      useLayoutEffect(() => {
+        const mounted = { input, controller: undefined };
+        current.current = mounted;
+        return () => {
+          if (current.current === mounted) current.current = undefined;
+          mounted.controller?.abort();
+        };
+      }, [input]);
+
+      const revalidate = useCallback(async () => {
+        const mounted = current.current;
+        if (!input.enabled || !input.supported || !viewRuntime.isAIAvailable() ||
+            mounted?.input !== input || mounted.controller || !viewRuntime.isAIAction(input.page)) return;
+        const controller = new ViewAbortController();
+        mounted.controller = controller;
+        const owns = () => current.current === mounted && mounted.controller === controller;
+        setResult({ input, isLoading: true });
+        try {
+          const data = await AI.ask(input.prompt, { signal: controller.signal });
+          if (owns()) setResult({ input, data, isLoading: false });
+        } catch (error) {
+          if (owns()) setResult({ input, error: error?.name === "AbortError" ? undefined : error, isLoading: false });
+        } finally {
+          if (owns()) mounted.controller = undefined;
+        }
+      }, [input]);
+      const error = !supported ? new Error("Only manual non-streaming useAI is supported") :
+        enabled && !viewRuntime.isAIAvailable() ? new Error("Reviewed AI bridge unavailable") : undefined;
+      const visible = enabled && result?.input === input ? result : undefined;
+      return { data: visible?.data, error: error ?? visible?.error, isLoading: visible?.isLoading === true, revalidate };
     }
 
     function useOperation(fn, args, options, cache) {
