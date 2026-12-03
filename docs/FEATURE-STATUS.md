@@ -371,3 +371,5 @@
 维护记录：2026-12-02，FILE-01 / BASE-11，`fix/index-incremental-redundant-writes`（基线 dev `bbee4c88`）：浅层文件事件使用临时标记，按卷恢复不重写完全相同的历史检查点。功能分支待合并，日用安装版未更换，实机峰值与能耗仍待复验。见 [实现与验收](INDEX-INCREMENTAL-WRITES.md)。
 
 维护记录：2026-12-03，FILE-01 / BASE-11，`fix/bounded-volume-index-replay`：启动恢复按索引归属过滤普通历史通知、压缩同路径同标记的重复事件，并对空历史窗口有界扩窗。保留真实锚点、丢事件回退和正文授权保护。待合并，日用版未更换。见 [按卷恢复](FILE-INDEX-RESTART.md)。
+
+维护记录：2026-12-03，FILE-01 / BASE-11，`fix/index-cold-start-integration` 将浅层增量写入去重与启动历史压缩合到 dev `49c97bd4` 基线。独立进程复验两根有效时不遍历目录、单根失效时只补扫该根，浅层通知后重启仍可恢复。日用版未替换，家目录与 iCloud 仍缺检查点，长时能耗待验收。

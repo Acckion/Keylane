@@ -1,6 +1,8 @@
 import AppKit
+import CoreServices
 import Foundation
 import KeylaneCore
+import SQLite3
 
 setbuf(stdout, nil)
 let env = ProcessInfo.processInfo.environment
@@ -25,6 +27,20 @@ func eventually(_ description: String, _ check: () throws -> Bool) throws {
     while try !check(), Date() < until { pump() }
     let success = try check()
     precondition(success, description)
+}
+func durableMarker(for path: String) -> String? {
+    var connection: OpaquePointer?
+    precondition(sqlite3_open_v2(dbURL.path, &connection, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
+    defer { sqlite3_close(connection) }
+    var statement: OpaquePointer?
+    precondition(sqlite3_prepare_v2(connection, "SELECT epoch FROM file_seen WHERE path=?", -1, &statement, nil) == SQLITE_OK)
+    defer { sqlite3_finalize(statement) }
+    let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    precondition(sqlite3_bind_text(statement, 1, path, -1, copy) == SQLITE_OK)
+    let step = sqlite3_step(statement)
+    if step == SQLITE_DONE { return nil }
+    precondition(step == SQLITE_ROW)
+    return sqlite3_column_text(statement, 0).map { String(cString: $0) }
 }
 func successfulChild(_ mode: String) throws {
     let child = Process()
@@ -58,6 +74,7 @@ if mode == nil {
     Thread.sleep(forTimeInterval: 1)
     try successfulChild("restart")
     try successfulChild("quiet")
+    try successfulChild("after-shallow")
     let secondPoint = try db.volumeRecovery(root: second.path)!
     let future = secondPoint.point.eventID + 10_000_000
     let forged = FileIndexVolumeHistory.Checkpoint(identity: secondPoint.point.identity,
@@ -105,7 +122,9 @@ if mode == nil {
         if mode == "restart" || mode == "future" || mode == "replaced" {
             precondition(paths.contains(second.path), "Unproved root was not locally reconciled")
         }
-        if mode == "quiet" { precondition(!paths.contains(second.path), "Quiet root was unexpectedly crawled") }
+        if mode == "quiet" || mode == "after-shallow" {
+            precondition(paths.isEmpty, "An already proved root was unexpectedly crawled")
+        }
         let old = try db.search("replace-on-restart", options: options)
         let renamed = try db.search("renamed-offline", options: options)
         let added = try db.search("new-offline", options: options)
@@ -118,13 +137,32 @@ if mode == nil {
         }
         if mode == "quiet" {
             let original = try db.volumeRecovery(root: first.path)!
-            try write(first, "native-live-after-recovery.txt")
+            let live = file(first, "native-live-after-recovery.txt")
+            try write(first, live.lastPathComponent)
             try eventually("Native live incremental update completed") {
-                try controller.testEventsIdle && db.search("native-live-after-recovery", options: options).count == 1
+                try controller.testEventPipelineIdle && db.search("native-live-after-recovery", options: options).count == 1
             }
             let retained = try db.volumeRecovery(root: first.path)
             precondition(retained?.point == original.point, "Native incremental change threw away or advanced the proved cursor")
             print("PASS native incremental write retains the original device cursor")
+
+            // Feed one deterministic notification while keeping the device and
+            // live watcher real. Unlike creation, it has no structural flags.
+            let previous = scans
+            let marker = durableMarker(for: live.path)
+            precondition(marker != nil)
+            controller.testIndexEvents(paths: [live.path], flags: [FSEventStreamEventFlags(
+                kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)])
+            try eventually("Shallow notification did not complete") { scans > previous && controller.testEventPipelineIdle }
+            precondition(durableMarker(for: live.path) == marker)
+            let shallow = try db.volumeRecovery(root: first.path)
+            precondition(shallow == retained)
+            print("PASS unchanged shallow notification retains durable marker and volume proof")
+        }
+        if mode == "after-shallow" {
+            let live = try db.search("native-live-after-recovery", options: options)
+            precondition(live.map(\.id) == [file(first, "native-live-after-recovery.txt").path])
+            print("PASS new process reuses both proofs after a shallow notification")
         }
         controller.stopRuntime()
         print("PASS \(mode!): no crawl of known root; processed appropriate fallback paths")
