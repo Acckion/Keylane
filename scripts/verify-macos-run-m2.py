@@ -279,7 +279,8 @@ def main():
             bundle_reviewed_fixture(host, task, compiler, 'Batch03HUD')
             bundle_react_fixture(task, archives)
             bundle_native_view_fixtures(host, task, False, False, None, False, False, None, False, False, batch10_ask=True)
-            for name in ('allow', 'no-bridge', 'deny', 'change-endpoint', 'change-model', 'revoke', 'cancel', 'timeout'):
+            for name in ('allow', 'no-bridge', 'deny', 'change-endpoint', 'change-model', 'revoke', 'cancel', 'timeout',
+                         'mapped', 'unmapped', 'unknown', 'missing-symbol', 'override-target', 'mapped-route-change', 'mapped-revoke'):
                 result = subprocess.run([str(host), 'batch-10-ask-' + name, str(task)], timeout=12, capture_output=True, text=True)
                 if result.returncode:
                     print(f'{name}: {result.stderr}')
@@ -292,7 +293,7 @@ def main():
             broker.m0.verify_signature(runtime, identity, rights)
             broker.m0.verify_signature(app, identity, {})
             with args.report.open('x') as output:
-                json.dump({'fixtureOnly': True, 'scope': 'Signed view AI.ask and useAI with local synthetic provider', 'cases': cases,
+                json.dump({'fixtureOnly': True, 'scope': 'Signed view AI.ask, explicit model routing and useAI with local synthetic provider', 'cases': cases,
                            'gate': 'incomplete' if all(cases.values()) else 'blocked'}, output, indent=2)
             print(json.dumps(cases))
             return 0 if all(cases.values()) else 2

@@ -15,6 +15,7 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
         let stream: Int?
         let statement: String?
         var prompt: String? = nil
+        var modelSelector: String? = nil
     }
 
     struct Reply: Encodable, Sendable {
@@ -74,14 +75,16 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                 if (command.kind != .fetch && command.kind != .streamOpen && (command.body != nil || command.redirect != nil)) ||
                     (command.kind != .streamRead && command.stream != nil) ||
                     (command.kind != .sqlite && command.statement != nil) ||
-                    (command.kind != .aiAsk && command.prompt != nil) {
+                    (command.kind != .aiAsk && (command.prompt != nil || command.modelSelector != nil)) {
                     throw MacOSReviewedViewSession.Failure.invalidReply
                 }
                 switch command.kind {
                 case .aiAsk:
                     guard command.id > issued, occupied.count < 8, command.url == nil, command.method == nil,
                           command.headers == nil, let prompt = command.prompt,
-                          (1...4096).contains(prompt.utf8.count), !prompt.utf8.contains(0) else {
+                          (1...4096).contains(prompt.utf8.count), !prompt.utf8.contains(0),
+                          command.modelSelector.map({ (1...128).contains($0.utf8.count) &&
+                              $0.utf8.allSatisfy { (33...126).contains($0) } }) ?? true else {
                         throw MacOSReviewedViewSession.Failure.invalidReply
                     }
                     occupied.insert(command.id)

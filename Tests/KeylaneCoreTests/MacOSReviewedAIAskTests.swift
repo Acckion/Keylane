@@ -4,6 +4,45 @@ import XCTest
 @testable import KeylaneCore
 
 final class MacOSReviewedAIAskTests: XCTestCase {
+    func testModelSymbolsMatchFrozenBatchNamesWithoutPromisingProviderIDs() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let csv = try String(contentsOf: root.appendingPathComponent("docs/MACOS-RAYCAST-API-BATCHES.csv"), encoding: .utf8)
+        let prefix = "10,@raycast/api,AI.Model."
+        let names = csv.split(whereSeparator: \.isNewline).filter { $0.hasPrefix(prefix) }
+            .map { String($0.dropFirst(prefix.count).prefix(while: { $0 != "," })) }
+        XCTAssertEqual(names.count, 182)
+        XCTAssertEqual(MacOSReviewedAIModels.symbols, names.sorted())
+        XCTAssertTrue(MacOSReviewedAIModels.recognizes("raycast-sdk:OpenAI_GPT-4.1_mini"))
+        XCTAssertFalse(MacOSReviewedAIModels.recognizes("gpt-4.1-mini"))
+    }
+
+    @MainActor func testOnlyAnExplicitHostMappingCanResolveASelector() async throws {
+        let standard = try XCTUnwrap(MacOSReviewedAIAsk.Recipient(endpoint: URL(string: "https://default.fixture.invalid")!, model: "default"))
+        let mapped = try XCTUnwrap(MacOSReviewedAIAsk.Recipient(endpoint: URL(string: "https://mapped.fixture.invalid")!, model: "mapped"))
+        let installation = StoreRuntimeBridge.Installation(id: UUID().uuidString, generation: 8)
+        let alias = "raycast-sdk:OpenAI_GPT-4.1_mini"
+        let absent = "raycast-sdk:OpenAI_GPT-4o"
+        let invalid = "provider-model"
+        var approved: [MacOSReviewedAIAsk.Request] = [], sent: [MacOSReviewedAIAsk.Request] = []
+        let bridge = MacOSReviewedAIAsk(recipient: standard, modelMappings: [alias: mapped, invalid: mapped],
+            approve: { approved.append($0); return true }, provide: { sent.append($0); return "fake" })
+        for selector in [absent, invalid] {
+            do {
+                _ = try await bridge.ask("synthetic", modelSelector: selector, commandID: "fixture", installation: installation,
+                                         isCurrent: { true }, isVisible: { true })
+                XCTFail("Explicit selector fell back")
+            } catch MacOSReviewedAIAsk.Failure.modelUnavailable {}
+        }
+        XCTAssertTrue(approved.isEmpty)
+        XCTAssertTrue(sent.isEmpty)
+        let answer = try await bridge.ask("synthetic", modelSelector: alias, commandID: "fixture", installation: installation,
+                                          isCurrent: { true }, isVisible: { true })
+        XCTAssertEqual(approved, sent)
+        XCTAssertEqual(sent.map(\.recipient), [mapped])
+        bridge.updateRoutes(defaultRecipient: standard, modelMappings: [alias: standard])
+        XCTAssertFalse(answer.isCurrent())
+    }
+
     @MainActor func testQueuedReplyIsRetiredBeforeDeliveryEvenAfterSameRecipientIsReenabled() async throws {
         let recipient = try XCTUnwrap(MacOSReviewedAIAsk.Recipient(endpoint: URL(string: "https://fixture.invalid/answer")!, model: "fixture"))
         let installation = StoreRuntimeBridge.Installation(id: UUID().uuidString, generation: 7)

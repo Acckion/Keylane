@@ -305,11 +305,17 @@ package enum MacOSReviewedRaycastViewAdapter {
       return JSON.parse(decoded);
     }
     const AI = Object.freeze({
+      Model: \#(MacOSReviewedAIModels.javascript),
       async ask(prompt, options = {}) {
         if (typeof prompt !== "string" || prompt.length === 0 || prompt.length > 4096 || prompt.includes("\0") ||
-            options == null || Object.keys(options).some(key => key !== "signal"))
+            options == null || typeof options !== "object" || Array.isArray(options) ||
+            Object.keys(options).some(key => key !== "signal" && key !== "model"))
           throw new TypeError("Unsupported reviewed AI request");
-        const reply = await requestData({ prompt }, [options.signal], { capability: "synthetic.ai.ask" }, "aiAsk");
+        const explicitModel = "model" in options;
+        const modelSelector = explicitModel ? options.model : undefined;
+        if (explicitModel && (typeof modelSelector !== "string" || !/^[!-~]{1,128}$/.test(modelSelector)))
+          throw new Error("Reviewed AI model unavailable");
+        const reply = await requestData({ prompt, modelSelector }, [options.signal], { capability: "synthetic.ai.ask" }, "aiAsk");
         const text = globalThis.keylane.decodeDataText(reply.body);
         if (typeof text !== "string") throw new Error("Invalid reviewed AI answer");
         return text;

@@ -44,7 +44,7 @@ enum ViewSession {
         var payload: [String: Any]? {
             guard sqlite == nil, (1...64).contains(id) else { return nil }
             if let error {
-                guard ["denied", "unavailable", "response", "limit", "timeout"].contains(error),
+                guard ["denied", "unavailable", "response", "limit", "timeout", "model-unavailable"].contains(error),
                       status == nil, body == nil, headers == nil, url == nil else { return nil }
                 return ["id": id, "error": error]
             }

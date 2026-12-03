@@ -20,10 +20,11 @@ import os
         package let commandID: String
         package let installation: StoreRuntimeBridge.Installation
         package let prompt: String
+        package let modelSelector: String?
         package let recipient: Recipient
     }
 
-    package enum Failure: Error { case unavailable, denied, limit, timedOut }
+    package enum Failure: Error { case unavailable, modelUnavailable, denied, limit, timedOut }
     private final class Lease: Sendable {
         let isCurrent = OSAllocatedUnfairLock(initialState: true)
         func retire() { isCurrent.withLock { $0 = false } }
@@ -35,41 +36,60 @@ import os
     }
 
     private var recipient: Recipient?
+    private var modelMappings: [String: Recipient]
     private var lease = Lease()
     private var active: (id: UUID, task: Task<String, Error>)?
     private let approve: @MainActor @Sendable (Request) async -> Bool
     private let provide: @MainActor @Sendable (Request) async throws -> String
     private let timeout: Duration
 
-    package init(recipient: Recipient?, timeout: Duration = .seconds(15),
+    package init(recipient: Recipient?, modelMappings: [String: Recipient] = [:], timeout: Duration = .seconds(15),
                  approve: @escaping @MainActor @Sendable (Request) async -> Bool,
                  provide: @escaping @MainActor @Sendable (Request) async throws -> String) {
         self.recipient = recipient
+        self.modelMappings = modelMappings.filter { MacOSReviewedAIModels.recognizes($0.key) }
         self.timeout = min(max(.milliseconds(1), timeout), .seconds(15))
         self.approve = approve
         self.provide = provide
     }
 
     package func updateRecipient(_ next: Recipient?) {
-        guard next != recipient else { return }
+        updateRoutes(defaultRecipient: next, modelMappings: modelMappings)
+    }
+
+    package func updateRoutes(defaultRecipient next: Recipient?, modelMappings: [String: Recipient]) {
+        let routes = modelMappings.filter { MacOSReviewedAIModels.recognizes($0.key) }
+        guard next != recipient || routes != self.modelMappings else { return }
         revoke()
         recipient = next
+        self.modelMappings = routes
     }
 
     package func revoke() {
         lease.retire()
         lease = Lease()
         recipient = nil
+        modelMappings.removeAll()
         active?.task.cancel()
     }
 
-    func ask(_ prompt: String, commandID: String, installation: StoreRuntimeBridge.Installation,
+    func ask(_ prompt: String, modelSelector: String? = nil, commandID: String, installation: StoreRuntimeBridge.Installation,
              isCurrent: @escaping @Sendable () -> Bool,
              isVisible: @escaping @MainActor @Sendable () -> Bool) async throws -> Answer {
-        guard let recipient, (1...4096).contains(prompt.utf8.count), !prompt.utf8.contains(0), active == nil,
+        guard (1...4096).contains(prompt.utf8.count), !prompt.utf8.contains(0), active == nil,
               isCurrent(), isVisible() else { throw Failure.unavailable }
         try Task.checkCancellation()
-        let request = Request(commandID: commandID, installation: installation, prompt: prompt, recipient: recipient)
+        let target: Recipient
+        if let modelSelector {
+            guard MacOSReviewedAIModels.recognizes(modelSelector), let mapped = modelMappings[modelSelector] else {
+                throw Failure.modelUnavailable
+            }
+            target = mapped
+        } else {
+            guard let recipient else { throw Failure.unavailable }
+            target = recipient
+        }
+        let request = Request(commandID: commandID, installation: installation, prompt: prompt, modelSelector: modelSelector, recipient: target)
         let lease = self.lease, deadline = timeout, id = UUID()
         let current: @Sendable () -> Bool = { isCurrent() && lease.isCurrent.withLock { $0 } }
         let task = Task { [approve, provide] in

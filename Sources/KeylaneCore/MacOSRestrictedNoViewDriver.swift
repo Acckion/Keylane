@@ -182,11 +182,13 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                     scheduledAI = true
                                                     return {
                                                         do {
-                                                            let answer = try await provider.ask(prompt, commandID: ticket.commandID,
+                                                            let answer = try await provider.ask(prompt, modelSelector: request.modelSelector, commandID: ticket.commandID,
                                                                 installation: ticket.installation, isCurrent: { ticket.isCurrent() },
                                                                 isVisible: { presentation.isVisible() })
                                                             return .init(id: request.id, status: 200, headers: [:], body: Data(answer.text.utf8),
                                                                          url: "synthetic-ai", publication: answer.isCurrent)
+                                                        } catch MacOSReviewedAIAsk.Failure.modelUnavailable {
+                                                            return .init(id: request.id, error: "model-unavailable")
                                                         } catch {
                                                             return .init(id: request.id, error: "unavailable")
                                                         }
