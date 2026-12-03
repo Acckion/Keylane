@@ -5,8 +5,9 @@ import KeylaneCore
 enum Batch10StoreFixture {
     private enum Failure: Error { case fixture(String) }
 
-    @MainActor static func run(profile: MacOSBuildProfile) async throws -> [String: Bool] {
-        let first = try project("a"), second = try project("b"), ignored = try project("c")
+    @MainActor static func run(profile: MacOSBuildProfile, toolOnly: Bool) async throws -> [String: Bool] {
+        let first = try project("a", toolOnly: toolOnly), second = try project("b", toolOnly: toolOnly)
+        let ignored = try project("c", toolOnly: false), unreviewedOnly = try project("d", toolOnly: true)
         let toolPath = "src/greet.ts"
         let reviews = try [first, second].map { project in
             MacOSReviewedStoreTool.Review(source: project.source,
@@ -18,7 +19,7 @@ enum Batch10StoreFixture {
         let service = try MacOSStoreBuildInstallationService(profile: profile, toolReviews: reviews)
         let backend = try RaycastStoreInstallCoordinator(root: profile.root, service: service, anchor: profile.anchor,
             requiresExistingRoot: true, acquireProject: { source, _ in
-                guard let match = [first, second, ignored].first(where: { $0.source == source }) else { throw Failure.fixture("source") }
+                guard let match = [first, second, ignored, unreviewedOnly].first(where: { $0.source == source }) else { throw Failure.fixture("source") }
                 return match
             })
         let installer = RaycastStoreInstaller(backend: backend)
@@ -38,13 +39,31 @@ enum Batch10StoreFixture {
                                                    installationID: sampleID)) == nil
         var results = ["receiptMismatchRejected": wrongID && wrongRevision && noReviewRejected && tamperRejected]
 
+        if toolOnly {
+            guard var body = try JSONSerialization.jsonObject(with: Data(payload.dropLast())) as? [String: Any] else {
+                throw Failure.fixture("tool-only payload")
+            }
+            body.removeValue(forKey: "tools")
+            let modifiedBody = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
+            // This signs with the temporary fixture's protected key. A valid
+            // signature does not make an empty, internally inconsistent receipt valid.
+            let signature = try profile.sign(Data("keylane-store-command-grants-v3\0".utf8) + modifiedBody)
+            envelope["payload"] = modifiedBody.base64EncodedString()
+            envelope["signature"] = signature.rawRepresentation.base64EncodedString()
+            results["signedEmptyReceiptRejected"] = (try? service.verify(bytes: JSONSerialization.data(withJSONObject: envelope),
+                                                                        source: first.source, installationID: sampleID)) == nil
+            results["unreviewedToolOnlyRejected"] = (try? await installer.prepareAndInstall(unreviewedOnly.source)) == nil
+            let afterRejection = try await backend.installations()
+            results["unreviewedToolOnlyRejected"] = results["unreviewedToolOnlyRejected"] == true && afterRejection.isEmpty
+        }
+
         let installed = try await installer.prepareAndInstall(first.source)
         let initial = try tool(installed)
         func catalog(_ snapshot: RaycastStoreInstallation) -> [AIToolRegistration] {
             AIReviewedExtensionTool.installedRegistrations([snapshot], backend: backend) { _, _ in true }
         }
         results["defaultOffAndNotALauncherCommand"] = catalog(installed).isEmpty && initial.authorization == nil &&
-            installed.manifest.commands.map(\.name) == ["main"]
+            installed.manifest.commands.map(\.name) == (toolOnly ? [] : ["main"])
         let on = try await backend.setToolAuthorization(installed, name: initial.name, granted: true)
         let grant = try tool(on)
         let refreshed = try await backend.installations().first(where: { $0.id == on.id })
@@ -53,6 +72,12 @@ enum Batch10StoreFixture {
 
         guard let definition = catalog(on).first?.definition else { throw Failure.fixture("catalog") }
         let call = try AIToolCall(id: "fixture-call", name: definition.name, arguments: ["value": .string("test")])
+        if toolOnly {
+            let ready = try? await backend.launchReadiness(installationID: on.id, commandID: definition.name)
+            let launched: Void? = try? await backend.launch(installationID: on.id, commandID: definition.name)
+            results["toolIsNotAProductLauncherCommand"] = on.manifest.commands.isEmpty &&
+                catalog(on).map(\.definition.name) == [definition.name] && ready == nil && launched == nil
+        }
         let recipient = AIToolRecipient(destination: "tool-fixture.invalid", model: "synthetic-model")
         let denied = try AIToolRun(registrations: catalog(on), recipient: recipient, isCurrent: { true }, approveRequest: { _ in false })
         results["perCallDenial"] = try await denied.execute(call, scope: "fixture", progress: { _ in }).isError
@@ -80,7 +105,8 @@ enum Batch10StoreFixture {
         let updatedTool = try tool(updated)
         let oldStillCurrent = await backend.isToolCurrent(reenabled, tool: renewed)
         results["updateHasNoInheritedToolAuthority"] = updated.generation > reenabled.generation &&
-            updatedTool.authorization == nil && catalog(updated).isEmpty && !oldStillCurrent
+            updatedTool.authorization == nil && catalog(updated).isEmpty && !oldStillCurrent &&
+            (!toolOnly || updated.manifest.commands.isEmpty)
         let updateGrant = try await backend.setToolAuthorization(updated, name: updatedTool.name, granted: true)
         let live = try tool(updateGrant)
         var previewSeen = false
@@ -133,12 +159,14 @@ enum Batch10StoreFixture {
         return tool
     }
 
-    private static func project(_ revision: String) throws -> RaycastStoreBuildProject {
+    private static func project(_ revision: String, toolOnly: Bool) throws -> RaycastStoreBuildProject {
         let slug = "fixture-extension-tool"
         let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: String(repeating: revision, count: 40), slugs: [slug]))
-        let files = [
-            "package.json": Data(#"{"name":"fixture-extension-tool","author":"fixture","title":"First-party Tool","platforms":["macOS"],"commands":[{"name":"main","title":"Main","mode":"no-view"}],"tools":[{"name":"greet","title":"Greet","description":"Synthetic greeting."}]}"#.utf8),
-            "src/main.ts": Data("export default () => {};".utf8),
+        let commands = toolOnly ? (revision == "b" ? #","commands":[]"# : "") :
+            #","commands":[{"name":"main","title":"Main","mode":"no-view"}]"#
+        let manifest = #"{"name":"fixture-extension-tool","author":"fixture","title":"First-party Tool","platforms":["macOS"],"tools":[{"name":"greet","title":"Greet","description":"Synthetic greeting."}]"# + commands + "}"
+        var files = [
+            "package.json": Data(manifest.utf8),
             "src/greet.ts": Data((revision == "b"
                 ? """
                 let previewed = false;
@@ -156,12 +184,14 @@ enum Batch10StoreFixture {
                 """
                 : "export default (input: { value: string }) => 'fixture-" + revision + ":' + input.value;").utf8),
         ]
+        if !toolOnly { files["src/main.ts"] = Data("export default () => {};".utf8) }
         let tree = files.map { path, bytes -> [String: Any] in
             let sha = Insecure.SHA1.hash(data: Data("blob \(bytes.count)\0".utf8) + bytes).map { String(format: "%02x", $0) }.joined()
             return ["path": path, "sha": sha, "size": bytes.count, "mode": "100644", "type": "blob"]
         } + [["path": "src", "sha": source.revision, "mode": "040000", "type": "tree"]]
         let snapshot = try RaycastStoreSnapshot(source: source, treeSHA: source.revision,
             recursiveTreeJSON: JSONSerialization.data(withJSONObject: ["sha": source.revision, "truncated": false, "tree": tree]))
-        return try .init(source: .init(snapshot: snapshot, files: files), supportedRuntimeAPIVersions: [], tarballs: [:], target: .macOSArm64)
+        return try .init(source: .init(snapshot: snapshot, files: files, allowsToolOnly: toolOnly),
+                         supportedRuntimeAPIVersions: [], tarballs: [:], target: .macOSArm64)
     }
 }

@@ -343,8 +343,9 @@ package enum MacOSReviewedRaycastCommand {
     }
 
     static func manifest(data: Data, files: Set<String>, source: RaycastStoreSource,
-                         apiVersion: String?, sealedEntries: Set<String>? = nil) throws -> RaycastExtensionManifest {
-        guard let apiVersion else { return try .readStoreManifest(data, files: files) }
+                         apiVersion: String?, sealedEntries: Set<String>? = nil,
+                         allowsToolOnly: Bool = false) throws -> RaycastExtensionManifest {
+        guard let apiVersion else { return try .readStoreManifest(data, files: files, allowsToolOnly: allowsToolOnly) }
         let reviewed = try buildEntries(for: source, apiVersion: apiVersion)
         guard let entry = reviewed.first,
               var object = try JSONSerialization.jsonObject(with: data) as? [String: Any],

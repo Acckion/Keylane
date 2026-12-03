@@ -22,14 +22,18 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
         seal = try .init(publicKey: profile.publicKey, recipe: profile.sealRecipe, toolReviews: driver == nil ? [] : toolReviews)
     }
     package func qualifiedAPIVersions() async throws -> Set<String> { try profile.verify(); return try profile.sealRecipe.qualifiedAPIVersions }
+    func allowsToolOnlySource(_ source: RaycastStoreSource) -> Bool { seal.hasToolReview(for: source) }
     package func build(project: RaycastStoreBuildProject, source: RaycastStoreSource, installationID: UUID) async throws -> RaycastStoreInstallCoordinator.BuiltArtifact {
         try profile.verify()
         let sealAPIVersions = try profile.sealRecipe.qualifiedAPIVersions
         guard project.source == source, project.target == .macOSArm64,
               project.runtimeAPIVersion.map(sealAPIVersions.contains) ?? true,
               let manifestBytes = project.files.first(where: { $0.path == "package.json" })?.body else { throw MacOSExtensionBuild.Failure.project }
+        let toolEntries = try seal.toolEntries(project: project)
+        let allowsToolOnly = !toolEntries.isEmpty && project.runtimeAPIVersion == nil
         let declared = try MacOSReviewedRaycastCommand.manifest(
-            data: manifestBytes, files: Set(project.files.map(\.path)), source: source, apiVersion: project.runtimeAPIVersion)
+            data: manifestBytes, files: Set(project.files.map(\.path)), source: source, apiVersion: project.runtimeAPIVersion,
+            allowsToolOnly: allowsToolOnly)
         guard declared.name == source.slug else { throw MacOSExtensionBuild.Failure.project }
         let reviewed = try project.runtimeAPIVersion.map {
             try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: $0)
@@ -41,11 +45,10 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
             return profile.configuration.runHelperSHA256 == nil ||
                 MacOSExtensionRunAdmission.supports(command: command, manifest: declared, capabilities: grants)
         }
-        guard !eligible.isEmpty else { throw RaycastStoreInstaller.Failure.noRunnableCommands }
-        let manifest = try declared.selectingStoreEntries(Set(eligible.map(\.entry)))
+        guard !eligible.isEmpty || (allowsToolOnly && declared.commands.isEmpty) else { throw RaycastStoreInstaller.Failure.noRunnableCommands }
+        let manifest = try declared.selectingStoreEntries(Set(eligible.map(\.entry)), allowsToolOnly: allowsToolOnly)
         let commandGrants = Dictionary(uniqueKeysWithValues: manifest.commands.map { ($0.id, policy[$0.id] ?? []) })
         let capabilities = Set(commandGrants.values.flatMap { $0 })
-        let toolEntries = try seal.toolEntries(project: project)
         let plan = try MacOSReviewedRaycastViewAdapter.installationPlan(project: project, manifest: manifest, commandGrants: commandGrants,
                                                                        toolEntries: toolEntries)
         let artifact: MacOSExtensionBuild.Artifact
@@ -58,7 +61,8 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
         }
         try Task.checkCancellation()
         let recipe = try profile.sealRecipe
-        let projectDigest = try StoreRuntimeBridge.projectDigest(entry: manifest.commands[0].entry,
+        guard let primaryEntry = manifest.commands.first?.entry ?? toolEntries.first else { throw MacOSExtensionBuild.Failure.project }
+        let projectDigest = try StoreRuntimeBridge.projectDigest(entry: primaryEntry,
             files: project.files.map { .init(path: $0.path, body: $0.body) })
         let built: [StoreRuntimeBridge.BuiltCommand] = artifact.commands.map { file in
             .init(receipt: .init(provenance: .init(installation: .init(id: installationID.uuidString, generation: 0),

@@ -71,7 +71,8 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         validateSource = { _ in }
         acquireProject = { source, versions in
             let catalog = RaycastPublicCatalog()
-            let package = try await catalog.prepareSource(source)
+            let allowsToolOnly = (service as? MacOSStoreBuildInstallationService)?.allowsToolOnlySource(source) == true
+            let package = try await catalog.prepareSource(source, allowsToolOnly: allowsToolOnly)
             return try await catalog.prepareBuildProject(package, supportedRuntimeAPIVersions: versions, target: service.buildTarget)
         }
     }

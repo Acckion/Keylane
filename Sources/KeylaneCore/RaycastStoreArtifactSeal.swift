@@ -77,6 +77,8 @@ public struct RaycastStoreArtifactSeal: Sendable {
         try recipe.buildRecipe?.validate()
     }
 
+    func hasToolReview(for source: RaycastStoreSource) -> Bool { toolReviews.contains { $0.source == source } }
+
     func toolEntries(project: RaycastStoreBuildProject) throws -> [String] {
         guard let review = toolReviews.first(where: { $0.source == project.source }) else { return [] }
         guard recipe.buildRecipe != nil, project.target == .macOSArm64,
@@ -103,10 +105,13 @@ public struct RaycastStoreArtifactSeal: Sendable {
         let manifestFiles = project.files.map(\.path).filter { $0.hasPrefix("src/") || $0.hasPrefix("assets/") }
         let toolPaths = Set(try toolEntries(project: project))
         guard toolPaths.isEmpty || commandCapabilities != nil else { throw Failure.recipe }
+        let allowsToolOnly = !toolPaths.isEmpty && project.runtimeAPIVersion == nil
         let commandUnits = built.filter { !toolPaths.contains($0.receipt.provenance.entry) }
         let toolUnits = built.filter { toolPaths.contains($0.receipt.provenance.entry) }
-        let declared = try manifest(manifestData, files: Set(manifestFiles), source: source, apiVersion: project.runtimeAPIVersion)
-        let manifest = try commandCapabilities == nil ? declared : declared.selectingStoreEntries(Set(commandUnits.map(\.receipt.provenance.entry)))
+        let declared = try manifest(manifestData, files: Set(manifestFiles), source: source, apiVersion: project.runtimeAPIVersion,
+                                    allowsToolOnly: allowsToolOnly)
+        let manifest = try commandCapabilities == nil ? declared : declared.selectingStoreEntries(
+            Set(commandUnits.map(\.receipt.provenance.entry)), allowsToolOnly: allowsToolOnly)
         guard manifest.name == source.slug, RaycastPublicCatalog.declaresMacOS(manifest.platforms) else { throw Failure.identity }
         guard (1...256).contains(built.count), commandUnits.count == manifest.commands.count,
               built.reduce(0, { $0 + min(Self.limit, $1.artifact.count) }) <= 12 * 1024 * 1024 else { throw Failure.limit }
@@ -114,7 +119,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
         guard Set(commandUnits.map { $0.receipt.provenance.entry }) == entries,
               Set(toolUnits.map { $0.receipt.provenance.entry }) == toolPaths, toolUnits.count == toolPaths.count,
               entries.isDisjoint(with: toolPaths) else { throw Failure.command }
-        guard let entry = manifest.commands.first?.entry else { throw Failure.command }
+        guard let entry = manifest.commands.first?.entry ?? toolPaths.sorted().first else { throw Failure.command }
         // Envelope encoding is independent of the command entry; hash the project
         // once, not once per command.
         let projectDigest = try StoreRuntimeBridge.projectDigest(entry: entry, files: files)
@@ -234,11 +239,17 @@ public struct RaycastStoreArtifactSeal: Sendable {
               payload.apiVersion.map(recipe.qualifiedAPIVersions.contains) ?? true else { throw Failure.recipe }
         guard payload.manifestFiles.count <= 2_048, Set(payload.manifestFiles).count == payload.manifestFiles.count,
               payload.capabilities.count <= 128, Set(payload.capabilities).count == payload.capabilities.count,
-              payload.capabilities.allSatisfy(Self.safeToken), (1...256).contains(payload.commands.count) else { throw Failure.limit }
+              payload.capabilities.allSatisfy(Self.safeToken),
+              payload.commands.count <= 256, (payload.tools?.count ?? 0) <= 16,
+              (1...256).contains(payload.commands.count + (payload.tools?.count ?? 0)) else { throw Failure.limit }
+        let tools = try checkedTools(payload, source: source)
+        let allowsToolOnly = !tools.isEmpty && payload.apiVersion == nil
         let sealedEntries = Set(payload.commands.map(\.receipt.provenance.entry))
         let declared = try manifest(payload.manifest, files: Set(payload.manifestFiles), source: source, apiVersion: payload.apiVersion,
-                                    sealedEntries: payload.commandCapabilities == nil ? sealedEntries : nil)
-        let manifest = try payload.commandCapabilities == nil ? declared : declared.selectingStoreEntries(sealedEntries)
+                                    sealedEntries: payload.commandCapabilities == nil ? sealedEntries : nil,
+                                    allowsToolOnly: allowsToolOnly)
+        let manifest = try payload.commandCapabilities == nil ? declared :
+            declared.selectingStoreEntries(sealedEntries, allowsToolOnly: allowsToolOnly)
         guard manifest.name == source.slug, RaycastPublicCatalog.declaresMacOS(manifest.platforms) else { throw Failure.identity }
         // A signed per-command table must account for every installed command, with no widening or orphaned grants.
         let aggregate = Set(payload.capabilities)
@@ -272,7 +283,6 @@ public struct RaycastStoreArtifactSeal: Sendable {
                   Self.hex(unit.bytes) == unit.receipt.artifactDigest else { throw Failure.integrity }
         }
         guard expected == entries else { throw Failure.command }
-        let tools = try checkedTools(payload, source: source)
         guard expected.isDisjoint(with: tools.map(\.path)) else { throw Failure.command }
         if let buildRecipe = recipe.buildRecipe {
             guard let content = payload.build, content.inventory.recipeDigest == (try buildRecipe.digest) else { throw Failure.recipe }
@@ -284,10 +294,11 @@ public struct RaycastStoreArtifactSeal: Sendable {
         return manifest
     }
     private func manifest(_ data: Data, files: Set<String>, source: RaycastStoreSource,
-                          apiVersion: String?, sealedEntries: Set<String>? = nil) throws -> RaycastExtensionManifest {
+                          apiVersion: String?, sealedEntries: Set<String>? = nil,
+                          allowsToolOnly: Bool = false) throws -> RaycastExtensionManifest {
         if recipe.buildRecipe != nil {
             return try MacOSReviewedRaycastCommand.manifest(data: data, files: files, source: source, apiVersion: apiVersion,
-                                                         sealedEntries: sealedEntries)
+                                                         sealedEntries: sealedEntries, allowsToolOnly: allowsToolOnly)
         }
         return try .readStoreManifest(data, files: files)
     }

@@ -236,8 +236,8 @@ import KeylaneCore
             emit(["crossProcessBuildLock":denied]); return
         }
         #if BATCH_10_STORE
-        if mode == "batch-10-store" {
-            emit(try await Batch10StoreFixture.run(profile: profile))
+        if mode == "batch-10-store" || mode == "batch-10-store-tool-only" {
+            emit(try await Batch10StoreFixture.run(profile: profile, toolOnly: mode == "batch-10-store-tool-only"))
             return
         }
         #endif

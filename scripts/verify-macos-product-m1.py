@@ -78,9 +78,12 @@ def main():
     p.add_argument('--batch-02-file-build', action='store_true')
     p.add_argument('--batch-02-protected-vault', action='store_true')
     p.add_argument('--batch-10-store-tool', action='store_true', help='First-party signed Store Tool only')
+    p.add_argument('--batch-10-tool-only-package', action='store_true', help='Signed Store fixture with no Launcher commands')
     p.add_argument('--report',type=Path,required=True);args=p.parse_args()
     if args.batch_02_protected_vault and (not args.runtime_helper or args.legacy_preview):
         p.error('--batch-02-protected-vault requires protected runtime mode')
+    if args.batch_10_tool_only_package and not args.batch_10_store_tool:
+        p.error('--batch-10-tool-only-package requires --batch-10-store-tool')
     if args.batch_10_store_tool and (not args.runtime_helper or not args.core_products or
             any([args.official_uuid, args.official_lorem, args.batch_02_file_build,
                  args.batch_02_protected_vault, args.batch_03_view_build])):
@@ -149,7 +152,7 @@ def main():
         if args.batch_10_store_tool:
             try:
                 call('runtime-setup')
-                call('batch-10-store')
+                call('batch-10-store-tool-only' if args.batch_10_tool_only_package else 'batch-10-store')
                 m0.verify_signature(runtime,identity,runtime_rights)
                 m0.verify_signature(app,identity,product_rights)
                 report['signaturesVerifiedBeforeAndAfter'] = True
@@ -164,7 +167,10 @@ def main():
                         'invalidConfirmationCannotReachApprovalOrRun', 'revokedPreviewCannotAuthorizeExecution',
                         'updateHasNoInheritedToolAuthority', 'uninstallInvalidatesTool',
                         'unreviewedDeclarationDoesNotChangeOrdinaryInstall'}
-            report.update(temporaryArtifactsRemoved=True, phase='batch-10-store-tool',
+            if args.batch_10_tool_only_package:
+                required |= {'unreviewedToolOnlyRejected', 'toolIsNotAProductLauncherCommand', 'signedEmptyReceiptRejected'}
+            report.update(temporaryArtifactsRemoved=True,
+                          phase='batch-10-tool-only-package' if args.batch_10_tool_only_package else 'batch-10-store-tool',
                           gate='incomplete' if all(report['cases'].get(key) is True for key in required) else 'blocked')
             with args.report.open('x') as output:
                 json.dump(report,output,indent=2)

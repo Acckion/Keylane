@@ -324,7 +324,10 @@ enum AISubscriptionTransport {
                             if case .generate = operation, checkedAccount != nil {
                                 let item = params["item"] as? [String: Any]
                                 if tools == nil || item?["type"] as? String != "dynamicToolCall" {
-                                    for event in CodexProgressAdapter.events(method: method, params: params) { await progress(event) }
+                                    for event in CodexProgressAdapter.events(method: method, params: params) {
+                                        try await tools?.validateCurrent()
+                                        await progress(event)
+                                    }
                                 }
                             }
                             if method == "item/agentMessage/delta", let delta = params["delta"] as? String {
