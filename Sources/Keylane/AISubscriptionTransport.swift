@@ -281,6 +281,7 @@ enum AISubscriptionTransport {
                                 let config = result["config"] as? [String: Any] ?? [:]
                                 let servers = config["mcp_servers"] as? [String: Any] ?? [:]
                                 let disabled = servers.mapValues { _ in ["enabled": false] }
+                                try await tools?.validateAdvertisement()
                                 try startTextThread(process, connection: connection, directory: directory, disabledServers: disabled, tools: tools)
                             } else if id == 4, case .generate(let messages, let effort) = operation, checkedAccount != nil {
                                 guard let thread = result["thread"] as? [String: Any], let id = thread["id"] as? String else {
@@ -307,6 +308,7 @@ enum AISubscriptionTransport {
                                 }
                                 let call = try AIToolCall(id: callID, name: name, arguments: AIToolWire.arguments(params["arguments"] ?? [:]))
                                 let result = try await tools.execute(call, scope: "codex", progress: progress)
+                                try await tools.validateCurrent()
                                 try process.send(["id": requestID, "result": ["contentItems": [["type": "inputText", "text": result.text]], "success": !result.isError]])
                                 continue
                             }

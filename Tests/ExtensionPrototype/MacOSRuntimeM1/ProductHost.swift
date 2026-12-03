@@ -235,6 +235,12 @@ import KeylaneCore
             catch MacOSExtensionBuild.Failure.busy { denied = true }
             emit(["crossProcessBuildLock":denied]); return
         }
+        #if BATCH_10_STORE
+        if mode == "batch-10-store" {
+            emit(try await Batch10StoreFixture.run(profile: profile))
+            return
+        }
+        #endif
         let service = try MacOSStoreBuildInstallationService(profile:profile)
         let backend = try RaycastStoreInstallCoordinator(root:profile.root,service:service,anchor:profile.anchor,requiresExistingRoot:true,
             acquireProject: { source,_ in try project(source) })

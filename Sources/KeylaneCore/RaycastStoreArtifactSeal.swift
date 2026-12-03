@@ -44,6 +44,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
         let capabilities: [String]
         let commandCapabilities: [String: [String]]?
         let commands: [Unit]
+        let tools: [Unit]?
         let build: BuildContent?
     }
     private struct BuildContent: Codable {
@@ -59,14 +60,32 @@ public struct RaycastStoreArtifactSeal: Sendable {
     private static let scopedSignatureDomain = Data("keylane-store-command-grants-v3\0".utf8)
     private let publicKey: P256.Signing.PublicKey
     private let recipe: Recipe
+    private let toolReviews: [MacOSReviewedStoreTool.Review]
 
     public init(publicKey: P256.Signing.PublicKey, recipe: Recipe) throws {
+        try self.init(publicKey: publicKey, recipe: recipe, toolReviews: MacOSReviewedStoreTool.production)
+    }
+
+    package init(publicKey: P256.Signing.PublicKey, recipe: Recipe, toolReviews: [MacOSReviewedStoreTool.Review]) throws {
         guard Self.safeToken(recipe.identifier), Self.digestFormat(recipe.runtimeDigest),
               recipe.qualifiedAPIVersions.count <= 128,
+              Set(toolReviews.map { $0.source.slug + "/" + $0.source.revision }).count == toolReviews.count,
               recipe.qualifiedAPIVersions.allSatisfy(Self.safeToken) else { throw Failure.recipe }
         self.publicKey = publicKey
         self.recipe = recipe
+        self.toolReviews = toolReviews
         try recipe.buildRecipe?.validate()
+    }
+
+    func toolEntries(project: RaycastStoreBuildProject) throws -> [String] {
+        guard let review = toolReviews.first(where: { $0.source == project.source }) else { return [] }
+        guard recipe.buildRecipe != nil, project.target == .macOSArm64,
+              let manifest = project.files.first(where: { $0.path == "package.json" })?.body,
+              let entry = review.entries.keys.sorted().first,
+              try StoreRuntimeBridge.projectDigest(entry: entry, files: project.files.map {
+                  .init(path: $0.path, body: $0.body)
+              }) == review.projectDigest else { throw Failure.integrity }
+        return try MacOSReviewedStoreTool.declared(manifest: manifest, files: Set(project.files.map(\.path)), review: review).map { $0.1 }
     }
 
     /// The verified resources, actual project and bridge receipts are joined here;
@@ -82,13 +101,19 @@ public struct RaycastStoreArtifactSeal: Sendable {
             throw Failure.malformed
         }
         let manifestFiles = project.files.map(\.path).filter { $0.hasPrefix("src/") || $0.hasPrefix("assets/") }
+        let toolPaths = Set(try toolEntries(project: project))
+        guard toolPaths.isEmpty || commandCapabilities != nil else { throw Failure.recipe }
+        let commandUnits = built.filter { !toolPaths.contains($0.receipt.provenance.entry) }
+        let toolUnits = built.filter { toolPaths.contains($0.receipt.provenance.entry) }
         let declared = try manifest(manifestData, files: Set(manifestFiles), source: source, apiVersion: project.runtimeAPIVersion)
-        let manifest = try commandCapabilities == nil ? declared : declared.selectingStoreEntries(Set(built.map(\.receipt.provenance.entry)))
+        let manifest = try commandCapabilities == nil ? declared : declared.selectingStoreEntries(Set(commandUnits.map(\.receipt.provenance.entry)))
         guard manifest.name == source.slug, RaycastPublicCatalog.declaresMacOS(manifest.platforms) else { throw Failure.identity }
-        guard (1...256).contains(built.count), built.count == manifest.commands.count,
+        guard (1...256).contains(built.count), commandUnits.count == manifest.commands.count,
               built.reduce(0, { $0 + min(Self.limit, $1.artifact.count) }) <= 12 * 1024 * 1024 else { throw Failure.limit }
         let entries = Set(manifest.commands.map(\.entry))
-        guard Set(built.map { $0.receipt.provenance.entry }) == entries else { throw Failure.command }
+        guard Set(commandUnits.map { $0.receipt.provenance.entry }) == entries,
+              Set(toolUnits.map { $0.receipt.provenance.entry }) == toolPaths, toolUnits.count == toolPaths.count,
+              entries.isDisjoint(with: toolPaths) else { throw Failure.command }
         guard let entry = manifest.commands.first?.entry else { throw Failure.command }
         // Envelope encoding is independent of the command entry; hash the project
         // once, not once per command.
@@ -98,12 +123,14 @@ public struct RaycastStoreArtifactSeal: Sendable {
         if let expectedRecipe = recipe.buildRecipe {
             guard project.target == .macOSArm64, let artifact = buildArtifact else { throw Failure.recipe }
             let plan = if let commandCapabilities {
-                try MacOSReviewedRaycastViewAdapter.installationPlan(project: project, manifest: manifest, commandGrants: commandCapabilities)
+                try MacOSReviewedRaycastViewAdapter.installationPlan(project: project, manifest: manifest, commandGrants: commandCapabilities,
+                                                                     toolEntries: toolPaths.sorted())
             } else {
                 try MacOSExtensionBuild.Plan(files: project.files.map { .init(path: $0.path, body: $0.body) }, entries: manifest.commands.map(\.entry))
             }
+            let outputs: [MacOSExtensionBuild.File] = Self.units(built).map { .init(path: $0.receipt.provenance.entry, body: $0.bytes) }
             guard artifact.inventory.projectDigest == (try plan.digest), artifact.inventory.recipeDigest == (try expectedRecipe.digest),
-                  artifact.commands == built.sorted { $0.receipt.provenance.entry < $1.receipt.provenance.entry }.map({ .init(path: $0.receipt.provenance.entry, body: $0.artifact) }) else { throw Failure.integrity }
+                  artifact.commands == outputs else { throw Failure.integrity }
             content = .init(inventory: artifact.inventory, resources: artifact.resources)
         } else {
             guard buildArtifact == nil else { throw Failure.recipe }; content = nil
@@ -113,8 +140,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
                               apiVersion: project.runtimeAPIVersion, manifest: manifestData,
                               manifestFiles: manifestFiles.sorted(), capabilities: capabilities.sorted(),
                               commandCapabilities: commandCapabilities?.mapValues { $0.sorted() },
-                              commands: built.sorted { $0.receipt.provenance.entry < $1.receipt.provenance.entry }
-                                .map { .init(receipt: $0.receipt, bytes: $0.artifact) }, build: content)
+                              commands: Self.units(commandUnits), tools: toolUnits.isEmpty ? nil : Self.units(toolUnits), build: content)
         _ = try checkedManifest(payload, source: source, installationID: installationID)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -134,7 +160,40 @@ public struct RaycastStoreArtifactSeal: Sendable {
         let payload = try read(bytes)
         let manifest = try checkedManifest(payload, source: source, installationID: installationID)
         return .init(extensionID: payload.slug, manifest: manifest, requiredCapabilities: Set(payload.capabilities),
-                     commandCapabilities: payload.commandCapabilities?.mapValues { Set($0) })
+                     commandCapabilities: payload.commandCapabilities?.mapValues { Set($0) }, tools: try checkedTools(payload, source: source))
+    }
+
+    private static func units(_ built: [StoreRuntimeBridge.BuiltCommand]) -> [Unit] {
+        built.sorted { $0.receipt.provenance.entry < $1.receipt.provenance.entry }.map { .init(receipt: $0.receipt, bytes: $0.artifact) }
+    }
+
+    func openTool(_ artifact: RaycastStoreDiskRegistry.LaunchArtifact, installation: RaycastStoreInstallation,
+                  tool: MacOSReviewedStoreTool.Tool) throws -> Data {
+        guard installation.enabled, installation.generation > 0, artifact.source == installation.source,
+              Self.hex(artifact.bytes) == artifact.digest else { throw Failure.integrity }
+        let payload = try read(artifact.bytes)
+        _ = try checkedManifest(payload, source: artifact.source, installationID: installation.id)
+        guard let unit = payload.tools?.first(where: {
+            $0.receipt.provenance.entry == tool.path && $0.receipt.artifactDigest == tool.digest
+        }) else { throw Failure.command }
+        return unit.bytes
+    }
+
+    private func checkedTools(_ payload: Payload, source: RaycastStoreSource) throws -> [MacOSReviewedStoreTool.Tool] {
+        guard let tools = payload.tools else { return [] }
+        guard let review = toolReviews.first(where: { $0.source == source }), recipe.buildRecipe != nil,
+              payload.commandCapabilities != nil, !tools.isEmpty, tools.count == review.entries.count,
+              Set(tools.map(\.receipt.provenance.entry)) == Set(review.entries.keys) else { throw Failure.recipe }
+        return try MacOSReviewedStoreTool.declared(manifest: payload.manifest, files: Set(payload.manifestFiles), review: review)
+            .map { declaration, path, parameters in
+                guard let unit = tools.first(where: { $0.receipt.provenance.entry == path }),
+                      unit.receipt.provenance.installation.id == payload.installationID.uuidString,
+                      unit.receipt.provenance.installation.generation == 0,
+                      unit.receipt.provenance.runtimeDigest == recipe.runtimeDigest,
+                      unit.receipt.provenance.projectDigest == review.projectDigest, (1...256 * 1024).contains(unit.bytes.count),
+                      Self.hex(unit.bytes) == unit.receipt.artifactDigest else { throw Failure.integrity }
+                return .init(declaration: declaration, path: path, parameters: parameters, digest: unit.receipt.artifactDigest)
+            }
     }
 
     public func open(_ artifact: RaycastStoreDiskRegistry.LaunchArtifact, installation: RaycastStoreInstallation,
@@ -212,10 +271,13 @@ public struct RaycastStoreArtifactSeal: Sendable {
                   Self.hex(unit.bytes) == unit.receipt.artifactDigest else { throw Failure.integrity }
         }
         guard expected == entries else { throw Failure.command }
+        let tools = try checkedTools(payload, source: source)
+        guard expected.isDisjoint(with: tools.map(\.path)) else { throw Failure.command }
         if let buildRecipe = recipe.buildRecipe {
             guard let content = payload.build, content.inventory.recipeDigest == (try buildRecipe.digest) else { throw Failure.recipe }
             try MacOSExtensionBuild.verifyInventory(content.inventory,
-                commands: payload.commands.map { .init(path: $0.receipt.provenance.entry, body: $0.bytes) }, resources: content.resources)
+                commands: (payload.commands + (payload.tools ?? [])).sorted { $0.receipt.provenance.entry < $1.receipt.provenance.entry }
+                    .map { .init(path: $0.receipt.provenance.entry, body: $0.bytes) }, resources: content.resources)
             guard manifestFilesContainResources(payload) else { throw Failure.integrity }
         } else if payload.build != nil { throw Failure.recipe }
         return manifest

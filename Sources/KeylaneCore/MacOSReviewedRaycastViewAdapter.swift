@@ -86,9 +86,9 @@ package enum MacOSReviewedRaycastViewAdapter {
     }
 
     static func installationPlan(project: RaycastStoreBuildProject, manifest: RaycastExtensionManifest,
-                                 commandGrants: [String: Set<String>]) throws -> MacOSExtensionBuild.Plan {
+                                 commandGrants: [String: Set<String>], toolEntries: [String] = []) throws -> MacOSExtensionBuild.Plan {
         let files = project.files.map { MacOSExtensionBuild.File(path: $0.path, body: $0.body) }
-        let entries = manifest.commands.map(\.entry)
+        let entries = manifest.commands.map(\.entry) + toolEntries
         let views = Set(manifest.commands.filter {
             $0.mode != .noView && MacOSReviewedViewSession.canRun(commandGrants[$0.id] ?? [])
         }.map(\.entry))

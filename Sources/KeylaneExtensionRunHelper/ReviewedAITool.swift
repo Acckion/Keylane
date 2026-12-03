@@ -28,10 +28,21 @@ enum ReviewedAITool {
         // Pure synchronous computation. No host objects, imports, timers,
         // filesystem, network, settings or desktop capabilities are bound.
         guard let argument = context.evaluateScript("Object.freeze(JSON.parse(" + String(decoding: literal, as: UTF8.self) + "))"),
-              let function = context.evaluateScript(source), !failed,
-              let result = function.call(withArguments: [argument]), !failed,
+              let evaluated = context.evaluateScript(source), !failed,
+              let result = compute(evaluated: evaluated, argument: argument, context: context), !failed,
               result.isString, let string = result.toString(), string.utf8.count <= 8192 else { return false }
         try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(["text": string]))
         return true
+    }
+
+    private static func compute(evaluated: JSValue, argument: JSValue, context: JSContext) -> JSValue? {
+        // esbuild emits an IIFE with exactly this export object. Existing
+        // synthetic raw-JS fixtures may evaluate directly to their function.
+        let exports = context.objectForKeyedSubscript("__keylaneCommandExports")
+        if let exports, !exports.isUndefined {
+            if exports.hasProperty("confirmation") { return nil }
+            return exports.forProperty("default")?.call(withArguments: [argument])
+        }
+        return evaluated.call(withArguments: [argument])
     }
 }

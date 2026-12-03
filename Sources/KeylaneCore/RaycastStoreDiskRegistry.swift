@@ -23,6 +23,7 @@ public struct RaycastStoreTrustedDescription: Sendable {
     /// Aggregate only, used to verify the persisted installation grant.
     public let requiredCapabilities: Set<String>
     private let commandCapabilities: [String: Set<String>]?
+    let tools: [MacOSReviewedStoreTool.Tool]
 
     func capabilities(for commandID: String) -> Set<String> {
         guard manifest.commands.contains(where: { $0.id == commandID }) else { return [] }
@@ -31,9 +32,10 @@ public struct RaycastStoreTrustedDescription: Sendable {
     }
     // Core verifier factory owns creation; tests use @testable controlled fixtures.
     init(extensionID: String, manifest: RaycastExtensionManifest, requiredCapabilities: Set<String>,
-         commandCapabilities: [String: Set<String>]? = nil) {
+         commandCapabilities: [String: Set<String>]? = nil, tools: [MacOSReviewedStoreTool.Tool] = []) {
         self.extensionID = extensionID; self.manifest = manifest; self.requiredCapabilities = requiredCapabilities
         self.commandCapabilities = commandCapabilities
+        self.tools = tools
     }
 }
 
@@ -79,6 +81,7 @@ public actor RaycastStoreDiskRegistry {
         var encryptedPreferences: Data? = nil
         var baseGeneration: UInt64? = nil
         var baseEnabled: Bool? = nil
+        var toolAuthorizations: [String: UUID]? = nil
         var source: RaycastStoreSource { get throws { try .init(slug: slug, catalog: .init(revision: revision, slugs: [slug])) } }
     }
     private struct State: Codable { var version = 1; var records: [Record] = []; var candidates: [Record]? = nil }
@@ -276,12 +279,68 @@ public actor RaycastStoreDiskRegistry {
               description.requiredCapabilities == record.grants else { throw Failure.capability }
         guard record.phase == .prepared ? record.generation == 0 && !record.enabled : record.generation > 0,
               record.phase != .pending || !record.enabled else { throw Failure.corrupt }
+        if let grants = record.toolAuthorizations, !grants.isEmpty {
+            guard record.phase == .active, record.enabled,
+                  Set(grants.keys).isSubset(of: Set(description.tools.map(\.declaration.name))) else { throw Failure.capability }
+        }
         _ = try preferenceValues(record, manifest: description.manifest)
         return description
     }
     private func receipt(_ record: Record) throws -> RaycastStoreInstallation {
-        let description = try verified(record)
-        return .init(id: record.id, source: try record.source, generation: record.generation, manifest: description.manifest, enabled: record.enabled && record.phase == .active, pendingOperation: record.phase == .pending)
+        try receipt(record, verified(record))
+    }
+    private func receipt(_ record: Record, _ description: RaycastStoreTrustedDescription) throws -> RaycastStoreInstallation {
+        let tools = try description.tools.map { tool -> RaycastStoreInstallation.Tool in
+            let entry = MacOSReviewedExtensionAITools.Entry(installation: record.id, generation: record.generation,
+                name: tool.declaration.name, artifactDigest: tool.digest)
+            return .init(name: tool.declaration.name, title: tool.declaration.title,
+                definition: try .init(name: entry.providerName, title: tool.declaration.title, description: tool.declaration.description,
+                                      parameters: tool.parameters), authorization: record.toolAuthorizations?[tool.declaration.name])
+        }
+        return .init(id: record.id, source: try record.source, generation: record.generation, manifest: description.manifest,
+                     enabled: record.enabled && record.phase == .active, pendingOperation: record.phase == .pending, tools: tools)
+    }
+
+    package func setToolAuthorization(installationID: UUID, generation: UInt64, name: String,
+                                      granted: Bool) throws -> (RaycastStoreInstallation, UUID?) {
+        guard anchor != nil else { throw Failure.anchor }
+        let fd = try lock(); defer { unlock(fd) }
+        var state = try read()
+        let index = try preferenceIndex(state, installationID: installationID, generation: generation)
+        var record = state.records[index]
+        guard try verified(record).tools.contains(where: { $0.declaration.name == name }) else { throw Failure.identity }
+        var grants = record.toolAuthorizations ?? [:]
+        let revoked = granted ? nil : grants[name]
+        if (grants[name] != nil) != granted {
+            grants[name] = granted ? UUID() : nil
+            record.toolAuthorizations = grants.isEmpty ? nil : grants
+            state.records[index] = record
+            try write(state)
+        }
+        return (try receipt(record), revoked)
+    }
+
+    func toolSnapshot(installationID: UUID, generation: UInt64, name: String, authorization: UUID) throws
+        -> (RaycastStoreInstallation, MacOSReviewedStoreTool.Tool, LaunchArtifact) {
+        guard anchor != nil else { throw Failure.anchor }
+        let fd = try lock(); defer { unlock(fd) }
+        let state = try read()
+        let index = try preferenceIndex(state, installationID: installationID, generation: generation)
+        let record = state.records[index]
+        let trusted = try verified(record)
+        guard record.toolAuthorizations?[name] == authorization,
+              let tool = trusted.tools.first(where: { $0.declaration.name == name }) else { throw Failure.capability }
+        return (try receipt(record, trusted), tool, .init(source: try record.source, digest: record.digest, bytes: record.bytes))
+    }
+
+    func validateToolAuthorization(installationID: UUID, generation: UInt64, name: String, authorization: UUID) throws {
+        guard anchor != nil else { throw Failure.anchor }
+        let fd = try lock(); defer { unlock(fd) }
+        // The anchored read verifies every receipt and ensures the grants
+        // refer only to trusted declarations. Do not open the tool bytes again.
+        let state = try read()
+        let index = try preferenceIndex(state, installationID: installationID, generation: generation)
+        guard state.records[index].toolAuthorizations?[name] == authorization else { throw Failure.capability }
     }
     /// Trusted bridge supplies bytes plus its expected digest. Both are reverified
     /// through artifact trust before durable staging; handle is scoped to this state.
@@ -465,7 +524,7 @@ public actor RaycastStoreDiskRegistry {
             try Task.checkCancellation()
             try trust.quarantine(installationID: old.id, before: target)
             if old.phase != .pending {
-                old.generation = target; old.phase = .pending; old.enabled = false; state.records[index] = old
+                old.generation = target; old.phase = .pending; old.enabled = false; old.toolAuthorizations = nil; state.records[index] = old
                 try write(state)
             }
             try await trust.revoke(installationID: old.id, before: target)
@@ -653,6 +712,7 @@ public actor RaycastStoreDiskRegistry {
         var record = state.records[index]
         guard record.generation == expectedGeneration, record.phase != .prepared, record.generation < UInt64.max else { throw Failure.stale }
         record.generation += 1; record.enabled = false; record.phase = .pending
+        record.toolAuthorizations = nil
         try trust.quarantine(installationID: record.id, before: record.generation)
         state.records[index] = record
         // Lifecycle changes invalidate the user's earlier update confirmation.

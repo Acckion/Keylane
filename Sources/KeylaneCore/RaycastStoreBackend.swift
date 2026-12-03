@@ -46,20 +46,28 @@ public struct RaycastStorePreparedArtifact: Sendable {
 }
 
 public struct RaycastStoreInstallation: Sendable {
+    package struct Tool: Sendable {
+        package let name: String
+        package let title: String
+        package let definition: AIToolDefinition
+        package let authorization: UUID?
+    }
     public let id: UUID
     public let source: RaycastStoreSource
     public let generation: UInt64
     public let manifest: RaycastExtensionManifest
     public let enabled: Bool
     public let pendingOperation: Bool
+    package let tools: [Tool]
     init(id: UUID, source: RaycastStoreSource, generation: UInt64,
-         manifest: RaycastExtensionManifest, enabled: Bool, pendingOperation: Bool = false) {
+         manifest: RaycastExtensionManifest, enabled: Bool, pendingOperation: Bool = false, tools: [Tool] = []) {
         self.id = id
         self.source = source
         self.generation = generation
         self.manifest = manifest
         self.enabled = enabled
         self.pendingOperation = pendingOperation
+        self.tools = tools
     }
 }
 

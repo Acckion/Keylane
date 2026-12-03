@@ -46,6 +46,9 @@ final class ExtensionStoreController: ObservableObject {
     @Published private var presentation = RaycastStorePresentationState()
     var readinessMessages: [String: String] { presentation.readinessMessages }
     @Published private var installed: [String: RaycastStoreInstallation] = [:]
+    @Published private var savingToolAuthorization: String?
+    @Published private var toolAuthorizationError: String?
+    private var toolAuthorizationRevision: UInt64 = 0
     @Published private var diagnosticsByInstallation: [UUID: [MacOSNoViewCapabilities.Diagnostic]] = [:]
 
     @MainActor func recordDiagnostics(installationID: String, generation: UInt64,
@@ -140,6 +143,47 @@ final class ExtensionStoreController: ObservableObject {
                     else { DisclosureGroup("配置：" + command.title) { form } }
                 } else { Text("命令配置结构无效，无法编辑。") }
             }
+        })
+    }
+
+    @MainActor func aiToolRegistrations() -> [AIToolRegistration] {
+        guard let backend, inventoryStatus == nil else { return [] }
+        return AIReviewedExtensionTool.installedRegistrations(Array(installed.values), backend: backend) { [weak self] installation, tool in
+            guard let self, self.backend === backend, self.inventoryStatus == nil,
+                  self.savingToolAuthorization != installation.id.uuidString + "/" + tool.name,
+                  !self.pendingInstallations.contains(installation.source.slug),
+                  let current = self.installed[installation.source.slug], current.id == installation.id,
+                  current.generation == installation.generation, current.enabled else { return false }
+            return current.tools.contains { $0.name == tool.name && $0.authorization == tool.authorization }
+        }
+    }
+
+    @MainActor func toolAuthorizationView(_ slug: String) -> AnyView? {
+        guard let installation = installed[slug], let backend, installation.enabled, !installation.tools.isEmpty else { return nil }
+        return AnyView(DisclosureGroup("AI 扩展工具") {
+            Text("启用后，AI 对话可发现这个工具。每次执行和向所选模型交付结果仍须确认。更新会关闭授权。")
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(installation.tools, id: \.name) { tool in
+                Toggle(tool.title, isOn: Binding(get: { tool.authorization != nil }, set: { granted in
+                    guard self.savingToolAuthorization == nil, !self.pendingInstallations.contains(slug) else { return }
+                    self.savingToolAuthorization = installation.id.uuidString + "/" + tool.name
+                    self.toolAuthorizationRevision &+= 1
+                    self.toolAuthorizationError = nil
+                    Task { @MainActor in
+                        do {
+                            let receipt = try await backend.setToolAuthorization(installation, name: tool.name, granted: granted)
+                            if self.backend === backend, self.installed[slug]?.id == receipt.id,
+                               self.installed[slug]?.generation == receipt.generation { self.installed[slug] = receipt }
+                            self.savingToolAuthorization = nil
+                        } catch {
+                            self.toolAuthorizationError = "未能确认工具授权，请刷新安装记录后重试。"
+                            self.savingToolAuthorization = nil
+                            await self.restoreInstalled()
+                        }
+                    }
+                })).disabled(self.savingToolAuthorization != nil || self.pendingInstallations.contains(slug))
+            }
+            if let error = self.toolAuthorizationError { Text(error).font(.caption).foregroundStyle(.secondary) }
         })
     }
 
@@ -294,11 +338,13 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     @MainActor func restoreInstalled() async {
-        guard backendReady, pendingInstallations.isEmpty else { return }
+        guard backendReady, pendingInstallations.isEmpty, savingToolAuthorization == nil else { return }
+        let authorizationRevision = toolAuthorizationRevision
         presentation.launchReady.removeAll()
         do {
             let receipts = try await installer.refreshInstalled()
-            guard pendingInstallations.isEmpty, !Task.isCancelled else { return }
+            guard pendingInstallations.isEmpty, savingToolAuthorization == nil,
+                  toolAuthorizationRevision == authorizationRevision, !Task.isCancelled else { return }
             for receipt in receipts where source(receipt.source.slug)?.revision != receipt.source.revision {
                 metadata.removeValue(forKey: receipt.source.slug)
                 unavailableDetails.remove(receipt.source.slug)
@@ -630,6 +676,7 @@ private struct ExtensionStoreView: View {
                     Button(action.title, systemImage: action.icon, action: action.perform).disabled(!action.enabled)
                 }
                 if store.focusedPreferences == nil, let preferences = store.preferencesView(slug) { preferences }
+                if store.focusedPreferences == nil, let tools = store.toolAuthorizationView(slug) { tools }
                 let samples = store.diagnostics(slug)
                 if !samples.isEmpty {
                     DisclosureGroup("本机运行诊断") {

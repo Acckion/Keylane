@@ -176,6 +176,27 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         try await registry.save(installationID: installationID, generation: generation, changes: changes)
     }
 
+    package func setToolAuthorization(_ installation: RaycastStoreInstallation, name: String,
+                                     granted: Bool) async throws -> RaycastStoreInstallation {
+        guard let service = service as? MacOSStoreBuildInstallationService else { throw RaycastStoreInstaller.Failure.unavailable }
+        let (receipt, revoked) = try await registry.setToolAuthorization(installationID: installation.id, generation: installation.generation,
+                                                                     name: name, granted: granted)
+        if let revoked { await service.revokeTool(installationID: installation.id, authorization: revoked) }
+        return receipt
+    }
+
+    package func isToolCurrent(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool) async -> Bool {
+        guard let authorization = tool.authorization else { return false }
+        return (try? await registry.validateToolAuthorization(installationID: installation.id, generation: installation.generation,
+                                                              name: tool.name, authorization: authorization)) != nil
+    }
+
+    package func runTool(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
+                         call: AIToolCall) async throws -> AIToolResult {
+        guard let service = service as? MacOSStoreBuildInstallationService else { throw AIToolContractError.unavailable }
+        return try await service.runTool(installation, tool: tool, call: call, registry: registry)
+    }
+
     public func setEnabled(installationID: UUID, enabled: Bool) async throws -> RaycastStoreInstallation {
         let receipt = try await installation(id: installationID)
         return try await registry.setEnabled(installationID: installationID, expectedGeneration: receipt.generation, enabled: enabled)

@@ -31,6 +31,7 @@ struct AIToolRegistration: Sendable {
     var impact: AIActionImpact = .unspecified
     var prepare: (@MainActor @Sendable (AIToolCall, AIToolRecipient?) async throws -> AIToolPreparedOperation)? = nil
     var available: @MainActor @Sendable () -> Bool = { true }
+    var verifyAdvertisement: (@Sendable () async -> Bool)? = nil
     var snapshotAvailability: (@MainActor @Sendable () -> (@MainActor @Sendable () -> Bool))? = nil
     var confirmationDetail: (@MainActor @Sendable ([String: AIToolValue], AIToolRunScope) throws -> String)? = nil
     var performInRun: (@MainActor @Sendable ([String: AIToolValue], AIToolRunScope) async throws -> AIToolResult)? = nil
@@ -127,6 +128,7 @@ final class AIToolApprovalBroker: ObservableObject {
 actor AIToolRun {
     nonisolated let catalog: AIToolCatalog
     private let registrations: [String: AIToolRegistration]
+    private let advertisementGuards: [@Sendable () async -> Bool]
     private let recipient: AIToolRecipient?
     private let isCurrent: @MainActor @Sendable () -> Bool
     private let approve: @MainActor @Sendable (AIToolApprovalContext) async -> Bool
@@ -158,6 +160,7 @@ actor AIToolRun {
         guard registrations.allSatisfy({ $0.snapshotAvailability == nil }) else { throw AIToolContractError.unavailable }
         catalog = try AIToolCatalog(registrations.map(\.definition))
         self.registrations = Dictionary(uniqueKeysWithValues: registrations.map { ($0.definition.name, $0) })
+        advertisementGuards = registrations.compactMap(\.verifyAdvertisement)
         // A reused registration array must not turn an opaque read cursor into a
         // cross-request or cross-model capability.
         self.recipient = recipient.map { AIToolRecipient(destination: $0.destination, model: $0.model) }
@@ -166,8 +169,14 @@ actor AIToolRun {
     }
 
     func nextRound() async throws {
-        try await validateCurrent()
+        try await validateAdvertisement()
         try budget.beginRound()
+    }
+
+    func validateAdvertisement() async throws {
+        try await validateCurrent()
+        for verify in advertisementGuards { guard await verify() else { throw CancellationError() } }
+        try Task.checkCancellation()
     }
 
     func validateCurrent() async throws {

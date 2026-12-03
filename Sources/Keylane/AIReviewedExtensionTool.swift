@@ -4,30 +4,65 @@ import KeylaneCore
 /// Builds an explicit registration for a reviewed offer. No extension store
 /// or conversation discovers these registrations automatically.
 enum AIReviewedExtensionTool {
+    @MainActor static func installedRegistrations(
+        _ installations: [RaycastStoreInstallation], backend: RaycastStoreInstallCoordinator,
+        visible: @escaping @MainActor @Sendable (RaycastStoreInstallation, RaycastStoreInstallation.Tool) -> Bool
+    ) -> [AIToolRegistration] {
+        installations.sorted { $0.source.slug < $1.source.slug }.flatMap { installation in
+            guard installation.enabled, !installation.pendingOperation else { return [AIToolRegistration]() }
+            return installation.tools.compactMap { tool in
+                guard tool.authorization != nil, visible(installation, tool) else { return nil }
+                return registration(installation: installation, tool: tool, backend: backend) { visible(installation, tool) }
+            }
+        }
+    }
+
     static func registration(offer: MacOSReviewedExtensionAITools.Offer,
                              registry: MacOSReviewedExtensionAITools) -> AIToolRegistration {
+        registration(definition: offer.definition, sourceTitle: nil, current: { await registry.isCurrent(offer) }) { call in
+            try await registry.invoke(offer, call: call) { candidate in
+                candidate.offer.entry == offer.entry && candidate.call == call
+            }
+        }
+    }
+
+    static func registration(installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
+                             backend: RaycastStoreInstallCoordinator,
+                             available: @escaping @MainActor @Sendable () -> Bool) -> AIToolRegistration {
+        registration(definition: tool.definition, sourceTitle: installation.manifest.title, available: available,
+                     current: { await backend.isToolCurrent(installation, tool: tool) }) { call in
+            try await backend.runTool(installation, tool: tool, call: call)
+        }
+    }
+
+    private static func registration(definition: AIToolDefinition, sourceTitle: String?,
+                                     available: @escaping @MainActor @Sendable () -> Bool = { true },
+                                     current: @escaping @Sendable () async -> Bool,
+                                     execute: @escaping @MainActor @Sendable (AIToolCall) async throws -> AIToolResult)
+        -> AIToolRegistration {
         let impact = AIActionImpact([.computation, .modelDisclosure])
-        var registration = AIToolRegistration(definition: offer.definition, impact: impact) { _ in
+        var registration = AIToolRegistration(definition: definition, impact: impact, available: available) { _ in
             throw AIToolContractError.unavailable
         }
         registration.concludesToolUseOnSuccess = true
         registration.successProgressMessage = "扩展工具已返回结果。本轮工具已关闭。"
+        registration.verifyAdvertisement = current
         registration.prepare = { call, recipient in
             guard let recipient, !recipient.destination.isEmpty, !recipient.model.isEmpty,
-                  await registry.isCurrent(offer) else { throw AIToolContractError.unavailable }
+                  await current() else { throw AIToolContractError.unavailable }
             let arguments = try AIToolWire.string(call.arguments)
+            let source = sourceTitle.map { "来源扩展：\($0)\n" } ?? ""
             let approval = """
-            扩展工具参数：\(arguments)
+            \(source)扩展工具参数：\(arguments)
             直接接收方：\(recipient.destination)
             模型：\(recipient.model)
             """
             return AIToolPreparedOperation(displayArguments: "扩展工具参数需在确认时查看", approvalArguments: approval,
-                resultIsCurrent: { await registry.isCurrent(offer) }, impact: impact, perform: {
+                resultIsCurrent: current, impact: impact, perform: {
                     // AIToolRun invokes the prepared operation only after this
                     // recipient's native confirmation succeeds.
-                    try await registry.invoke(offer, call: call) { candidate in
-                        candidate.offer.entry == offer.entry && candidate.call == call
-                    }
+                    guard await current() else { throw AIToolContractError.unavailable }
+                    return try await execute(call)
                 })
         }
         return registration

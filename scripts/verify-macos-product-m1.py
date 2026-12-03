@@ -77,9 +77,14 @@ def main():
     p.add_argument('--batch-03-view-build', type=Path, metavar='REACT_ARCHIVE_DIRECTORY')
     p.add_argument('--batch-02-file-build', action='store_true')
     p.add_argument('--batch-02-protected-vault', action='store_true')
+    p.add_argument('--batch-10-store-tool', action='store_true', help='First-party signed Store Tool only')
     p.add_argument('--report',type=Path,required=True);args=p.parse_args()
     if args.batch_02_protected_vault and (not args.runtime_helper or args.legacy_preview):
         p.error('--batch-02-protected-vault requires protected runtime mode')
+    if args.batch_10_store_tool and (not args.runtime_helper or not args.core_products or
+            any([args.official_uuid, args.official_lorem, args.batch_02_file_build,
+                 args.batch_02_protected_vault, args.batch_03_view_build])):
+        p.error('--batch-10-store-tool requires linked Core and signed runtime, without other inputs')
     if args.batch_03_view_build and not args.runtime_helper:
         p.error('--batch-03-view-build requires --runtime-helper')
     if args.batch_02_file_build and not args.runtime_helper:
@@ -111,6 +116,10 @@ def main():
         if args.core_products:
             sources=[];package_name=args.package_name
             extra=['-DM1_LINKED_CORE','-I',str(args.core_products),str(args.core_products/'KeylaneCore.o')]
+        if args.batch_10_store_tool:
+            extra += ['-DBATCH_10_STORE', str(ROOT/'Sources/Keylane/AIToolRuntime.swift'),
+                      str(ROOT/'Sources/Keylane/AIReviewedExtensionTool.swift'),
+                      str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM1/Batch10StoreFixture.swift')]
         compiled=subprocess.run(['swiftc','-swift-version','5','-package-name',package_name,'-parse-as-library','-target','arm64-apple-macos26.0',
                 '-O',*extra,*map(str,sources),str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM1/ProductHost.swift'),'-o',str(host)],capture_output=True,text=True,timeout=180)
         if compiled.returncode:raise RuntimeError('First-party host compile failed: '+compiled.stderr[-5000:])
@@ -137,6 +146,27 @@ def main():
             result=subprocess.run([str(binary),mode,str(task)],capture_output=True,text=True,timeout=120)
             if result.returncode!=0:raise RuntimeError('First-party native M1 mode failed: '+mode+'; exit='+str(result.returncode)+'; '+result.stdout[:160]+'; '+result.stderr[:600])
             values=json.loads(result.stdout);report['cases'].update(values)
+        if args.batch_10_store_tool:
+            try:
+                call('runtime-setup')
+                call('batch-10-store')
+                m0.verify_signature(runtime,identity,runtime_rights)
+                m0.verify_signature(app,identity,product_rights)
+                report['signaturesVerifiedBeforeAndAfter'] = True
+            finally:
+                if (task/'cleanup.json').exists():
+                    call('cleanup')
+            required = {'enrolled', 'approvalReplayRejected', 'cleaned', 'receiptMismatchRejected',
+                        'defaultOffAndNotALauncherCommand', 'userGrantStoredAndDiscoverable', 'perCallDenial',
+                        'signedStoreToolReturnedSyntheticResult', 'revocationInvalidatesOldInvocationAndResult',
+                        'updateHasNoInheritedToolAuthority', 'uninstallInvalidatesTool',
+                        'unreviewedDeclarationDoesNotChangeOrdinaryInstall'}
+            report.update(temporaryArtifactsRemoved=True, phase='batch-10-store-tool',
+                          gate='incomplete' if all(report['cases'].get(key) is True for key in required) else 'blocked')
+            with args.report.open('x') as output:
+                json.dump(report,output,indent=2)
+            print(json.dumps({'gate':report['gate'],'cases':report['cases']}))
+            return 0 if report['gate']=='incomplete' else 2
         if args.runtime_helper:
             try:
                 call('runtime-setup')
