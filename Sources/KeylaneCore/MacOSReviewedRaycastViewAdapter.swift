@@ -314,9 +314,13 @@ package enum MacOSReviewedRaycastViewAdapter {
     const getFrontmostApplication = () => desktopRead("frontmostApplication", "desktop.applications.read");
     const getApplications = path => desktopRead("applications", "desktop.applications.read", path);
     const getDefaultApplication = path => desktopRead("defaultApplication", "desktop.applications.read", path);
+    const windowWrite = "desktop.windows.write";
+    const reviewedWindow = window => grants.has(windowWrite) ? window :
+      { ...window, positionable: false, resizable: false, fullScreenSettable: false };
     const WindowManagement = Object.freeze({
-      getActiveWindow: () => desktopRead("query", "desktop.windows.active.read", "activeWindow", true),
-      getWindowsOnActiveDesktop: () => desktopRead("query", "desktop.windows.visible.read", "visibleWindows", true),
+      async getActiveWindow() { return reviewedWindow(await desktopRead("query", "desktop.windows.active.read", "activeWindow", true)); },
+      async getWindowsOnActiveDesktop() { return (await desktopRead("query", "desktop.windows.visible.read", "visibleWindows", true)).map(reviewedWindow); },
+      async setWindowBounds(options) { await desktopRead("setWindowBounds", windowWrite, JSON.stringify(options), true); },
     });
     function clipboardContent(content, options) {
       return typeof content === "string" || typeof content === "number"
@@ -400,6 +404,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       launchType: launchProps.launchType, launchContext: context, isDevelopment: false,
       canAccess(api) {
         if (api === WindowManagement) return grants.has("desktop.windows.active.read") && grants.has("desktop.windows.visible.read");
+        if (api === WindowManagement.setWindowBounds) return grants.has(windowWrite);
         if (api === WindowManagement.getActiveWindow) return grants.has("desktop.windows.active.read");
         if (api === WindowManagement.getWindowsOnActiveDesktop) return grants.has("desktop.windows.visible.read");
         return false;

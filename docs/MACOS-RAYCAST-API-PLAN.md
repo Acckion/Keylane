@@ -378,3 +378,12 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 两项使用独立命令授权。仅前台无界面调用或明确视图动作可查。返回不含窗口标题、原生窗口／进程 ID 或应用路径；只提供本次会话的临时 ID、边界和应用名称／bundle ID。读回前重查授权、会话及目标。没有伪造桌面 ID，也不提供窗口写操作。
 - `getDesktops`、`setWindowBounds` 以及浏览器标签和内容连接尚未接入。可见窗口子集不等于完整的虚拟桌面枚举，安装版实际权限、多显示器和台前调度仍待验证。参考 [窗口接口](https://developers.raycast.com/api-reference/window-management)。
 - 验证：Mac 应用构建、65 项定向 Swift 测试（另 1 项可选公网用例跳过）、81 项发布脚本测试和 109 项 Apple Development 签名运行检查通过。第 09 批新增七项签名夹具，以合成窗口覆盖两类授权、后台拒绝、无焦点窗口和视图非手势拒绝。没有读取用户实际窗口。见 [签名报告](evidence/macos-runtime-m2/batch-09-readonly-windows-signed.json) 和 [逐项记录](evidence/macos-runtime-m2/batch-09-interface-evidence.csv)。
+
+### 第 09 批续作：窗口位置、尺寸和进入全屏
+
+2026-12-03 · EXT-01-a · [草稿 PR #261](https://github.com/Acckion/Keylane/pull/261)。
+
+- `WindowManagement.setWindowBounds` 接入独立的 `desktop.windows.write` 授权。只允许修改当前前台命令先前取得的临时 ID，并且它仍对应启动器打开前应用的同一个聚焦窗口。视图命令的读取和修改分别由明确动作触发；后台、过期 ID、焦点变化及已撤销授权不允许写。读权限不会获得写入口，原生可写标记也按写授权屏蔽。
+- 支持部分位置或尺寸参数（保留其余轴），以及进入全屏。不将窗口移到屏幕外。写入按阶段重验系统授权、命令租约和焦点身份，只有系统回读确认目标后才报告成功。系统拒绝或中途撤权可能留下已完成的部分修改，不在撤权后强行回滚。
+- 不接受 `desktopId`，未接跨虚拟桌面修改与桌面枚举。不激活其他应用，不返回隐私字段，未更改商店默认授权。浏览器连接仍是独立工作。参考 [Raycast 窗口接口](https://developers.raycast.com/api-reference/window-management)。
+- 验证：Mac 构建、66 项定向 Swift 测试（1 项可选公网用例跳过）、81 项发布脚本测试以及 113 项 Apple Development 签名检查通过。新增夹具覆盖视图写入、无界面位置及全屏请求、缺写权限与过期 ID。只使用合成窗口，不实际改变用户的窗口或安装版。见 [签名记录](evidence/macos-runtime-m2/batch-09-scoped-window-write-signed.json)。

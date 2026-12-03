@@ -67,21 +67,42 @@ import os
                 let lease = OSAllocatedUnfairLock(initialState: true)
                 var launch = StoreGuestLaunchContext(arguments: ["mode": scenario])
                 launch.invocation = .init(type: scenario == "background" ? .background : .userInitiated)
-                let grants: Set<String> = scenario == "no-window" ? ["desktop.windows.active.read"]
-                    : scenario == "denied" ? ["desktop.applications.read"] : ["desktop.windows.active.read", "desktop.windows.visible.read"]
+                let grants: Set<String>
+                switch scenario {
+                case "no-window", "write-denied": grants = ["desktop.windows.active.read"]
+                case "write-allowed", "write-stale": grants = ["desktop.windows.active.read", "desktop.windows.write"]
+                case "denied": grants = ["desktop.applications.read"]
+                case "background": grants = ["desktop.windows.active.read", "desktop.windows.visible.read", "desktop.windows.write"]
+                default: grants = ["desktop.windows.active.read", "desktop.windows.visible.read"]
+                }
                 let ticket = StoreGuestRunTicket(id: UUID(), profileID: UUID(), installation: installation, receipt: receipt,
                     commandID: "extension:raycast:fixture/windows/run", capabilities: grants,
                     launchContext: launch, macOSLease: lease, liveLease: { lease.withLock { $0 } })
                 var calls = 0
                 let desktop: MacOSNoViewCapabilities.Desktop = { action, current in
                     calls += 1
-                    guard current(), scenario == "allowed", case .query(let query, nil) = action else { return nil }
-                    return windowFixture(query)
+                    guard current(), scenario == "allowed" || scenario.hasPrefix("write-") else { return nil }
+                    switch action {
+                    case .query(let query, nil): return windowFixture(query, writable: scenario.hasPrefix("write-"))
+                    case .setWindowBounds(let change):
+                        guard scenario == "write-allowed", change.id.uuidString == "00000000-0000-0000-0000-000000000001" else { return nil }
+                        switch (calls, change.bounds) {
+                        case (2, .geometry(let bounds)):
+                            let display = CGRect(x: -200, y: 0, width: 1000, height: 800)
+                            let before = CGRect(x: -40, y: 20, width: 600, height: 400)
+                            guard bounds.applying(to: before, displays: [display]) == CGRect(x: -60, y: 20, width: 600, height: 400) else { return nil }
+                        case (3, .fullscreen): break
+                        default: return nil
+                        }
+                        return Data("{}".utf8)
+                    default: return nil
+                    }
                 }
                 try await MacOSNoViewCapabilities.$desktop.withValue(desktop) {
                     try await driver.run(bytes: bytes, ticket: ticket)
                 }
-                exit(calls == (scenario == "allowed" ? 2 : scenario == "no-window" ? 1 : 0) ? 0 : 1)
+                let expected = ["allowed": 2, "no-window": 1, "write-allowed": 3, "write-denied": 1, "write-stale": 2]
+                exit(calls == expected[scenario, default: 0] ? 0 : 1)
             } catch {
                 FileHandle.standardError.write(Data(String(describing: error).utf8))
                 exit(1)
@@ -1272,11 +1293,12 @@ import os
         }
     }
 
-    private static func windowFixture(_ query: MacOSReviewedDesktopAction.Query) -> Data? {
+    private static func windowFixture(_ query: MacOSReviewedDesktopAction.Query, writable: Bool = false) -> Data? {
         guard let id = UUID(uuidString: "00000000-0000-0000-0000-000000000001"),
               let window = MacOSReviewedWindow(id: id, active: true,
                   application: .init(name: "Synthetic Window", bundleID: "fixture.editor"),
-                  frame: CGRect(x: -40, y: 20, width: 600, height: 400), fullScreen: false) else { return nil }
+                  frame: CGRect(x: -40, y: 20, width: 600, height: 400), fullScreen: false,
+                  positionable: writable, resizable: writable, fullScreenSettable: writable) else { return nil }
         if query == .activeWindow { return try? JSONEncoder().encode(window) }
         if query == .visibleWindows { return try? JSONEncoder().encode([window]) }
         return nil
@@ -1343,7 +1365,8 @@ import os
             } else if viewMode?.hasPrefix("view-production-b09-") == true {
                 Set([MacOSReviewedViewSession.capability] +
                     (viewMode == "view-production-b09-allowed" ? ["desktop.windows.active.read", "desktop.windows.visible.read"] :
-                        viewMode == "view-production-b09-active-only" ? ["desktop.windows.active.read"] : []))
+                        viewMode == "view-production-b09-active-only" ? ["desktop.windows.active.read"] :
+                        viewMode == "view-production-b09-write" ? ["desktop.windows.active.read", "desktop.windows.write"] : []))
             } else if viewMode?.hasPrefix("view-production-b08-") == true && viewMode != "view-production-b08-no-grant" {
                 Set([MacOSReviewedViewSession.capability, "files.select", "files.selection.open", "files.selection.read", "clipboard.read", "clipboard.paste"] +
                     (viewMode == "view-production-b08-history-no-cap" ? [] : ["clipboard.history.read", "files.selection.trash"]))
@@ -1430,14 +1453,22 @@ import os
             let mailbox = Session.Mailbox()
             let hasActive = !viewMode.hasSuffix("-denied")
             let hasVisible = viewMode.hasSuffix("-allowed")
+            let hasWrite = viewMode.hasSuffix("-write")
             var calls = 0
             var completed = false
             var sent = 0
             var frames: [String] = []
             let presentation = Session.Presentation(mailbox: mailbox, desktopInteraction: { action, current in
                 calls += 1
-                guard current(), case .query(let query, nil) = action else { return nil }
-                return windowFixture(query)
+                guard current() else { return nil }
+                switch action {
+                case .query(let query, nil): return windowFixture(query, writable: hasWrite)
+                case .setWindowBounds(let change):
+                    guard hasWrite, change.id.uuidString == "00000000-0000-0000-0000-000000000001",
+                          case .fullscreen = change.bounds else { return nil }
+                    return Data("{}".utf8)
+                default: return nil
+                }
             }) { frame, revision in
                 frames.append(frame.markdown)
                 let title: String
@@ -1445,9 +1476,9 @@ import os
                 case (0, "initial"): return
                 case (0, "ready"): title = "Read active"
                 case (1, "ready"): return
-                case (1, hasActive ? "active-ok" : "active-denied"): title = "Read visible"
+                case (1, hasActive ? "active-ok" : "active-denied"): title = hasWrite ? "Write window" : "Read visible"
                 case (2, hasActive ? "active-ok" : "active-denied"): return
-                case (2, hasVisible ? "visible-ok" : "visible-denied"):
+                case (2, hasWrite ? "write-ok" : hasVisible ? "visible-ok" : "visible-denied"):
                     completed = true
                     mailbox.submit(.finish, revision: revision)
                     return
@@ -1465,7 +1496,7 @@ import os
             try await Session.$presentation.withValue(presentation) {
                 try await admission.start(context, profileID: id, seal: seal, driver: driver)
             }
-            guard completed, calls == (hasActive ? (hasVisible ? 2 : 1) : 0) else {
+            guard completed, calls == (hasActive ? ((hasVisible || hasWrite) ? 2 : 1) : 0) else {
                 FileHandle.standardError.write(Data("Window frame states \(frames), host requests \(calls)\n".utf8))
                 throw CocoaError(.fileReadCorruptFile)
             }

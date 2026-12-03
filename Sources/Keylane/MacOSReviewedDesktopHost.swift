@@ -34,6 +34,11 @@ extension Delegate {
                     }
                 }
                 return await self.extensionDesktopOperation(action, url: url, target: target, current: { current() && scope() })
+            case .setWindowBounds(let change):
+                guard let window = self.window, window.isVisible else { return nil }
+                return await self.extensionDesktopWindowChange(change, target: target, scope: windows, lease: current) {
+                    scope() && window.isVisible
+                }
             case .clipboardHistory, .trash:
                 guard let window = self.window, window.isVisible else { return nil }
                 return await self.extensionDesktopConsent(interaction, title: title,
@@ -131,14 +136,26 @@ extension Delegate {
         return try? JSONEncoder().encode(result)
     }
 
+    @MainActor private func extensionWindowAccessAllowed(_ target: NSRunningApplication?) -> Bool {
+        AXIsProcessTrusted() && UserDefaults.standard.bool(forKey: WindowManagementModule.permissionKey)
+            && model.launcherModules?.isModuleEnabled(.init(rawValue: WindowManagementModule.id)) == true
+            && target?.isTerminated != true && previousApplication?.processIdentifier == target?.processIdentifier
+    }
+
+    @MainActor func extensionDesktopWindowChange(_ change: MacOSReviewedWindowChange, target: NSRunningApplication?,
+        scope: SystemNavigation.ReviewedWindowScope, lease: @escaping @Sendable () -> Bool, current: () -> Bool) async -> Data? {
+        guard let target, target.activationPolicy == .regular,
+              target.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              await SystemNavigation.shared.changeReviewedWindow(change, in: target, scope: scope, current: {
+                  current() && lease() && self.extensionWindowAccessAllowed(target)
+              }, lease: lease) else { return nil }
+        return Data("{}".utf8)
+    }
+
     @MainActor func extensionDesktopWindows(_ query: MacOSReviewedDesktopAction.Query, target: NSRunningApplication?,
         scope: SystemNavigation.ReviewedWindowScope, current: () -> Bool) async -> Data? {
         func allowed() -> Bool {
-            current() && !Task.isCancelled && AXIsProcessTrusted()
-                && UserDefaults.standard.bool(forKey: WindowManagementModule.permissionKey)
-                && model.launcherModules?.isModuleEnabled(.init(rawValue: WindowManagementModule.id)) == true
-                && target?.isTerminated != true
-                && previousApplication?.processIdentifier == target?.processIdentifier
+            current() && !Task.isCancelled && extensionWindowAccessAllowed(target)
         }
         guard query.readsWindows, allowed(),
               let result = await SystemNavigation.shared.reviewedWindows(visible: query == .visibleWindows, target: target, scope: scope),

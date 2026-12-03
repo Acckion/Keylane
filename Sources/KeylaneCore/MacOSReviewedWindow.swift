@@ -23,8 +23,12 @@ package struct MacOSReviewedWindow: Encodable, Sendable {
     let application: Application
     private let frame: CGRect
     private let fullScreen: Bool
+    private let positionable: Bool
+    private let resizable: Bool
+    private let fullScreenSettable: Bool
 
-    package init?(id: UUID, active: Bool, application: Application, frame: CGRect, fullScreen: Bool) {
+    package init?(id: UUID, active: Bool, application: Application, frame: CGRect, fullScreen: Bool,
+                  positionable: Bool = false, resizable: Bool = false, fullScreenSettable: Bool = false) {
         guard [frame.origin.x, frame.origin.y, frame.width, frame.height].allSatisfy(\.isFinite),
               frame.size.width > 0, frame.size.height > 0 else { return nil }
         self.id = id
@@ -32,6 +36,9 @@ package struct MacOSReviewedWindow: Encodable, Sendable {
         self.application = application
         self.frame = frame
         self.fullScreen = fullScreen
+        self.positionable = positionable
+        self.resizable = resizable
+        self.fullScreenSettable = fullScreenSettable
     }
 
     /// A window on another Space can share geometry with an on-screen one.
@@ -55,15 +62,63 @@ package struct MacOSReviewedWindow: Encodable, Sendable {
         try values.encode(id.uuidString, forKey: .id)
         try values.encode(active, forKey: .active)
         try values.encode(application, forKey: .application)
-        // The reviewed API currently cannot perform any of these writes.
-        try values.encode(false, forKey: .positionable)
-        try values.encode(false, forKey: .resizable)
-        try values.encode(false, forKey: .fullScreenSettable)
+        try values.encode(positionable, forKey: .positionable)
+        try values.encode(resizable, forKey: .resizable)
+        try values.encode(fullScreenSettable, forKey: .fullScreenSettable)
         if fullScreen {
             try values.encode("fullscreen", forKey: .bounds)
         } else {
             try values.encode(Bounds(position: .init(x: frame.origin.x, y: frame.origin.y),
                                     size: .init(width: frame.width, height: frame.height)), forKey: .bounds)
+        }
+    }
+}
+
+package struct MacOSReviewedWindowChange: Decodable, Sendable {
+    package struct Geometry: Decodable, Sendable {
+        struct Position: Decodable, Sendable { let x: Double?; let y: Double? }
+        struct Size: Decodable, Sendable { let width: Double?; let height: Double? }
+        let position: Position?
+        let size: Size?
+        var valid: Bool {
+            let coordinates = [position?.x, position?.y].compactMap { $0 }
+            let dimensions = [size?.width, size?.height].compactMap { $0 }
+            return (!coordinates.isEmpty || !dimensions.isEmpty)
+                && coordinates.allSatisfy { $0.isFinite && abs($0) <= 100_000 }
+                && dimensions.allSatisfy { $0.isFinite && (1...32_768).contains($0) }
+        }
+
+        package func applying(to frame: CGRect, displays: [CGRect]) -> CGRect? {
+            let next = CGRect(x: position?.x ?? frame.origin.x, y: position?.y ?? frame.origin.y,
+                              width: size?.width ?? frame.width, height: size?.height ?? frame.height)
+            guard displays.contains(where: {
+                let overlap = $0.intersection(next)
+                return !overlap.isNull && overlap.width >= min(32, next.width) && overlap.height >= min(32, next.height)
+            }) else { return nil }
+            return next
+        }
+    }
+
+    package enum Bounds: Sendable { case geometry(Geometry), fullscreen }
+    package let id: UUID
+    package let bounds: Bounds
+    package static let capability = "desktop.windows.write"
+    private enum Keys: String, CodingKey { case id, bounds, desktopId }
+
+    package init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Keys.self)
+        id = try fields.decode(UUID.self, forKey: .id)
+        guard !fields.contains(.desktopId) else {
+            throw DecodingError.dataCorruptedError(forKey: .desktopId, in: fields, debugDescription: "Desktop moves are unavailable")
+        }
+        if (try? fields.decode(String.self, forKey: .bounds)) == "fullscreen" {
+            bounds = .fullscreen
+        } else {
+            let geometry = try fields.decode(Geometry.self, forKey: .bounds)
+            guard geometry.valid else {
+                throw DecodingError.dataCorruptedError(forKey: .bounds, in: fields, debugDescription: "Invalid window bounds")
+            }
+            bounds = .geometry(geometry)
         }
     }
 }

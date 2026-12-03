@@ -119,6 +119,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             self.images.reset()
             self.clearForm()
             self.visit = nil
+            self.reviewedWindows.retire()
             self.reviewedWindows = .init()
             self.windowQueryTarget = nil
             self.frame = nil
@@ -307,6 +308,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         let current = frame
         let pageID = newFrame.detail.pageID
         if pageID != current?.detail.pageID {
+            reviewedWindows.retire()
+            reviewedWindows = .init()
             clearForm()
             listQueryTask?.cancel()
             listQueryTask = nil
@@ -603,6 +606,9 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         case .query(let query, nil) where query.readsWindows:
             return await delegate.extensionDesktopWindows(query, target: windowQueryTarget, scope: reviewedWindows, current: active)
         case .query: return nil
+        case .setWindowBounds(let change):
+            return await delegate.extensionDesktopWindowChange(change, target: windowQueryTarget, scope: reviewedWindows,
+                                                               lease: current, current: active)
         case .operation(let operation):
             let url = operation.target.flatMap { operation.kind == .browser ? URL(string: $0) : resolveDesktopFile($0) }
             guard operation.target == nil || url != nil else { return nil }

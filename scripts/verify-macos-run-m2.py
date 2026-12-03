@@ -315,7 +315,7 @@ def main():
             if args.batch_05_chmod_source:
                 modes.append('view-production-b05-chmod')
             if args.batch_09:
-                modes.extend(["view-production-b09-allowed", "view-production-b09-active-only", "view-production-b09-denied"])
+                modes.extend(["view-production-b09-allowed", "view-production-b09-active-only", "view-production-b09-denied", "view-production-b09-write"])
             if args.batch_08:
                 modes.extend(["view-production-b08-submit", "view-production-b08-read", "view-production-b08-no-grant",
                               "view-production-b08-forged", "view-production-b08-foreign", "view-production-b08-read-file",
@@ -360,7 +360,7 @@ def main():
                 cases[mode] = result.returncode == 0 and not broker.helper_pids(helper)
         if args.batch_09:
             bundle_reviewed_fixture(host, task, args.batch_03, "Batch09NoView")
-            for suffix in ["allowed", "denied", "background", "no-window"]:
+            for suffix in ["allowed", "denied", "background", "no-window", "write-allowed", "write-denied", "write-stale"]:
                 mode = "batch-09-no-view-" + suffix
                 result = subprocess.run([str(host), mode, str(task)], timeout=10, capture_output=True, text=True)
                 if result.returncode:

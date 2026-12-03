@@ -230,6 +230,7 @@ package enum MacOSReviewedRaycastAPI {
         if (api === Clipboard.read || api === Clipboard.readText) return grants.includes("clipboard.read") || grants.includes("clipboard.history.read");
         if ([getApplications, getDefaultApplication, getFrontmostApplication].includes(api)) return grants.includes("desktop.applications.read");
         if (api === WindowManagement) return grants.includes("desktop.windows.active.read") && grants.includes("desktop.windows.visible.read");
+        if (api === WindowManagement.setWindowBounds) return grants.includes(windowWrite);
         if (api === WindowManagement.getActiveWindow) return grants.includes("desktop.windows.active.read");
         if (api === WindowManagement.getWindowsOnActiveDesktop) return grants.includes("desktop.windows.visible.read");
         if (api === getSelectedFinderItems) return grants.includes("desktop.finder.selection");
@@ -325,9 +326,13 @@ package enum MacOSReviewedRaycastAPI {
     export const copyTextToClipboard = Clipboard.copy;
     export const pasteText = Clipboard.paste;
     export const clearClipboard = Clipboard.clear;
+    const windowWrite = "desktop.windows.write";
+    const reviewedWindow = window => globalThis.keylane.desktopGrants?.includes(windowWrite) ? window :
+      { ...window, positionable: false, resizable: false, fullScreenSettable: false };
     export const WindowManagement = Object.freeze({
-      async getActiveWindow() { return desktopQuery("activeWindow", "desktop.windows.active.read"); },
-      async getWindowsOnActiveDesktop() { return desktopQuery("visibleWindows", "desktop.windows.visible.read"); },
+      async getActiveWindow() { return reviewedWindow(desktopQuery("activeWindow", "desktop.windows.active.read")); },
+      async getWindowsOnActiveDesktop() { return desktopQuery("visibleWindows", "desktop.windows.visible.read").map(reviewedWindow); },
+      async setWindowBounds(options) { desktopRequest("setWindowBounds", windowWrite, JSON.stringify(options)); },
     });
     export async function getSelectedText() { return desktopQuery("selectedText", "desktop.selection.read"); }
     export async function getSelectedFinderItems() { return desktopQuery("selectedFinderItems", "desktop.finder.selection"); }

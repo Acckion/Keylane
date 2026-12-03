@@ -47,11 +47,12 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
         case trash([String])
         case operation(MacOSReviewedDesktopAction)
         case query(Query, String?)
+        case setWindowBounds(MacOSReviewedWindowChange)
 
         static let noViewCapabilities: Set<String> = ["clipboard.write", "clipboard.paste", "clipboard.clear",
             "clipboard.read", "desktop.web.open", "files.selection.open", "desktop.applications.read",
             "desktop.selection.read", "desktop.finder.selection", "clipboard.history.read", "files.selection.trash",
-            Query.activeWindow.capability, Query.visibleWindows.capability]
+            Query.activeWindow.capability, Query.visibleWindows.capability, MacOSReviewedWindowChange.capability]
 
         init?(method: String?, payload: String?) {
             guard let payload else { return nil }
@@ -70,6 +71,10 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
                       let action = try? JSONDecoder().decode(MacOSReviewedDesktopAction.self, from: Data(payload.utf8)),
                       action.valid, [.copy, .paste, .clear, .open, .openWith, .browser, .reveal, .preview].contains(action.kind) else { return nil }
                 self = .operation(action)
+            case "setWindowBounds":
+                guard payload.utf8.count <= 512,
+                      let change = try? JSONDecoder().decode(MacOSReviewedWindowChange.self, from: Data(payload.utf8)) else { return nil }
+                self = .setWindowBounds(change)
             case "query":
                 let parts = payload.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
                 guard let name = parts.first, let query = Query(rawValue: String(name)), query != .readFile else { return nil }
@@ -87,11 +92,12 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
             case .trash: "files.selection.trash"
             case .operation(let action): action.capability
             case .query(let query, _): query.capability
+            case .setWindowBounds: MacOSReviewedWindowChange.capability
             }
         }
     }
 
-    static let queryCapabilities: Set<String> = ["clipboard.read", "desktop.selection.read", "desktop.applications.read", "desktop.finder.selection", "files.selection.read", "clipboard.history.read", Query.activeWindow.capability, Query.visibleWindows.capability]
+    static let queryCapabilities: Set<String> = ["clipboard.read", "desktop.selection.read", "desktop.applications.read", "desktop.finder.selection", "files.selection.read", "clipboard.history.read", Query.activeWindow.capability, Query.visibleWindows.capability, MacOSReviewedWindowChange.capability]
 
     var valid: Bool {
         if let application {

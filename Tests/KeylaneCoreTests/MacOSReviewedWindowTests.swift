@@ -46,4 +46,25 @@ final class MacOSReviewedWindowTests: XCTestCase {
         XCTAssertNil(Desktop(method: "query", payload: "activeWindow:42"))
         XCTAssertNil(Desktop(method: "query", payload: "visibleWindows:/selection/00000000-0000-0000-0000-000000000001"))
     }
+    func testWindowMutationValidationAndPartialGeometry() throws {
+        typealias Interaction = MacOSReviewedDesktopAction.Interaction
+        let id = "00000000-0000-0000-0000-000000000001"
+        func decode(_ bounds: String, extra: String = "") -> Interaction? {
+            .init(method: "setWindowBounds", payload: "{\"id\":\"\(id)\",\"bounds\":\(bounds)\(extra)}")
+        }
+        let valid = try XCTUnwrap(decode(#"{"position":{"x":-100},"size":{"height":300}}"#))
+        guard case .setWindowBounds(let change) = valid, case .geometry(let patch) = change.bounds else {
+            return XCTFail("Unexpected desktop protocol")
+        }
+        XCTAssertEqual(valid.capability, "desktop.windows.write")
+        let display = CGRect(x: -500, y: 0, width: 1000, height: 1000)
+        let original = CGRect(x: 80, y: 40, width: 450, height: 600)
+        XCTAssertEqual(patch.applying(to: original, displays: [display]), CGRect(x: -100, y: 40, width: 450, height: 300))
+        XCTAssertNil(patch.applying(to: original, displays: [CGRect(x: 1000, y: 0, width: 1000, height: 1000)]))
+        XCTAssertNotNil(decode(#""fullscreen""#))
+        XCTAssertNil(decode(#"{}"#))
+        XCTAssertNil(decode(#"{"size":{"width":0}}"#))
+        XCTAssertNil(decode(#"{"position":{"x":500000}}"#))
+        XCTAssertNil(decode(#""fullscreen""#, extra: #","desktopId":"foreign""#))
+    }
 }

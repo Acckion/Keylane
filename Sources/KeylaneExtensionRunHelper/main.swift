@@ -193,7 +193,7 @@ private func evaluate() throws -> Bool {
         var sequence = 0
         let desktop: @convention(block) (JSValue, JSValue) -> String? = { methodValue, payloadValue in
             guard !failed, sequence < 8, methodValue.isString, payloadValue.isString,
-                  let method = methodValue.toString(), ["operation", "query", "clipboardHistory", "trash"].contains(method),
+                  let method = methodValue.toString(), ["operation", "query", "clipboardHistory", "trash", "setWindowBounds"].contains(method),
                   let payload = payloadValue.toString(), payload.utf8.count <= 16 * 1024 else { return nil }
             do {
                 sequence += 1

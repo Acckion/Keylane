@@ -167,7 +167,14 @@ final class SystemNavigation {
     /// Retain opaque IDs only within one command visit; the navigation queue
     /// owns both the AX elements and their identities.
     final class ReviewedWindowScope: @unchecked Sendable {
+        private let lifetime = NavigationScanRequest()
         fileprivate var identities: [(AXUIElement, UUID)] = []
+        fileprivate var isCurrent: Bool { !lifetime.isCancelled }
+        func retire() { lifetime.cancel() }
+
+        fileprivate func contains(_ id: UUID, window: AXUIElement) -> Bool {
+            identities.contains { $0.1 == id && CFEqual($0.0, window) }
+        }
 
         fileprivate func identity(for window: AXUIElement) -> UUID {
             if let found = identities.first(where: { CFEqual($0.0, window) }) { return found.1 }
@@ -179,7 +186,7 @@ final class SystemNavigation {
     }
 
     @MainActor func reviewedWindows(visible: Bool, target: NSRunningApplication?, scope: ReviewedWindowScope) async -> [MacOSReviewedWindow]? {
-        guard AXIsProcessTrusted(), !Task.isCancelled else { return nil }
+        guard AXIsProcessTrusted(), !Task.isCancelled, scope.isCurrent else { return nil }
         let displays = Self.displayFrames()
         let targetPID = target.flatMap { $0.isTerminated || $0.isHidden ? nil : $0.processIdentifier }
         let sourceApps = visible ? NSWorkspace.shared.runningApplications : (target.map { [$0] } ?? [])
@@ -189,7 +196,7 @@ final class SystemNavigation {
         return await withTaskCancellationHandler {
             await withCheckedContinuation { completion in
                 queue.async {
-                    guard AXIsProcessTrusted(), !request.isCancelled else { completion.resume(returning: nil); return }
+                    guard AXIsProcessTrusted(), !request.isCancelled, scope.isCurrent else { completion.resume(returning: nil); return }
                     let focused = targetPID.flatMap { pid in
                         apps.contains(where: { $0.processIdentifier == pid }) ? self.focusedWindow(pid: pid, displays: displays) : nil
                     }
@@ -197,7 +204,10 @@ final class SystemNavigation {
                         let name = app.localizedName ?? app.bundleIdentifier ?? ""
                         let isFullScreen = self.value(window, "AXFullScreen") as? Bool == true
                         return MacOSReviewedWindow(id: scope.identity(for: window), active: active,
-                            application: .init(name: name, bundleID: app.bundleIdentifier), frame: frame, fullScreen: isFullScreen)
+                            application: .init(name: name, bundleID: app.bundleIdentifier), frame: frame, fullScreen: isFullScreen,
+                            positionable: active && !isFullScreen && self.reviewedSettable(window, kAXPositionAttribute),
+                            resizable: active && !isFullScreen && self.reviewedSettable(window, kAXSizeAttribute),
+                            fullScreenSettable: active && self.reviewedSettable(window, "AXFullScreen"))
                     }
                     if !visible {
                         guard let focused, let app = apps.first, !request.isCancelled,
@@ -245,6 +255,90 @@ final class SystemNavigation {
         } onCancel: {
             request.cancel()
         }
+    }
+
+    private func reviewedSettable(_ window: AXUIElement, _ attribute: String) -> Bool {
+        var settable = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(window, attribute as CFString, &settable) == .success && settable.boolValue
+    }
+
+    @MainActor func changeReviewedWindow(_ change: MacOSReviewedWindowChange, in app: NSRunningApplication,
+        scope: ReviewedWindowScope, current: () -> Bool, lease: @escaping @Sendable () -> Bool) async -> Bool {
+        let pid = app.processIdentifier
+        let visibleDisplays = Self.displayFrames()
+        let request = NavigationScanRequest()
+        func stage<T>(_ work: @escaping (WindowTarget, () -> Bool) -> T?) async -> T? {
+            guard current(), !Task.isCancelled, !app.isTerminated, !app.isHidden else { return nil }
+            return await withCheckedContinuation { continuation in
+                queue.async {
+                    func authorized() -> Bool { !request.isCancelled && scope.isCurrent && lease() && AXIsProcessTrusted() }
+                    func sameWindow(_ expected: AXUIElement) -> Bool {
+                        guard authorized(), let focused = self.element(self.applicationElement(pid), kAXFocusedWindowAttribute),
+                              CFEqual(focused, expected) else { return false }
+                        return authorized()
+                    }
+                    guard authorized(), let target = self.focusedWindow(pid: pid, displays: visibleDisplays),
+                          scope.contains(change.id, window: target.window), authorized(),
+                          self.value(target.window, kAXMinimizedAttribute) as? Bool != true else {
+                        continuation.resume(returning: nil); return
+                    }
+                    continuation.resume(returning: work(target, { sameWindow(target.window) }))
+                }
+            }
+        }
+
+        return await withTaskCancellationHandler {
+            switch change.bounds {
+            case .fullscreen:
+                let asked: Bool? = await stage { target, recheck in
+                    if self.value(target.window, "AXFullScreen") as? Bool == true { return recheck() }
+                    guard self.reviewedSettable(target.window, "AXFullScreen"), recheck() else { return false }
+                    return self.setFlag(true, key: "AXFullScreen", on: target.window)
+                }
+                guard asked == true else { return false }
+                for _ in 0..<10 {
+                    let observed: Bool? = await stage { target, recheck in
+                        self.value(target.window, "AXFullScreen") as? Bool == true && recheck()
+                    }
+                    if observed == true { return current() && !Task.isCancelled }
+                    guard current(), !Task.isCancelled else { return false }
+                    try? await Task.sleep(for: .milliseconds(90))
+                }
+                return false
+            case .geometry(let geometry):
+                let planned: CGRect? = await stage { target, recheck in
+                    guard self.value(target.window, "AXFullScreen") as? Bool != true,
+                          let destination = geometry.applying(to: target.frame, displays: visibleDisplays),
+                          (target.frame.origin == destination.origin || self.reviewedSettable(target.window, kAXPositionAttribute)),
+                          (target.frame.size == destination.size || self.reviewedSettable(target.window, kAXSizeAttribute)),
+                          recheck() else { return nil }
+                    return destination
+                }
+                guard let planned else { return false }
+                // Match the existing native geometry order. Do not attempt a
+                // rollback if a later stage fails or authorization is retired.
+                let moved: Bool? = await stage { target, recheck in
+                    guard self.value(target.window, "AXFullScreen") as? Bool != true, recheck() else { return false }
+                    guard target.frame.origin != planned.origin else { return true }
+                    var position = planned.origin
+                    guard let coordinate = AXValueCreate(.cgPoint, &position) else { return false }
+                    return AXUIElementSetAttributeValue(target.window, kAXPositionAttribute as CFString, coordinate) == .success
+                }
+                guard moved == true else { return false }
+                let resized: Bool? = await stage { target, recheck in
+                    guard self.value(target.window, "AXFullScreen") as? Bool != true, recheck() else { return false }
+                    guard target.frame.size != planned.size else { return true }
+                    var size = planned.size
+                    guard let dimensions = AXValueCreate(.cgSize, &size) else { return false }
+                    return AXUIElementSetAttributeValue(target.window, kAXSizeAttribute as CFString, dimensions) == .success
+                }
+                guard resized == true else { return false }
+                let verified: Bool? = await stage { target, recheck in
+                    self.framesMatch(target.frame, planned) && recheck()
+                }
+                return verified == true && current() && !Task.isCancelled
+            }
+        } onCancel: { request.cancel() }
     }
 
     func clearWindowPlacementHistory() { queue.async { self.previousFrames.removeAll() } }

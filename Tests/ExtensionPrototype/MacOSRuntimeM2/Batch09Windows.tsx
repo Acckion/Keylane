@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 export default function WindowRead() {
   const [state, setState] = useState("initial");
+  const [windowID, setWindowID] = useState("");
   useEffect(() => {
     WindowManagement.getActiveWindow().then(() => setState("unexpected"), () => setState("ready"));
   }, []);
@@ -10,9 +11,17 @@ export default function WindowRead() {
     <Action title="Read active" onAction={async () => {
       try {
         const result = await WindowManagement.getActiveWindow();
-        setState(result.active && result.bounds.position.x === -40 && !result.positionable &&
+        setWindowID(result.id);
+        setState(result.active && result.bounds.position.x === -40 &&
+          result.positionable === environment.canAccess(WindowManagement.setWindowBounds) &&
           !("desktopId" in result) && environment.canAccess(WindowManagement.getActiveWindow) ? "active-ok" : "unexpected");
       } catch { setState("active-denied"); }
+    }} />
+    <Action title="Write window" onAction={async () => {
+      try {
+        await WindowManagement.setWindowBounds({ id: windowID, bounds: "fullscreen" });
+        setState("write-ok");
+      } catch { setState("write-denied"); }
     }} />
     <Action title="Read visible" onAction={async () => {
       try {
