@@ -369,3 +369,12 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - [原 CI](https://github.com/Acckion/Keylane/actions/runs/46882447926) 的 AI 集成已通过。串行 `Checks` 达到 50 分钟上限，在命名剪贴板与预览这一步取消，后续步骤未执行。
 - 文件搜索的独立夹具继续各自编译、运行，并各用单独临时数据目录。同一 CI 作业只编译一次夹具共用的 `KeylaneCore`，只从同提交、同架构、同优化级别且核心源码未改动的检出中复用，不跨作业存储。无窗口文件面板路由回归也加入常规 CI。
 - 本机用共享产物完整运行十个文件夹具，含实际 FSEvents 的合成目录测试。优化级别不匹配的产物按预期拒绝。无窗口路由和 81 项发布脚本回归通过。这不是新提交的 GitHub 全量验收。
+
+## 第 09 批首段：只读窗口
+
+2026-12-03 · EXT-01-a · [草稿 PR #261](https://github.com/Acckion/Keylane/pull/261)。前置 CI 在 `e1e8f3b3` [通过](https://github.com/Acckion/Keylane/actions/runs/46995401780)。
+
+- `WindowManagement.getActiveWindow()` 读取启动器之前应用的焦点窗口，找不到时拒绝。`getWindowsOnActiveDesktop()` 仅报告当前屏幕上可唯一确认的普通应用窗口，排除本应用、已最小化和歧义窗口，最多 16 个。复用宿主已有 AX 队列、系统授权与窗口管理开关；不弹系统授权框。
+- 两项使用独立命令授权。仅前台无界面调用或明确视图动作可查。返回不含窗口标题、原生窗口／进程 ID 或应用路径；只提供本次会话的临时 ID、边界和应用名称／bundle ID。读回前重查授权、会话及目标。没有伪造桌面 ID，也不提供窗口写操作。
+- `getDesktops`、`setWindowBounds` 以及浏览器标签和内容连接尚未接入。可见窗口子集不等于完整的虚拟桌面枚举，安装版实际权限、多显示器和台前调度仍待验证。参考 [窗口接口](https://developers.raycast.com/api-reference/window-management)。
+- 验证：Mac 应用构建、65 项定向 Swift 测试（另 1 项可选公网用例跳过）、81 项发布脚本测试和 109 项 Apple Development 签名运行检查通过。第 09 批新增七项签名夹具，以合成窗口覆盖两类授权、后台拒绝、无焦点窗口和视图非手势拒绝。没有读取用户实际窗口。见 [签名报告](evidence/macos-runtime-m2/batch-09-readonly-windows-signed.json) 和 [逐项记录](evidence/macos-runtime-m2/batch-09-interface-evidence.csv)。

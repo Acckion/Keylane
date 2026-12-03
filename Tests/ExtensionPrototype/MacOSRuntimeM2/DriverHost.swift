@@ -27,7 +27,7 @@ import os
                     try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try file.body.write(to: path, options: .withoutOverwriting)
                 }
-                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch04HTTPMethods", "Batch04HTTPAuth", "Batch04Stream", "Batch04SelectedSQLite", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch06FormState", "Batch07Menu", "Batch07Countdown", "Batch08Desktop"] {
+                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch04HTTPMethods", "Batch04HTTPAuth", "Batch04Stream", "Batch04SelectedSQLite", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch06FormState", "Batch07Menu", "Batch07Countdown", "Batch08Desktop", "Batch09Windows"] {
                     try MacOSReviewedRaycastViewAdapter.wrapper(command: name + ".tsx")
                         .write(to: scratch.appendingPathComponent(name + "Entry.mjs"), options: .withoutOverwriting)
                 }
@@ -57,6 +57,36 @@ import os
                                                  storage: mode.hasPrefix("batch-02-") || mode.hasPrefix("view-production-b04-")
                                                     || mode.hasPrefix("batch-04-cache-") || mode.hasPrefix("view-production-b04-auth-") || mode.hasPrefix("view-production-b05-persist") || mode.hasPrefix("view-production-b06-form-state") ? .init(root: scratch) : nil,
                                                  network: network)
+        if mode.hasPrefix("batch-09-no-view-") {
+            do {
+                let scenario = String(mode.dropFirst("batch-09-no-view-".count))
+                let bytes = try Data(contentsOf: scratch.appendingPathComponent("Batch09NoView.js"))
+                let installation = StoreRuntimeBridge.Installation(id: UUID().uuidString, generation: 1)
+                let receipt = StoreRuntimeBridge.Receipt(provenance: .init(installation: installation,
+                    entry: "src/main.js", projectDigest: "", runtimeDigest: ""), artifactDigest: MacOSExtensionBuild.hash(bytes))
+                let lease = OSAllocatedUnfairLock(initialState: true)
+                var launch = StoreGuestLaunchContext(arguments: ["mode": scenario])
+                launch.invocation = .init(type: scenario == "background" ? .background : .userInitiated)
+                let grants: Set<String> = scenario == "no-window" ? ["desktop.windows.active.read"]
+                    : scenario == "denied" ? ["desktop.applications.read"] : ["desktop.windows.active.read", "desktop.windows.visible.read"]
+                let ticket = StoreGuestRunTicket(id: UUID(), profileID: UUID(), installation: installation, receipt: receipt,
+                    commandID: "extension:raycast:fixture/windows/run", capabilities: grants,
+                    launchContext: launch, macOSLease: lease, liveLease: { lease.withLock { $0 } })
+                var calls = 0
+                let desktop: MacOSNoViewCapabilities.Desktop = { action, current in
+                    calls += 1
+                    guard current(), scenario == "allowed", case .query(let query, nil) = action else { return nil }
+                    return windowFixture(query)
+                }
+                try await MacOSNoViewCapabilities.$desktop.withValue(desktop) {
+                    try await driver.run(bytes: bytes, ticket: ticket)
+                }
+                exit(calls == (scenario == "allowed" ? 2 : scenario == "no-window" ? 1 : 0) ? 0 : 1)
+            } catch {
+                FileHandle.standardError.write(Data(String(describing: error).utf8))
+                exit(1)
+            }
+        }
         if mode.hasPrefix("batch-08-no-view-") {
             do {
                 let scenario = String(mode.dropFirst("batch-08-no-view-".count))
@@ -1242,6 +1272,16 @@ import os
         }
     }
 
+    private static func windowFixture(_ query: MacOSReviewedDesktopAction.Query) -> Data? {
+        guard let id = UUID(uuidString: "00000000-0000-0000-0000-000000000001"),
+              let window = MacOSReviewedWindow(id: id, active: true,
+                  application: .init(name: "Synthetic Window", bundleID: "fixture.editor"),
+                  frame: CGRect(x: -40, y: 20, width: 600, height: 400), fullScreen: false) else { return nil }
+        if query == .activeWindow { return try? JSONEncoder().encode(window) }
+        if query == .visibleWindows { return try? JSONEncoder().encode([window]) }
+        return nil
+    }
+
     private static func runThroughRegistry(driver: MacOSRestrictedNoViewDriver, scratch: URL, withCapabilities: Bool, viewMode: String? = nil) async throws {
         let key = P256.Signing.PrivateKey(), id = UUID(), revision = String(repeating: "a", count: 40)
         let source = try RaycastStoreSource(slug: "m2-fixture", catalog: .init(revision: revision, slugs: ["m2-fixture"]))
@@ -1265,6 +1305,7 @@ import os
                 else if viewMode.hasPrefix("view-production-b05-persist") { "Batch05DropdownStorage.js" }
                 else if viewMode == "view-production-b07-countdown" { "Batch07Countdown.js" }
                 else if viewMode.hasPrefix("view-production-b07-") { "Batch07Menu.js" }
+                else if viewMode.hasPrefix("view-production-b09-") { "Batch09Windows.js" }
                 else if viewMode.hasPrefix("view-production-b08-") { "Batch08Desktop.js" }
                 else if viewMode.hasPrefix("view-production-b06-form-state") { "Batch06FormState.js" }
                 else if viewMode.hasPrefix("view-production-b06-") { "Batch06GridForm.js" }
@@ -1299,6 +1340,10 @@ import os
                      MacOSNoViewCapabilities.openPreferences, MacOSNoViewCapabilities.commandMetadata])
             } else if viewMode?.hasPrefix("view-production-b07-") == true {
                 Set([MacOSReviewedViewSession.capability, MacOSReviewedHTTP.capability, MacOSNoViewCapabilities.commandMetadata])
+            } else if viewMode?.hasPrefix("view-production-b09-") == true {
+                Set([MacOSReviewedViewSession.capability] +
+                    (viewMode == "view-production-b09-allowed" ? ["desktop.windows.active.read", "desktop.windows.visible.read"] :
+                        viewMode == "view-production-b09-active-only" ? ["desktop.windows.active.read"] : []))
             } else if viewMode?.hasPrefix("view-production-b08-") == true && viewMode != "view-production-b08-no-grant" {
                 Set([MacOSReviewedViewSession.capability, "files.select", "files.selection.open", "files.selection.read", "clipboard.read", "clipboard.paste"] +
                     (viewMode == "view-production-b08-history-no-cap" ? [] : ["clipboard.history.read", "files.selection.trash"]))
@@ -1378,6 +1423,52 @@ import os
                                                                  artifact: artifact, registry: registry)
         if let viewMode, viewMode.hasPrefix("view-production-b07-") {
             try await exerciseMenu(mode: viewMode, admission: admission, context: context, profileID: id, seal: seal, driver: driver)
+            return
+        }
+        if let viewMode, viewMode.hasPrefix("view-production-b09-") {
+            typealias Session = MacOSReviewedViewSession
+            let mailbox = Session.Mailbox()
+            let hasActive = !viewMode.hasSuffix("-denied")
+            let hasVisible = viewMode.hasSuffix("-allowed")
+            var calls = 0
+            var completed = false
+            var sent = 0
+            var frames: [String] = []
+            let presentation = Session.Presentation(mailbox: mailbox, desktopInteraction: { action, current in
+                calls += 1
+                guard current(), case .query(let query, nil) = action else { return nil }
+                return windowFixture(query)
+            }) { frame, revision in
+                frames.append(frame.markdown)
+                let title: String
+                switch (sent, frame.markdown) {
+                case (0, "initial"): return
+                case (0, "ready"): title = "Read active"
+                case (1, "ready"): return
+                case (1, hasActive ? "active-ok" : "active-denied"): title = "Read visible"
+                case (2, hasActive ? "active-ok" : "active-denied"): return
+                case (2, hasVisible ? "visible-ok" : "visible-denied"):
+                    completed = true
+                    mailbox.submit(.finish, revision: revision)
+                    return
+                default:
+                    mailbox.submit(.finish, revision: revision)
+                    return
+                }
+                guard let action = frame.actions.first(where: { $0.title == title }),
+                      mailbox.submit(.action(.action(action.id)), revision: revision) else {
+                    mailbox.submit(.finish, revision: revision)
+                    return
+                }
+                sent += 1
+            }
+            try await Session.$presentation.withValue(presentation) {
+                try await admission.start(context, profileID: id, seal: seal, driver: driver)
+            }
+            guard completed, calls == (hasActive ? (hasVisible ? 2 : 1) : 0) else {
+                FileHandle.standardError.write(Data("Window frame states \(frames), host requests \(calls)\n".utf8))
+                throw CocoaError(.fileReadCorruptFile)
+            }
             return
         }
         if let viewMode, viewMode.hasPrefix("view-production-b08-") {

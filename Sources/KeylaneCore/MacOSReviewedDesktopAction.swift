@@ -25,16 +25,19 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
     ]
 
     package enum Query: String, Sendable {
-        case clipboard, selectedText, selectedFinderItems, frontmostApplication, applications, defaultApplication, readFile
+        case clipboard, selectedText, selectedFinderItems, frontmostApplication, applications, defaultApplication, readFile, activeWindow, visibleWindows
         var capability: String {
             switch self {
             case .clipboard: "clipboard.read"
             case .readFile: "files.selection.read"
             case .selectedFinderItems: "desktop.finder.selection"
             case .selectedText: "desktop.selection.read"
+            case .activeWindow: "desktop.windows.active.read"
+            case .visibleWindows: "desktop.windows.visible.read"
             default: "desktop.applications.read"
             }
         }
+        package var readsWindows: Bool { self == .activeWindow || self == .visibleWindows }
         var requiresFile: Bool { self == .defaultApplication || self == .readFile }
         var acceptsFile: Bool { requiresFile || self == .applications }
     }
@@ -47,7 +50,8 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
 
         static let noViewCapabilities: Set<String> = ["clipboard.write", "clipboard.paste", "clipboard.clear",
             "clipboard.read", "desktop.web.open", "files.selection.open", "desktop.applications.read",
-            "desktop.selection.read", "desktop.finder.selection", "clipboard.history.read", "files.selection.trash"]
+            "desktop.selection.read", "desktop.finder.selection", "clipboard.history.read", "files.selection.trash",
+            Query.activeWindow.capability, Query.visibleWindows.capability]
 
         init?(method: String?, payload: String?) {
             guard let payload else { return nil }
@@ -87,7 +91,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
         }
     }
 
-    static let queryCapabilities: Set<String> = ["clipboard.read", "desktop.selection.read", "desktop.applications.read", "desktop.finder.selection", "files.selection.read", "clipboard.history.read"]
+    static let queryCapabilities: Set<String> = ["clipboard.read", "desktop.selection.read", "desktop.applications.read", "desktop.finder.selection", "files.selection.read", "clipboard.history.read", Query.activeWindow.capability, Query.visibleWindows.capability]
 
     var valid: Bool {
         if let application {

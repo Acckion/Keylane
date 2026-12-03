@@ -164,6 +164,89 @@ final class SystemNavigation {
         }
     }
 
+    /// Retain opaque IDs only within one command visit; the navigation queue
+    /// owns both the AX elements and their identities.
+    final class ReviewedWindowScope: @unchecked Sendable {
+        fileprivate var identities: [(AXUIElement, UUID)] = []
+
+        fileprivate func identity(for window: AXUIElement) -> UUID {
+            if let found = identities.first(where: { CFEqual($0.0, window) }) { return found.1 }
+            let id = UUID()
+            if identities.count == 64 { identities.removeFirst() }
+            identities.append((window, id))
+            return id
+        }
+    }
+
+    @MainActor func reviewedWindows(visible: Bool, target: NSRunningApplication?, scope: ReviewedWindowScope) async -> [MacOSReviewedWindow]? {
+        guard AXIsProcessTrusted(), !Task.isCancelled else { return nil }
+        let displays = Self.displayFrames()
+        let targetPID = target.flatMap { $0.isTerminated || $0.isHidden ? nil : $0.processIdentifier }
+        let sourceApps = visible ? NSWorkspace.shared.runningApplications : (target.map { [$0] } ?? [])
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let apps = sourceApps.filter { $0.activationPolicy == .regular && !$0.isTerminated && !$0.isHidden && $0.processIdentifier != ownPID }
+        let request = NavigationScanRequest()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { completion in
+                queue.async {
+                    guard AXIsProcessTrusted(), !request.isCancelled else { completion.resume(returning: nil); return }
+                    let focused = targetPID.flatMap { pid in
+                        apps.contains(where: { $0.processIdentifier == pid }) ? self.focusedWindow(pid: pid, displays: displays) : nil
+                    }
+                    func project(_ window: AXUIElement, app: NSRunningApplication, frame: CGRect, active: Bool) -> MacOSReviewedWindow? {
+                        let name = app.localizedName ?? app.bundleIdentifier ?? ""
+                        let isFullScreen = self.value(window, "AXFullScreen") as? Bool == true
+                        return MacOSReviewedWindow(id: scope.identity(for: window), active: active,
+                            application: .init(name: name, bundleID: app.bundleIdentifier), frame: frame, fullScreen: isFullScreen)
+                    }
+                    if !visible {
+                        guard let focused, let app = apps.first, !request.isCancelled,
+                              let result = project(focused.window, app: app, frame: focused.frame, active: true)
+                        else { completion.resume(returning: nil); return }
+                        completion.resume(returning: request.isCancelled ? nil : [result])
+                        return
+                    }
+                    let onScreen = Self.visibleWindows()
+                    let deadline = ProcessInfo.processInfo.systemUptime + 2
+                    var result: [MacOSReviewedWindow] = []
+                    for app in apps {
+                        let pid = app.processIdentifier
+                        guard !request.isCancelled, ProcessInfo.processInfo.systemUptime < deadline else {
+                            completion.resume(returning: nil); return
+                        }
+                        guard let matches = onScreen[pid] else { continue }
+                        let windows = self.value(self.applicationElement(pid), kAXWindowsAttribute) as? [AXUIElement] ?? []
+                        guard windows.count <= 64 else { continue }
+                        var candidates: [(window: AXUIElement, frame: CGRect)] = []
+                        for window in windows {
+                            guard !request.isCancelled, ProcessInfo.processInfo.systemUptime < deadline else {
+                                completion.resume(returning: nil); return
+                            }
+                            guard let frame = self.frame(of: window),
+                                  self.value(window, kAXMinimizedAttribute) as? Bool != true else { continue }
+                            candidates.append((window, frame))
+                        }
+                        let indices = MacOSReviewedWindow.uniquelyVisibleIndices(candidates: candidates.map(\.frame), onScreen: matches)
+                        for index in indices {
+                            guard !request.isCancelled, ProcessInfo.processInfo.systemUptime < deadline else {
+                                completion.resume(returning: nil); return
+                            }
+                            let candidate = candidates[index]
+                            guard let value = project(candidate.window, app: app, frame: candidate.frame,
+                                      active: pid == targetPID && focused.map { CFEqual($0.window, candidate.window) } == true)
+                            else { continue }
+                            result.append(value)
+                            if result.count == 16 { completion.resume(returning: result); return }
+                        }
+                    }
+                    completion.resume(returning: request.isCancelled ? nil : result)
+                }
+            }
+        } onCancel: {
+            request.cancel()
+        }
+    }
+
     func clearWindowPlacementHistory() { queue.async { self.previousFrames.removeAll() } }
 
     private func focusedWindow(pid: pid_t, displays: [CGRect]) -> WindowTarget? {

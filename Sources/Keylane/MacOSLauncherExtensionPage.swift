@@ -21,6 +21,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private var fieldEvents: [(id: String, value: FieldValue, kind: FieldEventKind)] = []
     private var submitID: String?
     private var externalSelection = MacOSReviewedFileSelection()
+    private var reviewedWindows = SystemNavigation.ReviewedWindowScope()
+    private var windowQueryTarget: NSRunningApplication?
     private var fileSelection = MacOSReviewedFileSelection()
     @Published private var selectedFiles: [String: [String]] = [:]
     private var desktopSheet: (id: UUID, window: NSWindow)?
@@ -117,6 +119,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             self.images.reset()
             self.clearForm()
             self.visit = nil
+            self.reviewedWindows = .init()
+            self.windowQueryTarget = nil
             self.frame = nil
         }
         result.badgeTitle = { self.frame?.detail.navigationTitle ?? self.command.title }
@@ -143,6 +147,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         frame = nil
         let id = UUID()
         visit = id
+        reviewedWindows = .init()
+        windowQueryTarget = delegate?.previousApplication
         let mailbox = MacOSReviewedViewSession.Mailbox()
         let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, isActive: { [weak self] in
             guard let self, let delegate = self.delegate else { return false }
@@ -594,6 +600,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
         guard active() else { return nil }
         switch action {
+        case .query(let query, nil) where query.readsWindows:
+            return await delegate.extensionDesktopWindows(query, target: windowQueryTarget, scope: reviewedWindows, current: active)
         case .query: return nil
         case .operation(let operation):
             let url = operation.target.flatMap { operation.kind == .browser ? URL(string: $0) : resolveDesktopFile($0) }

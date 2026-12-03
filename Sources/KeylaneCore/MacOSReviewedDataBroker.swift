@@ -90,7 +90,7 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                 case .desktop:
                     guard command.id > issued, occupied.count < 8, command.headers == nil,
                           let query = command.method.flatMap(MacOSReviewedDesktopAction.Query.init(rawValue:)),
-                          (!query.requiresFile || command.url != nil), (query.acceptsFile || command.url == nil),
+                          !query.readsWindows, (!query.requiresFile || command.url != nil), (query.acceptsFile || command.url == nil),
                           command.url.map(MacOSReviewedFileSelection.isToken) ?? true else {
                         throw MacOSReviewedViewSession.Failure.invalidReply
                     }

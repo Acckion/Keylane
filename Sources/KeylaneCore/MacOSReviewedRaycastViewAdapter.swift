@@ -112,7 +112,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     private static let api = #"""
     import runtime from "@keylane/reviewed-view";
     export { Cache, __keylaneReadCacheIndex } from "@keylane/reviewed-view/cache.js";
-    export const { __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
+    export const { __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
       ActionPanelSubmenu, PushAction, confirmAlert, Toast, ToastStyle, showToast, render,
       showHUD, closeMainWindow, clearSearchBar, popToRoot,
       useNavigation, useActionPanel, useId } = runtime;
@@ -314,6 +314,10 @@ package enum MacOSReviewedRaycastViewAdapter {
     const getFrontmostApplication = () => desktopRead("frontmostApplication", "desktop.applications.read");
     const getApplications = path => desktopRead("applications", "desktop.applications.read", path);
     const getDefaultApplication = path => desktopRead("defaultApplication", "desktop.applications.read", path);
+    const WindowManagement = Object.freeze({
+      getActiveWindow: () => desktopRead("query", "desktop.windows.active.read", "activeWindow", true),
+      getWindowsOnActiveDesktop: () => desktopRead("query", "desktop.windows.visible.read", "visibleWindows", true),
+    });
     function clipboardContent(content, options) {
       return typeof content === "string" || typeof content === "number"
         ? { text: String(content), concealed: options?.concealed }
@@ -393,7 +397,13 @@ package enum MacOSReviewedRaycastViewAdapter {
       launchContext: context, fallbackText: host.fallbackText });
     const environment = Object.freeze({ ...host.identity, commandName: host.identity?.entryPointName,
       entryPointMode: host.mode ?? "view", commandMode: host.mode ?? "view", entryPointType: "command",
-      launchType: launchProps.launchType, launchContext: context, isDevelopment: false });
+      launchType: launchProps.launchType, launchContext: context, isDevelopment: false,
+      canAccess(api) {
+        if (api === WindowManagement) return grants.has("desktop.windows.active.read") && grants.has("desktop.windows.visible.read");
+        if (api === WindowManagement.getActiveWindow) return grants.has("desktop.windows.active.read");
+        if (api === WindowManagement.getWindowsOnActiveDesktop) return grants.has("desktop.windows.visible.read");
+        return false;
+      } });
     function getPreferenceValues() {
       if (!grants.has("preferences.read")) throw new Error("Preferences are unavailable");
       return JSON.parse(host.preferencesJSON ?? "{}");
@@ -663,7 +673,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       });
       return settle();
     }
-    module.exports = { __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
+    module.exports = { __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
       FormCheckbox: Form.Checkbox, FormDatePicker: Form.DatePicker, FormDropdown: Form.Dropdown,
       FormDropdownItem: Form.Dropdown.Item, FormDropdownSection: Form.Dropdown.Section,
       FormSeparator: Form.Separator, FormTagPicker: Form.TagPicker, FormTagPickerItem: Form.TagPicker.Item,

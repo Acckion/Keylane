@@ -229,6 +229,9 @@ package enum MacOSReviewedRaycastAPI {
         if (api === Clipboard.clear) return grants.includes("clipboard.clear");
         if (api === Clipboard.read || api === Clipboard.readText) return grants.includes("clipboard.read") || grants.includes("clipboard.history.read");
         if ([getApplications, getDefaultApplication, getFrontmostApplication].includes(api)) return grants.includes("desktop.applications.read");
+        if (api === WindowManagement) return grants.includes("desktop.windows.active.read") && grants.includes("desktop.windows.visible.read");
+        if (api === WindowManagement.getActiveWindow) return grants.includes("desktop.windows.active.read");
+        if (api === WindowManagement.getWindowsOnActiveDesktop) return grants.includes("desktop.windows.visible.read");
         if (api === getSelectedFinderItems) return grants.includes("desktop.finder.selection");
         if (api === getSelectedText) return grants.includes("desktop.selection.read");
         if (api === open) return grants.includes("files.selection.open") || grants.includes("desktop.web.open");
@@ -322,6 +325,10 @@ package enum MacOSReviewedRaycastAPI {
     export const copyTextToClipboard = Clipboard.copy;
     export const pasteText = Clipboard.paste;
     export const clearClipboard = Clipboard.clear;
+    export const WindowManagement = Object.freeze({
+      async getActiveWindow() { return desktopQuery("activeWindow", "desktop.windows.active.read"); },
+      async getWindowsOnActiveDesktop() { return desktopQuery("visibleWindows", "desktop.windows.visible.read"); },
+    });
     export async function getSelectedText() { return desktopQuery("selectedText", "desktop.selection.read"); }
     export async function getSelectedFinderItems() { return desktopQuery("selectedFinderItems", "desktop.finder.selection"); }
     export async function getFrontmostApplication() { return desktopQuery("frontmostApplication", "desktop.applications.read"); }

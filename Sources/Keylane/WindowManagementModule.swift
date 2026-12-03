@@ -4,10 +4,11 @@ import KeylaneCore
 import SwiftUI
 
 enum WindowManagementModule {
-    private static let id = "keylane.window-management"
+    static let id = "keylane.window-management"
+    static let permissionKey = "windowManagement.enabled"
 
     static func make(model: Model) -> LauncherModule {
-        let permission = PermissionFeature("windowManagement.enabled", authorization: .accessibility, observeImmediately: false)
+        let permission = PermissionFeature(permissionKey, authorization: .accessibility, observeImmediately: false)
         let controller = WindowManagementController(model: model, permission: permission)
         let spaceShortcuts = WindowSpaceShortcuts()
         let customUpdates = ViewObservation.changes(controller.$actions)

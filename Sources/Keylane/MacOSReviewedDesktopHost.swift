@@ -8,11 +8,18 @@ extension Delegate {
         let scope = extensionNavigationScope()
         let target = previousApplication
         var selection = MacOSReviewedFileSelection()
+        let windows = SystemNavigation.ReviewedWindowScope()
         let owner = FilePresentationOwner.extensionActivation(UUID())
         return { [weak self] interaction, current in
             guard let self, scope(), current(), !Task.isCancelled else { return nil }
             switch interaction {
             case .query(let query, let token):
+                if query.readsWindows, token == nil {
+                    guard let window = self.window, window.isVisible else { return nil }
+                    return await self.extensionDesktopWindows(query, target: target, scope: windows) {
+                        current() && scope() && window.isVisible
+                    }
+                }
                 let file = token.flatMap { selection.resolve(token: $0) }
                 guard token == nil || file != nil else { return nil }
                 return self.extensionDesktopQuery(query, url: file, target: target, selection: &selection)
@@ -124,6 +131,30 @@ extension Delegate {
         return try? JSONEncoder().encode(result)
     }
 
+    @MainActor func extensionDesktopWindows(_ query: MacOSReviewedDesktopAction.Query, target: NSRunningApplication?,
+        scope: SystemNavigation.ReviewedWindowScope, current: () -> Bool) async -> Data? {
+        func allowed() -> Bool {
+            current() && !Task.isCancelled && AXIsProcessTrusted()
+                && UserDefaults.standard.bool(forKey: WindowManagementModule.permissionKey)
+                && model.launcherModules?.isModuleEnabled(.init(rawValue: WindowManagementModule.id)) == true
+                && target?.isTerminated != true
+                && previousApplication?.processIdentifier == target?.processIdentifier
+        }
+        guard query.readsWindows, allowed(),
+              let result = await SystemNavigation.shared.reviewedWindows(visible: query == .visibleWindows, target: target, scope: scope),
+              allowed() else { return nil }
+        let encoder = JSONEncoder()
+        if query == .visibleWindows {
+            // The same reply also traverses the stricter no-view frame budget.
+            for count in stride(from: result.count, through: 0, by: -1) {
+                guard let encoded = try? encoder.encode(Array(result.prefix(count))) else { return nil }
+                if encoded.count <= 8 * 1024 { return encoded }
+            }
+            return nil
+        }
+        return result.first.flatMap { try? encoder.encode($0) }
+    }
+
     @MainActor func extensionDesktopQuery(_ query: MacOSReviewedDesktopAction.Query, url: URL?,
                                          target: NSRunningApplication?, selection: inout MacOSReviewedFileSelection) -> Data? {
         let workspace = NSWorkspace.shared
@@ -134,7 +165,7 @@ extension Delegate {
         }
         let value: Any
         switch query {
-        case .readFile: return nil
+        case .readFile, .activeWindow, .visibleWindows: return nil
         case .clipboard:
             let board = NSPasteboard.general
             guard !extensionClipboardIsPrivate(board) else { return nil }
