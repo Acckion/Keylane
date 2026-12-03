@@ -112,7 +112,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     private static let api = #"""
     import runtime from "@keylane/reviewed-view";
     export { Cache, __keylaneReadCacheIndex } from "@keylane/reviewed-view/cache.js";
-    export const { __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
+    export const { AI, __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
       ActionPanelSubmenu, PushAction, confirmAlert, Toast, ToastStyle, showToast, render,
       showHUD, closeMainWindow, clearSearchBar, popToRoot,
       useNavigation, useActionPanel, useId } = runtime;
@@ -302,6 +302,17 @@ package enum MacOSReviewedRaycastViewAdapter {
       if (typeof decoded !== "string") throw new Error("Invalid desktop reply");
       return JSON.parse(decoded);
     }
+    const AI = Object.freeze({
+      async ask(prompt, options = {}) {
+        if (typeof prompt !== "string" || prompt.length === 0 || prompt.length > 4096 || prompt.includes("\0") ||
+            options == null || Object.keys(options).some(key => key !== "signal"))
+          throw new TypeError("Unsupported reviewed AI request");
+        const reply = await requestData({ prompt }, [options.signal], { capability: "synthetic.ai.ask" }, "aiAsk");
+        const text = globalThis.keylane.decodeDataText(reply.body);
+        if (typeof text !== "string") throw new Error("Invalid reviewed AI answer");
+        return text;
+      },
+    });
     async function __keylaneReadSelectedFile(path, textual) {
       const reply = await requestData({ method: "readFile", url: path }, [], { capability: "files.selection.read" });
       if (textual) return globalThis.keylane.decodeDataText(reply.body);
@@ -687,7 +698,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       });
       return settle();
     }
-    module.exports = { __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
+    module.exports = { AI, __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
       FormCheckbox: Form.Checkbox, FormDatePicker: Form.DatePicker, FormDropdown: Form.Dropdown,
       FormDropdownItem: Form.Dropdown.Item, FormDropdownSection: Form.Dropdown.Section,
       FormSeparator: Form.Separator, FormTagPicker: Form.TagPicker, FormTagPickerItem: Form.TagPicker.Item,

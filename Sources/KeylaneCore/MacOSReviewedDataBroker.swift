@@ -4,7 +4,7 @@ import Foundation
 /// grants and the active ticket are checked again before network I/O.
 final class MacOSReviewedDataBroker: @unchecked Sendable {
     struct Command: Decodable, Equatable, Sendable {
-        enum Kind: String, Decodable, Sendable { case fetch, cancel, desktop, interaction, streamOpen, streamRead, streamClose, sqlite }
+        enum Kind: String, Decodable, Sendable { case fetch, cancel, desktop, interaction, streamOpen, streamRead, streamClose, sqlite, aiAsk }
         let kind: Kind
         let id: Int
         let url: String?
@@ -14,6 +14,7 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
         let redirect: String?
         let stream: Int?
         let statement: String?
+        var prompt: String? = nil
     }
 
     struct Reply: Encodable, Sendable {
@@ -24,6 +25,13 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
         var url: String?
         var error: String?
         var sqlite: SQLitePayload? = nil
+        var publication: (@Sendable () -> Bool)? = nil
+
+        private enum CodingKeys: String, CodingKey { case id, status, headers, body, url, error, sqlite }
+
+        func checkedForDelivery() -> Self {
+            publication?() == false ? .init(id: id, error: "unavailable") : self
+        }
     }
 
     struct SQLitePayload: Encodable, Sendable {
@@ -65,10 +73,19 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                 guard (1...64).contains(command.id) else { throw MacOSReviewedViewSession.Failure.invalidReply }
                 if (command.kind != .fetch && command.kind != .streamOpen && (command.body != nil || command.redirect != nil)) ||
                     (command.kind != .streamRead && command.stream != nil) ||
-                    (command.kind != .sqlite && command.statement != nil) {
+                    (command.kind != .sqlite && command.statement != nil) ||
+                    (command.kind != .aiAsk && command.prompt != nil) {
                     throw MacOSReviewedViewSession.Failure.invalidReply
                 }
                 switch command.kind {
+                case .aiAsk:
+                    guard command.id > issued, occupied.count < 8, command.url == nil, command.method == nil,
+                          command.headers == nil, let prompt = command.prompt,
+                          (1...4096).contains(prompt.utf8.count), !prompt.utf8.contains(0) else {
+                        throw MacOSReviewedViewSession.Failure.invalidReply
+                    }
+                    occupied.insert(command.id)
+                    issued = command.id
                 case .cancel, .streamClose:
                     guard command.id <= issued, command.url == nil, command.method == nil, command.headers == nil else {
                         throw MacOSReviewedViewSession.Failure.invalidReply
@@ -118,6 +135,7 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
 
     func accept(_ commands: [Command],
                 sqlite: (Command) -> (@Sendable () async -> Reply)? = { _ in nil },
+                aiAsk: (Command) -> (@Sendable () async -> Reply)? = { _ in nil },
                 interaction: (Command) -> (@Sendable () async -> Reply)? = { _ in nil },
                 fileRead: (Command) -> (@Sendable () -> Data?)? = { _ in nil }, desktop: (Command) -> Reply = { .init(id: $0.id, error: "denied") }) throws {
         try validate(commands)
@@ -129,9 +147,9 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     streams.removeValue(forKey: command.id)?.close()
                     completed.removeAll { $0.id == command.id }
                 }
-            case .interaction, .sqlite:
+            case .interaction, .sqlite, .aiAsk:
                 let isSQLite = command.kind == .sqlite
-                let perform = isSQLite ? sqlite(command) : interaction(command)
+                let perform = command.kind == .aiAsk ? aiAsk(command) : (isSQLite ? sqlite(command) : interaction(command))
                 try lock.withLock {
                     guard !closed, command.id > lastID, tasks.count + completed.count < 8
                     else { throw MacOSReviewedViewSession.Failure.invalidReply }

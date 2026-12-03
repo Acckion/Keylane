@@ -126,7 +126,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                         let helper = try verifiedHelper()
                         guard ticket.consumeForStart() else { throw Failure.rejected }
                         try MacOSReviewedViewSession.run(helper: helper, source: source, process: process,
-                            timeout: ticket.launchContext.mode == .menuBar ? .seconds(12) : .seconds(180), ownership: ownership?.descriptor, capabilities: ticket.capabilities,
+                            timeout: ticket.launchContext.mode == .menuBar ? .seconds(12) : .seconds(180), ownership: ownership?.descriptor,
+                            capabilities: presentation.syntheticAIAsk == nil ? ticket.capabilities : ticket.capabilities.union(["synthetic.ai.ask"]),
                             storage: storageSeed, assets: ticket.launchContext.packagedAssets, launch: ticket.launchContext, identity: environment(for: ticket), preferencesJSON: preferencesJSON, broker: broker, mailbox: presentation.mailbox, isCurrent: { ticket.isCurrent() },
                             canAdvance: { index in committedFrame.withLock { $0 == index } },
                             publish: { snapshot, revision in
@@ -160,6 +161,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                     try storage.write(cache: writes.cache, localStorage: writes.localStorage, for: ticket)
                                                 }
                                                 var scheduledInteraction = false
+                                                var scheduledAI = false
                                                 try broker.accept(requests, sqlite: { request in
                                                     guard ticket.launchContext.mode == .view,
                                                           ticket.capabilities.contains(MacOSReviewedViewSession.selectedSQLite),
@@ -173,6 +175,21 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                               ticket.allowsEffect(MacOSReviewedViewSession.selectedSQLite)
                                                         else { return .init(id: id, error: "unavailable") }
                                                         return .init(id: id, sqlite: .init(database: database, statement: statement))
+                                                    }
+                                                }, aiAsk: { request in
+                                                    guard !scheduledAI, snapshot.allowsAIAsk, ticket.launchContext.mode == .view,
+                                                          let provider = presentation.syntheticAIAsk, let prompt = request.prompt else { return nil }
+                                                    scheduledAI = true
+                                                    return {
+                                                        do {
+                                                            let answer = try await provider.ask(prompt, commandID: ticket.commandID,
+                                                                installation: ticket.installation, isCurrent: { ticket.isCurrent() },
+                                                                isVisible: { presentation.isVisible() })
+                                                            return .init(id: request.id, status: 200, headers: [:], body: Data(answer.text.utf8),
+                                                                         url: "synthetic-ai", publication: answer.isCurrent)
+                                                        } catch {
+                                                            return .init(id: request.id, error: "unavailable")
+                                                        }
                                                     }
                                                 }, interaction: { request in
                                                     guard !scheduledInteraction, desktop.isEmpty, snapshot.allowsDesktopAction,

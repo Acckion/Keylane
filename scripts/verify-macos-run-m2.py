@@ -95,7 +95,7 @@ def bundle_react_fixture(task, archive_directory):
                     '--outfile=Batch03React.js'], cwd=task, check=True, capture_output=True, timeout=15)
 
 
-def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batch06, batch07, countdown, batch08, batch09):
+def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batch06, batch07, countdown, batch08, batch09, batch10_ask=False):
     # The previous fixture has no Raycast adapter yet. Use a separate project
     # for the exact production adapter so the two @raycast/api modules cannot mix.
     view = task/'view-adapter'
@@ -104,7 +104,7 @@ def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batc
     for name in ['react', 'react-reconciler', 'scheduler']:
         shutil.copytree(task/'node_modules'/name, view/'node_modules'/name)
     subprocess.run([str(host), 'reviewed-view-adapter', str(view)], check=True, timeout=10)
-    fixtures = ['Batch03NativeView', 'Batch03LegacyRender', 'Batch03ViewEffects']
+    fixtures = ['Batch10AIAsk'] if batch10_ask else ['Batch03NativeView', 'Batch03LegacyRender', 'Batch03ViewEffects']
     if batch04:
         fixtures.extend(['Batch04DataHooks', 'Batch04DataAccess', 'Batch04HTTPMethods', 'Batch04HTTPAuth', 'Batch04Stream', 'Batch04SelectedSQLite'])
     if batch07:
@@ -188,10 +188,16 @@ def main():
     parser.add_argument("--batch-08", action="store_true")
     parser.add_argument("--batch-09", action="store_true")
     parser.add_argument("--batch-10-tools", action="store_true", help="Run the first-party signed AI Tool and approval fixture only")
+    parser.add_argument("--batch-10-ask", nargs=2, type=Path, metavar=("COMPILER_ARCHIVE", "REACT_ARCHIVE_DIRECTORY"))
     parser.add_argument("--batch-06", action="store_true")
     parser.add_argument("--batch-07", action="store_true")
     parser.add_argument("--batch-07-countdown", nargs=2, type=Path, metavar=("SOURCES", "DATE_FNS_ARCHIVE"))
     args = parser.parse_args()
+    if args.batch_10_ask and (args.batch_10_tools or any(vars(args)[name] for name in (
+        'batch_01', 'batch_02', 'batch_03', 'batch_03_react_archives', 'batch_04', 'batch_05',
+        'batch_05_chmod_source', 'batch_06', 'batch_07', 'batch_07_countdown', 'batch_08', 'batch_09'
+    ))):
+        parser.error("--batch-10-ask runs by itself")
     if args.batch_10_tools and any(vars(args)[name] for name in (
         'batch_01', 'batch_02', 'batch_03', 'batch_03_react_archives', 'batch_04', 'batch_05',
         'batch_05_chmod_source', 'batch_06', 'batch_07', 'batch_07_countdown', 'batch_08', 'batch_09'
@@ -254,6 +260,9 @@ def main():
         extra_sources = ['-D', 'BATCH_10_FIXTURE', str(ROOT/'Sources/Keylane/AIToolRuntime.swift'),
                          str(ROOT/'Sources/Keylane/AIReviewedExtensionTool.swift'),
                          str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/Batch10ToolFixture.swift')] if args.batch_10_tools else []
+        if args.batch_10_ask:
+            extra_sources += ['-D', 'BATCH_10_ASK_FIXTURE', str(ROOT/'Sources/Keylane/AIToolRuntime.swift'),
+                              str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/Batch10AIAskFixture.swift')]
         compile_result = subprocess.run(['swiftc', '-parse-as-library', '-target', 'arm64-apple-macos26.0',
                         '-package-name', args.package_name, '-I', str(args.products),
                         str(args.products/'KeylaneCore.o'), str(constants),
@@ -264,6 +273,23 @@ def main():
         subprocess.run([*sign, '--entitlements', str(empty), str(app)], check=True, capture_output=True)
         broker.m0.verify_signature(runtime, identity, rights)
         broker.m0.verify_signature(app, identity, {})
+        if args.batch_10_ask:
+            compiler, archives = args.batch_10_ask
+            bundle_reviewed_fixture(host, task, compiler, 'Batch03HUD')
+            bundle_react_fixture(task, archives)
+            bundle_native_view_fixtures(host, task, False, False, None, False, False, None, False, False, batch10_ask=True)
+            for name in ('allow', 'no-bridge', 'deny', 'change-endpoint', 'change-model', 'revoke', 'cancel', 'timeout'):
+                result = subprocess.run([str(host), 'batch-10-ask-' + name, str(task)], timeout=12, capture_output=True, text=True)
+                if result.returncode:
+                    print(f'{name}: {result.stderr}')
+                cases[name] = result.returncode == 0
+            broker.m0.verify_signature(runtime, identity, rights)
+            broker.m0.verify_signature(app, identity, {})
+            with args.report.open('x') as output:
+                json.dump({'fixtureOnly': True, 'scope': 'Signed view AI.ask with local synthetic provider', 'cases': cases,
+                           'gate': 'incomplete' if all(cases.values()) else 'blocked'}, output, indent=2)
+            print(json.dumps(cases))
+            return 0 if all(cases.values()) else 2
         if args.batch_10_tools:
             for scenario in ['allowed', 'denied', 'no-recipient', 'stale', 'wrong-digest',
                              'revoke', 'cancel', 'timeout', 'revoke-publication', 'async-allowed', 'async-rejected',

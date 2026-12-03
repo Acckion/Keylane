@@ -1,0 +1,15 @@
+{
+  "fixtureOnly": true,
+  "scope": "Signed view AI.ask with local synthetic provider",
+  "cases": {
+    "allow": true,
+    "no-bridge": true,
+    "deny": true,
+    "change-endpoint": true,
+    "change-model": true,
+    "revoke": true,
+    "cancel": true,
+    "timeout": true
+  },
+  "gate": "incomplete"
+}

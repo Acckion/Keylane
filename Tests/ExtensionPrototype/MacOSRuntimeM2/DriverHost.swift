@@ -27,7 +27,7 @@ import os
                     try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try file.body.write(to: path, options: .withoutOverwriting)
                 }
-                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch04HTTPMethods", "Batch04HTTPAuth", "Batch04Stream", "Batch04SelectedSQLite", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch06FormState", "Batch07Menu", "Batch07Countdown", "Batch08Desktop", "Batch09Windows"] {
+                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch04HTTPMethods", "Batch04HTTPAuth", "Batch04Stream", "Batch04SelectedSQLite", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch06FormState", "Batch07Menu", "Batch07Countdown", "Batch08Desktop", "Batch09Windows", "Batch10AIAsk"] {
                     try MacOSReviewedRaycastViewAdapter.wrapper(command: name + ".tsx")
                         .write(to: scratch.appendingPathComponent(name + "Entry.mjs"), options: .withoutOverwriting)
                 }
@@ -57,6 +57,15 @@ import os
                                                  storage: mode.hasPrefix("batch-02-") || mode.hasPrefix("view-production-b04-")
                                                     || mode.hasPrefix("batch-04-cache-") || mode.hasPrefix("view-production-b04-auth-") || mode.hasPrefix("view-production-b05-persist") || mode.hasPrefix("view-production-b06-form-state") ? .init(root: scratch) : nil,
                                                  network: network)
+        #if BATCH_10_ASK_FIXTURE
+        if mode.hasPrefix("batch-10-ask-") {
+            do { try await Batch10AIAskFixture.run(String(mode.dropFirst("batch-10-ask-".count)), driver: driver, scratch: scratch); exit(0) }
+            catch {
+                FileHandle.standardError.write(Data(String(describing: error).utf8))
+                exit(1)
+            }
+        }
+        #endif
         #if BATCH_10_FIXTURE
         if mode.hasPrefix("batch-10-") {
             do { try await Batch10ToolFixture.run(String(mode.dropFirst("batch-10-".count)), driver: driver); exit(0) }

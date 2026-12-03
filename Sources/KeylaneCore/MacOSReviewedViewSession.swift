@@ -27,6 +27,7 @@ package enum MacOSReviewedViewSession {
         let desktop: @MainActor @Sendable (MacOSReviewedDesktopAction, URL?, @escaping @Sendable () -> Bool) -> Void
         let desktopInteraction: @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data?
         let desktopQuery: @MainActor @Sendable (MacOSReviewedDesktopAction.Query, URL?) -> Data?
+        let syntheticAIAsk: MacOSReviewedAIAsk?
         private let publish: @MainActor @Sendable (Detail, Int) -> Void
 
         package init(mailbox: Mailbox, isActive: @escaping @MainActor @Sendable () -> Bool = { true },
@@ -38,6 +39,7 @@ package enum MacOSReviewedViewSession {
                      desktop: @escaping @MainActor @Sendable (MacOSReviewedDesktopAction, URL?, @escaping @Sendable () -> Bool) -> Void = { _, _, _ in },
                      desktopInteraction: @escaping @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data? = { _, _ in nil },
                      desktopQuery: @escaping @MainActor @Sendable (MacOSReviewedDesktopAction.Query, URL?) -> Data? = { _, _ in nil },
+                     syntheticAIAsk: MacOSReviewedAIAsk? = nil,
                      publish: @escaping @MainActor @Sendable (Detail, Int) -> Void) {
             self.mailbox = mailbox
             self.isActive = isActive
@@ -49,10 +51,12 @@ package enum MacOSReviewedViewSession {
             self.desktop = desktop
             self.desktopQuery = desktopQuery
             self.desktopInteraction = desktopInteraction
+            self.syntheticAIAsk = syntheticAIAsk
             self.artwork = artwork
         }
 
         @MainActor func publishArtwork(_ access: ArtworkAccess) { if isActive() { artwork(access) } }
+        @MainActor func isVisible() -> Bool { isActive() }
 
         @MainActor func publishIfVisible(_ detail: Detail, _ revision: Int, commit: () throws -> Void) rethrows -> Bool {
             guard isActive() else { return false }
@@ -153,6 +157,7 @@ package enum MacOSReviewedViewSession {
         let effects: [MacOSNoViewCapabilities.Effect]?
         let dataRequests: [MacOSReviewedDataBroker.Command]?
         var allowsDesktopAction = false
+        var allowsAIAsk = false
         var storageWrites = StorageWrites(cache: nil, localStorage: nil)
 
         private enum CodingKeys: String, CodingKey {
@@ -164,6 +169,7 @@ package enum MacOSReviewedViewSession {
         enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formFocus, formSubmit, pickDate, menuAction, menuRightClick }
         private let kind: Kind
         fileprivate var allowsDesktopAction: Bool { remembered != true && [.action, .formSubmit, .confirm, .toastAction].contains(kind) }
+        fileprivate var allowsAIAsk: Bool { kind == .action }
         private let actionID: String?
         private var query: String? = nil
         private var values: [String: FieldValue]? = nil
@@ -363,6 +369,7 @@ package enum MacOSReviewedViewSession {
         var sequence = 0
         var currentDetail: Detail?
         var allowsDesktopAction = false
+        var allowsAIAsk = false
         var completedData: MacOSReviewedDataBroker.Reply?
         _ = try process.run(helper: helper, input: message(sequence: sequence, source: source),
                             timeout: timeout, outputLimit: 192 * 1024, ownership: ownership, frameInputLimit: capabilities.contains(selectedSQLite) ? 768 * 1024 : 128 * 1024,
@@ -394,6 +401,7 @@ package enum MacOSReviewedViewSession {
                       ($0.message?.utf8.count ?? 0) <= 2048 }) ?? true,
                   actions.allSatisfy({ $0.collectIDs(&actionIDs) }) else { throw Failure.invalidReply }
             detail.allowsDesktopAction = allowsDesktopAction
+            detail.allowsAIAsk = allowsAIAsk
             detail.storageWrites = StorageWrites(cache: reply.cache, localStorage: reply.localStorage)
             try detail.storageWrites.validate(capabilities: capabilities)
             currentDetail = detail
@@ -410,9 +418,10 @@ package enum MacOSReviewedViewSession {
                 guard let reply = completedData, mailbox.reserveDataFrame() else { return .wait }
                 guard sequence < 127 else { throw Failure.invalidEvent }
                 allowsDesktopAction = false
+                allowsAIAsk = false
                 completedData = nil
                 sequence += 1
-                return .send(try message(sequence: sequence, event: .data, data: reply))
+                return .send(try message(sequence: sequence, event: .data, data: reply.checkedForDelivery()))
             }
             switch selection {
             case .finish: return .finish
@@ -421,6 +430,7 @@ package enum MacOSReviewedViewSession {
                     throw Failure.invalidEvent
                 }
                 allowsDesktopAction = event.allowsDesktopAction
+                allowsAIAsk = event.allowsAIAsk
                 sequence += 1
                 return .send(try message(sequence: sequence, event: event))
             }
