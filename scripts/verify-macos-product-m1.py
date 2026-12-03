@@ -160,6 +160,8 @@ def main():
                         'defaultOffAndNotALauncherCommand', 'userGrantStoredAndDiscoverable', 'perCallDenial',
                         'signedStoreToolReturnedSyntheticResult', 'revocationInvalidatesOldInvocationAndResult',
                         'signedAsyncStoreToolReturnedSyntheticResult',
+                        'guestConfirmationUsesSameInputAndFreshProcess', 'undefinedConfirmationDoesNotSkipNativeApproval',
+                        'invalidConfirmationCannotReachApprovalOrRun', 'revokedPreviewCannotAuthorizeExecution',
                         'updateHasNoInheritedToolAuthority', 'uninstallInvalidatesTool',
                         'unreviewedDeclarationDoesNotChangeOrdinaryInstall'}
             report.update(temporaryArtifactsRemoved=True, phase='batch-10-store-tool',

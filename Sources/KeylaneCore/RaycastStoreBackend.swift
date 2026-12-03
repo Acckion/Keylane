@@ -51,6 +51,7 @@ public struct RaycastStoreInstallation: Sendable {
         package let title: String
         package let definition: AIToolDefinition
         package let authorization: UUID?
+        package let hasConfirmation: Bool
     }
     public let id: UUID
     public let source: RaycastStoreSource

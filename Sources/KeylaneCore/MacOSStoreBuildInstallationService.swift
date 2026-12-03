@@ -88,6 +88,17 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
 
     func runTool(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
                  call: AIToolCall, registry: RaycastStoreDiskRegistry) async throws -> AIToolResult {
+        try await .init(text: runToolPhase(installation, tool: tool, call: call, registry: registry, confirmation: false))
+    }
+
+    func toolConfirmation(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
+                          call: AIToolCall, registry: RaycastStoreDiskRegistry) async throws -> String? {
+        let json = try await runToolPhase(installation, tool: tool, call: call, registry: registry, confirmation: true)
+        return try MacOSReviewedStoreTool.confirmationText(json)
+    }
+
+    private func runToolPhase(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
+                              call: AIToolCall, registry: RaycastStoreDiskRegistry, confirmation: Bool) async throws -> String {
         guard let driver, let authorization = tool.authorization else { throw AIToolContractError.unavailable }
         let text = try await runtimeSlot.run(installation: installation.id, generation: installation.generation, authorization: authorization) { [seal] in
             let (current, reviewed, artifact) = try await registry.toolSnapshot(installationID: installation.id,
@@ -98,14 +109,17 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
             let bytes = try seal.openTool(artifact, installation: current, tool: reviewed)
             let entry = MacOSReviewedExtensionAITools.Entry(installation: current.id, generation: current.generation,
                 name: reviewed.declaration.name, artifactDigest: reviewed.digest)
-            let text = try await driver.runTool(bytes: bytes, entry: entry, arguments: call.arguments)
+            guard !confirmation || reviewed.hasConfirmation else { throw AIToolContractError.unavailable }
+            let phase: MacOSRestrictedNoViewDriver.ToolPhase? = confirmation ? .confirmation :
+                (reviewed.hasConfirmation ? .approvedExecution : nil)
+            let text = try await driver.runToolPhase(bytes: bytes, entry: entry, arguments: call.arguments, phase: phase)
             try Task.checkCancellation()
             try await registry.validateToolAuthorization(installationID: current.id, generation: current.generation,
                                                          name: tool.name, authorization: authorization)
             return text
         }
         try Task.checkCancellation()
-        return try AIToolResult(text: text)
+        return text
     }
 
     package func readiness(_ context: RaycastStoreInstallCoordinator.RunContext) async throws -> RaycastStoreLaunchReadiness {

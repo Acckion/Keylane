@@ -192,7 +192,8 @@ public struct RaycastStoreArtifactSeal: Sendable {
                       unit.receipt.provenance.runtimeDigest == recipe.runtimeDigest,
                       unit.receipt.provenance.projectDigest == review.projectDigest, (1...256 * 1024).contains(unit.bytes.count),
                       Self.hex(unit.bytes) == unit.receipt.artifactDigest else { throw Failure.integrity }
-                return .init(declaration: declaration, path: path, parameters: parameters, digest: unit.receipt.artifactDigest)
+                return .init(declaration: declaration, path: path, parameters: parameters, digest: unit.receipt.artifactDigest,
+                             hasConfirmation: review.confirmationEntries.contains(path))
             }
     }
 

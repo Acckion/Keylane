@@ -197,6 +197,12 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         return try await service.runTool(installation, tool: tool, call: call, registry: registry)
     }
 
+    package func toolConfirmation(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
+                                  call: AIToolCall) async throws -> String? {
+        guard let service = service as? MacOSStoreBuildInstallationService else { throw AIToolContractError.unavailable }
+        return try await service.toolConfirmation(installation, tool: tool, call: call, registry: registry)
+    }
+
     public func setEnabled(installationID: UUID, enabled: Bool) async throws -> RaycastStoreInstallation {
         let receipt = try await installation(id: installationID)
         return try await registry.setEnabled(installationID: installationID, expectedGeneration: receipt.generation, enabled: enabled)

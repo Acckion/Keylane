@@ -12,7 +12,8 @@ enum Batch10StoreFixture {
             MacOSReviewedStoreTool.Review(source: project.source,
                 projectDigest: try StoreRuntimeBridge.projectDigest(entry: toolPath, files: project.files.map {
                     .init(path: $0.path, body: $0.body)
-                }), entries: [toolPath: [.init("value", description: "Synthetic input", kind: .string(maximumLength: 32))]])
+                }), entries: [toolPath: [.init("value", description: "Synthetic input", kind: .string(maximumLength: 32))]],
+                confirmationEntries: project.source == second.source ? [toolPath] : [])
         }
         let service = try MacOSStoreBuildInstallationService(profile: profile, toolReviews: reviews)
         let backend = try RaycastStoreInstallCoordinator(root: profile.root, service: service, anchor: profile.anchor,
@@ -82,12 +83,45 @@ enum Batch10StoreFixture {
             updatedTool.authorization == nil && catalog(updated).isEmpty && !oldStillCurrent
         let updateGrant = try await backend.setToolAuthorization(updated, name: updatedTool.name, granted: true)
         let live = try tool(updateGrant)
-        let asyncRun = try AIToolRun(registrations: catalog(updateGrant), recipient: recipient, isCurrent: { true },
-            approveRequest: { $0.arguments.contains("tool-fixture.invalid") })
+        var previewSeen = false
+        let asyncRun = try AIToolRun(registrations: catalog(updateGrant), recipient: recipient, isCurrent: { true }, approveRequest: {
+            previewSeen = $0.arguments.contains("Check test") && $0.arguments.contains("Fixture input · test") &&
+                $0.arguments.contains("tool-fixture.invalid") && $0.arguments.contains("synthetic-model")
+            return previewSeen
+        })
         let asyncResponse = try await asyncRun.execute(call, scope: "fixture", progress: { _ in })
         results["signedAsyncStoreToolReturnedSyntheticResult"] = asyncResponse.text == "fixture-b:test" && !asyncResponse.isError
-        try await backend.uninstall(installationID: updateGrant.id)
-        results["uninstallInvalidatesTool"] = !(await backend.isToolCurrent(updateGrant, tool: live))
+        results["guestConfirmationUsesSameInputAndFreshProcess"] = live.hasConfirmation && previewSeen && !asyncResponse.isError
+        var emptyAsked = false
+        let emptyCall = try AIToolCall(id: "fixture-empty-preview", name: definition.name, arguments: ["value": .string("empty")])
+        let emptyRun = try AIToolRun(registrations: catalog(updateGrant), recipient: recipient, isCurrent: { true }, approveRequest: {
+            emptyAsked = !$0.arguments.contains("扩展提供的说明")
+            return false
+        })
+        let emptyResult = try await emptyRun.execute(emptyCall, scope: "fixture", progress: { _ in })
+        results["undefinedConfirmationDoesNotSkipNativeApproval"] = emptyAsked && emptyResult.isError
+        var invalidAsked = false
+        let invalidCall = try AIToolCall(id: "fixture-invalid-preview", name: definition.name, arguments: ["value": .string("invalid")])
+        let invalidRun = try AIToolRun(registrations: catalog(updateGrant), recipient: recipient, isCurrent: { true },
+            approveRequest: { _ in invalidAsked = true; return true })
+        let invalidResult = try await invalidRun.execute(invalidCall, scope: "fixture", progress: { _ in })
+        results["invalidConfirmationCannotReachApprovalOrRun"] = !invalidAsked && invalidResult.isError
+        var renewedAfterPreview: RaycastStoreInstallation?
+        let stalePreviewRun = try AIToolRun(registrations: catalog(updateGrant), recipient: recipient, isCurrent: { true },
+            approveRequest: { context in
+                guard context.arguments.contains("Check test"),
+                      let off = try? await backend.setToolAuthorization(updateGrant, name: live.name, granted: false)
+                else { return false }
+                renewedAfterPreview = try? await backend.setToolAuthorization(off, name: live.name, granted: true)
+                return renewedAfterPreview != nil
+            })
+        let stalePreviewResult = try await stalePreviewRun.execute(call, scope: "fixture", progress: { _ in })
+        guard let renewedAfterPreview else { throw Failure.fixture("authorization renewed after preview") }
+        let liveAfterPreview = try tool(renewedAfterPreview)
+        results["revokedPreviewCannotAuthorizeExecution"] = stalePreviewResult.isError &&
+            liveAfterPreview.authorization != nil && liveAfterPreview.authorization != live.authorization
+        try await backend.uninstall(installationID: renewedAfterPreview.id)
+        results["uninstallInvalidatesTool"] = !(await backend.isToolCurrent(renewedAfterPreview, tool: liveAfterPreview))
         let unreviewed = try await installer.prepareAndInstall(ignored.source)
         results["unreviewedDeclarationDoesNotChangeOrdinaryInstall"] = unreviewed.tools.isEmpty && unreviewed.manifest.commands.count == 1
         try await backend.uninstall(installationID: unreviewed.id)
@@ -106,7 +140,20 @@ enum Batch10StoreFixture {
             "package.json": Data(#"{"name":"fixture-extension-tool","author":"fixture","title":"First-party Tool","platforms":["macOS"],"commands":[{"name":"main","title":"Main","mode":"no-view"}],"tools":[{"name":"greet","title":"Greet","description":"Synthetic greeting."}]}"#.utf8),
             "src/main.ts": Data("export default () => {};".utf8),
             "src/greet.ts": Data((revision == "b"
-                ? "export default async (input: { value: string }) => 'fixture-b:' + (await Promise.resolve(input.value));"
+                ? """
+                let previewed = false;
+                export async function confirmation(input: { value: string }) {
+                    previewed = true;
+                    await 0;
+                    if (input.value === 'empty') return undefined;
+                    if (input.value === 'invalid') return { message: 'bad', image: 'https://fixture.invalid/' };
+                    return { message: 'Check ' + input.value, info: [{ name: 'Fixture input', value: input.value }] };
+                }
+                export default async (input: { value: string }) => {
+                    if (previewed) throw new Error("preview shared process state");
+                    return 'fixture-b:' + (await Promise.resolve(input.value));
+                };
+                """
                 : "export default (input: { value: string }) => 'fixture-" + revision + ":' + input.value;").utf8),
         ]
         let tree = files.map { path, bytes -> [String: Any] in

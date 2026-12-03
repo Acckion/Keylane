@@ -30,7 +30,10 @@ enum AIReviewedExtensionTool {
                              backend: RaycastStoreInstallCoordinator,
                              available: @escaping @MainActor @Sendable () -> Bool) -> AIToolRegistration {
         registration(definition: tool.definition, sourceTitle: installation.manifest.title, available: available,
-                     current: { await backend.isToolCurrent(installation, tool: tool) }) { call in
+                     current: { await backend.isToolCurrent(installation, tool: tool) }, confirm: { call in
+            guard tool.hasConfirmation else { return nil }
+            return try await backend.toolConfirmation(installation, tool: tool, call: call)
+        }) { call in
             try await backend.runTool(installation, tool: tool, call: call)
         }
     }
@@ -38,6 +41,7 @@ enum AIReviewedExtensionTool {
     private static func registration(definition: AIToolDefinition, sourceTitle: String?,
                                      available: @escaping @MainActor @Sendable () -> Bool = { true },
                                      current: @escaping @Sendable () async -> Bool,
+                                     confirm: @escaping @MainActor @Sendable (AIToolCall) async throws -> String? = { _ in nil },
                                      execute: @escaping @MainActor @Sendable (AIToolCall) async throws -> AIToolResult)
         -> AIToolRegistration {
         let impact = AIActionImpact([.computation, .modelDisclosure])
@@ -52,11 +56,14 @@ enum AIReviewedExtensionTool {
                   await current() else { throw AIToolContractError.unavailable }
             let arguments = try AIToolWire.string(call.arguments)
             let source = sourceTitle.map { "来源扩展：\($0)\n" } ?? ""
+            let advisory = try await confirm(call)
+            try Task.checkCancellation()
+            guard await current() else { throw AIToolContractError.unavailable }
             let approval = """
             \(source)扩展工具参数：\(arguments)
             直接接收方：\(recipient.destination)
             模型：\(recipient.model)
-            """
+            """ + (advisory.map { "\n\n扩展提供的说明\n" + $0 } ?? "")
             return AIToolPreparedOperation(displayArguments: "扩展工具参数需在确认时查看", approvalArguments: approval,
                 resultIsCurrent: current, impact: impact, perform: {
                     // AIToolRun invokes the prepared operation only after this

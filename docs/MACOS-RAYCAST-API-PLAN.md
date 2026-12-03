@@ -438,3 +438,11 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 受审核 Tool 可以返回在 JavaScriptCore 微任务中完成的原生 Promise，结果仍只接受最多 8 KiB 的纯文本。拒绝、自定义 thenable、尚未完成的 Promise、非文本和超限结果均拒绝。不添加计时器、事件循环或文件和网络桥。进入异步计算后超时仍由签名助手的现有监督机制负责回收。
 - 签名商店夹具的第二个修订实际构建并调用了异步 Tool。第 10 批定向签名检查 16 项、商店签名检查 13 项通过。生产审核清单仍为空，来宾 `confirmation`、仅含 Tool 的包、依赖外部事件的异步工作以及 `AI.ask`／`useAI` 未接通。[隔离进程记录](evidence/macos-runtime-m2/batch-10-async-signed-tools.json) · [商店记录](evidence/macos-runtime-m2/batch-10-async-signed-store-tool.json)
 - 修复 #261 的 Codex 审查意见。Tool 结果交付后，输出增量和完成前仍复查当前会话及授权。用合成订阅 CLI 验证撤权后重新启用不能恢复旧授权，迟到增量不会显示，旧回合也不会被标为成功。未调用真实模型或替换安装版。
+
+### 第 10 批续作：扩展确认说明
+
+2026-12-03 · EXT-01-a · 草稿 #261 · 前序 `3fd17877`。
+
+- 宿主审核记录显式标注带 `confirmation` 的入口。Keylane 用本次调用的同一组参数在单独签名隔离进程中求取说明，确认后再启动新的执行进程，不共享来宾状态。没有声明此审核能力的 Tool 不启动说明进程，导出不符时拒绝执行。
+- 支持同步返回或已完成 Promise 的 `message` 与 `info`，只显示有界纯文本。可识别 `regular`／`destructive`，不允许扩展改变按钮或宿主审批规则。图片、未知字段、不可见控制字符等拒绝。扩展返回 `undefined` 只省略附加说明，不能跳过原生逐次确认。接收方、模型、原始参数与权限均由宿主控制。
+- 首方合成签名商店 17 项、签名运行器 16 项通过。验证同一输入、不同进程、空说明仍需批准、非法说明拒绝，以及说明已出现后撤权再开启仍不能执行旧请求。67 项 Swift 测试、81 项发布脚本测试通过，另 1 项可选公网用例未运行。生产审核清单未开放，也未做安装版 UI、真实扩展与真实模型验收。[签名商店记录](evidence/macos-runtime-m2/batch-10-confirmation-signed-store-tool.json) · [Raycast Tool 确认契约](https://developers.raycast.com/api-reference/tool)

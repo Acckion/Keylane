@@ -15,10 +15,12 @@ enum ReviewedAITool {
             guard bytes.count <= inputLimit else { return false }
         }
         guard let request = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-              Set(request.keys) == ["source", "input"],
+              Set(request.keys).isSubset(of: ["source", "input", "phase"]),
               let source = request["source"] as? String, (1...256 * 1024).contains(source.utf8.count),
               let input = request["input"] as? [String: Any],
               let context = JSContext() else { return false }
+        let phase = request["phase"] as? String
+        guard request["phase"] == nil || phase == "confirmation" || phase == "approvedExecution" else { return false }
         let json = try JSONSerialization.data(withJSONObject: input)
         guard json.count <= 16 * 1024 else { return false }
         let literal = try JSONEncoder().encode(String(decoding: json, as: UTF8.self))
@@ -33,37 +35,53 @@ enum ReviewedAITool {
             const then = Promise.prototype.then;
             const apply = Reflect.apply;
             return promise => {
-                let text;
-                const settled = () => text;
-                apply(then, promise, [value => { if (typeof value === "string") text = value; }, () => {}]);
-                return settled;
+                let settled;
+                try { apply(then, promise, [value => { settled = [value]; }, () => {}]); }
+                catch { return null; }
+                return () => settled;
             };
         })()
         """#)
+        let encodeConfirmation = phase == "confirmation"
+            ? context.evaluateScript("(() => { const encode = JSON.stringify; return value => encode(value); })()") : nil
         // No timers, filesystem, network, settings or desktop capabilities.
         guard let argument = context.evaluateScript("Object.freeze(JSON.parse(" + String(decoding: literal, as: UTF8.self) + "))"),
               let evaluated = context.evaluateScript(source), !failed,
-              let result = compute(evaluated: evaluated, argument: argument, context: context), !failed else { return false }
-        let text: JSValue?
-        if result.isString {
-            text = result
-        } else {
-            guard result.isObject, let settled = observePromise?.call(withArguments: [result]), !failed else { return false }
-            text = settled.call(withArguments: [])
+              var result = compute(evaluated: evaluated, argument: argument, context: context, phase: phase), !failed else { return false }
+        if result.isObject {
+            guard let settled = observePromise?.call(withArguments: [result]), !failed else { return false }
+            if !settled.isNull {
+                guard let wrapper = settled.call(withArguments: []), wrapper.isArray,
+                      let value = wrapper.atIndex(0), !failed else { return false }
+                result = value
+            }
         }
-        guard !failed, let text, text.isString, let string = text.toString(), string.utf8.count <= 8192 else { return false }
+        let string: String
+        if phase == "confirmation" {
+            if result.isUndefined { string = "null" }
+            else {
+                guard result.isObject, !result.isArray, let encoded = encodeConfirmation?.call(withArguments: [result]),
+                      !failed, encoded.isString, let text = encoded.toString(), text.utf8.count <= 8192,
+                      (try JSONSerialization.jsonObject(with: Data(text.utf8))) is [String: Any] else { return false }
+                string = text
+            }
+        } else {
+            guard result.isString, let text = result.toString(), text.utf8.count <= 8192 else { return false }
+            string = text
+        }
         try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(["text": string]))
         return true
     }
 
-    private static func compute(evaluated: JSValue, argument: JSValue, context: JSContext) -> JSValue? {
+    private static func compute(evaluated: JSValue, argument: JSValue, context: JSContext, phase: String?) -> JSValue? {
         // esbuild emits an IIFE with exactly this export object. Existing
         // synthetic raw-JS fixtures may evaluate directly to their function.
         let exports = context.objectForKeyedSubscript("__keylaneCommandExports")
         if let exports, !exports.isUndefined {
-            if exports.hasProperty("confirmation") { return nil }
+            guard exports.hasProperty("confirmation") == (phase != nil) else { return nil }
+            if phase == "confirmation" { return exports.forProperty("confirmation")?.call(withArguments: [argument]) }
             return exports.forProperty("default")?.call(withArguments: [argument])
         }
-        return evaluated.call(withArguments: [argument])
+        return phase == nil ? evaluated.call(withArguments: [argument]) : nil
     }
 }

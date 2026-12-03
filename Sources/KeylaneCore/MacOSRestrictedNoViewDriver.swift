@@ -46,18 +46,26 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         deliver != nil || capabilities.isDisjoint(with: MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union([MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.openPreferences]))
     }
 
-    /// Experimental pure-JS Tool transport. The caller must resolve an entry
-    /// from its trusted admission scope; there is no Store Tool admission yet.
+    enum ToolPhase: String, Encodable { case confirmation, approvedExecution }
+
+    /// Pure-JS Tool transport. The caller resolves an entry from trusted admission.
     package func runTool(bytes: Data, entry: MacOSReviewedExtensionAITools.Entry,
                          arguments: [String: AIToolValue], didStart: (@Sendable (Int32) -> Void)? = nil) async throws -> String {
+        try await runToolPhase(bytes: bytes, entry: entry, arguments: arguments, phase: nil, didStart: didStart)
+    }
+
+    func runToolPhase(bytes: Data, entry: MacOSReviewedExtensionAITools.Entry,
+                      arguments: [String: AIToolValue], phase: ToolPhase?,
+                      didStart: (@Sendable (Int32) -> Void)? = nil) async throws -> String {
         struct Request: Encodable {
             let source: String
             let input: [String: AIToolValue]
+            let phase: ToolPhase?
         }
         struct Reply: Decodable { let text: String }
         guard (1...256 * 1024).contains(bytes.count), MacOSExtensionBuild.hash(bytes) == entry.artifactDigest,
               let source = String(data: bytes, encoding: .utf8) else { throw Failure.invalidArtifact }
-        let request = try JSONEncoder().encode(Request(source: source, input: arguments))
+        let request = try JSONEncoder().encode(Request(source: source, input: arguments, phase: phase))
         guard request.count <= 384 * 1024 else { throw Failure.rejected }
         let process = MacOSOwnedHelperProcess()
         let reply: Data = try await withTaskCancellationHandler {
