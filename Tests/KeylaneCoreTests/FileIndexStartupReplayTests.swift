@@ -1,0 +1,78 @@
+import CoreServices
+import Foundation
+import XCTest
+@testable import KeylaneCore
+
+final class FileIndexStartupReplayTests: XCTestCase {
+    private let barrier = FileIndexVolumeReplay.Event(path: "", flags: UInt32(kFSEventStreamEventFlagHistoryDone), id: 0)
+
+    private func withVolume(_ run: (FileIndexVolumeHistory) throws -> Void) throws {
+        try run(.init(identity: .init(path: "/fixtures/root", relativePath: "fixtures/root",
+                                      historyUUID: UUID(), inode: 1), device: 1, mount: "/"))
+    }
+
+    func testStartupFiltersAndCompactsWithoutLosingExactAnchorOrStructuralFlags() throws {
+        try withVolume { volume in
+            let root = volume.identity.path
+            let relative = volume.identity.relativePath
+            let original = relative + "/test.txt"
+            let point = FileIndexVolumeHistory.Checkpoint(identity: volume.identity, configuration: "config", eventID: 20,
+                anchors: [.init(eventID: 20, path: root + "/test.txt")])
+            let renamed = UInt32(kFSEventStreamEventFlagItemRenamed)
+            let modified = UInt32(kFSEventStreamEventFlagItemModified)
+            var replay = FileIndexVolumeReplay(volume: volume, since: 10, configuration: "config", limit: 3,
+                startup: .init(skippedLibrary: root + "/Library", checkpoint: point))
+            for i in 0..<22_000 {
+                let id = UInt64(100 + i)
+                XCTAssertEqual(replay.receive([.init(path: relative + "/Library/item-\(i)", flags: modified, id: id),
+                                               .init(path: original, flags: modified, id: id)]), .waiting)
+            }
+            // A non-witness before the verified frontier is not an action.
+            XCTAssertEqual(replay.receive([.init(path: relative + "/covered.txt", flags: modified, id: 16),
+                                           .init(path: original, flags: modified, id: 19),
+                                           .init(path: relative + "/not-a-witness.txt", flags: modified, id: 20),
+                                           .init(path: original, flags: modified, id: 20),
+                                           .init(path: original, flags: renamed, id: 21)]), .waiting)
+            guard case .apply(let events, let ticket) = replay.receive([barrier]) else { return XCTFail("Missing barrier") }
+            XCTAssertEqual(Set(events.map(\.id)), [20, 21, 22099])
+            XCTAssertEqual(events.first(where: { $0.id == 21 })?.flags, renamed)
+            XCTAssertEqual(ticket.eventID, 22099)
+        }
+    }
+
+    func testStartupBudgetsAndLossStillReconcile() throws {
+        try withVolume { volume in
+            let root = volume.identity.path
+            let relative = volume.identity.relativePath
+            let library = relative + "/Library"
+            var loss = FileIndexVolumeReplay(volume: volume, since: 10, configuration: "config",
+                startup: .init(skippedLibrary: root + "/Library"))
+            XCTAssertEqual(loss.receive([.init(path: library, flags: UInt32(kFSEventStreamEventFlagMustScanSubDirs), id: 11),
+                                         barrier]), .reconcile)
+            var overflow = FileIndexVolumeReplay(volume: volume, since: 10, configuration: "config", limit: 1,
+                startup: .init(skippedLibrary: root + "/Library"))
+            XCTAssertEqual(overflow.receive([.init(path: relative + "/first", flags: 0, id: 11),
+                                             .init(path: relative + "/second", flags: 0, id: 12)]), .reconcile)
+            var rawOverflow = FileIndexVolumeReplay(volume: volume, since: 10, configuration: "config",
+                startup: .init(skippedLibrary: root + "/Library", rawLimit: 1))
+            XCTAssertEqual(rawOverflow.receive([.init(path: library + "/first", flags: 0, id: 11),
+                                                .init(path: library + "/second", flags: 0, id: 12)]), .reconcile)
+            var invalid = FileIndexVolumeReplay(volume: volume, since: 10, configuration: "config",
+                startup: .init(skippedLibrary: root + "/Library"))
+            XCTAssertEqual(invalid.receive([.init(path: library + "/../invalid", flags: 0, id: 11)]), .reconcile)
+        }
+    }
+
+    func testStartingAtLibraryItselfDoesNotFilterItsAuthorizedChildren() throws {
+        try withVolume { volume in
+            let root = volume.identity.path
+            var replay = FileIndexVolumeReplay(volume: volume, since: 10, configuration: "config",
+                startup: .init(skippedLibrary: root))
+            guard case .apply(let events, let ticket) = replay.receive([
+                .init(path: volume.identity.relativePath + "/file.txt", flags: 0, id: 11), barrier
+            ]) else { return XCTFail("Authorized Library scope lost its child") }
+            XCTAssertEqual(events.map(\.path), [root + "/file.txt"])
+            XCTAssertEqual(ticket.eventID, 11)
+        }
+    }
+}
