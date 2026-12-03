@@ -288,7 +288,7 @@ wait("Tool protocol and cancellation fixtures") { toolsFinished }
 let toolCLIExecutable = cliDirectory.appendingPathComponent("tool-fixture-cli")
 try #"""
 #!/usr/bin/python3
-import sys, json
+import sys, json, time
 
 def send(value): print(json.dumps(value), flush=True)
 if sys.argv[1:3] == ['auth', 'status']:
@@ -334,6 +334,7 @@ else:
             assert tools[0]['inputSchema']['additionalProperties'] is False
             result = {'thread':{'id':'tools-thread'}}
         elif method == 'turn/start':
+            delayed_delta = 'revoke before delta' in request['params']['input'][0]['text']
             send({'id':rid,'result':{'turn':{'id':'tools-turn'}}})
             send({'id':'server-call','method':'item/tool/call','params':{'threadId':'tools-thread','turnId':'tools-turn','callId':'call-one','tool':'fixture_add','arguments':{'number':21}}})
             continue
@@ -341,6 +342,9 @@ else:
             assert request['result']['success'] is True
             assert request['result']['contentItems'][0]['text'] == '42'
             send({'method':'item/agentMessage/delta','params':{'threadId':'tools-thread','delta':'CLI tool answer'}})
+            if delayed_delta:
+                time.sleep(0.1)
+                send({'method':'item/agentMessage/delta','params':{'threadId':'tools-thread','delta':'STALE'}})
             send({'method':'turn/completed','params':{'threadId':'tools-thread','turn':{'id':'tools-turn','status':'completed'}}})
             continue
         else: raise RuntimeError('Unexpected method ' + str(method))
@@ -359,6 +363,32 @@ Task { @MainActor in
             _ = try await AISubscriptionTransport.generate(connection, messages: [.init(role: .user, content: "Synthetic tool fixture")], tools: tools) { await output.append($0) }
             precondition(output.text == "CLI tool answer" && count == 1)
         }
+        for scenario in ["revoke before completion", "revoke before delta"] {
+            let lease = ToolFixtureLease()
+            let initial = lease.revision
+            let registration = AIToolRegistration(definition: toolDefinition, prepare: { _, _ in
+                .init(displayArguments: "synthetic", approvalArguments: "synthetic", resultIsCurrent: {
+                    await MainActor.run { lease.enabled && lease.revision == initial }
+                }, perform: { try .init(text: "42") })
+            }) { _ in throw AIToolContractError.unavailable }
+            let tools = try AIToolRun(registrations: [registration], isCurrent: { true }, approve: { _, _ in true })
+            let connection = AIConnection(model: "synthetic", wireProtocol: .codex, executablePath: toolCLIExecutable.path,
+                accountFolder: cliDirectory.path, subscriptionEnabled: true, subscriptionAccountID: "fixture@example.invalid")
+            let output = ToolFixtureOutput()
+            do {
+                _ = try await AISubscriptionTransport.generate(connection, messages: [.init(role: .user, content: scenario)], tools: tools) { chunk in
+                    await MainActor.run {
+                        output.append(chunk)
+                        lease.enabled = false
+                        lease.revision = UUID()
+                        lease.enabled = true
+                    }
+                }
+                preconditionFailure("Stale tool run completed")
+            } catch is CancellationError {}
+            precondition(output.text == "CLI tool answer", "Stale delta escaped or tool result never reached the fixture")
+        }
+        print("PASS Codex tool result revocation blocks late delta and completion, including off/on")
         print("PASS subscription tools: Codex dynamic-tool RPC and Claude SDK MCP initialize/list/call/results, native tools disabled, same host executor")
     } catch { fatalError("CLI tool fixture failed: \(error)") }
     toolCLIFinished = true

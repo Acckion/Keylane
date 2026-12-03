@@ -430,3 +430,11 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 已安装 Tool 的单独开关默认关闭，授权写入现有受保护注册表。授权绑定安装、代次和一次性更新的授权标识，更新、停用和卸载不继承。AI Chat 和 Quick AI 共用目录，只发现已授权工具。应用在向模型声明工具、逐次确认、执行及交付结果前重查相应权限。Tool 和普通扩展命令共用同一配置的单运行槽。
 - Apple Development 签名商店夹具用自建包跑了现有构建、签名、安装、受保护预览注册表、目录和隔离执行。12 项检查通过，包括未授权不可见、签名收据错配、拒绝、正常结果和旧授权失效。原有 9 项签名进程／审批回归通过，174 项定向 Swift 测试和 81 项发布脚本测试通过，另 1 项可选公网检查未运行。未执行安装版 UI、公开扩展或真实模型。[商店签名记录](evidence/macos-runtime-m2/batch-10-signed-store-tool.json)
 - 仍未支持仅有 Tool 的扩展、异步 Tool、扩展导出的 `confirmation` 或 AI 提及／资源入口。宿主逐次审批不会执行来宾的确认代码。扩展侧 `AI.ask`、`useAI`、模型符号和实际可调用模型仍属后续范围。不改 #268 的 MCP 接入或兼容统计。[Raycast Tool 契约](https://developers.raycast.com/api-reference/tool)
+
+### 第 10 批续作：异步 Tool 与撤权后输出
+
+2026-12-03 · EXT-01-a · 草稿 #261 · 前序 `3c01e156`。
+
+- 受审核 Tool 可以返回在 JavaScriptCore 微任务中完成的原生 Promise，结果仍只接受最多 8 KiB 的纯文本。拒绝、自定义 thenable、尚未完成的 Promise、非文本和超限结果均拒绝。不添加计时器、事件循环或文件和网络桥。进入异步计算后超时仍由签名助手的现有监督机制负责回收。
+- 签名商店夹具的第二个修订实际构建并调用了异步 Tool。第 10 批定向签名检查 16 项、商店签名检查 13 项通过。生产审核清单仍为空，来宾 `confirmation`、仅含 Tool 的包、依赖外部事件的异步工作以及 `AI.ask`／`useAI` 未接通。[隔离进程记录](evidence/macos-runtime-m2/batch-10-async-signed-tools.json) · [商店记录](evidence/macos-runtime-m2/batch-10-async-signed-store-tool.json)
+- 修复 #261 的 Codex 审查意见。Tool 结果交付后，输出增量和完成前仍复查当前会话及授权。用合成订阅 CLI 验证撤权后重新启用不能恢复旧授权，迟到增量不会显示，旧回合也不会被标为成功。未调用真实模型或替换安装版。

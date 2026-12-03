@@ -159,6 +159,7 @@ def main():
             required = {'enrolled', 'approvalReplayRejected', 'cleaned', 'receiptMismatchRejected',
                         'defaultOffAndNotALauncherCommand', 'userGrantStoredAndDiscoverable', 'perCallDenial',
                         'signedStoreToolReturnedSyntheticResult', 'revocationInvalidatesOldInvocationAndResult',
+                        'signedAsyncStoreToolReturnedSyntheticResult',
                         'updateHasNoInheritedToolAuthority', 'uninstallInvalidatesTool',
                         'unreviewedDeclarationDoesNotChangeOrdinaryInstall'}
             report.update(temporaryArtifactsRemoved=True, phase='batch-10-store-tool',

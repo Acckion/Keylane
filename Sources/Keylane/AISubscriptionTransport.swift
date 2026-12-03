@@ -331,15 +331,18 @@ enum AISubscriptionTransport {
                                 receivedText = true
                                 pendingText += delta
                                 if clock.now >= nextUpdate {
+                                    try await tools?.validateCurrent()
                                     try await emit(pendingText)
                                     pendingText = ""
                                     nextUpdate = clock.now + .milliseconds(40)
                                 }
                             } else if method == "turn/completed" {
+                                try await tools?.validateCurrent()
                                 if !pendingText.isEmpty { try await emit(pendingText) }
                                 guard receivedText, (params["turn"] as? [String: Any])?["status"] as? String == "completed" else {
                                     throw AISubscriptionError.failed
                                 }
+                                try await tools?.validateCurrent()
                                 return [:]
                             }
                         }

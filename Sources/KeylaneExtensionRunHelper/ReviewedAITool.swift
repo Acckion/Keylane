@@ -25,12 +25,33 @@ enum ReviewedAITool {
         context.isInspectable = false
         var failed = false
         context.exceptionHandler = { _, _ in failed = true }
-        // Pure synchronous computation. No host objects, imports, timers,
-        // filesystem, network, settings or desktop capabilities are bound.
+        // Capture the Promise operation before evaluating guest code. Do not
+        // call arbitrary thenables or expose native callbacks. JSC drains its
+        // own microtasks at the API boundary, with no host event loop.
+        let observePromise = context.evaluateScript(#"""
+        (() => {
+            const then = Promise.prototype.then;
+            const apply = Reflect.apply;
+            return promise => {
+                let text;
+                const settled = () => text;
+                apply(then, promise, [value => { if (typeof value === "string") text = value; }, () => {}]);
+                return settled;
+            };
+        })()
+        """#)
+        // No timers, filesystem, network, settings or desktop capabilities.
         guard let argument = context.evaluateScript("Object.freeze(JSON.parse(" + String(decoding: literal, as: UTF8.self) + "))"),
               let evaluated = context.evaluateScript(source), !failed,
-              let result = compute(evaluated: evaluated, argument: argument, context: context), !failed,
-              result.isString, let string = result.toString(), string.utf8.count <= 8192 else { return false }
+              let result = compute(evaluated: evaluated, argument: argument, context: context), !failed else { return false }
+        let text: JSValue?
+        if result.isString {
+            text = result
+        } else {
+            guard result.isObject, let settled = observePromise?.call(withArguments: [result]), !failed else { return false }
+            text = settled.call(withArguments: [])
+        }
+        guard !failed, let text, text.isString, let string = text.toString(), string.utf8.count <= 8192 else { return false }
         try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(["text": string]))
         return true
     }

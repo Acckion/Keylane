@@ -82,6 +82,10 @@ enum Batch10StoreFixture {
             updatedTool.authorization == nil && catalog(updated).isEmpty && !oldStillCurrent
         let updateGrant = try await backend.setToolAuthorization(updated, name: updatedTool.name, granted: true)
         let live = try tool(updateGrant)
+        let asyncRun = try AIToolRun(registrations: catalog(updateGrant), recipient: recipient, isCurrent: { true },
+            approveRequest: { $0.arguments.contains("tool-fixture.invalid") })
+        let asyncResponse = try await asyncRun.execute(call, scope: "fixture", progress: { _ in })
+        results["signedAsyncStoreToolReturnedSyntheticResult"] = asyncResponse.text == "fixture-b:test" && !asyncResponse.isError
         try await backend.uninstall(installationID: updateGrant.id)
         results["uninstallInvalidatesTool"] = !(await backend.isToolCurrent(updateGrant, tool: live))
         let unreviewed = try await installer.prepareAndInstall(ignored.source)
@@ -101,7 +105,9 @@ enum Batch10StoreFixture {
         let files = [
             "package.json": Data(#"{"name":"fixture-extension-tool","author":"fixture","title":"First-party Tool","platforms":["macOS"],"commands":[{"name":"main","title":"Main","mode":"no-view"}],"tools":[{"name":"greet","title":"Greet","description":"Synthetic greeting."}]}"#.utf8),
             "src/main.ts": Data("export default () => {};".utf8),
-            "src/greet.ts": Data(("export default (input: { value: string }) => 'fixture-" + revision + ":' + input.value;").utf8),
+            "src/greet.ts": Data((revision == "b"
+                ? "export default async (input: { value: string }) => 'fixture-b:' + (await Promise.resolve(input.value));"
+                : "export default (input: { value: string }) => 'fixture-" + revision + ":' + input.value;").utf8),
         ]
         let tree = files.map { path, bytes -> [String: Any] in
             let sha = Insecure.SHA1.hash(data: Data("blob \(bytes.count)\0".utf8) + bytes).map { String(format: "%02x", $0) }.joined()

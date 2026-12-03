@@ -266,7 +266,8 @@ def main():
         broker.m0.verify_signature(app, identity, {})
         if args.batch_10_tools:
             for scenario in ['allowed', 'denied', 'no-recipient', 'stale', 'wrong-digest',
-                             'revoke', 'cancel', 'timeout', 'revoke-publication']:
+                             'revoke', 'cancel', 'timeout', 'revoke-publication', 'async-allowed', 'async-rejected',
+                             'async-pending', 'async-non-string', 'async-too-large', 'thenable', 'async-timeout']:
                 mode = 'batch-10-' + scenario
                 result = subprocess.run([str(host), mode, str(task)], timeout=10, capture_output=True, text=True)
                 if result.returncode:
