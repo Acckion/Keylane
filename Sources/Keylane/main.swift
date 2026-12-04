@@ -5,6 +5,7 @@ import Combine
 import Darwin
 import ServiceManagement
 import ApplicationServices
+import QuartzCore
 import KeylaneCore
 
 final class Model: ObservableObject {
@@ -43,8 +44,17 @@ final class Model: ObservableObject {
     let footerFeedback = LauncherFooterFeedbackPresenter()
     var interfaceScale: CGFloat { interfaceSize == "small" ? 0.9 : interfaceSize == "large" ? 1.1 : 1 }
     var isCompact: Bool { windowMode == "compact" && pageID == .root && query.isEmpty && !compactExpanded && footerFeedback.current == nil }
-    @Published var presentedLauncherHeight: CGFloat = 470
-    @Published var compactBarMergeProgress: CGFloat = 1
+    struct PresentedLauncherGeometry: Equatable {
+        let height: CGFloat
+        let merge: CGFloat
+    }
+    @Published private(set) var presentedLauncherGeometry = PresentedLauncherGeometry(height: 470, merge: 1)
+    var presentedLauncherHeight: CGFloat { presentedLauncherGeometry.height }
+    var compactBarMergeProgress: CGFloat { presentedLauncherGeometry.merge }
+    func presentLauncherGeometry(height: CGFloat, merge: CGFloat) {
+        let geometry = PresentedLauncherGeometry(height: height, merge: merge)
+        if geometry != presentedLauncherGeometry { presentedLauncherGeometry = geometry }
+    }
     enum LauncherPageSwipe {
         case drag(CGFloat)
         case finish(Int?, velocity: CGFloat)
@@ -799,6 +809,16 @@ final class Model: ObservableObject {
         return commandSearch.results(for: input, registry: launcherModules)
     }
 }
+private final class LauncherResizeDisplayTarget: NSObject {
+    let update: (CADisplayLink) -> Void
+
+    init(update: @escaping (CADisplayLink) -> Void) {
+        self.update = update
+    }
+
+    @objc func tick(_ link: CADisplayLink) { update(link) }
+}
+
 final class LauncherPanel: NSPanel {
     var dragHandler: ((NSEvent) -> Void)?
     var cancelWithoutFocusedView: (() -> Bool)?
@@ -1114,7 +1134,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var appearanceSubscription: AnyCancellable?
     var geometrySubscription: AnyCancellable?
     private var dragGuides: LauncherDragGuides?
-    private var resizeTimer: Timer?
+    private var resizeLink: CADisplayLink?
     private var resizeTarget: NSRect?
     private var launcherHiddenAt: TimeInterval?
     private var idleMemoryTrim: DispatchWorkItem?
@@ -1170,8 +1190,10 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // The panel owns the viewport, including fractional interface scales.
         hosting.sizingOptions = []
         let backing = LauncherGlassHostView(content: hosting)
-        launcherGlassSubscription = model.$presentedLauncherHeight.sink { [weak backing] height in
-            backing?.glass.alphaValue = Model.launcherBackdropOpacity(at: height)
+        launcherGlassSubscription = model.$presentedLauncherGeometry.map {
+            Model.launcherBackdropOpacity(at: $0.height)
+        }.removeDuplicates().sink { [weak backing] opacity in
+            backing?.glass.alphaValue = opacity
         }
         window.contentView = backing; window.isReleasedWhenClosed = false; window.center()
         window.delegate = self
@@ -1416,8 +1438,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         dragGuides?.cancel()
         guard window.isVisible else { return }
-        resizeTimer?.invalidate()
-        resizeTimer = nil
+        resizeLink?.invalidate()
+        resizeLink = nil
         resizeTarget = nil
         if model.placement == "remember" { window.saveFrame(usingName: "KeylaneLauncher") }
         launcherHiddenAt = ProcessInfo.processInfo.systemUptime
@@ -1477,18 +1499,23 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func handlePageScroll(_ event: NSEvent) -> Bool {
+        let horizontal = event.scrollingDeltaX
+        let vertical = event.scrollingDeltaY
+        let phase = event.phase
+        let momentum = !event.momentumPhase.isEmpty
+        if !momentum && phase.contains(.began) { resetPageScroll() }
+        guard HorizontalScrollSelection.shouldRoute(horizontal: horizontal, vertical: vertical,
+            hasTrackedSwipe: pageScrollSample != nil,
+            isTerminal: !momentum && (phase.contains(.ended) || phase.contains(.cancelled)))
+        else { return false }
         guard !model.isCompact, model.presentedLauncherHeight > VisualStyle.launcherTopInset + 0.5,
               model.swipeDestinations.contains(where: { $0.page == model.pageID }),
               !SearchField.isComposing else {
             resetPageScroll()
             return false
         }
-        let horizontal = event.scrollingDeltaX
-        let vertical = event.scrollingDeltaY
-        let phase = event.phase
         let isHorizontal = HorizontalScrollSelection.isHorizontal(horizontal, vertical)
-        if !event.momentumPhase.isEmpty { return isHorizontal }
-        if phase.contains(.began) { resetPageScroll() }
+        if momentum { return isHorizontal }
         if phase.contains(.cancelled) {
             resetPageScroll()
             model.launcherPageSwipes.send(.finish(nil, velocity: 0))
@@ -1533,8 +1560,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let start = window.frame
         let tolerance = 1 / backingScale
         if animated, resizeTarget?.size == size { return }
-        resizeTimer?.invalidate()
-        resizeTimer = nil
+        resizeLink?.invalidate()
+        resizeLink = nil
         resizeTarget = nil
 
         var target = start
@@ -1546,56 +1573,48 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             target.origin.y = max(area.minY, min(target.origin.y, area.maxY - size.height))
         }
         guard abs(start.width - size.width) >= tolerance || abs(start.height - size.height) >= tolerance else {
-            model.presentedLauncherHeight = model.launcherHeight
-            model.compactBarMergeProgress = model.isCompact ? 0 : 1
+            model.presentLauncherGeometry(height: model.launcherHeight, merge: model.isCompact ? 0 : 1)
             return
         }
         let scale = model.interfaceScale
         // AppKit may round a scaled hosting view's width by an extra point.
         let sameInterfaceWidth = abs(start.width - target.width) <= 1 + tolerance
-        guard animated, window.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+        guard animated, window.isVisible, window.occlusionState.contains(.visible),
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               abs(start.height - target.height) > 1, sameInterfaceWidth else {
-            model.presentedLauncherHeight = model.launcherHeight
-            model.compactBarMergeProgress = model.isCompact ? 0 : 1
+            model.presentLauncherGeometry(height: model.launcherHeight, merge: model.isCompact ? 0 : 1)
             window.setFrame(target, display: true)
             return
         }
         resizeTarget = target
-        let expands = target.height > start.height
-        let startsAtCompactHeight = start.height / scale <= VisualStyle.launcherTopInset + 0.5
-        let initialMerge = model.compactBarMergeProgress
-        let mergeDuration = expands && startsAtCompactHeight ? 0.16 * (1 - initialMerge) : 0
-        let began = ProcessInfo.processInfo.systemUptime
-        let duration = expands ? 0.34 : 0.23
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
-            guard let self else { timer.invalidate(); return }
-            let elapsed = ProcessInfo.processInfo.systemUptime - began
-            if elapsed < mergeDuration {
-                let phase = elapsed / mergeDuration
-                self.model.compactBarMergeProgress = initialMerge + (1 - initialMerge) * phase
+        let timeline = LauncherResizeTimeline(expands: target.height > start.height,
+            startsAtCompactHeight: start.height / scale <= VisualStyle.launcherTopInset + 0.5,
+            initialMerge: model.compactBarMergeProgress)
+        let began = CACurrentMediaTime()
+        let driver = LauncherResizeDisplayTarget { [weak self] link in
+            guard let self, self.resizeLink === link else { link.invalidate(); return }
+            let frame = timeline.frame(at: CACurrentMediaTime() - began, endsCompact: self.model.isCompact)
+            guard let eased = frame.resize else {
+                self.model.presentLauncherGeometry(height: self.model.presentedLauncherHeight, merge: frame.merge)
                 return
             }
-            let progress = min(1, (elapsed - mergeDuration) / duration)
-            let merge: CGFloat = progress == 1 && self.model.isCompact ? 0 : 1
-            if self.model.compactBarMergeProgress != merge {
-                self.model.compactBarMergeProgress = merge
-            }
-            let eased = progress * progress * (3 - 2 * progress)
             let height = start.height + (target.height - start.height) * eased
             let top = start.maxY + (target.maxY - start.maxY) * eased
             let x = start.minX + (target.minX - start.minX) * eased
             let width = start.width + (target.width - start.width) * eased
-            self.model.presentedLauncherHeight = progress == 1 ? self.model.launcherHeight : height / scale
+            self.model.presentLauncherGeometry(height: frame.complete ? self.model.launcherHeight : height / scale,
+                                               merge: frame.merge)
             self.window.setFrame(NSRect(x: x, y: top - height, width: width, height: height), display: false)
-            if progress == 1 {
-                timer.invalidate()
-                self.resizeTimer = nil
+            if frame.complete {
+                link.invalidate()
+                self.resizeLink = nil
                 self.resizeTarget = nil
                 self.window.invalidateShadow()
             }
         }
-        resizeTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
+        let link = window.displayLink(target: driver, selector: #selector(LauncherResizeDisplayTarget.tick(_:)))
+        resizeLink = link
+        link.add(to: .main, forMode: .common)
     }
     @objc func show() { activateLauncher(toggle: true) }
 

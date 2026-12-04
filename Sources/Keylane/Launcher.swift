@@ -101,8 +101,7 @@ struct Launcher: View {
             ViewObservation.changes(model.$windowMode),
             ViewObservation.changes(model.$compactExpanded),
             ViewObservation.changes(model.footerFeedback.$current),
-            ViewObservation.changes(model.$presentedLauncherHeight),
-            ViewObservation.changes(model.$compactBarMergeProgress),
+            ViewObservation.changes(model.$presentedLauncherGeometry),
             ViewObservation.changes(model.$favorites),
             ViewObservation.changes(model.$favoriteOrder),
             ViewObservation.changes(model.$aliases),
@@ -851,7 +850,7 @@ struct Launcher: View {
                     ? model.fileSearchStatus : "试试应用名称、拼音或计算表达式")
                     .frame(maxWidth: .infinity).padding(.top, 80)
             }
-            ForEach(Array(results.enumerated()), id: \.element.commandID) { index, row in
+            ForEach(results.enumerated(), id: \.element.commandID) { index, row in
                 if row.id == "calculator" {
                     sectionHeader("计算器")
                 } else if showsFileResults {
