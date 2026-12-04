@@ -55,6 +55,7 @@ package final class MacOSBuildProfile: @unchecked Sendable {
     // The legacy set is frozen to the SDK versions enrolled before 1.43.2.
     // Eligibility of a source still requires its own reviewed command entries.
     static let sdkVersionsBefore1432: Set<String> = ["1.85.2", "1.93.2", "2.12.1"]
+    static let sdkVersionsBeforeCHMOD = sdkVersionsBefore1432.union(["1.43.2"])
     static let qualifiedRuntimeSDKVersions = Set(MacOSReviewedRaycastCommand.entries.map(\.apiVersion)).union(["1.43.2"])
 
     package var sealRecipe: RaycastStoreArtifactSeal.Recipe {
@@ -74,8 +75,8 @@ package final class MacOSBuildProfile: @unchecked Sendable {
             let binding = RaycastStoreProtectedReceiptState.OwnerBinding(profileID: id, rootPath: root.path,
                 rootDevice: directory.device, rootInode: directory.inode, lockDevice: owner.device, lockInode: owner.inode)
             let recipe = try sealRecipe
-            let previous = recipe.qualifiedAPIVersions == Self.sdkVersionsBefore1432.union(["1.43.2"])
-                ? Self.sdkVersionsBefore1432 : nil
+            let previous: Set<Set<String>> = recipe.qualifiedAPIVersions == Self.qualifiedRuntimeSDKVersions
+                ? [Self.sdkVersionsBefore1432, Self.sdkVersionsBeforeCHMOD] : []
             return try .init(storage: storage, registryID: id, publicKey: publicKey, recipe: recipe,
                              owner: binding, previousQualifiedAPIVersions: previous)
         }

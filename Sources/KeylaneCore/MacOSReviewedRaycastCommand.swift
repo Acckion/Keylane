@@ -15,7 +15,21 @@ package enum MacOSReviewedRaycastCommand {
         // Reviewed source only. A manifest or guest cannot supply destinations.
         var networkHosts: Set<String> = []
         package var argumentNames: [String] { argument.map { [$0] + additionalArguments } ?? [] }
-        package var argumentIsOptional: Bool { slug == "lorem-ipsum" && argument != nil }
+        package var argumentIsOptional: Bool { (slug == "lorem-ipsum" || slug == "chmod-lookup") && argument != nil }
+        package var argumentLabel: String? {
+            guard let argument else { return nil }
+            switch argument {
+            case "uuid": return "输入要格式化的 UUID"
+            case "typeID": return "输入 TypeID"
+            case "text": return "输入要转换的文本"
+            case "input": return "770 或 rwxrwx---（可选）"
+            default: return "生成数量（可选）"
+            }
+        }
+        func permitsViewArguments(_ fields: [RaycastExtensionManifest.Field]) -> Bool {
+            mode == .view && argumentIsOptional && argumentNames.count == 1 &&
+                fields.map(\.name) == argumentNames && fields.allSatisfy { $0.type == "text" && $0.required == false }
+        }
     }
 
     package static let entries: [Entry] = [
@@ -86,7 +100,13 @@ package enum MacOSReviewedRaycastCommand {
               apiVersion: "1.43.2",
               commandID: "extension:raycast:thomas/work-time-countdown/index",
               argument: nil,
-              capabilities: ["view.render", "preferences.read", "preferences.open", "command.metadata"])
+              capabilities: ["view.render", "preferences.read", "preferences.open", "command.metadata"]),
+        .init(mode: .view, slug: "chmod-lookup",
+              revision: "d1e3f6e498147698d981c6a1d5be848b80a6c744",
+              apiVersion: "1.104.24",
+              commandID: "extension:raycast:taha_harradi/chmod-lookup/chmod",
+              argument: "input",
+              capabilities: ["view.render", "clipboard.write"])
     ]
 
     package static let slug = entries[0].slug
@@ -122,6 +142,31 @@ package enum MacOSReviewedRaycastCommand {
     static func snapshot(for source: RaycastStoreSource) throws -> RaycastStoreSnapshot {
         guard let entry = entry(for: source) else {
             throw RaycastStoreArtifactSeal.Failure.identity
+        }
+        if entry.slug == "chmod-lookup" {
+            let treeSHA = "b45a3a24b561b598a389a5b655fad6336526789a"
+            let data = """
+            {"sha":"\(treeSHA)","truncated":false,"tree":[
+            {"path":".gitignore","mode":"100644","type":"blob","sha":"84fc7188f5137d9f72743561e242133d2ae0d431","size":252},
+            {"path":".prettierrc","mode":"100644","type":"blob","sha":"fc0f5030683fa6196d08943646300755fce2f207","size":48},
+            {"path":"CHANGELOG.md","mode":"100644","type":"blob","sha":"6401afdc6e1e8cacbb7693c028803dce9567fb38","size":438},
+            {"path":"README.md","mode":"100644","type":"blob","sha":"ee4ba121e13bd47e46be173fdb43ce56976b3859","size":1257},
+            {"path":"assets","mode":"040000","type":"tree","sha":"a959060f1a5e083a6e0b5d10dc112a1c83e35bc9"},
+            {"path":"assets/extension-icon.png","mode":"100644","type":"blob","sha":"e652b3ad855b48779490d6d7b180d7ae2fc2ee2b","size":45996},
+            {"path":"eslint.config.mjs","mode":"100644","type":"blob","sha":"a17709640a97849f1daffa9723e06c7ce3bb3fee","size":148},
+            {"path":"metadata","mode":"040000","type":"tree","sha":"dda8386492a0dfcd831c2a95c1da568c32830dbd"},
+            {"path":"metadata/examples.png","mode":"100644","type":"blob","sha":"2d3afeb68186c6fab405a9a499cf1ca9320c6712","size":1400923},
+            {"path":"metadata/flags_to_numeric.png","mode":"100644","type":"blob","sha":"26bf6ccf595a171af1392dd91a63aef7ccf409ee","size":1407662},
+            {"path":"metadata/partial.png","mode":"100644","type":"blob","sha":"f7f605816fb36cf3b2656d075ac22adcdc08130c","size":1374878},
+            {"path":"package-lock.json","mode":"100644","type":"blob","sha":"86b7a87c9d38d2497e64c955d6057e1bee643c17","size":94471},
+            {"path":"package.json","mode":"100644","type":"blob","sha":"e50cbaf915cd0d93bd457c714d98269e4837085c","size":1551},
+            {"path":"src","mode":"040000","type":"tree","sha":"5ff51a125b09385e0644e31612407bff29d9ae37"},
+            {"path":"src/chmod.tsx","mode":"100644","type":"blob","sha":"af438eac4342d3088334bbdfe8769c16ff1348d9","size":4642},
+            {"path":"src/permissions.ts","mode":"100644","type":"blob","sha":"1f528b2d6526540a68a7d2c5166fca2299e5aae5","size":8043},
+            {"path":"tsconfig.json","mode":"100644","type":"blob","sha":"d33dd46c4812d02483f2ac2e7969afc30c10f355","size":409}
+            ]}
+            """
+            return try RaycastStoreSnapshot(source: source, treeSHA: treeSHA, recursiveTreeJSON: Data(data.utf8))
         }
         if entry.slug == "work-time-countdown" {
             let treeSHA = "7210122d7ed759f871c0a725067047c7253db7ff"
@@ -408,7 +453,13 @@ package enum MacOSReviewedRaycastCommand {
         let verified = try RaycastExtensionManifest.readStoreManifest(JSONSerialization.data(withJSONObject: object), files: files)
         let reviewedByID = Dictionary(uniqueKeysWithValues: reviewed.map { ($0.commandID, $0) })
         guard Set(verified.commands.map(\.id)) == reviewedIDs,
-              verified.commands.allSatisfy({ reviewedByID[$0.id]?.mode == $0.mode }) else {
+              verified.commands.allSatisfy({ command in
+                  guard let review = reviewedByID[command.id], review.mode == command.mode else { return false }
+                  if review.mode == .view {
+                      return review.argumentNames.isEmpty ? command.arguments.isEmpty : review.permitsViewArguments(command.arguments)
+                  }
+                  return true
+              }) else {
             throw RaycastStoreArtifactSeal.Failure.command
         }
         return verified

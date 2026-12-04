@@ -153,7 +153,7 @@ final class RaycastStoreProtectedReceiptStateTests: XCTestCase {
         let storage = ProtectedReceiptFixtureStore(), id = UUID(), key = P256.Signing.PrivateKey().publicKey
         let before = try RaycastStoreProtectedReceiptState(storage: storage, registryID: id, publicKey: key, recipe: scheme())
         let after = try RaycastStoreProtectedReceiptState(storage: storage, registryID: id, publicKey: key,
-            recipe: scheme(versions: ["1.0.0", "1.43.2"]), owner: nil, previousQualifiedAPIVersions: ["1.0.0"])
+            recipe: scheme(versions: ["1.0.0", "1.43.2"]), owner: nil, previousQualifiedAPIVersions: [["1.0.0"]])
         let service = RecoveryOnlyStoreService()
         let registry = try RaycastStoreDiskRegistry(root: root, trust: service, anchor: after)
         let file = root.appendingPathComponent("registry.json")
@@ -170,7 +170,7 @@ final class RaycastStoreProtectedReceiptStateTests: XCTestCase {
         let changedRuntime = RaycastStoreArtifactSeal.Recipe(identifier: "signed-recipe",
             runtimeDigest: String(repeating: "9", count: 64), qualifiedAPIVersions: ["1.0.0", "1.43.2"])
         let unknown = try RaycastStoreProtectedReceiptState(storage: storage, registryID: id, publicKey: key,
-            recipe: changedRuntime, owner: nil, previousQualifiedAPIVersions: ["1.0.0"])
+            recipe: changedRuntime, owner: nil, previousQualifiedAPIVersions: [["1.0.0"]])
         XCTAssertThrowsError(try unknown.predecessorForMigration()) {
             XCTAssertEqual($0 as? RaycastStoreProtectedReceiptState.Failure, .review(.migrationRequired))
         }

@@ -42,7 +42,7 @@ private final class M1Trust: RaycastStoreArtifactTrust, @unchecked Sendable {
     let key = P256.Signing.PrivateKey()
     func testReviewedCommandCohortsBindRevisionVersionModeAndGrants() throws {
         let all = MacOSReviewedRaycastCommand.entries
-        XCTAssertEqual(all.count, 11)
+        XCTAssertEqual(all.count, 12)
         XCTAssertEqual(Set(all.map(\.commandID)).count, all.count)
         for (slug, count) in [("uuid-generator", 3), ("silent-mention", 2), ("lorem-ipsum", 5)] {
             let entry = try XCTUnwrap(all.first { $0.slug == slug })
@@ -70,7 +70,7 @@ private final class M1Trust: RaycastStoreArtifactTrust, @unchecked Sendable {
         XCTAssertTrue(entry.argumentNames.isEmpty)
         XCTAssertEqual(entry.capabilities, ["view.render", "preferences.read", "preferences.open", "command.metadata"])
         XCTAssertTrue(entry.networkHosts.isEmpty)
-        XCTAssertEqual(MacOSBuildProfile.qualifiedRuntimeSDKVersions, MacOSBuildProfile.sdkVersionsBefore1432.union(["1.43.2"]))
+        XCTAssertEqual(MacOSBuildProfile.qualifiedRuntimeSDKVersions, MacOSBuildProfile.sdkVersionsBeforeCHMOD.union(["1.104.24"]))
         let differentRevision = try RaycastStoreSource(slug: slug,
             catalog: .init(revision: String(repeating: "0", count: 40), slugs: [slug]))
         XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: differentRevision, apiVersion: "1.43.2"))
@@ -175,6 +175,66 @@ private final class M1Trust: RaycastStoreArtifactTrust, @unchecked Sendable {
             XCTAssertEqual(trusted.manifest.commands.map(\.id), [entry.commandID])
             XCTAssertEqual(trusted.capabilities(for: entry.commandID), entry.capabilities)
             XCTAssertTrue(MacOSExtensionRunAdmission.supports(commandID: entry.commandID, trusted: trusted))
+        }
+    }
+
+    func testCHMODViewArgumentsAreOptionalAndScopedToTheReviewedCommand() throws {
+        let entry = try XCTUnwrap(MacOSReviewedRaycastCommand.entry(forSlug: "chmod-lookup"))
+        let source = try RaycastStoreSource(slug: entry.slug, catalog: .init(revision: entry.revision, slugs: [entry.slug]))
+        let json = #"{"name":"chmod-lookup","title":"CHMOD Lookup","author":"taha_harradi","commands":[{"name":"chmod","title":"Look up Chmod Mode","mode":"view","arguments":[{"name":"input","type":"text","required":false}]}]}"#
+        func manifest(_ text: String, version: String? = nil) throws -> RaycastExtensionManifest {
+            try MacOSReviewedRaycastCommand.manifest(data: Data(text.utf8), files: ["src/chmod.tsx"], source: source, apiVersion: version)
+        }
+        let declared = try manifest(json, version: entry.apiVersion)
+        let command = try XCTUnwrap(declared.commands.first)
+        let trusted = RaycastStoreTrustedDescription(extensionID: "fixture", manifest: declared, requiredCapabilities: entry.capabilities)
+        XCTAssertTrue(MacOSExtensionRunAdmission.supports(commandID: command.id, trusted: trusted))
+        for args in [[:], ["input": "755"], ["input": "rwxrwx---"]] {
+            let launch = try MacOSExtensionRunAdmission.launchContext(commandID: command.id, trusted: trusted, snapshot: .init(), arguments: args)
+            XCTAssertEqual(launch.arguments, args)
+        }
+        for args in [["wrong": "755"], ["input": "  "], ["input": String(repeating: "你", count: 86)], ["input": "755", "extra": "1"]] {
+            XCTAssertThrowsError(try MacOSExtensionRunAdmission.launchContext(commandID: command.id, trusted: trusted, snapshot: .init(), arguments: args))
+        }
+        XCTAssertThrowsError(try manifest(json.replacingOccurrences(of: #""required":false"#, with: #""required":true"#), version: entry.apiVersion))
+        let other = try manifest(json.replacingOccurrences(of: "taha_harradi", with: "fixture"))
+        XCTAssertFalse(try MacOSExtensionRunAdmission.supports(command: XCTUnwrap(other.commands.first), manifest: other, capabilities: entry.capabilities))
+    }
+
+    func testCHMODOfflineBuildPlanUsesThePinnedManifestAndSource() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let fixturePath = environment["KEYLANE_CHMOD_FIXTURE_ROOT"],
+              let reactPath = environment["KEYLANE_REACT_FIXTURE_ROOT"] else {
+            throw XCTSkip("Provide the offline CHMOD and React fixtures")
+        }
+        let fixture = URL(fileURLWithPath: fixturePath, isDirectory: true)
+        let react = URL(fileURLWithPath: reactPath, isDirectory: true)
+        let entry = try XCTUnwrap(MacOSReviewedRaycastCommand.entry(forSlug: "chmod-lookup"))
+        let source = try RaycastStoreSource(slug: entry.slug, catalog: .init(revision: entry.revision, slugs: [entry.slug]))
+        let snapshot = try MacOSReviewedRaycastCommand.snapshot(for: source)
+        let files = try Dictionary(uniqueKeysWithValues: snapshot.files.map {
+            ($0.path, try Data(contentsOf: fixture.appendingPathComponent($0.path)))
+        })
+        let package = try RaycastStoreSourcePackage(snapshot: snapshot, files: files)
+        let tarballs = try Dictionary(uniqueKeysWithValues: MacOSReviewedRaycastViewAdapter.dependencies.map {
+            ($0.path, try Data(contentsOf: react.appendingPathComponent($0.name + ".tgz")))
+        })
+        let project = try RaycastStoreBuildProject(source: package, supportedRuntimeAPIVersions: MacOSBuildProfile.qualifiedRuntimeSDKVersions,
+                                                  tarballs: tarballs, target: .macOSArm64)
+        let manifest = try MacOSReviewedRaycastCommand.manifest(data: XCTUnwrap(files["package.json"]), files: Set(project.files.map(\.path)),
+                                                               source: source, apiVersion: project.runtimeAPIVersion)
+        let plan = try MacOSReviewedRaycastViewAdapter.installationPlan(project: project, manifest: manifest,
+                                                                        commandGrants: [entry.commandID: entry.capabilities])
+        XCTAssertEqual(plan.entries, ["src/chmod.tsx"])
+        XCTAssertEqual(plan.viewEntries, ["src/chmod.tsx"])
+        if let stagePath = environment["KEYLANE_CHMOD_OFFLINE_STAGE"] {
+            let stage = URL(fileURLWithPath: stagePath, isDirectory: true)
+            try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+            for file in plan.files {
+                let url = stage.appendingPathComponent(file.path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try file.body.write(to: url, options: .withoutOverwriting)
+            }
         }
     }
 

@@ -99,7 +99,9 @@ package final class MacOSExtensionRunAdmission: Sendable {
         }
         if command.mode == .view || command.mode == .menuBar {
             return MacOSReviewedViewSession.canRun(capabilities)
-                && !command.disabledByDefault && (command.mode == .menuBar || command.backgroundIntervalSeconds == nil) && command.arguments.isEmpty
+                && !command.disabledByDefault && (command.mode == .menuBar || command.backgroundIntervalSeconds == nil)
+                && (command.arguments.isEmpty || (command.mode == .view &&
+                    MacOSReviewedRaycastCommand.entry(forCommandID: command.id)?.permitsViewArguments(command.arguments) == true))
                 && (try? RaycastStorePreferenceSchema(manifest: manifest, commandID: command.id).entries.allSatisfy {
                     command.mode == .menuBar && capabilities.contains(MacOSNoViewCapabilities.preferences)
                         && ["checkbox", "dropdown", "textfield"].contains($0.field.type)

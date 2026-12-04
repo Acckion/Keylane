@@ -89,7 +89,7 @@ public struct RaycastStoreProtectedReceiptState: RaycastStoreRegistryAnchor, Sen
     private let storage: any RaycastStoreProtectedReceiptStorage
     private let registryID: UUID
     private let bindingDigest: String
-    private let predecessorBindingDigest: String?
+    private let predecessorBindingDigests: Set<String>
 
     /// The stable registry ID, expected public key, and signed recipe must come
     /// from app-owned configuration independent of the editable Store state.
@@ -100,7 +100,7 @@ public struct RaycastStoreProtectedReceiptState: RaycastStoreRegistryAnchor, Sen
 
     package init(storage: any RaycastStoreProtectedReceiptStorage, registryID: UUID,
                  publicKey: P256.Signing.PublicKey, recipe: RaycastStoreArtifactSeal.Recipe,
-                 owner: OwnerBinding?, previousQualifiedAPIVersions: Set<String>? = nil) throws {
+                 owner: OwnerBinding?, previousQualifiedAPIVersions: Set<Set<String>> = []) throws {
         _ = try RaycastStoreArtifactSeal(publicKey: publicKey, recipe: recipe)
         func digest(for versions: Set<String>) throws -> String {
             let binding = Binding(registryID: registryID, publicKeyDigest: Self.digest(publicKey.x963Representation),
@@ -108,50 +108,53 @@ public struct RaycastStoreProtectedReceiptState: RaycastStoreRegistryAnchor, Sen
                                   versions: versions.sorted(), buildRecipe: recipe.buildRecipe, owner: owner)
             return Self.digest(try Self.encode(binding))
         }
-        let predecessor: String?
-        if let previousQualifiedAPIVersions {
-            guard previousQualifiedAPIVersions.isStrictSubset(of: recipe.qualifiedAPIVersions) else {
-                throw Failure.review(.migrationRequired)
-            }
-            predecessor = try digest(for: previousQualifiedAPIVersions)
-        } else {
-            predecessor = nil
+        guard previousQualifiedAPIVersions.allSatisfy({ $0.isStrictSubset(of: recipe.qualifiedAPIVersions) }) else {
+            throw Failure.review(.migrationRequired)
         }
         self.init(storage: storage, registryID: registryID, bindingDigest: try digest(for: recipe.qualifiedAPIVersions),
-                  predecessorBindingDigest: predecessor)
+                  predecessorBindingDigests: try Set(previousQualifiedAPIVersions.map { try digest(for: $0) }))
     }
 
     private init(storage: any RaycastStoreProtectedReceiptStorage, registryID: UUID,
-                 bindingDigest: String, predecessorBindingDigest: String? = nil) {
+                 bindingDigest: String, predecessorBindingDigests: Set<String> = []) {
         self.storage = storage
         self.registryID = registryID
         self.bindingDigest = bindingDigest
-        self.predecessorBindingDigest = predecessorBindingDigest
+        self.predecessorBindingDigests = predecessorBindingDigests
     }
 
-    /// Only an app-declared SDK superset gets a predecessor. All other binding
-    /// inputs are copied from the exact current profile, not from the disk.
-    var hasSDKMigration: Bool { predecessorBindingDigest != nil }
+    /// Only app-declared predecessor bindings can migrate. Other binding inputs
+    /// come from the current profile, never from editable registry data.
+    var hasSDKMigration: Bool { !predecessorBindingDigests.isEmpty }
+
+    private func matchingPredecessor(_ raw: Data) throws -> Self {
+        for digest in predecessorBindingDigests {
+            let predecessor = Self(storage: storage, registryID: registryID, bindingDigest: digest)
+            do {
+                _ = try predecessor.readRecord(raw)
+                return predecessor
+            } catch Failure.review(.migrationRequired) { continue }
+        }
+        throw Failure.review(.migrationRequired)
+    }
 
     func predecessorForMigration() throws -> Self? {
-        guard let predecessorBindingDigest, let raw = try storage.read() else { return nil }
+        guard hasSDKMigration, let raw = try storage.read() else { return nil }
         do {
             _ = try readRecord(raw)
             return nil
         } catch Failure.review(.migrationRequired) {
-            let predecessor = Self(storage: storage, registryID: registryID, bindingDigest: predecessorBindingDigest)
-            _ = try predecessor.readRecord(raw)
-            return predecessor
+            return try matchingPredecessor(raw)
         }
     }
 
     /// Called under the registry lock, after authenticating and decoding the
     /// live registry with the predecessor. Only the protected binding changes.
     func migrateQualifiedAPIVersions(verifiedRegistryDigest: String?) throws {
-        guard let predecessorBindingDigest, let raw = try storage.read() else {
+        guard hasSDKMigration, let raw = try storage.read() else {
             throw Failure.review(.migrationRequired)
         }
-        let predecessor = Self(storage: storage, registryID: registryID, bindingDigest: predecessorBindingDigest)
+        let predecessor = try matchingPredecessor(raw)
         let record = try predecessor.readRecord(raw)
         let recovery = status(record, observed: verifiedRegistryDigest)
         guard recovery == .ready else { throw Failure.review(recovery) }

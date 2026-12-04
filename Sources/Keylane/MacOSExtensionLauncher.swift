@@ -246,6 +246,8 @@ extension Delegate {
                             configuration: model.aiSettings, runtime: model.aiRuntime, broker: broker)
                     })
                 pages.append(view.page)
+                let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: command.id)
+                let names = reviewed?.argumentNames ?? []
                 commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
                     detail: command.description ?? installation.manifest.title, symbol: "puzzlepiece.extension",
                     keywords: command.keywords), metadataSubtitle: subtitle,
@@ -254,7 +256,12 @@ extension Delegate {
                         guard input.valid else { return false }
                         MacOSExtensionInvocation.$input.withValue(input) { view.open(origin: .search) }
                         return true
-                    }, execute: { origin in view.open(origin: origin) }))
+                    }, execute: { origin in view.open(origin: origin) },
+                    arguments: names.isEmpty ? nil : .init(
+                        count: (reviewed?.argumentIsOptional == true ? 0 : names.count)...names.count,
+                        execute: { origin, values in
+                            view.open(origin: origin, arguments: Dictionary(uniqueKeysWithValues: zip(names, values)))
+                        })))
                 continue
             }
             guard command.mode == .noView else { continue }

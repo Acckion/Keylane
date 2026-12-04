@@ -71,6 +71,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private var pendingSearch: (id: String, query: String)?
     private var searchTask: Task<Void, Never>?
     private var invocation = MacOSReviewedCommandLifecycle.Input()
+    private var arguments: [String: String] = [:]
     private var parent: PageID = .root
 
     init(installation: RaycastStoreInstallation, command: RaycastExtensionManifest.Command,
@@ -87,9 +88,10 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         .init(rawValue: "extension-view:" + installation.id.uuidString + ":" + command.id)
     }
 
-    func open(origin: LauncherCommandOrigin) {
+    func open(origin: LauncherCommandOrigin, arguments: [String: String] = [:]) {
         guard let model = delegate?.model, model.pageID != id else { return }
         invocation = MacOSExtensionInvocation.input
+        self.arguments = arguments
         parent = model.pageID
         model.openPage(id, origin: origin)
     }
@@ -127,6 +129,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             self.images.reset()
             self.clearForm()
             self.visit = nil
+            self.arguments = [:]
             self.reviewedWindows.retire()
             self.reviewedWindows = .init()
             self.windowQueryTarget = nil
@@ -188,11 +191,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             if let pending = self.pendingSearch, self.searchTask == nil { self.flushSearch(pending) }
         }
         let input = invocation
+        let arguments = self.arguments
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
-                    try await MacOSExtensionInvocation.run(self.backend, installation: self.installation, commandID: self.command.id, input: input)
+                    try await MacOSExtensionInvocation.run(self.backend, installation: self.installation, commandID: self.command.id, arguments: arguments, input: input)
                 }
             } catch is CancellationError {
                 return

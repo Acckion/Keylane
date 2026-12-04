@@ -1430,10 +1430,10 @@ struct Launcher: View {
     private func performRootEntry(_ row: Entry) {
         if row.id == CalculatorLauncherModule.resultID.rawValue, row.detail == CalculatorLauncherModule.colorDetail {
             toggleMenu(application: false)
-        } else if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: row.commandID.rawValue), let argument = reviewed.argument {
+        } else if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: row.commandID.rawValue), let label = reviewed.argumentLabel {
             argumentText = ""
             argumentTarget = .init(title: row.name, singleValueLabel: reviewed.argumentNames.count > 1 ? nil
-                                   : (argument == "uuid" ? "输入要格式化的 UUID" : (argument == "typeID" ? "输入 TypeID" : (argument == "text" ? "输入要转换的文本" : "生成数量（可选）"))),
+                                   : label,
                                    allowsEmptyValue: reviewed.argumentIsOptional,
                                    argumentHint: reviewed.argumentNames.count > 1 ? "前缀 UUID（用空格分隔）" : nil) { arguments in
                 if model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: arguments) {

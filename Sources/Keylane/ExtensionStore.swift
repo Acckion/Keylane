@@ -337,7 +337,7 @@ final class ExtensionStoreController: ObservableObject {
                         let current = self.activeInstallation(commandID: command.id, id: receipt.id.uuidString,
                                                               generation: receipt.generation)
                         let model = (NSApp.delegate as? Delegate)?.model
-                        guard current != nil, model?.runCommand(.init(rawValue: command.id), origin: .menu) == true else {
+                        guard current != nil, model?.runCommand(.init(rawValue: command.id), origin: .menu, arguments: hasValues ? values : []) == true else {
                             self.presentation.installationMessages[slug] = "扩展命令未能启动，请检查安装状态。"
                             return
                         }
@@ -811,8 +811,8 @@ private struct ExtensionStoreView: View {
                     Text(readiness).font(.caption).foregroundStyle(.secondary)
                 }
                 if let reviewed = MacOSReviewedRaycastCommand.entry(forSlug: slug) {
-                    if store.isInstalled(slug), let argument = MacOSReviewedRaycastCommand.entries.first(where: { $0.slug == slug && $0.argument != nil })?.argument {
-                        TextField(argument == MacOSReviewedRaycastCommand.argument ? "输入 UUID 或 TypeID" : (argument == "text" ? "输入要转换的文本" : "生成数量（可选）"),
+                    if store.isInstalled(slug), let label = MacOSReviewedRaycastCommand.entries.first(where: { $0.slug == slug && $0.argument != nil })?.argumentLabel {
+                        TextField(slug == MacOSReviewedRaycastCommand.slug ? "输入 UUID 或 TypeID" : label,
                                   text: $store.uuidArgument)
                             .textFieldStyle(.roundedBorder)
                     }
