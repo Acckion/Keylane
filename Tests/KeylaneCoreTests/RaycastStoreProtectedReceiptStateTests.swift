@@ -132,6 +132,14 @@ final class RaycastStoreProtectedReceiptStateTests: XCTestCase {
         XCTAssertTrue(restored.isEmpty)
 
         await expect(.migrationRequired, from: try installer(state(scheme("other-recipe"))))
+
+        let originalAuthority = try storage.read()
+        let expanded = try state(scheme(versions: ["1.0.0", "1.43.2"]))
+        await expect(.migrationRequired, from: try installer(expanded))
+        XCTAssertEqual(try storage.read(), originalAuthority)
+        XCTAssertEqual(try Data(contentsOf: path), disk)
+        try anchor.verify(expectedDigest: diskDigest)
+
         try anchor.advance(previousDigest: diskDigest, to: second)
         let authority = try storage.read()
         await expect(.interruptedWriteOrRollback, from: try installer(state(scheme())))

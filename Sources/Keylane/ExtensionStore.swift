@@ -333,11 +333,15 @@ final class ExtensionStoreController: ObservableObject {
                 return .init(id: "store-run-" + command.name, title: "运行：" + command.title, icon: "play",
                       enabled: available && receipt.enabled && (inputs.isEmpty || hasValues || (uuid.isEmpty && reviewed?.argumentIsOptional == true))
                         && presentation.launchReady.contains(receipt.id.uuidString + "/" + command.id)) {
-                    if command.mode == .view {
+                    if command.mode != .noView {
+                        let current = self.activeInstallation(commandID: command.id, id: receipt.id.uuidString,
+                                                              generation: receipt.generation)
                         let model = (NSApp.delegate as? Delegate)?.model
-                        if model?.runCommand(.init(rawValue: command.id), origin: .menu) != true {
-                            self.presentation.installationMessages[slug] = "扩展页面未能打开，请检查安装状态。"
+                        guard current != nil, model?.runCommand(.init(rawValue: command.id), origin: .menu) == true else {
+                            self.presentation.installationMessages[slug] = "扩展命令未能启动，请检查安装状态。"
+                            return
                         }
+                        self.presentation.installationMessages[slug] = nil
                         return
                     }
                     Task { @MainActor in
