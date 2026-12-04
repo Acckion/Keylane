@@ -546,6 +546,9 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     private var batches: [UUID: DropShelfImport] = [:]
     private var rows: [DropShelfStore.Item] = []
     private var fileTransferInProgress: DropShelfFileTransfer.Operation?
+    var presentFileActions: ([URL], String, AnyObject, FilePresentationOwner) -> Void = { urls, page, access, owner in
+        FileActionsWindow.shared.show(urls, page: page, retaining: access, owner: owner)
+    }
     var openFileURL: (URL, @escaping (Error?) -> Void) -> Void = { url, completion in
         NSWorkspace.shared.open(url, configuration: .init()) { _, error in completion(error) }
     }
@@ -663,9 +666,20 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
                 let expand = NSMenuItem(title: "展开暂存内容", action: #selector(toggleDetails), keyEquivalent: "")
                 expand.target = self
                 menu.addItem(expand)
-                self.addFileUtilityActions(to: menu, items: self.rows, separated: true)
-                if self.allFileBacked(self.rows) { self.addFileShareAction(to: menu, items: self.rows) }
-                self.addFileTransferActions(to: menu, items: self.rows, separated: true)
+                let hasSelection = !self.table.selectedRowIndexes.isEmpty
+                let targets = self.selectedItems
+                if self.allFileBacked(targets) {
+                    let actions = NSMenu()
+                    actions.title = hasSelection ? "所选文件操作" : "整架文件操作"
+                    self.addFileUtilityActions(to: actions, items: targets)
+                    self.addFileShareAction(to: actions, items: targets)
+                    actions.addItem(.separator())
+                    self.addFileTransferActions(to: actions, items: targets)
+                    menu.addItem(.separator())
+                    let entry = NSMenuItem(title: actions.title, action: nil, keyEquivalent: "")
+                    menu.addItem(entry)
+                    menu.setSubmenu(actions, for: entry)
+                }
                 return menu
             }
             return self.rows.first.map { self.fileContextMenu(for: $0) }
@@ -1214,9 +1228,8 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         menu.addItem(entry)
     }
 
-    private func addFileUtilityActions(to menu: NSMenu, items: [DropShelfStore.Item], separated: Bool = false) {
+    private func addFileUtilityActions(to menu: NSMenu, items: [DropShelfStore.Item]) {
         guard allFileBacked(items) else { return }
-        if separated { menu.addItem(.separator()) }
         addFileSelectionAction("打开方式…", #selector(openContextFilesWith(_:)), items: items, to: menu)
     }
 
@@ -1231,7 +1244,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
             guard urls.allSatisfy({ FileManager.default.isReadableFile(atPath: $0.path) }) else {
                 throw DropShelfStore.Failure.unavailable
             }
-            FileActionsWindow.shared.show(urls, page: page, retaining: access, owner: .dropShelf(shelfID))
+            presentFileActions(urls, page, access, .dropShelf(shelfID))
         } catch { message(error.localizedDescription, failed: true) }
     }
 
@@ -1247,9 +1260,8 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         showSystemFileActions(sender, page: "share")
     }
 
-    private func addFileTransferActions(to menu: NSMenu, items: [DropShelfStore.Item], separated: Bool = false) {
+    private func addFileTransferActions(to menu: NSMenu, items: [DropShelfStore.Item]) {
         guard allFileBacked(items) else { return }
-        if separated { menu.addItem(.separator()) }
         addFileSelectionAction("复制到…", #selector(copyContextFilesToFolder(_:)), items: items, to: menu)
         if items.allSatisfy({ $0.kind == .file && $0.asset == nil }) {
             addFileSelectionAction("移动到…", #selector(moveContextFilesToFolder(_:)), items: items, to: menu)
@@ -1281,7 +1293,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         }
     }
 
-    private func runTransfer(_ ids: [UUID], to folder: URL, operation: DropShelfFileTransfer.Operation) {
+    func runTransfer(_ ids: [UUID], to folder: URL, operation: DropShelfFileTransfer.Operation) {
         guard fileTransferInProgress == nil else { return }
         do {
             let items = try resolveSelection(ids)
