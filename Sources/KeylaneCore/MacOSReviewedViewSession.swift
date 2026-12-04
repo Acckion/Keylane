@@ -6,7 +6,7 @@ import os
 package enum MacOSReviewedViewSession {
     package static let capability = "view.render"
     package static let selectedSQLite = "data.sqlite.selection.read"
-    static let supported = MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union(MacOSReviewedDesktopAction.capabilities).union(MacOSReviewedDesktopAction.queryCapabilities).union([
+    static let supported = MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union(MacOSReviewedDesktopAction.capabilities).union(MacOSReviewedDesktopAction.queryCapabilities).union(MacOSReviewedDesktopAction.Creation.capabilities).union([
         capability, "files.select", MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.preferences, MacOSNoViewCapabilities.openPreferences, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
         MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite, selectedSQLite, MacOSReviewedHTTP.capability, MacOSReviewedHTTP.writeCapability,
         MacOSReviewedHTTP.authenticationCapability, MacOSReviewedAIAsk.capability

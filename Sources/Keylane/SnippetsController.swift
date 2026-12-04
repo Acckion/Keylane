@@ -21,6 +21,7 @@ final class SnippetsController: ObservableObject {
     @Published var tag = "" { didSet { selectedID = visible.first?.id } }
     @Published var selectedID: String?
     @Published var draft = Snippet()
+    private(set) var extensionDraftReturnPage: PageID?
     @Published private(set) var error = ""
     @Published var expandsKeywords = false { didSet { if expandsKeywords != oldValue { configureExpansion() } } }
     @Published private(set) var expansionActive = false
@@ -126,9 +127,8 @@ final class SnippetsController: ObservableObject {
         query = ""
         tag = ""
         selectedID = nil
-        draft = Snippet()
+        edit()
         clearInput()
-        error = ""
     }
 
     func applicationFocused() {
@@ -150,9 +150,15 @@ final class SnippetsController: ObservableObject {
         selectedID = rows.isEmpty ? nil : rows[NavigationBounds.move(index, by: delta, count: rows.count)].id
     }
 
-    func edit(_ snippet: Snippet? = nil) {
+    func edit(_ snippet: Snippet? = nil, returningTo page: PageID? = nil) {
+        extensionDraftReturnPage = page
         draft = snippet ?? Snippet()
         error = ""
+    }
+
+    func leaveEditor() {
+        guard extensionDraftReturnPage != nil else { return }
+        edit()
     }
 
     func duplicate(_ snippet: Snippet) {

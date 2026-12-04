@@ -42,6 +42,69 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
         var acceptsFile: Bool { requiresFile || self == .applications }
     }
 
+    package enum Creation: Sendable {
+        case quicklink(name: String?, link: String, applicationID: String?)
+        case snippet(name: String?, text: String, keyword: String?)
+
+        static let quicklinkCapability = "launcher.quicklink.draft"
+        static let snippetCapability = "launcher.snippet.draft"
+        static let capabilities: Set<String> = [quicklinkCapability, snippetCapability]
+
+        private struct QuicklinkFields: Decodable {
+            let name: String?
+            let link: String
+            let applicationID: String?
+        }
+
+        private struct SnippetFields: Decodable {
+            let name: String?
+            let text: String
+            let keyword: String?
+        }
+
+        fileprivate init?(method: String, payload: String) {
+            let data = Data(payload.utf8)
+            let decoder = JSONDecoder()
+            switch method {
+            case "createQuicklink":
+                guard data.count <= 12 * 1024, let fields = try? decoder.decode(QuicklinkFields.self, from: data),
+                      (1...4096).contains(fields.link.utf8.count), Self.ordinaryLine(fields.link),
+                      Self.validName(fields.name), fields.applicationID.map(Self.validApplicationID) ?? true else { return nil }
+                self = .quicklink(name: fields.name, link: fields.link, applicationID: fields.applicationID)
+            case "createSnippet":
+                // Keep the payload within the bounded view protocol. The native
+                // editor can still accept its usual larger input after opening.
+                guard data.count <= 16 * 1024, let fields = try? decoder.decode(SnippetFields.self, from: data),
+                      (1...8192).contains(fields.text.utf8.count), !fields.text.utf8.contains(0),
+                      Self.validName(fields.name), fields.keyword.map(Snippet.validKeyword) ?? true else { return nil }
+                self = .snippet(name: fields.name, text: fields.text, keyword: fields.keyword)
+            default: return nil
+            }
+        }
+
+        private static func validName(_ value: String?) -> Bool {
+            guard let value else { return true }
+            return value.utf8.count <= 256 && ordinaryLine(value)
+        }
+
+        private static func ordinaryLine(_ value: String) -> Bool {
+            value.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
+        }
+
+        private static func validApplicationID(_ value: String) -> Bool {
+            (1...256).contains(value.utf8.count) && value.utf8.allSatisfy {
+                $0 == 45 || $0 == 46 || (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+            }
+        }
+
+        var capability: String {
+            switch self {
+            case .quicklink: Self.quicklinkCapability
+            case .snippet: Self.snippetCapability
+            }
+        }
+    }
+
     package enum Interaction: Sendable {
         case clipboardHistory(Int)
         case trash([String])
@@ -50,6 +113,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
         case setWindowBounds(MacOSReviewedWindowChange)
         case browserTabs
         case browserText(MacOSReviewedBrowserSession.Read)
+        case creation(Creation)
 
         package static let noViewCapabilities: Set<String> = ["clipboard.write", "clipboard.paste", "clipboard.clear",
             "clipboard.read", "desktop.web.open", "files.selection.open", "desktop.applications.read",
@@ -86,6 +150,9 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
                 guard payload.utf8.count <= 512,
                       let change = try? JSONDecoder().decode(MacOSReviewedWindowChange.self, from: Data(payload.utf8)) else { return nil }
                 self = .setWindowBounds(change)
+            case "createQuicklink", "createSnippet":
+                guard let method, let draft = Creation(method: method, payload: payload) else { return nil }
+                self = .creation(draft)
             case "query":
                 let parts = payload.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
                 guard let name = parts.first, let query = Query(rawValue: String(name)), query != .readFile else { return nil }
@@ -106,6 +173,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
             case .setWindowBounds: MacOSReviewedWindowChange.capability
             case .browserTabs: MacOSReviewedBrowserSession.tabsCapability
             case .browserText: MacOSReviewedBrowserSession.contentCapability
+            case .creation(let draft): draft.capability
             }
         }
     }

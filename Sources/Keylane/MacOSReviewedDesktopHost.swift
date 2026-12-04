@@ -14,6 +14,7 @@ extension Delegate {
         return { [weak self] interaction, current in
             guard let self, scope(), current(), !Task.isCancelled else { return nil }
             switch interaction {
+            case .creation: return nil
             case .query(let query, let token):
                 if query.readsWindows, token == nil {
                     guard let window = self.window, window.isVisible else { return nil }

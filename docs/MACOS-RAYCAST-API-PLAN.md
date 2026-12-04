@@ -517,3 +517,11 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 将 Duck Facts 的 `Generate Fact About Ducks` 作为首个候选。固定上游修订 `e38232e713cc42a58cac81b8d3af9261fd1624e5`，MIT 许可，锁文件解析到 `@raycast/api 1.104.25` 与 React 19.0.0。该视图把固定鸭子主题提示词传入 AI，请求数据范围容易核对。[视图源码](https://github.com/raycast/extensions/blob/e38232e713cc42a58cac81b8d3af9261fd1624e5/extensions/duck-facts/src/index.tsx) · [锁文件](https://github.com/raycast/extensions/blob/e38232e713cc42a58cac81b8d3af9261fd1624e5/extensions/duck-facts/package-lock.json)
 - 接入 `environment.canAccess(AI)` 以反映当前视图实际拥有的 AI 能力。签名回归检查有授权、有签名但没有宿主处理器、有宿主处理器但没有签名授权这三种状态。实际请求继续受页面动作与逐次批准约束。
 - 样板准入仍待完成。上游会在页面挂载时调用 AI，并传入 `creativity: "high"` 和特定模型别名。首轮试验需保留显式「New Fact」动作入口，并为该命令配置明确的模型映射。兼容 `creativity` 需要单独决定支持范围；公开扩展与安装版验证待完成。
+
+## 第 11 批首段：快捷链接与文字片段草稿
+
+2026-12-04 · EXT-01-a · 草稿 #261 · 前序 `b9be05a9`。
+
+- 原生 Launcher 视图接入 `Action.CreateQuicklink` 和 `Action.CreateSnippet`，旧版 `ActionPanel.Item.*` 复用同一实现。签名票据分别授予两项草稿权限，当前视图的用户动作可将有界字段交给内置编辑器。保存由编辑器处理；返回原扩展时启动新的页面会话。
+- 快捷链接预填名称、地址和可选应用 bundle ID，使用现有占位符与打开方式。Raycast 的快捷链接图标和按名称指定应用暂不映射。片段预填名称、纯文本和可选关键词。动作仍可自定义标题和快捷键。 [Raycast 创建动作](https://developers.raycast.com/api-reference/user-interface/actions#action.createquicklink)
+- 开发状态为「已实现待验证」。Duck Facts 安装验收留待后续；本段的构建、签名样板、保存及返回交互同样待验证。MCP 安装动作和三项脚本接口待推进。

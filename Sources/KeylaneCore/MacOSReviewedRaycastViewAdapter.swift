@@ -412,6 +412,18 @@ package enum MacOSReviewedRaycastViewAdapter {
       await trash(paths);
       await props.onTrash?.(paths);
     });
+    const createQuicklink = nativeAction("Create Quicklink", async ({ quicklink }) => {
+      const application = quicklink?.application;
+      const applicationID = typeof application === "object" ? application?.bundleId : application;
+      await desktopRead("createQuicklink", "launcher.quicklink.draft",
+        JSON.stringify({ name: quicklink?.name, link: quicklink?.link, applicationID }), true);
+    });
+    const createSnippet = nativeAction("Create Snippet", async ({ snippet }) => {
+      await desktopRead("createSnippet", "launcher.snippet.draft",
+        JSON.stringify({ name: snippet?.name, text: snippet?.text, keyword: snippet?.keyword }), true);
+    });
+    Action.CreateQuicklink = props => grants.has("launcher.quicklink.draft") ? createQuicklink(props) : null;
+    Action.CreateSnippet = props => grants.has("launcher.snippet.draft") ? createSnippet(props) : null;
     Action.SubmitForm = ({ onSubmit, title = "Submit", ...props }) => h("submit-form", { ...props, title, onSubmit });
     Action.PickDate = props => h(ActionDate, props);
     const ActionPanel = ({ children, ...props }) => h("panel", props, children);

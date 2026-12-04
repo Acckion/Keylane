@@ -623,6 +623,19 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
         guard active() else { return nil }
         switch action {
+        case .creation(let draft):
+            let model = delegate.model
+            let opened: Bool
+            switch draft {
+            case .quicklink(let name, let link, let applicationID):
+                var quicklink = Quicklink(title: name ?? "", template: link)
+                quicklink.openingApplicationID = applicationID
+                opened = QuicklinksModule.presentExtensionDraft(quicklink, returningTo: id, model: model)
+            case .snippet(let name, let text, let keyword):
+                let snippet = Snippet(title: name ?? "", text: text, keyword: keyword ?? "")
+                opened = SnippetsModule.presentExtensionDraft(snippet, returningTo: id, model: model)
+            }
+            return opened ? Data(#"{"opened":true}"#.utf8) : nil
         case .query(let query, nil) where query.readsWindows:
             return await delegate.extensionDesktopWindows(query, target: windowQueryTarget, scope: reviewedWindows, current: active)
         case .query: return nil
