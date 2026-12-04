@@ -59,7 +59,8 @@ public struct RaycastStoreBuildProject: Sendable {
         }
         for node in staging.archives {
             guard let bytes = tarballs[node.path] else { throw Failure.archiveSetMismatch }
-            let archive = try RaycastStoreDependencyArchive(tarball: bytes, node: node, target: target)
+            let archive = try RaycastStoreDependencyArchive(tarball: bytes, node: node, target: target,
+                                                            reviewedSource: source.source)
             if target == .macOSArm64,
                ["node_modules/@keylane/reviewed-assets", "node_modules/@keylane/reviewed-view",
                 "node_modules/@keylane/view-api", "node_modules/@keylane/view-utils"]

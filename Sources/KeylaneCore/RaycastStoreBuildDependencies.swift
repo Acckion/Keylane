@@ -23,8 +23,14 @@ public struct RaycastStoreBuildDependencies: Sendable {
     /// extension metadata. Only @raycast/api may be supplied by that runtime.
     public init(source: RaycastStoreSourcePackage, supportedRuntimeAPIVersions: Set<String>, target: Target = .linuxArm64) throws {
         if let lockJSON = source.files["package-lock.json"] {
+            // npm v2 also carries the packages graph. Only interpret it for the
+            // byte-exact, pinned Countdown lock; the legacy dependencies map is not used.
+            let acceptsReviewedCountdownV2 = target == .macOSArm64 &&
+                MacOSReviewedRaycastCommand.entry(for: source.source)?.slug == "work-time-countdown" &&
+                (try? MacOSReviewedRaycastCommand.snapshot(for: source.source).files
+                    .first { $0.path == "package-lock.json" }?.verifies(lockJSON)) == true
             self = try Self(
-                plan: .init(lockJSON: lockJSON),
+                plan: .init(lockJSON: lockJSON, acceptsReviewedCountdownV2: acceptsReviewedCountdownV2),
                 dependencies: source.metadata.dependencies ?? [:],
                 optionalDependencies: source.metadata.optionalDependencies ?? [:],
                 peerDependencies: source.metadata.peerDependencies ?? [:],

@@ -42,7 +42,8 @@ private final class M1Trust: RaycastStoreArtifactTrust, @unchecked Sendable {
     let key = P256.Signing.PrivateKey()
     func testReviewedCommandCohortsBindRevisionVersionModeAndGrants() throws {
         let all = MacOSReviewedRaycastCommand.entries
-        XCTAssertEqual(Set(all.map(\.commandID)).count, 10)
+        XCTAssertEqual(all.count, 11)
+        XCTAssertEqual(Set(all.map(\.commandID)).count, all.count)
         for (slug, count) in [("uuid-generator", 3), ("silent-mention", 2), ("lorem-ipsum", 5)] {
             let entry = try XCTUnwrap(all.first { $0.slug == slug })
             let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: entry.revision, slugs: [slug]))
@@ -54,6 +55,126 @@ private final class M1Trust: RaycastStoreArtifactTrust, @unchecked Sendable {
             let differentRevision = try RaycastStoreSource(slug: slug,
                 catalog: .init(revision: String(repeating: "0", count: 40), slugs: [slug]))
             XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: differentRevision, apiVersion: entry.apiVersion))
+        }
+    }
+
+    func testReviewedCountdownBindsSingleCommandWithoutExpandingSDKQualifications() throws {
+        let slug = "work-time-countdown"
+        let revision = "72ab63313b0e2f0afbeb8eae9a6b48435583037e"
+        let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: revision, slugs: [slug]))
+        let commands = try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "1.43.2")
+        let entry = try XCTUnwrap(commands.first)
+        XCTAssertEqual(commands.count, 1)
+        XCTAssertEqual(entry.commandID, "extension:raycast:thomas/work-time-countdown/index")
+        XCTAssertEqual(entry.mode, .menuBar)
+        XCTAssertTrue(entry.argumentNames.isEmpty)
+        XCTAssertEqual(entry.capabilities, ["view.render", "preferences.read", "preferences.open", "command.metadata"])
+        XCTAssertTrue(entry.networkHosts.isEmpty)
+        XCTAssertEqual(MacOSBuildProfile.qualifiedRuntimeSDKVersions, MacOSBuildProfile.sdkVersionsBefore1432.union(["1.43.2"]))
+        let differentRevision = try RaycastStoreSource(slug: slug,
+            catalog: .init(revision: String(repeating: "0", count: 40), slugs: [slug]))
+        XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: differentRevision, apiVersion: "1.43.2"))
+        XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "1.93.2"))
+        let manifest = #"{"name":"work-time-countdown","title":"Work Time Countdown","author":"thomas","commands":[{"name":"index","title":"Countdown","mode":"menu-bar","interval":"1m"},{"name":"extra","title":"Extra","mode":"no-view"}]}"#
+        func parse(_ input: String) throws -> RaycastExtensionManifest {
+            try MacOSReviewedRaycastCommand.manifest(data: Data(input.utf8), files: ["src/index.tsx", "src/extra.ts"],
+                                                    source: source, apiVersion: entry.apiVersion)
+        }
+        XCTAssertEqual(try parse(manifest).commands.map(\.id), [entry.commandID])
+        XCTAssertThrowsError(try parse(manifest.replacingOccurrences(of: "menu-bar", with: "view")))
+        XCTAssertThrowsError(try parse(manifest.replacingOccurrences(of: "thomas", with: "different")))
+    }
+
+    // Optional pinned public inputs, staged as inert bytes. CI needs no third-party
+    // downloads to run the cohort, archive and prior-receipt tests.
+    func testReviewedCountdownOfflineStoreBuildPlan() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let fixturePath = environment["KEYLANE_COUNTDOWN_FIXTURE_ROOT"],
+              let reactPath = environment["KEYLANE_REACT_FIXTURE_ROOT"] else {
+            throw XCTSkip("Provide the offline Countdown and pinned React fixtures")
+        }
+        let fixture = URL(fileURLWithPath: fixturePath, isDirectory: true)
+        let react = URL(fileURLWithPath: reactPath, isDirectory: true)
+        let entry = try XCTUnwrap(MacOSReviewedRaycastCommand.entry(forSlug: "work-time-countdown"))
+        let source = try RaycastStoreSource(slug: entry.slug, catalog: .init(revision: entry.revision, slugs: [entry.slug]))
+        let snapshot = try MacOSReviewedRaycastCommand.snapshot(for: source)
+        let files = try Dictionary(uniqueKeysWithValues: snapshot.files.map {
+            ($0.path, try Data(contentsOf: fixture.appendingPathComponent($0.path)))
+        })
+        let package = try RaycastStoreSourcePackage(snapshot: snapshot, files: files)
+        let qualified = MacOSBuildProfile.qualifiedRuntimeSDKVersions
+        let originalLock = try XCTUnwrap(files["package-lock.json"])
+        XCTAssertThrowsError(try RaycastStoreDependencyPlan(lockJSON: originalLock))
+        XCTAssertThrowsError(try RaycastStoreBuildDependencies(source: package, supportedRuntimeAPIVersions: qualified, target: .linuxArm64))
+        let selection = try RaycastStoreBuildDependencies(source: package, supportedRuntimeAPIVersions: qualified, target: .macOSArm64)
+        XCTAssertEqual(selection.runtimeAPIVersion, "1.43.2")
+        XCTAssertEqual(selection.packages.map(\.name), ["date-fns"])
+        let staging = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source, target: .macOSArm64, selection: selection)
+        let tarballs = try Dictionary(uniqueKeysWithValues: staging.archives.map {
+            let root = $0.name == "date-fns" ? fixture : react
+            return ($0.path, try Data(contentsOf: root.appendingPathComponent($0.name + ".tgz")))
+        })
+        let node = try XCTUnwrap(staging.archives.first { $0.name == "date-fns" })
+        let archive = try XCTUnwrap(tarballs[node.path])
+        XCTAssertThrowsError(try RaycastStoreDependencyArchive(tarball: archive, node: node, target: .macOSArm64)) {
+            XCTAssertEqual($0 as? RaycastStoreDependencyArchive.Failure, .limit)
+        }
+        XCTAssertThrowsError(try RaycastStoreDependencyArchive(tarball: archive + Data([0]), node: node,
+                                                               target: .macOSArm64, reviewedSource: source)) {
+            XCTAssertEqual($0 as? RaycastStoreDependencyArchive.Failure, .integrity)
+        }
+        let project = try RaycastStoreBuildProject(source: package, supportedRuntimeAPIVersions: qualified,
+                                                  tarballs: tarballs, target: .macOSArm64)
+        let paths = Set(project.files.map(\.path))
+        XCTAssertTrue(paths.contains("node_modules/date-fns/esm/index.js"))
+        XCTAssertTrue(paths.contains("node_modules/date-fns/LICENSE.md"))
+        XCTAssertFalse(paths.contains("node_modules/date-fns/index.js"))
+        let manifest = try MacOSReviewedRaycastCommand.manifest(data: XCTUnwrap(files["package.json"]), files: paths,
+                                                               source: source, apiVersion: project.runtimeAPIVersion)
+        XCTAssertEqual(manifest.commands.map(\.id), [entry.commandID])
+        let command = try XCTUnwrap(manifest.commands.first)
+        XCTAssertEqual(command.backgroundIntervalSeconds, 60)
+        XCTAssertEqual(command.preferences.map(\.type), ["dropdown", "dropdown", "checkbox"])
+        XCTAssertTrue(MacOSExtensionRunAdmission.supports(command: command, manifest: manifest, capabilities: entry.capabilities))
+        XCTAssertFalse(MacOSExtensionRunAdmission.supports(command: command, manifest: manifest,
+                                                           capabilities: entry.capabilities.subtracting(["preferences.read"])))
+        let grants = [entry.commandID: entry.capabilities]
+        let plan = try MacOSReviewedRaycastViewAdapter.installationPlan(project: project, manifest: manifest, commandGrants: grants)
+        XCTAssertEqual(plan.entries, ["src/index.tsx"])
+        XCTAssertEqual(plan.viewEntries, ["src/index.tsx"])
+        if let stagePath = environment["KEYLANE_COUNTDOWN_OFFLINE_STAGE"] {
+            let stage = URL(fileURLWithPath: stagePath, isDirectory: true)
+            try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+            for file in plan.files {
+                let url = stage.appendingPathComponent(file.path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try file.body.write(to: url, options: .withoutOverwriting)
+            }
+        }
+        if let bundlePath = environment["KEYLANE_COUNTDOWN_OFFLINE_BUNDLE"] {
+            let bundle = try Data(contentsOf: URL(fileURLWithPath: bundlePath))
+            let recipe = try MacOSExtensionBuild.Recipe(compilerSHA256: String(repeating: "1", count: 64),
+                                                         helperSHA256: String(repeating: "2", count: 64))
+            let runtime = String(repeating: "3", count: 64)
+            let seal = try RaycastStoreArtifactSeal(publicKey: key.publicKey, recipe: .init(
+                identifier: "countdown-offline", runtimeDigest: runtime, qualifiedAPIVersions: qualified, buildRecipe: recipe))
+            let request = try MacOSExtensionBuild.Request(recipe: recipe, plan: plan)
+            let artifact = try MacOSExtensionBuild.Artifact(request: request, reply: .init(id: request.id,
+                recipeDigest: recipe.digest, projectDigest: plan.digest, commands: [.init(path: command.entry, body: bundle)]))
+            let projectDigest = try StoreRuntimeBridge.projectDigest(entry: command.entry,
+                files: project.files.map { .init(path: $0.path, body: $0.body) })
+            let id = UUID()
+            let built = StoreRuntimeBridge.BuiltCommand(receipt: .init(provenance: .init(
+                installation: .init(id: id.uuidString, generation: 0), entry: command.entry,
+                projectDigest: projectDigest, runtimeDigest: runtime), artifactDigest: MacOSExtensionBuild.hash(bundle)),
+                artifact: bundle)
+            let issued = try seal.issue(source: source, installationID: id, project: project, built: [built],
+                capabilities: entry.capabilities, commandCapabilities: grants, buildArtifact: artifact,
+                sign: { try self.key.signature(for: $0) })
+            let trusted = try seal.verify(bytes: issued.bytes, source: source, installationID: id)
+            XCTAssertEqual(trusted.manifest.commands.map(\.id), [entry.commandID])
+            XCTAssertEqual(trusted.capabilities(for: entry.commandID), entry.capabilities)
+            XCTAssertTrue(MacOSExtensionRunAdmission.supports(commandID: entry.commandID, trusted: trusted))
         }
     }
 

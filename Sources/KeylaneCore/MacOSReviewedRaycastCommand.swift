@@ -79,7 +79,14 @@ package enum MacOSReviewedRaycastCommand {
               apiVersion: "2.12.1",
               commandID: "extension:raycast:AntonNiklasson/lorem-ipsum/words",
               argument: "numberOfWords",
-              capabilities: ["preferences.read", "feedback.toast", "clipboard.write", "navigation.close"])
+              capabilities: ["preferences.read", "feedback.toast", "clipboard.write", "navigation.close"]),
+        .init(mode: .menuBar,
+              slug: "work-time-countdown",
+              revision: "72ab63313b0e2f0afbeb8eae9a6b48435583037e",
+              apiVersion: "1.43.2",
+              commandID: "extension:raycast:thomas/work-time-countdown/index",
+              argument: nil,
+              capabilities: ["view.render", "preferences.read", "preferences.open", "command.metadata"])
     ]
 
     package static let slug = entries[0].slug
@@ -115,6 +122,30 @@ package enum MacOSReviewedRaycastCommand {
     static func snapshot(for source: RaycastStoreSource) throws -> RaycastStoreSnapshot {
         guard let entry = entry(for: source) else {
             throw RaycastStoreArtifactSeal.Failure.identity
+        }
+        if entry.slug == "work-time-countdown" {
+            let treeSHA = "7210122d7ed759f871c0a725067047c7253db7ff"
+            let data = """
+            {"sha":"\(treeSHA)","truncated":false,"tree":[
+            {"path":".eslintrc.json","mode":"100644","type":"blob","sha":"31608d807433656b86c93a9a7e15a4435e4863e8","size":240},
+            {"path":".gitignore","mode":"100644","type":"blob","sha":"9ff34e3e9f383183f064267ad8d6fcd19f75e99e","size":230},
+            {"path":".prettierrc","mode":"100644","type":"blob","sha":"b7d51e04aa8d3cd8c5ae5c1c1d701bfee1e6c361","size":47},
+            {"path":"CHANGELOG.md","mode":"100644","type":"blob","sha":"ab043e4f54063ea4d00f2e02aa354416f6645e9d","size":722},
+            {"path":"README.md","mode":"100644","type":"blob","sha":"593a89c7cb362bd7e4de525d6238428f11c6c4c1","size":351},
+            {"path":"assets","mode":"040000","type":"tree","sha":"8bc82394e3fb3065203c1f796783276eb9fca292"},
+            {"path":"assets/icon.png","mode":"100644","type":"blob","sha":"21d05eb6d45f9b5dbe7524893567c77bd3ec080e","size":79400},
+            {"path":"metadata","mode":"040000","type":"tree","sha":"2b2dd4621954798f2b6a44a90567d8dd2f0195b0"},
+            {"path":"metadata/work-time-countdown-1.jpg","mode":"100644","type":"blob","sha":"156cbc501a5223d8b0362082423dbe04466651d6","size":81851},
+            {"path":"package-lock.json","mode":"100644","type":"blob","sha":"60ec2136c38e50229ee314787b327dba8988646a","size":128999},
+            {"path":"package.json","mode":"100644","type":"blob","sha":"f500c791de9331ce5dcb1fc1580320615abb19b2","size":4187},
+            {"path":"src","mode":"040000","type":"tree","sha":"7867e16dded8b278f8bf0bf4e144daadccfc73a3"},
+            {"path":"src/index.tsx","mode":"100644","type":"blob","sha":"f98e0736c4a4055ebb65626e42072458a0ea2f96","size":1024},
+            {"path":"src/utils","mode":"040000","type":"tree","sha":"f6f865460fba83b48ebf6ed37727727faf16de72"},
+            {"path":"src/utils/time.ts","mode":"100644","type":"blob","sha":"dd33d163efebc90e00970e555d124ab73e3df1a1","size":2437},
+            {"path":"tsconfig.json","mode":"100644","type":"blob","sha":"3546500fbbb777cb2d8d29817b842c4d85001d18","size":413}
+            ]}
+            """
+            return try RaycastStoreSnapshot(source: source, treeSHA: treeSHA, recursiveTreeJSON: Data(data.utf8))
         }
         if entry.slug == "lorem-ipsum" {
             let treeSHA = "221b62ebbf88e5f92eff9e55097757ac2fb16596"
