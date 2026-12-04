@@ -337,7 +337,8 @@ func contextMenu(at point: NSPoint, on shelf: DropShelfWindow) -> NSMenu? {
 func contextTitles(_ menu: NSMenu?) -> [String] {
     menu?.items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
 }
-let expectedFileOptions = ["打开", "快速查看", "在 Finder 中显示", "复制", "从暂存架移除"]
+let expectedFileOptions = ["打开", "打开方式…", "快速查看", "在 Finder 中显示", "显示信息",
+                           "复制", "分享…", "复制到…", "移动到…", "从暂存架移除"]
 var listOpened: [URL] = []
 window.openFileURL = { url, complete in listOpened.append(url); complete(nil) }
 window.table.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
@@ -646,6 +647,8 @@ expect(gridWindow.table.selectedRowIndexes == IndexSet(integer: 1), "filename in
 nativeGrid.keyDown(with: deleteKey)
 expect(shelves.store!.shelf(gridWindow.shelfID)!.items.map(\.id) == [gridIDs[0], gridIDs[2]], "Delete removes only the filename-selected tile")
 gridWindow.close()
+// The fixture does not run the app lifecycle that selects foreground cache retention.
+ResourceCaches.setBackground(false)
 let screenshotShelf = shelves.create()!
 for index in 1...4 {
     let url = fixtures.appendingPathComponent("Screenshot-\(index).png")
@@ -694,6 +697,16 @@ clickFile(at: screenshotPoint, on: screenshotShelf)
 expect(gridOpened.count == 2, "the grid thumbnail is also an open target")
 expect(contextTitles(contextMenu(at: screenshotLabel, on: screenshotShelf)) == expectedFileOptions,
        "grid file name routes to the item context menu")
+screenshotShelf.table.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
+let multiFileMenu = contextMenu(at: screenshotLabel, on: screenshotShelf)!
+let expectedFileIDs = Array(shelves.store!.shelf(screenshotShelf.shelfID)!.items.prefix(2)).map(\.id)
+let multiFileActions = ["打开方式…", "分享…", "复制到…", "移动到…"]
+for title in multiFileActions {
+    expect(multiFileMenu.items.first(where: { $0.title == title })?.representedObject as? [UUID] == expectedFileIDs,
+           "multi-file action binds the exact chosen IDs: " + title)
+}
+expect(screenshotShelf.table.selectedRowIndexes == IndexSet([0, 1]), "right-click on a selected file preserves the batch selection")
+
 
 let compactOpenShelf = shelves.create()!
 try shelves.store!.addFile(source, to: compactOpenShelf.shelfID)
@@ -718,13 +731,22 @@ try shelves.store!.addFile(imageURL, to: compactOpenShelf.shelfID)
 compactOpenShelf.refresh()
 compactOpenShelf.contentView!.layoutSubtreeIfNeeded()
 let compactStackPoint = midpointInWindow(compactFilePreview.imageView)
-expect(contextTitles(contextMenu(at: compactStackPoint, on: compactOpenShelf)) == ["展开暂存内容"],
-       "stack context menu expands rather than targeting an ambiguous item")
+expect(contextTitles(contextMenu(at: compactStackPoint, on: compactOpenShelf)) == ["展开暂存内容", "打开方式…", "分享…", "复制到…", "移动到…"],
+       "file stack offers explicit group actions alongside expansion")
 clickFile(at: compactStackPoint, on: compactOpenShelf)
 drain(0.25)
 expect(compactOpenShelf.frame.width > DropShelfWindow.compactSize.width && compactOpened.count == 1,
        "double-clicking a compact stack opens details rather than launching multiple files")
 compactOpenShelf.close()
+let assetActionShelf = shelves.create()!
+try shelves.store!.addAsset(Data(contentsOf: imageURL), name: "fixture.png", kind: .image, to: assetActionShelf.shelfID)
+assetActionShelf.refresh()
+assetActionShelf.contentView!.layoutSubtreeIfNeeded()
+let assetActionPreview = descendantViews(assetActionShelf.contentView!).compactMap { $0 as? DropShelfPreview }.first!
+let assetActions = contextTitles(contextMenu(at: midpointInWindow(assetActionPreview.imageView), on: assetActionShelf))
+expect(assetActions.contains("复制到…") && assetActions.contains("分享…") && !assetActions.contains("移动到…"),
+       "private shelf assets can be copied or shared but cannot be moved out of storage")
+assetActionShelf.close()
 let screenshotTile = screenshotRow.arrangedSubviews[0]
 let gridPadding = screenshotTile.convert(NSPoint(x: screenshotTile.bounds.minX + 2, y: screenshotTile.bounds.midY), to: nil)
 expect(screenshotShelf.dropOverlay.primaryMouseTarget(at: gridPadding) == nil,
@@ -758,6 +780,7 @@ expect(shelves.store!.shelf(screenshotShelf.shelfID)!.items.count == 3
        && FileManager.default.fileExists(atPath: fixtures.appendingPathComponent("Screenshot-1.png").path),
        "context removal affects only the clicked shelf record and leaves the source file")
 screenshotShelf.close()
+ResourceCaches.setBackground(true)
 let collisionWindow = shelves.create()!
 let collisionProviders = [
     ShelfTestPromise("invoice.pdf", delay: 0.3, contents: "first"),
