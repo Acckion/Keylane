@@ -44,7 +44,7 @@ enum Batch10AIAskFixture {
         })
         var snapshots: [String] = []
         var clicked = false
-        let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, syntheticAIAsk: mode == "no-bridge" ? nil : ai) { detail, revision in
+        let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, aiAsk: mode == "no-bridge" ? nil : ai) { detail, revision in
             snapshots.append(detail.markdown)
             switch detail.markdown {
             case "mount-denied":

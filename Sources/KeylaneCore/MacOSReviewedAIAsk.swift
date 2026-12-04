@@ -1,8 +1,8 @@
 import Foundation
 import os
 
-/// Synthetic-only composition seam. It does not know about accounts, keychains,
-/// provider transports or settings. The production view never instantiates it.
+/// Host-only policy for a reviewed, user-initiated view request. The presenter
+/// and provider are supplied independently of the isolated JavaScript process.
 @MainActor package final class MacOSReviewedAIAsk {
     package struct Recipient: Equatable, Sendable {
         package let endpoint: URL
@@ -22,14 +22,29 @@ import os
         package let prompt: String
         package let modelSelector: String?
         package let recipient: Recipient
+    }
 
-        package init(commandID: String, installation: StoreRuntimeBridge.Installation,
-                     prompt: String, modelSelector: String?, recipient: Recipient) {
-            self.commandID = commandID
-            self.installation = installation
-            self.prompt = prompt
-            self.modelSelector = modelSelector
-            self.recipient = recipient
+    /// Issued only after native approval. The request shown in the prompt is
+    /// not itself authority to dispatch or deliver a provider request.
+    package struct ApprovedRequest: Sendable {
+        package let request: Request
+        private let live: @MainActor @Sendable () -> Bool
+        private let dispatched = OSAllocatedUnfairLock(initialState: false)
+
+        fileprivate init(request: Request, live: @escaping @MainActor @Sendable () -> Bool) {
+            self.request = request
+            self.live = live
+        }
+
+        @MainActor package func isCurrent() -> Bool { !Task.isCancelled && live() }
+
+        @MainActor package func claimDispatch() -> Bool {
+            guard isCurrent() else { return false }
+            return dispatched.withLock {
+                guard !$0 else { return false }
+                $0 = true
+                return true
+            }
         }
     }
 
@@ -39,8 +54,8 @@ import os
         func retire() { isCurrent.withLock { $0 = false } }
     }
 
-    struct Answer: Sendable {
-        let text: String
+    package struct Answer: Sendable {
+        package let text: String
         let isCurrent: @Sendable () -> Bool
     }
 
@@ -49,17 +64,27 @@ import os
     private var lease = Lease()
     private var active: (id: UUID, task: Task<String, Error>)?
     private let approve: @MainActor @Sendable (Request) async -> Bool
-    private let provide: @MainActor @Sendable (Request) async throws -> String
+    private let provide: @MainActor @Sendable (ApprovedRequest) async throws -> String
     private let timeout: Duration
+    private let isAuthorized: @Sendable () -> Bool
+
+    package convenience init(recipient: Recipient?, modelMappings: [String: Recipient] = [:], timeout: Duration = .seconds(15),
+                             approve: @escaping @MainActor @Sendable (Request) async -> Bool,
+                             provide: @escaping @MainActor @Sendable (Request) async throws -> String) {
+        self.init(recipient: recipient, modelMappings: modelMappings, timeout: timeout,
+                  approve: approve, provideApproved: { try await provide($0.request) })
+    }
 
     package init(recipient: Recipient?, modelMappings: [String: Recipient] = [:], timeout: Duration = .seconds(15),
+                 isAuthorized: @escaping @Sendable () -> Bool = { true },
                  approve: @escaping @MainActor @Sendable (Request) async -> Bool,
-                 provide: @escaping @MainActor @Sendable (Request) async throws -> String) {
+                 provideApproved: @escaping @MainActor @Sendable (ApprovedRequest) async throws -> String) {
         self.recipient = recipient
         self.modelMappings = modelMappings.filter { MacOSReviewedAIModels.recognizes($0.key) }
         self.timeout = min(max(.milliseconds(1), timeout), .seconds(15))
+        self.isAuthorized = isAuthorized
         self.approve = approve
-        self.provide = provide
+        self.provide = provideApproved
     }
 
     package func updateRecipient(_ next: Recipient?) {
@@ -82,11 +107,11 @@ import os
         active?.task.cancel()
     }
 
-    func ask(_ prompt: String, modelSelector: String? = nil, commandID: String, installation: StoreRuntimeBridge.Installation,
+    package func ask(_ prompt: String, modelSelector: String? = nil, commandID: String, installation: StoreRuntimeBridge.Installation,
              isCurrent: @escaping @Sendable () -> Bool,
              isVisible: @escaping @MainActor @Sendable () -> Bool) async throws -> Answer {
         guard (1...4096).contains(prompt.utf8.count), !prompt.utf8.contains(0), active == nil,
-              isCurrent(), isVisible() else { throw Failure.unavailable }
+              isAuthorized(), isCurrent(), isVisible() else { throw Failure.unavailable }
         try Task.checkCancellation()
         let target: Recipient
         if let modelSelector {
@@ -100,7 +125,8 @@ import os
         }
         let request = Request(commandID: commandID, installation: installation, prompt: prompt, modelSelector: modelSelector, recipient: target)
         let lease = self.lease, deadline = timeout, id = UUID()
-        let current: @Sendable () -> Bool = { isCurrent() && lease.isCurrent.withLock { $0 } }
+        let authorized = isAuthorized
+        let current: @Sendable () -> Bool = { authorized() && isCurrent() && lease.isCurrent.withLock { $0 } }
         let task = Task { [approve, provide] in
             try Task.checkCancellation()
             guard current(), isVisible() else { throw CancellationError() }
@@ -111,7 +137,12 @@ import os
                 group.addTask { @MainActor in
                     try Task.checkCancellation()
                     guard current(), isVisible() else { throw CancellationError() }
-                    return try await provide(request)
+                    let usable = Lease()
+                    defer { usable.retire() }
+                    let approval = ApprovedRequest(request: request, live: {
+                        usable.isCurrent.withLock { $0 } && current() && isVisible()
+                    })
+                    return try await provide(approval)
                 }
                 group.addTask {
                     try await Task.sleep(for: deadline)

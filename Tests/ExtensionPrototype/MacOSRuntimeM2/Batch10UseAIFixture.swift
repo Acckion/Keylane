@@ -35,7 +35,7 @@ enum Batch10UseAIFixture {
             return "answer-" + request.prompt
         })
         var latest: (MacOSReviewedViewSession.Detail, Int)?
-        let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, syntheticAIAsk: mode == "no-bridge" ? nil : ai) {
+        let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, aiAsk: mode == "no-bridge" ? nil : ai) {
             latest = ($0, $1); snapshots.append($0.markdown)
         }
         let task = Task { try await driver.runView(bytes: bytes, ticket: ticket, presentation: presentation) }

@@ -2,7 +2,7 @@ import Foundation
 
 /// Names frozen in MACOS-RAYCAST-API-BATCHES.csv. Opaque alias values are
 /// deliberately not provider identifiers or a promise of SDK raw-value parity.
-enum MacOSReviewedAIModels {
+package enum MacOSReviewedAIModels {
     static let prefix = "raycast-sdk:"
     static let symbols = #"""
     Anthropic_Claude_3.5_Haiku
@@ -190,7 +190,7 @@ enum MacOSReviewedAIModels {
     """#.split(separator: "\n").map(String.init)
 
     private static let known = Set(symbols.map { prefix + $0 })
-    static func recognizes(_ selector: String) -> Bool { known.contains(selector) }
+    package static func recognizes(_ selector: String) -> Bool { known.contains(selector) }
     static let javascript: String = {
         // The source is a fixed repository list of simple ASCII symbol names.
         let keys = symbols.map { "\"" + $0 + "\"" }.joined(separator: ",")

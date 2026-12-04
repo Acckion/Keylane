@@ -27,7 +27,7 @@ package enum MacOSReviewedViewSession {
         let desktop: @MainActor @Sendable (MacOSReviewedDesktopAction, URL?, @escaping @Sendable () -> Bool) -> Void
         let desktopInteraction: @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data?
         let desktopQuery: @MainActor @Sendable (MacOSReviewedDesktopAction.Query, URL?) -> Data?
-        let syntheticAIAsk: MacOSReviewedAIAsk?
+        let aiAsk: MacOSReviewedAIAsk?
         private let publish: @MainActor @Sendable (Detail, Int) -> Void
 
         package init(mailbox: Mailbox, isActive: @escaping @MainActor @Sendable () -> Bool = { true },
@@ -39,7 +39,7 @@ package enum MacOSReviewedViewSession {
                      desktop: @escaping @MainActor @Sendable (MacOSReviewedDesktopAction, URL?, @escaping @Sendable () -> Bool) -> Void = { _, _, _ in },
                      desktopInteraction: @escaping @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data? = { _, _ in nil },
                      desktopQuery: @escaping @MainActor @Sendable (MacOSReviewedDesktopAction.Query, URL?) -> Data? = { _, _ in nil },
-                     syntheticAIAsk: MacOSReviewedAIAsk? = nil,
+                     aiAsk: MacOSReviewedAIAsk? = nil,
                      publish: @escaping @MainActor @Sendable (Detail, Int) -> Void) {
             self.mailbox = mailbox
             self.isActive = isActive
@@ -51,7 +51,7 @@ package enum MacOSReviewedViewSession {
             self.desktop = desktop
             self.desktopQuery = desktopQuery
             self.desktopInteraction = desktopInteraction
-            self.syntheticAIAsk = syntheticAIAsk
+            self.aiAsk = aiAsk
             self.artwork = artwork
         }
 

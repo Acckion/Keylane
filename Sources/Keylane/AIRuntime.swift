@@ -388,17 +388,16 @@ actor AIRuntime {
         return "提供方模型目录可访问；语音识别效果及模型权限仍需在听写中实测。"
     }
 
-    /// Host-only entry point. The caller must already have obtained native
-    /// approval for this request. No production extension installs this adapter.
-    func generateReviewedExtensionText(approved: MacOSReviewedAIAsk.Request, selected: AIConnection,
-                                       isCurrent: @Sendable () async -> Bool,
+    /// Host-only entry point requiring a live, explicitly approved request.
+    func generateReviewedExtensionText(approval: MacOSReviewedAIAsk.ApprovedRequest, selected: AIConnection,
                                        readKey: @Sendable (AIConnection) throws -> String?) async throws -> String {
+        let approved = approval.request
         guard selected.protocolKind == .openAI, selected.taskKind == .text, selected.isConfigured,
               selected.completionURL == approved.recipient.endpoint, selected.model == approved.recipient.model,
               selected.additionalParametersJSON == nil, (1...4096).contains(approved.prompt.utf8.count),
               !approved.prompt.utf8.contains(0) else { throw MacOSReviewedAIAsk.Failure.unavailable }
         try Task.checkCancellation()
-        guard await isCurrent() else { throw CancellationError() }
+        guard await approval.isCurrent() else { throw CancellationError() }
 
         var request = URLRequest(url: approved.recipient.endpoint)
         request.httpMethod = "POST"
@@ -407,10 +406,10 @@ actor AIRuntime {
         request.httpBody = try JSONEncoder().encode(Payload(model: approved.recipient.model, stream: false,
             messages: [.init(role: .user, content: approved.prompt)]))
         try Task.checkCancellation()
-        guard await isCurrent() else { throw CancellationError() }
+        guard await approval.claimDispatch() else { throw CancellationError() }
         try Task.checkCancellation()
         authorize(&request, connection: selected, key: try readKey(selected))
-        guard await isCurrent() else { throw CancellationError() }
+        guard await approval.isCurrent() else { throw CancellationError() }
         try Task.checkCancellation()
 
         let (bytes, response) = try await reviewedExtensionSession.bytes(for: request)
@@ -433,7 +432,7 @@ actor AIRuntime {
         if progressBuffer.requestedTools { throw AIResponseError.toolsUnavailable }
         guard let text = message.content, (1...8192).contains(text.utf8.count) else { throw AIResponseError.invalidResponse }
         try Task.checkCancellation()
-        guard await isCurrent() else { throw CancellationError() }
+        guard await approval.isCurrent() else { throw CancellationError() }
         try Task.checkCancellation()
         return text
     }

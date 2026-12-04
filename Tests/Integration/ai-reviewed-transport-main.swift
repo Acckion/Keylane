@@ -1,3 +1,4 @@
+import Combine
 import os
 
 // Uses an in-memory URLProtocol for every request, including unexpected URLs.
@@ -30,8 +31,8 @@ Task { @MainActor in
         let selected = AIConnection(endpoint: "https://reviewed.fixture.invalid/v1", model: "synthetic")
         let endpoint = selected.completionURL!
         let recipient = MacOSReviewedAIAsk.Recipient(endpoint: endpoint, model: selected.model)!
-        let approved = MacOSReviewedAIAsk.Request(commandID: "fixture",
-            installation: .init(id: UUID().uuidString, generation: 1), prompt: "synthetic input", modelSelector: nil, recipient: recipient)
+        let installation = StoreRuntimeBridge.Installation(id: UUID().uuidString, generation: 1)
+        let prompt = "synthetic input"
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [ReviewedAITransportFixture.self]
         cfg.httpAdditionalHeaders = ["X-Ambient-Fixture": "must not send"]
@@ -39,9 +40,14 @@ Task { @MainActor in
         let live = OSAllocatedUnfairLock(initialState: true)
         let keyReads = OSAllocatedUnfairLock(initialState: 0)
         let read: @Sendable (AIConnection) -> String? = { _ in keyReads.withLock { $0 += 1 }; return nil }
-        let authority: @Sendable () async -> Bool = { live.withLock { $0 } }
-        let approvedText = try await runtime.generateReviewedExtensionText(approved: approved, selected: selected,
-            isCurrent: authority, readKey: read)
+        @MainActor func generate(_ connection: AIConnection, using key: @escaping @Sendable (AIConnection) throws -> String? = { _ in nil }) async throws -> String {
+            let bridge = MacOSReviewedAIAsk(recipient: recipient, approve: { _ in true }, provideApproved: { approval in
+                try await runtime.generateReviewedExtensionText(approval: approval, selected: connection, readKey: key)
+            })
+            return try await bridge.ask(prompt, commandID: "fixture", installation: installation,
+                isCurrent: { live.withLock { $0 } }, isVisible: { true }).text
+        }
+        let approvedText = try await generate(selected, using: read)
         precondition(approvedText == "synthetic answer")
         let sent = ReviewedAITransportFixture.observed.withLock { $0 }
         precondition(sent.count == 1 && sent[0].url == endpoint && sent[0].httpMethod == "POST")
@@ -54,27 +60,26 @@ Task { @MainActor in
         }
         let body = try JSONSerialization.jsonObject(with: sentBody) as! [String: Any]
         precondition(Set(body.keys) == ["model", "stream", "messages"] && body["model"] as? String == selected.model &&
-            body["stream"] as? Bool == false && body["messages"] as? [[String: String]] == [["role": "user", "content": approved.prompt]])
+            body["stream"] as? Bool == false && body["messages"] as? [[String: String]] == [["role": "user", "content": prompt]])
 
         var otherPath = selected; otherPath.endpoint = "https://reviewed.fixture.invalid/alternate"
         var otherModel = selected; otherModel.model = "other"
         var extra = selected; extra.additionalParametersJSON = #"{"temperature":1}"#
         for mismatch in [otherPath, otherModel, extra] {
             do {
-                _ = try await runtime.generateReviewedExtensionText(approved: approved, selected: mismatch,
-                    isCurrent: authority, readKey: read)
+                _ = try await generate(mismatch, using: read)
                 preconditionFailure("Unapproved policy change")
             } catch MacOSReviewedAIAsk.Failure.unavailable {}
         }
         live.withLock { $0 = false }
         do {
-            _ = try await runtime.generateReviewedExtensionText(approved: approved, selected: selected, isCurrent: authority, readKey: read)
+            _ = try await generate(selected, using: read)
             preconditionFailure("Unapproved send")
-        } catch is CancellationError {}
+        } catch MacOSReviewedAIAsk.Failure.unavailable {}
         precondition(ReviewedAITransportFixture.observed.withLock { $0.count } == 1 && keyReads.withLock { $0 } == 1)
         live.withLock { $0 = true }
         do {
-            _ = try await runtime.generateReviewedExtensionText(approved: approved, selected: selected, isCurrent: authority) { _ in
+            _ = try await generate(selected) { _ in
                 live.withLock { $0 = false }
                 return nil
             }
@@ -97,7 +102,7 @@ Task { @MainActor in
         precondition(redirected.withLock { $0 } == true)
         ReviewedAITransportFixture.status.withLock { $0 = 307 }
         do {
-            _ = try await runtime.generateReviewedExtensionText(approved: approved, selected: selected, isCurrent: authority, readKey: read)
+            _ = try await generate(selected, using: read)
             preconditionFailure("Redirect response passed as success")
         } catch AIResponseError.http(307) {}
         ReviewedAITransportFixture.status.withLock { $0 = 200 }
@@ -105,18 +110,18 @@ Task { @MainActor in
             $0 = Data(#"{"choices":[{"message":{"role":"assistant","content":"synthetic answer","tool_calls":[{"id":"fixture","type":"function","function":{"name":"fixture","arguments":"{}"}}]}}]}"#.utf8)
         }
         do {
-            _ = try await runtime.generateReviewedExtensionText(approved: approved, selected: selected, isCurrent: authority, readKey: read)
+            _ = try await generate(selected, using: read)
             preconditionFailure("Mixed text and tool request accepted")
         } catch AIResponseError.toolsUnavailable {}
         ReviewedAITransportFixture.body.withLock { $0 = Data(repeating: 32, count: 65_537) }
         do {
-            _ = try await runtime.generateReviewedExtensionText(approved: approved, selected: selected, isCurrent: authority, readKey: read)
+            _ = try await generate(selected, using: read)
             preconditionFailure("Response exceeded the transport limit")
         } catch AIResponseError.tooLarge {}
         ReviewedAITransportFixture.body.withLock { $0 = ReviewedAITransportFixture.normalBody }
         ReviewedAITransportFixture.beforeResponse.withLock { $0 = { live.withLock { $0 = false } } }
         do {
-            _ = try await runtime.generateReviewedExtensionText(approved: approved, selected: selected, isCurrent: authority, readKey: read)
+            _ = try await generate(selected, using: read)
             preconditionFailure("Revoked reply was delivered")
         } catch is CancellationError {}
         print("PASS reviewed extension HTTP fixture: exact target/payload, no ambient credentials or options, no redirect, tools and oversized replies rejected, stale send and delivery rejected")
@@ -124,3 +129,89 @@ Task { @MainActor in
     reviewedAITransportFinished = true
 }
 wait("Reviewed AI transport fixture") { reviewedAITransportFinished }
+
+var reviewedAIApplicationFinished = false
+Task { @MainActor in
+    do {
+        ReviewedAITransportFixture.beforeResponse.withLock { $0 = nil }
+        ReviewedAITransportFixture.observed.withLock { $0.removeAll() }
+        let primary = AIConnection(endpoint: "https://reviewed.fixture.invalid/v1", model: "primary")
+        let mapped = AIConnection(endpoint: "https://other.fixture.invalid/v1", model: "mapped")
+        let alias = "raycast-sdk:OpenAI_GPT-4.1_mini"
+        let config = AIConfiguration.State(enabled: true, connections: [primary, mapped], selectedID: mapped.id)
+        let changes = CurrentValueSubject<AIConfiguration.State, Never>(config)
+        let selection = AIReviewedExtensionRequest.Selection(defaultID: primary.id, aliases: [alias: mapped.id])
+        let broker = AIToolApprovalBroker()
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [ReviewedAITransportFixture.self]
+        let runtime = AIRuntime(configuration: cfg)
+        let keyReads = OSAllocatedUnfairLock(initialState: [UUID]())
+        let read: @Sendable (AIConnection) -> String? = { connection in keyReads.withLock { $0.append(connection.id) }; return nil }
+        let installation = StoreRuntimeBridge.Installation(id: UUID().uuidString, generation: 2)
+
+        precondition(AIReviewedExtensionRequest(state: config, changes: changes.eraseToAnyPublisher(), selection: .init(),
+            extensionTitle: "Fixture", commandTitle: "Test", broker: broker, runtime: runtime, readKey: read) == nil)
+        let composition = AIReviewedExtensionRequest(state: config, changes: changes.eraseToAnyPublisher(), selection: selection,
+            extensionTitle: "Fixture", commandTitle: "Test", broker: broker, runtime: runtime, readKey: read)!
+        let bridge = composition.bridge
+        @MainActor func ask(_ alias: String? = nil) -> Task<String, Error> {
+            Task { @MainActor in
+                try await bridge.ask("exact text", modelSelector: alias, commandID: "fixture", installation: installation,
+                    isCurrent: { true }, isVisible: { true }).text
+            }
+        }
+        @MainActor func pending() async throws -> AIToolApproval {
+            for _ in 0..<100 {
+                if let item = broker.pending { return item }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            throw MacOSReviewedAIAsk.Failure.timedOut
+        }
+        do {
+            _ = try await ask("raycast-sdk:OpenAI_GPT-4o").value
+            preconditionFailure("Unmapped model was accepted")
+        } catch MacOSReviewedAIAsk.Failure.modelUnavailable {}
+        precondition(broker.pending == nil)
+        let denied = ask()
+        let defaultPrompt = try await pending()
+        precondition(defaultPrompt.arguments.contains(primary.completionURL!.absoluteString))
+        precondition(defaultPrompt.arguments.contains("exact text"))
+        broker.resolve(defaultPrompt.id, allow: false)
+        do {
+            _ = try await denied.value
+            preconditionFailure("Denied request was dispatched")
+        } catch MacOSReviewedAIAsk.Failure.denied {}
+        precondition(keyReads.withLock { $0.isEmpty } && ReviewedAITransportFixture.observed.withLock { $0.isEmpty })
+
+        let approved = ask(alias)
+        let mappedPrompt = try await pending()
+        precondition(mappedPrompt.arguments.contains(mapped.completionURL!.absoluteString) && mappedPrompt.arguments.contains("mapped"))
+        broker.resolve(defaultPrompt.id, allow: true)
+        precondition(broker.pending?.id == mappedPrompt.id && keyReads.withLock { $0.isEmpty })
+        broker.resolve(mappedPrompt.id, allow: true)
+        let received = try await approved.value
+        precondition(received == "synthetic answer")
+        precondition(keyReads.withLock { $0 } == [mapped.id] && ReviewedAITransportFixture.observed.withLock { $0.map(\.url) } == [mapped.completionURL])
+
+        let stale = ask()
+        let stalePrompt = try await pending()
+        var disabled = config
+        disabled.enabled = false
+        changes.send(disabled)
+        changes.send(config)
+        broker.resolve(stalePrompt.id, allow: true)
+        do {
+            _ = try await stale.value
+            preconditionFailure("Old approval survived configuration change")
+        } catch is CancellationError {} catch MacOSReviewedAIAsk.Failure.denied {}
+        do {
+            _ = try await ask().value
+            preconditionFailure("Retired visit became active again")
+        } catch MacOSReviewedAIAsk.Failure.unavailable {}
+        precondition(keyReads.withLock { $0 } == [mapped.id] && ReviewedAITransportFixture.observed.withLock { $0.count } == 1)
+        composition.retire()
+        print("PASS reviewed extension application composition: explicit models, single native approval, stale selection and approval rejected")
+    } catch { fatalError("Reviewed AI application composition fixture failed: \(error)") }
+    reviewedAIApplicationFinished = true
+}
+wait("Reviewed AI application composition fixture") { reviewedAIApplicationFinished }

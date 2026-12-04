@@ -62,6 +62,32 @@ final class MacOSReviewedAIAskTests: XCTestCase {
         XCTAssertFalse(next.isCurrent())
     }
 
+    @MainActor func testApprovalMayBeClaimedOnlyOnceAndExpiresWhenProviderFinishes() async throws {
+        let recipient = try XCTUnwrap(MacOSReviewedAIAsk.Recipient(endpoint: URL(string: "https://fixture.invalid/answer")!, model: "fixture"))
+        let installation = StoreRuntimeBridge.Installation(id: UUID().uuidString, generation: 1)
+        var captured: MacOSReviewedAIAsk.ApprovedRequest?
+        let bridge = MacOSReviewedAIAsk(recipient: recipient, approve: { $0.prompt == "allowed" }, provideApproved: {
+            XCTAssertTrue($0.isCurrent())
+            XCTAssertTrue($0.claimDispatch())
+            XCTAssertFalse($0.claimDispatch())
+            captured = $0
+            return "answer"
+        })
+
+        do {
+            _ = try await bridge.ask("denied", commandID: "fixture", installation: installation,
+                                     isCurrent: { true }, isVisible: { true })
+            XCTFail("Denied request entered provider")
+        } catch MacOSReviewedAIAsk.Failure.denied {}
+        XCTAssertNil(captured)
+        let answer = try await bridge.ask("allowed", commandID: "fixture", installation: installation,
+                                          isCurrent: { true }, isVisible: { true })
+        XCTAssertEqual(answer.text, "answer")
+        let finished = try XCTUnwrap(captured)
+        XCTAssertFalse(finished.isCurrent())
+        XCTAssertTrue(answer.isCurrent())
+    }
+
     func testInvalidRecipientAndInjectedRequestFieldsFailClosed() throws {
         for raw in ["http://fixture.invalid/answer", "https://fixture.invalid/answer?secret=no",
                     "https://host:secret@fixture.invalid/answer", "https://fixture.invalid/answer#anchor"] {

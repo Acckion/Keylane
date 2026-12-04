@@ -63,6 +63,9 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private let installation: RaycastStoreInstallation
     private let command: RaycastExtensionManifest.Command
     private let backend: RaycastStoreInstallCoordinator
+    private let makeAIRequest: ((AIToolApprovalBroker) -> AIReviewedExtensionRequest?)?
+    private let aiApproval = AIToolApprovalBroker()
+    private var aiRequest: AIReviewedExtensionRequest?
     private weak var delegate: Delegate?
     private var visit: UUID?
     private var pendingSearch: (id: String, query: String)?
@@ -71,11 +74,13 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private var parent: PageID = .root
 
     init(installation: RaycastStoreInstallation, command: RaycastExtensionManifest.Command,
-         backend: RaycastStoreInstallCoordinator, delegate: Delegate) {
+         backend: RaycastStoreInstallCoordinator, delegate: Delegate,
+         makeAIRequest: ((AIToolApprovalBroker) -> AIReviewedExtensionRequest?)? = nil) {
         self.installation = installation
         self.command = command
         self.backend = backend
         self.delegate = delegate
+        self.makeAIRequest = makeAIRequest
     }
 
     private var id: PageID {
@@ -93,14 +98,14 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         var result = LauncherPage(id: id, placeholder: "")
         result.badge = (command.title, "puzzlepiece.extension")
         result.contentPlacement = .underChrome
-        result.content = { AnyView(Content(state: self)) }
+        result.content = { AnyView(Content(state: self, approval: self.aiApproval)) }
         result.headerInput = .none
         result.searchInput = {
-            guard self.frame?.detail.confirmation == nil, let list = self.frame?.detail.list else { return nil }
+            guard self.aiApproval.pending == nil, self.frame?.detail.confirmation == nil, let list = self.frame?.detail.list else { return nil }
             return .init(text: Binding(get: { self.list?.query ?? "" }, set: { self.changeQuery($0) }),
                          placeholder: list.placeholder ?? "搜索…")
         }
-        result.typeFilterVisible = { self.frame?.detail.confirmation == nil && self.frame?.detail.list?.dropdown?.options.isEmpty == false }
+        result.typeFilterVisible = { self.aiApproval.pending == nil && self.frame?.detail.confirmation == nil && self.frame?.detail.list?.dropdown?.options.isEmpty == false }
         result.typeFilter = { AnyView(self.dropdown(open: $0)) }
         result.move = { self.move($0) }
         result.moveHorizontal = { self.move($0, vertical: false) }
@@ -109,6 +114,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         result.back = { self.back() }
         result.parent = .root
         result.leave = {
+            self.aiRequest?.retire()
+            self.aiRequest = nil
             self.searchTask?.cancel()
             self.searchTask = nil
             self.pendingSearch = nil
@@ -127,12 +134,13 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             self.frame = nil
         }
         result.badgeTitle = { self.frame?.detail.navigationTitle ?? self.command.title }
-        result.updates = objectWillChange.map { _ in () }.eraseToAnyPublisher()
+        result.updates = objectWillChange.merge(with: aiApproval.objectWillChange).map { _ in () }.eraseToAnyPublisher()
         result.actionShortcutsEnabled = true
         result.actions = { self.actions }
         result.primaryTitle = { self.frame?.detail.confirmation?.acceptTitle ?? self.primary?.title ?? "操作" }
-        result.primaryEnabled = { self.frame?.detail.confirmation != nil || self.primary != nil }
+        result.primaryEnabled = { self.aiApproval.pending == nil && (self.frame?.detail.confirmation != nil || self.primary != nil) }
         result.submit = {
+            guard self.aiApproval.pending == nil else { return }
             if let frame = self.frame, frame.detail.confirmation != nil { self.answerConfirmation(true, frame: frame) }
             else { self.primary?.invoke() }
         }
@@ -152,6 +160,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         visit = id
         reviewedWindows = .init()
         windowQueryTarget = delegate?.previousApplication
+        aiRequest?.retire()
+        aiRequest = makeAIRequest?(aiApproval)
         let mailbox = MacOSReviewedViewSession.Mailbox()
         let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, isActive: { [weak self] in
             guard let self, let delegate = self.delegate else { return false }
@@ -171,7 +181,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
            desktopInteraction: { [weak self] action, current in
                await self?.performDesktopInteraction(action, current: current)
            },
-           desktopQuery: { [weak self] query, url in self?.desktopQuery(query, url: url) }) { [weak self] detail, revision in
+           desktopQuery: { [weak self] query, url in self?.desktopQuery(query, url: url) }, aiAsk: aiRequest?.bridge) { [weak self] detail, revision in
             guard let self else { return }
             let frame = Frame(detail: detail, revision: revision, id: id, mailbox: mailbox)
             self.receive(frame)
@@ -201,6 +211,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private func back() {
+        if aiApproval.pending != nil { aiApproval.cancel(); return }
         if picking != nil { picking = nil; return }
         if let frame {
             if frame.detail.confirmation != nil { answerConfirmation(false, frame: frame, persist: false); return }
@@ -211,7 +222,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private func send(_ event: Event, frame: Frame) {
-        guard visit == frame.id, self.frame?.revision == frame.revision else { return }
+        guard aiApproval.pending == nil, visit == frame.id, self.frame?.revision == frame.revision else { return }
         frame.mailbox.submit(.action(event), revision: frame.revision)
     }
 
@@ -237,7 +248,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private var actions: [LauncherAction] {
-        guard let frame, frame.detail.confirmation == nil else { return [] }
+        guard aiApproval.pending == nil, let frame, frame.detail.confirmation == nil else { return [] }
         if let snapshot = frame.detail.list {
             guard let list, snapshot.selectedID == list.selected, !list.selectionPending, list.queuedQuery == nil,
                   list.queuedDropdown == nil else { return [] }
@@ -785,10 +796,13 @@ final class MacOSLauncherExtensionPage: ObservableObject {
 
     private struct Content: View {
         @ObservedObject var state: MacOSLauncherExtensionPage
+        @ObservedObject var approval: AIToolApprovalBroker
 
         var body: some View {
             Group {
-                if let frame = state.frame {
+                if approval.pending != nil {
+                    reading { AIToolApprovalView(broker: approval) }
+                } else if let frame = state.frame {
                     if let confirmation = frame.detail.confirmation {
                         reading {
                             VStack(alignment: .leading, spacing: 8) {
@@ -830,7 +844,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .popover(isPresented: Binding(get: { state.picking != nil }, set: { if !$0 { state.picking = nil } })) {
+            .popover(isPresented: Binding(get: { approval.pending == nil && state.picking != nil }, set: { if !$0 { state.picking = nil } })) {
                 if let action = state.picking, let date = action.date, let frame = state.frame {
                     ExtensionDatePopover(date: date, title: action.title, submit: { value in
                         let event = Event.pickDate(action.id, value: value)
