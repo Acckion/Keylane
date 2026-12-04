@@ -130,7 +130,7 @@ actor AIToolRun {
     private let registrations: [String: AIToolRegistration]
     private let advertisementGuards: [@Sendable () async -> Bool]
     private let recipient: AIToolRecipient?
-    private let isCurrent: @MainActor @Sendable () -> Bool
+    nonisolated private let isCurrent: @MainActor @Sendable () -> Bool
     private let approve: @MainActor @Sendable (AIToolApprovalContext) async -> Bool
     private let runScope = AIToolRunScope()
     private var budget = AIToolRunBudget()
@@ -184,6 +184,16 @@ actor AIToolRun {
         guard await isCurrent() else { throw CancellationError() }
         for source in sourceGuards { guard await source() else { throw CancellationError() } }
         for result in resultGuards { guard await result() else { throw CancellationError() } }
+        // An asynchronous result verifier can suspend while the UI retires
+        // the run. Recheck the local scope before the caller publishes.
+        if !resultGuards.isEmpty { guard await isCurrent() else { throw CancellationError() } }
+        try Task.checkCancellation()
+    }
+
+    /// Main-actor publication must recheck its local scope without another
+    /// suspension after the asynchronous tool-result authorization lookup.
+    @MainActor func publicationScopeIsCurrent() -> Bool {
+        !Task.isCancelled && isCurrent()
     }
 
     func execute(_ call: AIToolCall, scope: String,

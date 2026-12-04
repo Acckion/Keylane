@@ -101,6 +101,8 @@ final class AIConversationSession: ObservableObject {
     private var task: AIRunHandle?
     private var pendingSave: Task<Void, Never>?
     private var activeID: UUID?
+    // HTTP tool output is provisional until its final authorization check.
+    private var provisionalToolTurnID: UUID?
     enum Presentation { case quick, chat }
     @Published private(set) var presentation = Presentation.quick
     var isInChat: Bool { presentation == .chat }
@@ -249,6 +251,7 @@ final class AIConversationSession: ObservableObject {
             chatTitle = String(question.split(whereSeparator: \.isNewline).first?.prefix(72) ?? "")
         }
         activeID = turn.id
+        provisionalToolTurnID = !toolCatalog.isEmpty && !connection.protocolKind.isSubscription ? turn.id : nil
         running = true
         status = ""
         saveChat()
@@ -282,6 +285,10 @@ final class AIConversationSession: ObservableObject {
                     self.finish()
                     if self.isInChat { self.configuration.recordChatModel(connection.id) }
                 case .failure(let error):
+                    if error is AIToolHTTPTransport.AuthorizationExpired {
+                        self.turns[index].answer = ""
+                        self.turns[index].progress = .init()
+                    }
                     self.turns[index].progress?.apply(.failed); self.finish(); self.status = error.localizedDescription
                 }
                 self.saveChat()
@@ -318,7 +325,13 @@ final class AIConversationSession: ObservableObject {
     func stop() {
         guard running else { return }
         task?.cancel()
-        if let index = turns.indices.last { turns[index].progress?.apply(.cancelled) }
+        if let index = turns.indices.last {
+            if turns[index].id == provisionalToolTurnID {
+                turns[index].answer = ""
+                turns[index].progress = .init()
+            }
+            turns[index].progress?.apply(.cancelled)
+        }
         finish()
         status = "已停止。"
         saveChat()
@@ -661,7 +674,13 @@ final class AIConversationSession: ObservableObject {
         guard let history, let conversationModel, !turns.isEmpty else { return }
         let id = chatID ?? UUID()
         chatID = id
-        let record = AIChatRecord(id: id, content: .init(model: conversationModel, turns: turns, instructions: chatInstructions.isEmpty ? nil : chatInstructions))
+        var storedTurns = turns
+        if let provisionalToolTurnID, let index = storedTurns.lastIndex(where: { $0.id == provisionalToolTurnID }) {
+            storedTurns[index].answer = ""
+            storedTurns[index].progress = nil
+        }
+        let record = AIChatRecord(id: id, content: .init(model: conversationModel, turns: storedTurns,
+                                                        instructions: chatInstructions.isEmpty ? nil : chatInstructions))
         let title = chatTitle
         let projectID = currentProjectID
         history.perform({ store in
@@ -695,6 +714,7 @@ final class AIConversationSession: ObservableObject {
     private func finish() {
         toolApproval.cancel()
         activeID = nil
+        provisionalToolTurnID = nil
         task = nil
         running = false
     }

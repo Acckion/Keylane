@@ -11,8 +11,22 @@ enum AIToolHTTPTransport {
         var tokens: Int?
     }
 
+    struct AuthorizationExpired: LocalizedError {
+        var errorDescription: String? { "工具授权已失效，本次回复未保存。" }
+    }
+
+    static func validateOutput(_ tools: AIToolRun) async throws {
+        try Task.checkCancellation()
+        do { try await tools.validateCurrent() }
+        catch {
+            try Task.checkCancellation()
+            throw AuthorizationExpired()
+        }
+        try Task.checkCancellation()
+    }
+
     static func generate(session: URLSession, connection: AIConnection, key: String?, messages: [AIMessage],
-                         tools: AIToolRun, progress: @Sendable (AIResponseEvent) async -> Void,
+                         tools: AIToolRun, progress: @escaping @Sendable (AIResponseEvent) async -> Void,
                          emit: @Sendable (String) async throws -> Void) async throws -> Int? {
         guard let url = connection.completionURL else { throw AIResponseError.invalidResponse }
         let anthropic = connection.protocolKind == .anthropic
@@ -59,7 +73,8 @@ enum AIToolHTTPTransport {
             guard (200..<300).contains(response.statusCode) else { throw AIResponseError.http(response.statusCode) }
             let reply: Reply
             if connection.mode == .streaming {
-                reply = try await stream(bytes, anthropic: anthropic, progress: progress, emit: emit)
+                reply = try await stream(bytes, anthropic: anthropic, validate: { try await validateOutput(tools) },
+                                         progress: progress, emit: emit)
             } else {
                 var data = Data()
                 for try await byte in bytes {
@@ -69,10 +84,9 @@ enum AIToolHTTPTransport {
                 }
                 guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw AIResponseError.invalidResponse }
                 reply = try decode(object, anthropic: anthropic)
-                if !reply.thinking.isEmpty { await progress(.thinking(id: UUID().uuidString, delta: reply.thinking)) }
-                if !reply.text.isEmpty { try await emit(reply.text) }
+                try await publishComplete(reply, validate: { try await validateOutput(tools) }, progress: progress, emit: emit)
             }
-            try await tools.validateCurrent()
+            try await validateOutput(tools)
             if let usage = reply.tokens, usage >= 0 {
                 let (sum, overflow) = total.addingReportingOverflow(usage)
                 guard !overflow else { throw AIResponseError.invalidResponse }
@@ -85,12 +99,19 @@ enum AIToolHTTPTransport {
             transcript.append(reply.assistant)
             var results = [[String: Any]]()
             for call in reply.calls {
-                let result = try await tools.execute(call, scope: "http", progress: progress)
+                let result = try await tools.execute(call, scope: "http", progress: { event in
+                    guard (try? await validateOutput(tools)) != nil else { return }
+                    await progress(event)
+                })
+                try await validateOutput(tools)
                 if anthropic { results.append(["type": "tool_result", "tool_use_id": call.id, "content": result.text, "is_error": result.isError]) }
                 else { transcript.append(["role": "tool", "tool_call_id": call.id, "content": result.text]) }
             }
             if anthropic { transcript.append(["role": "user", "content": results]) }
-            if !reply.text.isEmpty { try await emit("\n\n") }
+            if !reply.text.isEmpty {
+                try await validateOutput(tools)
+                try await emit("\n\n")
+            }
         }
     }
 
@@ -146,10 +167,25 @@ enum AIToolHTTPTransport {
         }.joined(separator: "\n")
     }
 
+    static func publishComplete(_ reply: Reply, validate: @Sendable () async throws -> Void,
+                                progress: @Sendable (AIResponseEvent) async -> Void,
+                                emit: @Sendable (String) async throws -> Void) async throws {
+        if !reply.thinking.isEmpty {
+            try await validate()
+            await progress(.thinking(id: UUID().uuidString, delta: reply.thinking))
+        }
+        if !reply.text.isEmpty {
+            try await validate()
+            try await emit(reply.text)
+        }
+        try await validate()
+    }
+
     /// Assemble only bounded wire data; signatures and provider continuation fields stay private.
-    static func stream(_ bytes: URLSession.AsyncBytes, anthropic: Bool,
+    static func stream<Bytes: AsyncSequence>(_ bytes: Bytes, anthropic: Bool,
+                       validate: @Sendable () async throws -> Void,
                        progress: @Sendable (AIResponseEvent) async -> Void,
-                       emit: @Sendable (String) async throws -> Void) async throws -> Reply {
+                       emit: @Sendable (String) async throws -> Void) async throws -> Reply where Bytes.Element == UInt8 {
         var collector = StreamCollector(anthropic: anthropic)
         let thoughtID = "http-thought-" + UUID().uuidString
         var events = AISSEEventDecoder()
@@ -165,15 +201,23 @@ enum AIToolHTTPTransport {
             if payload == Data("[DONE]".utf8), !anthropic { break }
             guard let object = try JSONSerialization.jsonObject(with: payload) as? [String: Any] else { throw AIResponseError.invalidResponse }
             pending += try collector.consume(object)
-            if let thought = collector.lastThinking { await progress(.thinking(id: thoughtID, delta: thought)) }
+            if let thought = collector.lastThinking {
+                try await validate()
+                await progress(.thinking(id: thoughtID, delta: thought))
+            }
             if clock.now >= nextUpdate, !pending.isEmpty {
+                try await validate()
                 try await emit(pending); pending = ""; nextUpdate = clock.now + .milliseconds(40)
             }
             if anthropic, collector.ended { break }
         }
         guard !events.hasPendingData else { throw AIResponseError.incomplete }
         let result = try collector.finish()
-        if !pending.isEmpty { try await emit(pending) }
+        if !pending.isEmpty {
+            try await validate()
+            try await emit(pending)
+        }
+        try await validate()
         return result
     }
 
