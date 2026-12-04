@@ -39,6 +39,12 @@ private extension View {
             content.opacity(Model.launcherBackdropOpacity(at: geometry.height))
         }
     }
+
+    func launcherViewportBottom(_ resize: LauncherResizePresentation) -> some View {
+        launcherFrameLayer(resize) { content, geometry in
+            content.offset(y: geometry.height - VisualStyle.launcherExpandedHeight)
+        }
+    }
 }
 
 struct Launcher: View {
@@ -214,7 +220,7 @@ struct Launcher: View {
                             }
                         }
                     } else if model.pageID == .root {
-                        commandList(results, selectedIndex: selectedIndex).frame(height: 470, alignment: .top)
+                        commandList(results, selectedIndex: selectedIndex).frame(height: VisualStyle.launcherExpandedHeight, alignment: .top)
                     } else if let page, let content = page.content {
                         Group {
                             switch page.contentPlacement {
@@ -251,6 +257,7 @@ struct Launcher: View {
                 Spacer(minLength: 0)
                 ChromeBlur().frame(height: 78)
                     .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.55), location: 0.5), .init(color: .black.opacity(0.8), location: 1)], startPoint: .top, endPoint: .bottom))
+                    .launcherViewportBottom(resize)
             }.launcherFrameFade(resize).allowsHitTesting(false) }
             // Keep the search field interactive while the blur's full-window spacer is inert.
             if showsSearchBar { VStack(spacing: 0) {
@@ -260,6 +267,7 @@ struct Launcher: View {
             if actions || appMenu || filterOpen { Color.clear.contentShape(Rectangle()).onTapGesture { closeMenus() } }
             if resize.showsFooter {
                 footer.frame(maxHeight: .infinity, alignment: .bottom)
+                    .launcherViewportBottom(resize)
                     .launcherFrameFade(resize)
             }
             if showsSearchBar && showsTypeFilter {
@@ -290,18 +298,15 @@ struct Launcher: View {
         .overlay(alignment: .topLeading) {
             if let pageSwipeNeighbor {
                 pageSwipePreview(pageSwipeNeighbor)
-                    .launcherFrameLayer(resize) { content, geometry in
-                        content.frame(width: VisualStyle.launcherWidth, height: geometry.height)
-                    }
+                    .frame(width: VisualStyle.launcherWidth, height: VisualStyle.launcherExpandedHeight)
                     .modifier(LauncherSwipeOffset(motion: pageSwipeMotion,
                                                   spacing: CGFloat(pageSwipeDirection) * pageSwipeStride,
                                                   isSettled: pageSwipeAwaitingContent))
                     .opacity(pageSwipePreviewOpacity)
             }
         }
-        .launcherFrameLayer(resize) { content, geometry in
-            content.frame(width: VisualStyle.launcherWidth, height: geometry.height, alignment: .top).clipped()
-        }
+        .frame(width: VisualStyle.launcherWidth, height: VisualStyle.launcherExpandedHeight, alignment: .top)
+        .clipped()
         .overlay(alignment: .top) {
             if launcherVisible, argumentTarget == nil, let loading {
                 WindowLoadingIndicator(loading: loading).id(model.pageID)
@@ -320,12 +325,11 @@ struct Launcher: View {
                 .modifier(LauncherMenuSurface(open: false, tint: feedback.style.color.opacity(0.16)))
                 .padding(.horizontal, VisualStyle.launcherEdgeInset)
                 .padding(.bottom, VisualStyle.launcherBottomInset + 6)
+                .launcherViewportBottom(resize)
             }
         }
-        .launcherFrameLayer(resize) { content, geometry in
-            content.scaleEffect(scale)
-                .frame(width: VisualStyle.launcherWidth * scale, height: geometry.height * scale)
-        }
+        .scaleEffect(scale)
+        .frame(width: VisualStyle.launcherWidth * scale, height: VisualStyle.launcherExpandedHeight * scale)
         .scrollIndicators(.visible, axes: .vertical)
 
         .background { if reduceTransparency && !compactSurface { Color(nsColor: .windowBackgroundColor) } }

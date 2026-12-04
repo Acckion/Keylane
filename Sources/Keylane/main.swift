@@ -44,7 +44,7 @@ final class Model: ObservableObject {
     let footerFeedback = LauncherFooterFeedbackPresenter()
     var interfaceScale: CGFloat { interfaceSize == "small" ? 0.9 : interfaceSize == "large" ? 1.1 : 1 }
     var isCompact: Bool { windowMode == "compact" && pageID == .root && query.isEmpty && !compactExpanded && footerFeedback.current == nil }
-    let launcherResize = LauncherResizePresentation(height: 470, compactHeight: VisualStyle.launcherTopInset,
+    let launcherResize = LauncherResizePresentation(height: VisualStyle.launcherExpandedHeight, compactHeight: VisualStyle.launcherTopInset,
         footerHeight: VisualStyle.launcherTopInset + VisualStyle.launcherBottomInset)
     let launcherGlassOpacity = CurrentValueSubject<CGFloat, Never>(1)
     var presentedLauncherHeight: CGFloat { launcherResize.height }
@@ -72,7 +72,11 @@ final class Model: ObservableObject {
         return destinations
     }
 
-    var launcherHeight: CGFloat { isCompact ? VisualStyle.launcherTopInset : 470 }
+    var launcherCanvasSize: NSSize {
+        NSSize(width: VisualStyle.launcherWidth * interfaceScale,
+               height: VisualStyle.launcherExpandedHeight * interfaceScale)
+    }
+    var launcherHeight: CGFloat { isCompact ? VisualStyle.launcherTopInset : VisualStyle.launcherExpandedHeight }
     static func launcherBackdropOpacity(at height: CGFloat) -> CGFloat {
         let progress = min(1, max(0, (height - VisualStyle.launcherTopInset) / 210))
         return progress * progress * (3 - 2 * progress)
@@ -1184,7 +1188,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let hosting = NSHostingView(rootView: Launcher(model: model))
         // The panel owns the viewport, including fractional interface scales.
         hosting.sizingOptions = []
-        let backing = LauncherGlassHostView(content: hosting)
+        let backing = LauncherGlassHostView(content: hosting, canvasSize: model.launcherCanvasSize)
         launcherGlassSubscription = model.launcherGlassOpacity.sink { [weak backing] opacity in
             backing?.glass.alphaValue = opacity
         }
@@ -1543,6 +1547,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func updateLauncherGeometry(animated: Bool = true) {
         guard window != nil, restingLauncherFrame == nil else { return }
+        (window.contentView as? LauncherGlassHostView)?
+            .setCanvasSize(model.launcherCanvasSize)
         let backingScale = max(1, window.backingScaleFactor)
         // Align the requested size before comparing it with AppKit's frame.
         // A value like 760 * 1.1 can otherwise round up by an entire point.
