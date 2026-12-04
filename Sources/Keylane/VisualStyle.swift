@@ -9,6 +9,7 @@ enum VisualStyle {
     static let launcherCornerRadius: CGFloat = 28
     static let launcherControlDiameter: CGFloat = 36
     static let launcherWidth: CGFloat = 760
+    static let launcherExpandedHeight: CGFloat = 470
     static let launcherEdgeInset: CGFloat = 10
     static let launcherTopInset: CGFloat = 61
     static let launcherBottomInset: CGFloat = 52
@@ -59,8 +60,12 @@ final class LauncherGlassView: NSGlassEffectView {
 /// clipped by an enclosing layer. Compact and expanded Launcher share this host.
 final class LauncherGlassHostView: NSView {
     let glass = LauncherGlassView(frame: .zero)
+    private let canvasWidth: NSLayoutConstraint?
+    private let canvasHeight: NSLayoutConstraint?
 
-    init(content: NSView) {
+    init(content: NSView, canvasSize: NSSize? = nil) {
+        canvasWidth = canvasSize.map { content.widthAnchor.constraint(equalToConstant: $0.width) }
+        canvasHeight = canvasSize.map { content.heightAnchor.constraint(equalToConstant: $0.height) }
         super.init(frame: .zero)
         // The glass owns its rounded shape; an additional rounded parent mask
         // cuts off the system's edge highlight at the same boundary.
@@ -74,7 +79,7 @@ final class LauncherGlassHostView: NSView {
         addSubview(glass)
         addSubview(contentClip)
         contentClip.addSubview(content)
-        for (child, parent) in [(glass as NSView, self), (contentClip, self), (content, contentClip)] {
+        for (child, parent) in [(glass as NSView, self), (contentClip, self)] {
             child.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
                 child.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
@@ -83,6 +88,28 @@ final class LauncherGlassHostView: NSView {
                 child.bottomAnchor.constraint(equalTo: parent.bottomAnchor)
             ])
         }
+        // Clip and native glass follow the window. The hosting view stays top-aligned
+        // at the final viewport height, so an intermediate resize does not resize its list.
+        content.translatesAutoresizingMaskIntoConstraints = false
+        if let canvasWidth, let canvasHeight {
+            NSLayoutConstraint.activate([
+                content.centerXAnchor.constraint(equalTo: contentClip.centerXAnchor),
+                content.topAnchor.constraint(equalTo: contentClip.topAnchor),
+                canvasWidth, canvasHeight
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                content.leadingAnchor.constraint(equalTo: contentClip.leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: contentClip.trailingAnchor),
+                content.topAnchor.constraint(equalTo: contentClip.topAnchor),
+                content.bottomAnchor.constraint(equalTo: contentClip.bottomAnchor)
+            ])
+        }
+    }
+
+    func setCanvasSize(_ size: NSSize) {
+        if let canvasWidth, canvasWidth.constant != size.width { canvasWidth.constant = size.width }
+        if let canvasHeight, canvasHeight.constant != size.height { canvasHeight.constant = size.height }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
