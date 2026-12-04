@@ -1215,13 +1215,16 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         // Observe geometry inputs only. Other model changes do not resize the window.
         geometrySubscription = Publishers.MergeMany([
-            model.$interfaceSize.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            model.$windowMode.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            model.$pageID.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            model.$query.map(\.isEmpty).removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            model.footerFeedback.$current.map { $0 != nil }.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            model.$compactExpanded.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher()
+            model.$interfaceSize.removeDuplicates().dropFirst().map { _ in "scale" }.eraseToAnyPublisher(),
+            model.$windowMode.removeDuplicates().dropFirst().map { _ in "mode" }.eraseToAnyPublisher(),
+            model.$pageID.removeDuplicates().dropFirst().map { _ in "page" }.eraseToAnyPublisher(),
+            model.$query.map(\.isEmpty).removeDuplicates().dropFirst().map { _ in "query_empty_crossing" }.eraseToAnyPublisher(),
+            model.footerFeedback.$current.map { $0 != nil }.removeDuplicates().dropFirst().map { _ in "feedback" }.eraseToAnyPublisher(),
+            model.$compactExpanded.removeDuplicates().dropFirst().map { _ in "expand_toggle" }.eraseToAnyPublisher()
         ])
+        .handleEvents(receiveOutput: { [weak self] source in
+            self?.frameTiming?.request(source: source)
+        })
         .debounce(for: .zero, scheduler: DispatchQueue.main)
         .sink { [weak self] _ in self?.updateLauncherGeometry() }
         updateLauncherGeometry()
@@ -1437,6 +1440,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         dragGuides?.cancel()
         guard window.isVisible else { return }
+        frameTiming?.request(source: "hide")
         resizeLink?.invalidate()
         resizeLink = nil
         resizeTarget = nil
@@ -1594,14 +1598,16 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             startsAtCompactHeight: start.height / scale <= VisualStyle.launcherTopInset + 0.5,
             initialMerge: model.compactBarMergeProgress)
         let began = CACurrentMediaTime()
-        frameTiming?.begin(expands: target.height > start.height)
+        let timingID = frameTiming?.begin(expands: target.height > start.height)
         let driver = LauncherResizeDisplayTarget { [weak self] link in
             guard let self, self.resizeLink === link else { link.invalidate(); return }
             let entry = CACurrentMediaTime()
             let frame = timeline.frame(at: entry - began, endsCompact: self.model.isCompact)
             guard let eased = frame.resize else {
                 self.model.presentLauncherGeometry(height: self.model.presentedLauncherHeight, merge: frame.merge)
-                self.frameTiming?.record(entry: entry, expectedStep: link.targetTimestamp - link.timestamp)
+                if let timingID {
+                    self.frameTiming?.record(id: timingID, entry: entry, expectedStep: link.targetTimestamp - link.timestamp)
+                }
                 return
             }
             let height = start.height + (target.height - start.height) * eased
@@ -1610,12 +1616,15 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let width = start.width + (target.width - start.width) * eased
             self.model.presentLauncherGeometry(height: frame.complete ? self.model.launcherHeight : height / scale,
                                                merge: frame.merge)
-            let resizeStart = self.frameTiming == nil ? 0 : CACurrentMediaTime()
+            let resizeStart = timingID.map { _ in CACurrentMediaTime() }
             self.window.setFrame(NSRect(x: x, y: top - height, width: width, height: height), display: false)
-            self.frameTiming?.record(entry: entry, expectedStep: link.targetTimestamp - link.timestamp,
-                                     nativeCost: CACurrentMediaTime() - resizeStart)
+            if let timingID {
+                let resizeReturn = CACurrentMediaTime()
+                self.frameTiming?.record(id: timingID, entry: entry, expectedStep: link.targetTimestamp - link.timestamp,
+                                         resizeStart: resizeStart, resizeReturn: resizeReturn)
+            }
             if frame.complete {
-                self.frameTiming?.finish(completed: true)
+                if let timingID { self.frameTiming?.finish(completed: true, id: timingID) }
                 link.invalidate()
                 self.resizeLink = nil
                 self.resizeTarget = nil

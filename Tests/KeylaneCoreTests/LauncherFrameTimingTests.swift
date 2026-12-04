@@ -18,6 +18,24 @@ final class LauncherFrameTimingTests: XCTestCase {
         XCTAssertEqual(stats.resizeMaxMS, 11, accuracy: 0.001)
     }
 
+    func testWindowCallSpanningARequestRetainsItsOriginalTransition() throws {
+        var events = LauncherFrameOrdering()
+        events.append(.begin(id: 1, expands: true), at: 1)
+        events.append(.request(source: "query_empty_crossing", active: 1), at: 1.04)
+        events.append(.end(id: 1, completed: false), at: 1.05)
+        events.append(.begin(id: 2, expands: false), at: 1.05)
+        events.append(.slowResize(id: 1, began: 1.02), at: 1.13)
+        let trace = events.chronologicalEntries
+        XCTAssertEqual(trace.count, 5)
+        XCTAssertEqual(trace.last?.event, .slowResize(id: 1, began: 1.02))
+        XCTAssertEqual(trace[1].event, .request(source: "query_empty_crossing", active: 1))
+        XCTAssertEqual(trace.last?.at, 1.13)
+        for i in 0..<300 { events.append(.end(id: UInt64(i + 3), completed: true), at: Double(i + 2)) }
+        XCTAssertEqual(events.chronologicalEntries.count, 256)
+        XCTAssertEqual(events.discarded, 49)
+        XCTAssertEqual(events.chronologicalEntries.first?.at, 46)
+    }
+
     func testBoundedBufferAndEmptySummary() {
         var timing = LauncherFrameTiming()
         XCTAssertEqual(timing.summary().callbacks, 0)
