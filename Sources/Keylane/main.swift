@@ -1134,6 +1134,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var geometrySubscription: AnyCancellable?
     private var dragGuides: LauncherDragGuides?
     private var resizeLink: CADisplayLink?
+    private let frameTiming = CommandLine.arguments.contains("--launcher-frame-timing")
+        ? LauncherFrameTimingRecorder() : nil
     private var resizeTarget: NSRect?
     private var launcherHiddenAt: TimeInterval?
     private var idleMemoryTrim: DispatchWorkItem?
@@ -1438,6 +1440,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         resizeLink?.invalidate()
         resizeLink = nil
         resizeTarget = nil
+        frameTiming?.finish(completed: false)
         if model.placement == "remember" { window.saveFrame(usingName: "KeylaneLauncher") }
         launcherHiddenAt = ProcessInfo.processInfo.systemUptime
         window.orderOut(nil)
@@ -1562,6 +1565,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         resizeLink?.invalidate()
         resizeLink = nil
         resizeTarget = nil
+        frameTiming?.finish(completed: false)
 
         var target = start
         target.origin.x += (start.width - size.width) / 2
@@ -1590,11 +1594,14 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             startsAtCompactHeight: start.height / scale <= VisualStyle.launcherTopInset + 0.5,
             initialMerge: model.compactBarMergeProgress)
         let began = CACurrentMediaTime()
+        frameTiming?.begin(expands: target.height > start.height)
         let driver = LauncherResizeDisplayTarget { [weak self] link in
             guard let self, self.resizeLink === link else { link.invalidate(); return }
-            let frame = timeline.frame(at: CACurrentMediaTime() - began, endsCompact: self.model.isCompact)
+            let entry = CACurrentMediaTime()
+            let frame = timeline.frame(at: entry - began, endsCompact: self.model.isCompact)
             guard let eased = frame.resize else {
                 self.model.presentLauncherGeometry(height: self.model.presentedLauncherHeight, merge: frame.merge)
+                self.frameTiming?.record(entry: entry, expectedStep: link.targetTimestamp - link.timestamp)
                 return
             }
             let height = start.height + (target.height - start.height) * eased
@@ -1603,8 +1610,12 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let width = start.width + (target.width - start.width) * eased
             self.model.presentLauncherGeometry(height: frame.complete ? self.model.launcherHeight : height / scale,
                                                merge: frame.merge)
+            let resizeStart = self.frameTiming == nil ? 0 : CACurrentMediaTime()
             self.window.setFrame(NSRect(x: x, y: top - height, width: width, height: height), display: false)
+            self.frameTiming?.record(entry: entry, expectedStep: link.targetTimestamp - link.timestamp,
+                                     nativeCost: CACurrentMediaTime() - resizeStart)
             if frame.complete {
+                self.frameTiming?.finish(completed: true)
                 link.invalidate()
                 self.resizeLink = nil
                 self.resizeTarget = nil
