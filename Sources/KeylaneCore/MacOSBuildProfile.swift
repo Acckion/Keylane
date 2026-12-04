@@ -52,11 +52,17 @@ package final class MacOSBuildProfile: @unchecked Sendable {
     package var root: URL { URL(fileURLWithPath: record.root) }
     package var id: UUID { record.id }
     package var publicKey: P256.Signing.PublicKey { get throws { try P256.Signing.PrivateKey(rawRepresentation: record.key).publicKey } }
+    // The legacy set is frozen to the SDK versions enrolled before 1.43.2.
+    // Eligibility of a source still requires its own reviewed command entries.
+    static let sdkVersionsBefore1432: Set<String> = ["1.85.2", "1.93.2", "2.12.1"]
+    static let qualifiedRuntimeSDKVersions = Set(MacOSReviewedRaycastCommand.entries.map(\.apiVersion)).union(["1.43.2"])
+
     package var sealRecipe: RaycastStoreArtifactSeal.Recipe {
         get throws {
             .init(identifier: "macos-build-v1-" + (try configuration.recipe.digest),
                   runtimeDigest: configuration.runHelperSHA256 ?? MacOSExtensionBuild.hash(Data("restricted-jsc/build-only/M1".utf8)),
-                  qualifiedAPIVersions: configuration.runHelperSHA256 == nil ? [] : Set(MacOSReviewedRaycastCommand.entries.map(\.apiVersion)), buildRecipe: configuration.recipe)
+                  qualifiedAPIVersions: configuration.runHelperSHA256 == nil ? [] : Self.qualifiedRuntimeSDKVersions,
+                  buildRecipe: configuration.recipe)
         }
     }
     package var anchor: RaycastStoreProtectedReceiptState {
@@ -67,7 +73,11 @@ package final class MacOSBuildProfile: @unchecked Sendable {
                 slot: Slot(id: id, suffix: "head", backend: backend))
             let binding = RaycastStoreProtectedReceiptState.OwnerBinding(profileID: id, rootPath: root.path,
                 rootDevice: directory.device, rootInode: directory.inode, lockDevice: owner.device, lockInode: owner.inode)
-            return try .init(storage: storage, registryID: id, publicKey: publicKey, recipe: sealRecipe, owner: binding)
+            let recipe = try sealRecipe
+            let previous = recipe.qualifiedAPIVersions == Self.sdkVersionsBefore1432.union(["1.43.2"])
+                ? Self.sdkVersionsBefore1432 : nil
+            return try .init(storage: storage, registryID: id, publicKey: publicKey, recipe: recipe,
+                             owner: binding, previousQualifiedAPIVersions: previous)
         }
     }
 

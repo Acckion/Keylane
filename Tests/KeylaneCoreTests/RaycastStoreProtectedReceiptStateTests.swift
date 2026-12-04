@@ -167,6 +167,15 @@ final class RaycastStoreProtectedReceiptStateTests: XCTestCase {
         try old.write(to: file)
         try before.advance(previousDigest: digest(old), to: digest(newer))
         let originalAuthority = try storage.read()
+        let changedRuntime = RaycastStoreArtifactSeal.Recipe(identifier: "signed-recipe",
+            runtimeDigest: String(repeating: "9", count: 64), qualifiedAPIVersions: ["1.0.0", "1.43.2"])
+        let unknown = try RaycastStoreProtectedReceiptState(storage: storage, registryID: id, publicKey: key,
+            recipe: changedRuntime, owner: nil, previousQualifiedAPIVersions: ["1.0.0"])
+        XCTAssertThrowsError(try unknown.predecessorForMigration()) {
+            XCTAssertEqual($0 as? RaycastStoreProtectedReceiptState.Failure, .review(.migrationRequired))
+        }
+        XCTAssertEqual(try storage.read(), originalAuthority)
+
         do {
             _ = try await registry.migrateSDKQualifications()
             XCTFail("Migration must not rebind a rolled-back disk")
