@@ -1270,13 +1270,9 @@ final class FileSearchController: ObservableObject {
     }
 
     private static func recentVolumeAnchors(_ events: [FileIndexVolumeReplay.Event]) -> [FileIndexVolumeHistory.Anchor] {
-        var paths = Set<String>()
-        var anchors: [FileIndexVolumeHistory.Anchor] = []
-        for event in events.sorted(by: { $0.id > $1.id }) where paths.insert(event.path).inserted {
-            anchors.append(.init(eventID: event.id, path: event.path))
-            if anchors.count == 8 { break }
-        }
-        return anchors
+        var selection = FileIndexStartupAnchors()
+        selection.merge(events)
+        return selection.anchors
     }
 
     private static func seedVolumeBaselines(_ volumes: [String: FileIndexVolumeHistory],
@@ -1294,15 +1290,16 @@ final class FileSearchController: ObservableObject {
             hints.append((volume, hint))
         }
         var seeds: [String: VolumeScanSeed] = [:]
-        var empty = hints
+        var pending = hints
+        var selections: [String: FileIndexStartupAnchors] = [:]
         var previousStarts: [String: UInt64] = [:]
         let deadline = DispatchTime.now() + .seconds(3)
         let logger = Logger(subsystem: "org.keylane.launcher", category: "file-index-diagnostics")
         for width in FileIndexVolumeReplay.startupSeedLookbacks {
-            guard !empty.isEmpty, !token.cancelled, !watcher.cancelled, .now() < deadline else { break }
+            guard !pending.isEmpty, !token.cancelled, !watcher.cancelled, .now() < deadline else { break }
             let group = DispatchGroup()
             var probes: [(FileIndexVolumeHistory, UInt64, StartupVolumeReplay, FileIndexDeviceEventStream)] = []
-            for (volume, hint) in empty {
+            for (volume, hint) in pending {
                 let start = max(1, hint > width ? hint - width : 1)
                 guard previousStarts[volume.identity.path] != start else { continue }
                 previousStarts[volume.identity.path] = start
@@ -1315,23 +1312,32 @@ final class FileSearchController: ObservableObject {
             if !probes.isEmpty {
                 waitForVolumeReplay(group, token: token, watcher: watcher, deadline: min(deadline, .now() + .seconds(1)))
             }
-            empty = []
+            pending = []
             let previouslySeeded = seeds.count
             for (volume, hint, replay, stream) in probes {
                 let received = replay.finish()
                 stream.stop()
-                guard !token.cancelled, !watcher.cancelled, let (events, _) = received, volume.isCurrent() else { continue }
-                let anchors = recentVolumeAnchors(events)
-                guard let newest = anchors.first, newest.eventID > 1 else {
-                    // Only retry an empty but valid history window. A stream
-                    // error, timeout or lost-event flag still falls back.
-                    empty.append((volume, hint))
+                let root = volume.identity.path
+                guard !token.cancelled, !watcher.cancelled else { continue }
+                guard volume.isCurrent() else {
+                    seeds.removeValue(forKey: root)
                     continue
                 }
-                seeds[volume.identity.path] = .init(volume: volume, eventID: newest.eventID, anchors: anchors, prior: nil)
+                guard let (events, _) = received else { continue }
+                var selection = selections[root] ?? FileIndexStartupAnchors()
+                selection.merge(events)
+                selections[root] = selection
+                if let newest = selection.anchors.first {
+                    seeds[root] = .init(volume: volume, eventID: newest.eventID, anchors: selection.anchors, prior: nil)
+                }
+                // Continue a valid but sparse probe. A failed/overflowing
+                // wider window never discards a successful narrower seed.
+                if selection.needsMore { pending.append((volume, hint)) }
             }
-            logger.info("volume_seed lookback=\(width) probes=\(probes.count) seeded=\(seeds.count - previouslySeeded) empty=\(empty.count)")
+            let anchorCount = seeds.values.reduce(0) { $0 + $1.anchors.count }
+            logger.info("volume_seed lookback=\(width) probes=\(probes.count) seeded=\(seeds.count - previouslySeeded) sparse=\(pending.count) anchors=\(anchorCount)")
         }
+        guard !token.cancelled, !watcher.cancelled else { return [:] }
         return seeds
     }
 
@@ -1368,7 +1374,7 @@ final class FileSearchController: ObservableObject {
                 guard let fingerprint, let point,
                       FileSearchIndex.volumeExclusionsToReconcile(from: point.point.configuration, to: fingerprint, root: root)?.isEmpty == true,
                       let id = volume.replayPosition(point.point, configuration: point.point.configuration, upperEventID: UInt64.max - 1),
-                      let anchors = point.point.anchors, !anchors.isEmpty, anchors.count <= 8,
+                      let anchors = point.point.anchors, !anchors.isEmpty, anchors.count <= FileIndexStartupAnchors.maximum,
                       let oldest = anchors.map(\.eventID).min(), oldest > 1,
                       anchors.allSatisfy({ $0.eventID <= id && Self.ownsScanPath($0.path, root: root, homeLibrary: library) }) else { continue }
                 // HistoryDone can echo an arbitrary future sinceWhen. Replay

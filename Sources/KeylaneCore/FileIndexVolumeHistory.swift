@@ -159,6 +159,34 @@ public struct FileIndexVolumeHistory: Equatable, Sendable {
     }
 }
 
+/// Seed only from real events returned through a completed device history
+/// barrier. Sparse successful windows remain usable if a wider probe fails.
+public struct FileIndexStartupAnchors {
+    public static let minimumPreferred = 4
+    public static let maximum = 8
+    public private(set) var anchors: [FileIndexVolumeHistory.Anchor] = []
+
+    public init() {}
+
+    public var needsMore: Bool { anchors.count < Self.minimumPreferred }
+
+    public mutating func merge(_ events: [FileIndexVolumeReplay.Event]) {
+        let candidates = anchors + events.compactMap { event in
+            guard event.id > 1, event.id < UInt64.max,
+                  event.flags & UInt32(kFSEventStreamEventFlagHistoryDone) == 0 else { return nil }
+            return FileIndexVolumeHistory.Anchor(eventID: event.id, path: event.path)
+        }
+        var seen: Set<String> = []
+        anchors.removeAll(keepingCapacity: true)
+        for candidate in candidates.sorted(by: { a, b in
+            a.eventID == b.eventID ? a.path < b.path : a.eventID > b.eventID
+        }) where seen.insert(candidate.path).inserted {
+            anchors.append(candidate)
+            if anchors.count == Self.maximum { break }
+        }
+    }
+}
+
 /// A bounded replay barrier. A cursor may be proposed only after the caller
 /// applies all delivered changes and confirms that the stream is still current.
 public struct FileIndexVolumeReplay {

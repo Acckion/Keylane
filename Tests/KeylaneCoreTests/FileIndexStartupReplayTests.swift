@@ -75,4 +75,23 @@ final class FileIndexStartupReplayTests: XCTestCase {
             XCTAssertEqual(ticket.eventID, 11)
         }
     }
+    func testSparseSeedKeepsARealPositionAndWidensForDistinctWitnessPaths() {
+        var seed = FileIndexStartupAnchors()
+        func event(_ n: Int, _ id: UInt64) -> FileIndexVolumeReplay.Event {
+            .init(path: "/fixtures/root/file-\(n)", flags: 0, id: id)
+        }
+        seed.merge([event(0, 500), event(0, 480), event(1, 1), event(2, UInt64.max),
+                    .init(path: "/fixtures/root/server-marker", flags: UInt32(kFSEventStreamEventFlagHistoryDone), id: 700)])
+        XCTAssertTrue(seed.needsMore)
+        XCTAssertEqual(seed.anchors.map(\.eventID), [500])
+        seed.merge([]) // A completed empty wider probe cannot erase a seed.
+        XCTAssertEqual(seed.anchors.map(\.eventID), [500])
+        seed.merge([event(0, 499), event(1, 480), event(2, 470), event(3, 460)])
+        XCTAssertFalse(seed.needsMore)
+        XCTAssertEqual(seed.anchors.map(\.eventID), [500, 480, 470, 460])
+        seed.merge((4..<20).map { event($0, UInt64(600 + $0)) })
+        XCTAssertEqual(seed.anchors.count, FileIndexStartupAnchors.maximum)
+        XCTAssertEqual(seed.anchors.first?.eventID, 619)
+    }
+
 }
