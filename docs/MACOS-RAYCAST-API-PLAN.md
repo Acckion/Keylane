@@ -509,3 +509,11 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 隔离视图不再因注入了宿主处理器就自动获得 AI 能力。每次请求需要签名运行票据中的 `ai.ask`，且宿主须核对受保护授权。未授权、撤权或同扩展的普通命令不能调用。旧登记没有新增默认权限。
 - 本轮使用自建签名包、首方签名宿主和离线替身分别回归，没有添加公开扩展到审核清单，不调用真实模型、不访问应用凭据或替换安装版。
 - 26 项签名运行场景通过，新增「有宿主处理器但没有签名票据授权」拒绝。离线宿主集成亦验证收据失效不能打开确认或发出请求，已排队结果不会在撤权后交付。182 项定向 Swift 无失败，1 项可选公网用例跳过。81 项发布脚本测试通过。[签名回归记录](evidence/macos-runtime-m2/batch-10-ai-authorization-signed.json)
+
+### 第 10 批续作：公开扩展样板审查
+
+2026-12-04 · EXT-01-a · 草稿 #261 · 前序 `829df46e`。
+
+- 将 Duck Facts 的 `Generate Fact About Ducks` 作为首个候选。固定上游修订 `e38232e713cc42a58cac81b8d3af9261fd1624e5`，MIT 许可，锁文件解析到 `@raycast/api 1.104.25` 与 React 19.0.0。该视图把固定鸭子主题提示词传入 AI，请求数据范围容易核对。[视图源码](https://github.com/raycast/extensions/blob/e38232e713cc42a58cac81b8d3af9261fd1624e5/extensions/duck-facts/src/index.tsx) · [锁文件](https://github.com/raycast/extensions/blob/e38232e713cc42a58cac81b8d3af9261fd1624e5/extensions/duck-facts/package-lock.json)
+- 接入 `environment.canAccess(AI)` 以反映当前视图实际拥有的 AI 能力。签名回归检查有授权、有签名但没有宿主处理器、有宿主处理器但没有签名授权这三种状态。实际请求继续受页面动作与逐次批准约束。
+- 样板准入仍待完成。上游会在页面挂载时调用 AI，并传入 `creativity: "high"` 和特定模型别名。首轮试验需保留显式「New Fact」动作入口，并为该命令配置明确的模型映射。兼容 `creativity` 需要单独决定支持范围；公开扩展与安装版验证待完成。

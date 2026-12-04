@@ -431,6 +431,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       entryPointMode: host.mode ?? "view", commandMode: host.mode ?? "view", entryPointType: "command",
       launchType: launchProps.launchType, launchContext: context, isDevelopment: false,
       canAccess(api) {
+        if (api === AI) return grants.has("ai.ask");
         if (api === WindowManagement) return grants.has("desktop.windows.active.read") && grants.has("desktop.windows.visible.read");
         if (api === WindowManagement.setWindowBounds) return grants.has(windowWrite);
         if (api === WindowManagement.getActiveWindow) return grants.has("desktop.windows.active.read");
