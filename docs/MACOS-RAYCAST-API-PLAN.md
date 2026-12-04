@@ -561,3 +561,12 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 | Duck Facts `generate-fact`，tool | SDK 1.104.25。清单声明 Tool，入口在 `src/tools/generate-fact.ts`，执行时等待 `AI.ask` 后返回对象。 [源码与清单](https://github.com/raycast/extensions/tree/e38232e713cc42a58cac81b8d3af9261fd1624e5/extensions/duck-facts) | 当前生产 Tool 审核表为空。目前审核入口要求 `src/<name>.ts` 或 `.js`，且 AI 请求仅接到视图。两个都是实现缺口，不能归为待实测；同扩展的 `index` 视图另行验收。 |
 
 优先顺序为 UUID 的复制流程、Work Time Countdown 的审核与菜单栏验收、CHMOD 的视图参数接入。Duck Facts Tool 等入口路径及 Tool 内 AI 权限收口后再进入运行验收。本轮仅做固定源码和宿主路径静态比对，兼容计数和商店准入保持原值。
+
+### 第 12 批续作：Work Time Countdown 准入预审
+
+2026-12-04 · EXT-01-a · 草稿 #261 · 静态基线 `64dcc5ba`。
+
+- 固定 `72ab63313b0e2f0afbeb8eae9a6b48435583037e` 的 `index` 是每分钟刷新的单一菜单栏命令。生产依赖锁定 Raycast SDK 1.43.2 与 date-fns 2.29.3。清单提供两个下拉时间和一个周末开关。源码读取普通偏好、生成菜单快照、写命令副标题及打开本命令设置，未发现它需要文件、网络、剪贴板权限或外部命令执行。 [固定清单与源码](https://github.com/raycast/extensions/tree/72ab63313b0e2f0afbeb8eae9a6b48435583037e/extensions/work-time-countdown)
+- **先修商店启动路径。** 搜索入口注册了原生菜单栏会话，商店详情的「运行」按钮目前只将 `view` 交给该命令的 Launcher 注册入口，`menu-bar` 会直接调用后端。后端要求非无界面命令持有界面会话，因此该按钮即使显示就绪，也无法激活原生菜单。应让商店的视图和菜单栏命令共用 Launcher 入口。
+- **再评估固定版本准入。** 延续已有签名夹具的最小能力 `view.render`、`preferences.read`、`preferences.open` 和 `command.metadata`。现有审核表尚未包含此修订或 SDK 1.43.2。SDK 审核集合参与签名收据的保护绑定，修改前须单独核对既有安装记录的打开和读取，避免新资格影响旧收据。
+- **验收原清单。** 旧签名夹具用宽时间段和合成文本偏好证明菜单内容与「Configure Command」回调，它未进入商店按钮。公开样本需按原下拉选项和默认值验证商店首次激活、工作时间内显示、非工作时间和周末隐藏、设置跳转、定时刷新、睡眠唤醒及卸载。图标的分档颜色是已知差异，当前菜单投影仅传图标来源，不传 `tintColor`。
