@@ -36,16 +36,11 @@ enum MacOSReviewedRaycastDataHooks {
       abort(reason) { this.signal.abort(reason); }
     }
 
-    // Deliberately manual: unlike usePromise, render/effects cannot schedule an
-    // operation with disclosure implications. They can only retire one.
-    export function useAI(prompt, options = {}) {
-      const page = viewRuntime.useAIPage();
-      const enabled = options?.execute === true;
-      const supported = options != null && typeof options === "object" && !Array.isArray(options)
-        && Object.keys(options).every(key => key === "execute" || key === "stream")
-        && (options.stream === undefined || options.stream === false)
-        && (options.execute === undefined || typeof options.execute === "boolean");
-      const input = useMemo(() => ({ prompt, enabled, supported, page }), [prompt, enabled, supported, page]);
+    // Only an explicit action schedules an operation. A render, navigation or
+    // argument change can retire the operation without starting another one.
+    function useManualViewRequest(input, available, isAction, perform) {
+      const config = useRef();
+      config.current = { available, isAction, perform };
       const current = useRef();
       const [result, setResult] = useState();
       useLayoutEffect(() => {
@@ -59,14 +54,15 @@ enum MacOSReviewedRaycastDataHooks {
 
       const revalidate = useCallback(async () => {
         const mounted = current.current;
-        if (!input.enabled || !input.supported || !viewRuntime.isAIAvailable() ||
-            mounted?.input !== input || mounted.controller || !viewRuntime.isAIAction(input.page)) return;
+        const live = config.current;
+        if (!input.enabled || !input.supported || !live.available() ||
+            mounted?.input !== input || mounted.controller || !live.isAction(input.page)) return;
         const controller = new ViewAbortController();
         mounted.controller = controller;
         const owns = () => current.current === mounted && mounted.controller === controller;
         setResult({ input, isLoading: true });
         try {
-          const data = await AI.ask(input.prompt, { signal: controller.signal });
+          const data = await live.perform(input, controller.signal);
           if (owns()) setResult({ input, data, isLoading: false });
         } catch (error) {
           if (owns()) setResult({ input, error: error?.name === "AbortError" ? undefined : error, isLoading: false });
@@ -74,10 +70,28 @@ enum MacOSReviewedRaycastDataHooks {
           if (owns()) mounted.controller = undefined;
         }
       }, [input]);
+      const visible = input.enabled && result?.input === input ? result : undefined;
+      return { data: visible?.data, error: visible?.error, isLoading: visible?.isLoading === true, revalidate };
+    }
+
+    export function useAI(prompt, options = {}) {
+      const page = viewRuntime.useAIPage();
+      const enabled = options?.execute === true;
+      const supported = options != null && typeof options === "object" && !Array.isArray(options)
+        && Object.keys(options).every(key => key === "execute" || key === "stream")
+        && (options.stream === undefined || options.stream === false)
+        && (options.execute === undefined || typeof options.execute === "boolean");
+      const input = useMemo(() => ({ prompt, enabled, supported, page }), [prompt, enabled, supported, page]);
+      const result = useManualViewRequest(input, viewRuntime.isAIAvailable, viewRuntime.isAIAction,
+        (request, signal) => AI.ask(request.prompt, { signal }));
       const error = !supported ? new Error("Only manual non-streaming useAI is supported") :
-        enabled && !viewRuntime.isAIAvailable() ? new Error("Reviewed AI bridge unavailable") : undefined;
-      const visible = enabled && result?.input === input ? result : undefined;
-      return { data: visible?.data, error: error ?? visible?.error, isLoading: visible?.isLoading === true, revalidate };
+        enabled && !viewRuntime.isAIAvailable() ? new Error("Reviewed AI bridge unavailable") : result.error;
+      return { ...result, error };
+    }
+
+    export function useExec() {
+      const error = new Error("useExec is unavailable in Keylane's isolated extension runtime");
+      return { data: undefined, error, isLoading: false, revalidate: () => {}, mutate: async () => { throw error; } };
     }
 
     function useOperation(fn, args, options, cache) {

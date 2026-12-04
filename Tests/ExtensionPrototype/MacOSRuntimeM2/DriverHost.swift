@@ -27,7 +27,7 @@ import os
                     try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try file.body.write(to: path, options: .withoutOverwriting)
                 }
-                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch04HTTPMethods", "Batch04HTTPAuth", "Batch04Stream", "Batch04SelectedSQLite", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch06FormState", "Batch07Menu", "Batch07Countdown", "Batch08Desktop", "Batch09Windows", "Batch10AIAsk", "Batch10UseAI"] {
+                for name in ["Batch03NativeView", "Batch03LegacyRender", "Batch03ViewEffects", "Batch04DataHooks", "Batch04DataAccess", "Batch04HTTPMethods", "Batch04HTTPAuth", "Batch04Stream", "Batch04SelectedSQLite", "Batch05List", "Batch05Chmod", "Batch05DropdownStorage", "Batch06GridForm", "Batch06FormState", "Batch07Menu", "Batch07Countdown", "Batch08Desktop", "Batch09Windows", "Batch10AIAsk", "Batch10UseAI", "Batch11UseExec"] {
                     try MacOSReviewedRaycastViewAdapter.wrapper(command: name + ".tsx")
                         .write(to: scratch.appendingPathComponent(name + "Entry.mjs"), options: .withoutOverwriting)
                 }
@@ -58,6 +58,13 @@ import os
                                                     || mode.hasPrefix("batch-04-cache-") || mode.hasPrefix("view-production-b04-auth-") || mode.hasPrefix("view-production-b05-persist") || mode.hasPrefix("view-production-b06-form-state") ? .init(root: scratch) : nil,
                                                  network: network)
         #if BATCH_10_ASK_FIXTURE
+        if mode == "batch-11-use-exec" {
+            do { try await Batch11UseExecFixture.run(driver: driver, scratch: scratch); exit(0) }
+            catch {
+                FileHandle.standardError.write(Data(String(describing: error).utf8))
+                exit(1)
+            }
+        }
         if mode.hasPrefix("batch-10-use-ai-") {
             do { try await Batch10UseAIFixture.run(String(mode.dropFirst("batch-10-use-ai-".count)), driver: driver, scratch: scratch); exit(0) }
             catch {

@@ -95,7 +95,7 @@ def bundle_react_fixture(task, archive_directory):
                     '--outfile=Batch03React.js'], cwd=task, check=True, capture_output=True, timeout=15)
 
 
-def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batch06, batch07, countdown, batch08, batch09, batch10_ask=False):
+def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batch06, batch07, countdown, batch08, batch09, batch10_ask=False, batch11_exec=False):
     # The previous fixture has no Raycast adapter yet. Use a separate project
     # for the exact production adapter so the two @raycast/api modules cannot mix.
     view = task/'view-adapter'
@@ -105,6 +105,12 @@ def bundle_native_view_fixtures(host, task, batch04, batch05, chmod_source, batc
         shutil.copytree(task/'node_modules'/name, view/'node_modules'/name)
     subprocess.run([str(host), 'reviewed-view-adapter', str(view)], check=True, timeout=10)
     fixtures = ['Batch10AIAsk', 'Batch10UseAI'] if batch10_ask else ['Batch03NativeView', 'Batch03LegacyRender', 'Batch03ViewEffects']
+    if batch11_exec:
+        fixtures.append("Batch11UseExec")
+        shutil.copyfile(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/Batch11UseExecPrototype.mjs', view/'Batch11UseExecPrototype.mjs')
+        # Expose the shared hook only in the first-party fixture bundle.
+        with (view/'node_modules/@raycast/utils/index.js').open('a') as fixture_utils:
+            fixture_utils.write('\nexport { useManualViewRequest as __fixtureManualViewRequest };\n')
     if batch04:
         fixtures.extend(['Batch04DataHooks', 'Batch04DataAccess', 'Batch04HTTPMethods', 'Batch04HTTPAuth', 'Batch04Stream', 'Batch04SelectedSQLite'])
     if batch07:
@@ -189,10 +195,13 @@ def main():
     parser.add_argument("--batch-09", action="store_true")
     parser.add_argument("--batch-10-tools", action="store_true", help="Run the first-party signed AI Tool and approval fixture only")
     parser.add_argument("--batch-10-ask", nargs=2, type=Path, metavar=("COMPILER_ARCHIVE", "REACT_ARCHIVE_DIRECTORY"))
+    parser.add_argument("--batch-11-exec", action="store_true", help="Add the offline useExec prototype to the signed batch-10-ask run")
     parser.add_argument("--batch-06", action="store_true")
     parser.add_argument("--batch-07", action="store_true")
     parser.add_argument("--batch-07-countdown", nargs=2, type=Path, metavar=("SOURCES", "DATE_FNS_ARCHIVE"))
     args = parser.parse_args()
+    if args.batch_11_exec and not args.batch_10_ask:
+        parser.error("--batch-11-exec requires --batch-10-ask")
     if args.batch_10_ask and (args.batch_10_tools or any(vars(args)[name] for name in (
         'batch_01', 'batch_02', 'batch_03', 'batch_03_react_archives', 'batch_04', 'batch_05',
         'batch_05_chmod_source', 'batch_06', 'batch_07', 'batch_07_countdown', 'batch_08', 'batch_09'
@@ -263,7 +272,8 @@ def main():
         if args.batch_10_ask:
             extra_sources += ['-D', 'BATCH_10_ASK_FIXTURE', str(ROOT/'Sources/Keylane/AIToolRuntime.swift'),
                               str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/Batch10AIAskFixture.swift'),
-                              str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/Batch10UseAIFixture.swift')]
+                              str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/Batch10UseAIFixture.swift'),
+                              str(ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/Batch11UseExecFixture.swift')]
         compile_result = subprocess.run(['swiftc', '-parse-as-library', '-target', 'arm64-apple-macos26.0',
                         '-package-name', args.package_name, '-I', str(args.products),
                         str(args.products/'KeylaneCore.o'), str(constants),
@@ -278,7 +288,7 @@ def main():
             compiler, archives = args.batch_10_ask
             bundle_reviewed_fixture(host, task, compiler, 'Batch03HUD')
             bundle_react_fixture(task, archives)
-            bundle_native_view_fixtures(host, task, False, False, None, False, False, None, False, False, batch10_ask=True)
+            bundle_native_view_fixtures(host, task, False, False, None, False, False, None, False, False, batch10_ask=True, batch11_exec=args.batch_11_exec)
             for name in ('allow', 'no-bridge', 'no-grant', 'deny', 'change-endpoint', 'change-model', 'revoke', 'cancel', 'timeout',
                          'mapped', 'unmapped', 'unknown', 'missing-symbol', 'override-target', 'mapped-route-change', 'mapped-revoke'):
                 result = subprocess.run([str(host), 'batch-10-ask-' + name, str(task)], timeout=12, capture_output=True, text=True)
@@ -290,10 +300,18 @@ def main():
                 if result.returncode:
                     print(f'useAI {name}: {result.stderr}')
                 cases['use-ai-' + name] = result.returncode == 0
+            if args.batch_11_exec:
+                result = subprocess.run([str(host), 'batch-11-use-exec', str(task)], timeout=12, capture_output=True, text=True)
+                if result.returncode:
+                    print(f'useExec prototype: {result.stderr}')
+                cases['use-exec-prototype'] = result.returncode == 0
             broker.m0.verify_signature(runtime, identity, rights)
             broker.m0.verify_signature(app, identity, {})
             with args.report.open('x') as output:
-                json.dump({'fixtureOnly': True, 'scope': 'Signed view AI.ask, explicit model routing and useAI with local synthetic provider', 'cases': cases,
+                scope = 'Signed view AI.ask, explicit model routing and useAI with local synthetic provider'
+                if args.batch_11_exec:
+                    scope += ' plus in-memory useExec prototype'
+                json.dump({'fixtureOnly': True, 'scope': scope, 'cases': cases,
                            'gate': 'incomplete' if all(cases.values()) else 'blocked'}, output, indent=2)
             print(json.dumps(cases))
             return 0 if all(cases.values()) else 2

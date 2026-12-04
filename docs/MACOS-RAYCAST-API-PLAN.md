@@ -533,3 +533,11 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 接入 `Action.InstallMCPServer` 和 `ActionPanel.Item.InstallMCPServer` 的配置登记。已签名视图持有独立权限且用户触发动作时，由 Launcher 显示原生确认，列出来源扩展、命令、服务名和准确地址。点击保存前再次核对当前窗口、页面、命令票据和安装代次。
 - 首段接受 Raycast 标为 `sse` 的无凭据 HTTPS 声明，保存名称、可选描述、地址和来源。扩展详情可查看或移除，同一来源的同一地址不会重复登记。带认证字段、stdio 命令、参数或环境变量的配置未接通。[Raycast 配置示例](https://github.com/raycast/extensions/blob/bf168693b5ace22ae1f964381701d833acd3a141/extensions/model-context-protocol-registry/src/registries/builtin/configuration.ts)
 - 登记服务保持未连接，真实传输属于 AI-17 后续工作。第 11 批三个脚本接口仍待处理。此段本地构建、签名样板与安装版交互暂缓，保留为已实现待验证。
+
+### 第 11 批续作：useExec 离线原型
+
+2026-12-04 · EXT-01-a · 草稿 #261 · 前序 `1a6d8fd`。
+
+- 使用真实 React 和首方签名视图宿主组装 `useExec` 原型，复用 `useAI` 的显式动作、取消和过期结果管理。替身只接收一个固定操作的短文本，在内存构造输出。正式 `useExec` 入口明确报告不可用，替身代码只存在于测试目录。
+- 覆盖挂载时无请求、重复点击只启动一次、成功输出与 `parseOutput`、失败、超时、修改参数、卸载、模拟撤权与重新授权后丢弃旧结果。替身拒绝 shell 选项。本轮的超时和撤权都是模拟输入，可证明页面效果。已有 AI 签名回归另覆盖切页。
+- 27 项签名场景通过，含 1 项用例按顺序检查上述 `useExec` 行为和 26 项已有 AI 场景。176 项定向 Swift 测试无失败，其中 1 项可选公网用例跳过。真实进程、缓存与完整 hook 语义仍待评估。AppleScript 和 PowerShell 继续保留为不支持，未更改兼容计数。 [签名测试记录](evidence/macos-runtime-m2/batch-11-use-exec-prototype-signed.json)
