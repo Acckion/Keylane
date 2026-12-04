@@ -24,12 +24,14 @@ private final class FileScanSession: @unchecked Sendable {
     var updated = Set<String>()
     var removed = Set<String>()
     let usesTransientSeen: Bool
+    let revalidatesBodies: Bool
     var transientSeenFinished = false // Writer queue only.
     let protectsVolumeRecovery: Bool
     var nativePatchSealed = false // Writer queue only.
     var nativeVolumeScans: [String: FileSearchIndex.VolumeRecoveryScan] = [:] // Writer queue only.
     init(token: FileScanCancellation, options: FileSearchOptions, usesTransientSeen: Bool,
-         protectsVolumeRecovery: Bool) {
+         protectsVolumeRecovery: Bool, revalidatesBodies: Bool) {
+        self.revalidatesBodies = revalidatesBodies
         self.protectsVolumeRecovery = protectsVolumeRecovery
         self.usesTransientSeen = usesTransientSeen
         self.token = token; self.options = options
@@ -1485,8 +1487,13 @@ final class FileSearchController: ObservableObject {
         let shallowLiveScan = reason == "file-events" && startupVolumes == nil && !force
             && paths != nil && recursivePaths?.isEmpty == true
             && paths?.isDisjoint(with: config.roots) == true
-        let session = FileScanSession(token: token, options: config, usesTransientSeen: paths == nil || shallowLiveScan,
-                                      protectsVolumeRecovery: usesNativeVolumeRecoveryForScan)
+        // Mixed startup recovery can enumerate an entire unproved root even
+        // though the scan is reported as incremental. Its markers are scratch.
+        let revalidatesStartupBodies = startupVolumes != nil && paths != nil
+        let session = FileScanSession(token: token, options: config,
+                                      usesTransientSeen: paths == nil || shallowLiveScan || revalidatesStartupBodies,
+                                      protectsVolumeRecovery: usesNativeVolumeRecoveryForScan,
+                                      revalidatesBodies: revalidatesStartupBodies)
         scanSession = session
         scanWork.submit { [weak self] _ in
             guard let self else { return }
@@ -1649,7 +1656,6 @@ final class FileSearchController: ObservableObject {
                         || FileSearchRules.ignored(url, directory: directory, patterns: [], rules: rules)
                 }
                 for (root, subtree) in targets {
-                    let refreshBody = force || (startupVolumes != nil && paths != nil)
                     let recursiveEntry = subtree.map { recursivePaths?.contains($0) ?? true } ?? true
                     var retainedDirectoryEntry = false
                     if token.cancelled { return }
@@ -1763,7 +1769,8 @@ final class FileSearchController: ObservableObject {
                                 let needsProof: [Bool] = canCertify ? try write { db in
                                     try staged.map { record in
                                         if session.supersedes(record.path) { return false }
-                                        return try db.needsContentProof(record, root: root, contentSearch: config.contentSearch, force: refreshBody)
+                                        return try db.needsContentProof(record, root: root, contentSearch: config.contentSearch,
+                                                                        force: force || revalidatesStartupBodies)
                                     }
                                 } : Array(repeating: false, count: staged.count)
                                 let prepared = zip(staged, needsProof).map { record, needs in
@@ -1775,7 +1782,8 @@ final class FileSearchController: ObservableObject {
                                         for (record, proof) in prepared where !session.supersedes(record.path) {
                                             guard !token.cancelled else { throw CancellationError() }
                                             try db.stagePreparedMetadata(record, root: root, epoch: epoch,
-                                                                 contentSearch: config.contentSearch, force: refreshBody,
+                                                                 contentSearch: config.contentSearch, force: force,
+                                                                 revalidateUnchangedBody: revalidatesStartupBodies,
                                                                  wakeFromEvent: subtree == record.path, proof: proof,
                                                                  isCancelled: { token.cancelled })
                                             processed += 1
@@ -2052,7 +2060,9 @@ final class FileSearchController: ObservableObject {
                                 guard !session.token.cancelled else { throw CancellationError() }
                                 if let record = change.record {
                                     try db.stagePreparedMetadata(record, root: change.root, epoch: session.epoch,
-                                                                 contentSearch: config.contentSearch, wakeFromEvent: change.wakeFromEvent,
+                                                                 contentSearch: config.contentSearch,
+                                                                 revalidateUnchangedBody: session.revalidatesBodies,
+                                                                 wakeFromEvent: change.wakeFromEvent,
                                                                  proof: change.proof, isCancelled: { session.token.cancelled })
                                 } else {
                                     for owner in deletionOwners(change.path) {
@@ -2115,7 +2125,8 @@ final class FileSearchController: ObservableObject {
                        certification.pinScope(root, cancelled: { session.token.cancelled }),
                        try self.writer.sync(execute: {
                            guard !session.token.cancelled, let db = self.writeDB else { throw CancellationError() }
-                           return try db.needsContentProof(record, root: root, contentSearch: config.contentSearch)
+                           return try db.needsContentProof(record, root: root, contentSearch: config.contentSearch,
+                                                           force: session.revalidatesBodies)
                        }) {
                         proof = certification.certify(path: record.path, owner: root, modified: record.modified, cancelled: { session.token.cancelled })
                     } else { proof = nil }
@@ -2484,6 +2495,9 @@ final class FileSearchController: ObservableObject {
     }
 
     var testWriterTransactions: UInt64 { writer.sync { writeDB?.writeDiagnostics.transactions ?? 0 } }
+    var testWriterMetadataAndSeenWrites: (UInt64, UInt64) {
+        writer.sync { (writeDB?.writeDiagnostics.metadataWrites ?? 0, writeDB?.writeDiagnostics.seenWrites ?? 0) }
+    }
     var testWatchIdentity: ObjectIdentifier? { watchLifetime.map(ObjectIdentifier.init) }
     var testLiveBatchClock: (() -> Double)?
     var testDidDecideLivePatch: (([String], Set<String>) -> Void)?

@@ -302,17 +302,22 @@ public final class FileSearchIndex {
     /// Compatibility path for Core callers and fixtures. Product scan workers
     /// obtain their certificate off the writer queue and submit it as data.
     public func stageMetadata(_ record: FileIndexRecord, root: String, epoch: String,
-                              contentSearch: Bool, force: Bool = false, wakeFromEvent: Bool = false,
-                              certification: FileContentReader.Session? = nil, allowCertification: Bool = true,
+                              contentSearch: Bool, force: Bool = false, revalidateUnchangedBody: Bool = false,
+                              wakeFromEvent: Bool = false, certification: FileContentReader.Session? = nil, allowCertification: Bool = true,
                               isCancelled: () -> Bool = { false }) throws {
-        let needsProof = try allowCertification && needsContentProof(record, root: root, contentSearch: contentSearch, force: force)
+        let needsProof = try allowCertification && needsContentProof(record, root: root, contentSearch: contentSearch,
+                                                                         force: force || revalidateUnchangedBody)
         let proof = needsProof ? (certification ?? FileContentReader.Session()).certify(path: record.path, owner: root, modified: record.modified, cancelled: isCancelled) : nil
         try stagePreparedMetadata(record, root: root, epoch: epoch, contentSearch: contentSearch, force: force,
+                                  revalidateUnchangedBody: revalidateUnchangedBody,
                                   wakeFromEvent: wakeFromEvent, proof: proof, isCancelled: isCancelled)
     }
 
+    /// Invalidating a prior body is independent of rewriting unchanged
+    /// metadata: the queue hides old body matches until verification commits.
     public func stagePreparedMetadata(_ record: FileIndexRecord, root: String, epoch: String,
-                                      contentSearch: Bool, force: Bool = false, wakeFromEvent: Bool = false,
+                                      contentSearch: Bool, force: Bool = false, revalidateUnchangedBody: Bool = false,
+                                      wakeFromEvent: Bool = false,
                                       proof: FileContentReader.Proof?, isCancelled: () -> Bool = { false }) throws {
         if isCancelled() { throw CancellationError() }
         let needsBody = contentSearch && !record.directory && !record.symlink && FileContentReader.supports(record.path)
@@ -330,8 +335,8 @@ public final class FileSearchIndex {
                     let waiting = status == SQLITE_ROW && sqlite3_column_double(q, 1) < 0
                     sqlite3_finalize(q)
                     guard status == SQLITE_ROW || status == SQLITE_DONE else { throw FileIndexError.database }
-                    guard status == SQLITE_ROW else { return }
-                    if old == proof {
+                    if status == SQLITE_DONE && !revalidateUnchangedBody { return }
+                    if status == SQLITE_ROW && old == proof {
                         if wakeFromEvent, waiting {
                             try writeContent("UPDATE file_content_queue SET ready=0,attempts=0,failure='',revision=revision+1 WHERE path=? AND root=?",
                                              [record.path,root])

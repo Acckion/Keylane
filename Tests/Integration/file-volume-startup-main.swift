@@ -58,6 +58,7 @@ if mode == nil {
     for i in 0..<1000 { try write(first, "ordinary-fixture-\(i).txt") }
     try write(first, "replace-on-restart.txt")
     try write(second, "fallback-root-old.txt")
+    for i in 0..<600 { try write(second, "fallback-sibling-\(i).txt") }
     Thread.sleep(forTimeInterval: 1)
     // Separate real processes share only the same temporary settings and SQLite file.
     print("Running independent native baseline")
@@ -140,6 +141,12 @@ if mode == nil {
         precondition(!paths.contains(first.path), "Known history still enumerated all 1000 sibling files")
         if mode == "restart" || mode == "future" || mode == "replaced" {
             precondition(paths.contains(second.path), "Unproved root was not locally reconciled")
+        }
+        if mode == "restart" {
+            let (metadata, marks) = controller.testWriterMetadataAndSeenWrites
+            precondition(metadata <= 25 && marks == 0, "Mixed recovery unnecessarily rewrote unchanged sibling rows or durable marks")
+            precondition(try! db.search("fallback-sibling-599", options: options).count == 1)
+            print("PASS mixed recovery keeps unchanged fallback siblings with metadata=\(metadata) durable_marks=\(marks)")
         }
         if mode == "quiet" || mode == "after-shallow" {
             precondition(paths.isEmpty, "An already proved root was unexpectedly crawled")
