@@ -18,6 +18,35 @@ private struct LauncherSwipeOffset: ViewModifier {
     }
 }
 
+/// Store the already-built content so frame updates change its presentation,
+/// without evaluating the launcher's search and navigation body again.
+private struct LauncherFrameLayer<Content: View, Output: View>: View {
+    let resize: LauncherResizePresentation
+    let content: Content
+    let transform: (Content, LauncherResizePresentation) -> Output
+
+    var body: some View { transform(content, resize) }
+}
+
+private extension View {
+    func launcherFrameLayer<Output: View>(_ resize: LauncherResizePresentation,
+        transform: @escaping (Self, LauncherResizePresentation) -> Output) -> some View {
+        LauncherFrameLayer(resize: resize, content: self, transform: transform)
+    }
+
+    func launcherFrameFade(_ resize: LauncherResizePresentation) -> some View {
+        launcherFrameLayer(resize) { content, geometry in
+            content.opacity(Model.launcherBackdropOpacity(at: geometry.height))
+        }
+    }
+
+    func launcherViewportBottom(_ resize: LauncherResizePresentation) -> some View {
+        launcherFrameLayer(resize) { content, geometry in
+            content.offset(y: geometry.height - VisualStyle.launcherExpandedHeight)
+        }
+    }
+}
+
 struct Launcher: View {
     let model: Model
     @StateObject private var observation: ViewObservation
@@ -101,8 +130,6 @@ struct Launcher: View {
             ViewObservation.changes(model.$windowMode),
             ViewObservation.changes(model.$compactExpanded),
             ViewObservation.changes(model.footerFeedback.$current),
-            ViewObservation.changes(model.$presentedLauncherHeight),
-            ViewObservation.changes(model.$compactBarMergeProgress),
             ViewObservation.changes(model.$favorites),
             ViewObservation.changes(model.$favoriteOrder),
             ViewObservation.changes(model.$aliases),
@@ -161,12 +188,10 @@ struct Launcher: View {
         let results = rows
         let selectedIndex = selectionIndex(in: results)
         let showsSearchBar = argumentTarget == nil && page?.contentPlacement != .form && page?.contentPlacement != .conversation
-        let compactSurface = model.presentedLauncherHeight <= VisualStyle.launcherTopInset + 0.5
-        let reveal = model.launcherBackdropOpacity
-        // The filter and compact shortcuts share the same space. Wait for the
-        // merge, then fade the filter in with the first half of the backdrop reveal.
-        let typeFilterOpacity = model.windowMode != "compact" ? 1
-            : model.compactBarMergeProgress < 1 ? 0 : min(1, reveal * 2)
+        let resize = model.launcherResize
+        let compactSurface = resize.isCompactSurface
+        let compactMode = model.windowMode == "compact"
+        let scale = model.interfaceScale
         return ZStack(alignment: .top) {
             Group {
                 if let target = argumentTarget { argumentEditor(target) }
@@ -195,7 +220,7 @@ struct Launcher: View {
                             }
                         }
                     } else if model.pageID == .root {
-                        commandList(results, selectedIndex: selectedIndex).frame(height: 470, alignment: .top)
+                        commandList(results, selectedIndex: selectedIndex).frame(height: VisualStyle.launcherExpandedHeight, alignment: .top)
                     } else if let page, let content = page.content {
                         Group {
                             switch page.contentPlacement {
@@ -220,7 +245,7 @@ struct Launcher: View {
                     }
                 }
             }
-            .opacity(reveal)
+            .launcherFrameFade(resize)
             if !compactSurface && page?.fullBleed != true { VStack(spacing: 0) {
                 if showsSearchBar {
                     ChromeBlur().frame(height: VisualStyle.launcherTopInset)
@@ -232,23 +257,28 @@ struct Launcher: View {
                 Spacer(minLength: 0)
                 ChromeBlur().frame(height: 78)
                     .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.55), location: 0.5), .init(color: .black.opacity(0.8), location: 1)], startPoint: .top, endPoint: .bottom))
-            }.opacity(reveal).allowsHitTesting(false) }
+                    .launcherViewportBottom(resize)
+            }.launcherFrameFade(resize).allowsHitTesting(false) }
             // Keep the search field interactive while the blur's full-window spacer is inert.
             if showsSearchBar { VStack(spacing: 0) {
                 launcherSearchBar(compactSurface: compactSurface)
                 Spacer(minLength: 0)
             } }
             if actions || appMenu || filterOpen { Color.clear.contentShape(Rectangle()).onTapGesture { closeMenus() } }
-            if model.presentedLauncherHeight >= VisualStyle.launcherTopInset + VisualStyle.launcherBottomInset {
+            if resize.showsFooter {
                 footer.frame(maxHeight: .infinity, alignment: .bottom)
-                    .opacity(reveal)
+                    .launcherViewportBottom(resize)
+                    .launcherFrameFade(resize)
             }
             if showsSearchBar && showsTypeFilter {
                 typeFilter.frame(maxWidth: .infinity, alignment: .topTrailing)
                     .padding(VisualStyle.launcherEdgeInset)
-                    .opacity(typeFilterOpacity)
-                    .allowsHitTesting(typeFilterOpacity == 1)
-                    .accessibilityHidden(typeFilterOpacity < 1)
+                    .launcherFrameLayer(resize) { content, geometry in
+                        // Keep the filter inactive until the shortcuts have merged and the filter is fully visible.
+                        let opacity = !compactMode ? 1 : geometry.merge < 1 ? 0
+                            : min(1, Model.launcherBackdropOpacity(at: geometry.height) * 2)
+                        return content.opacity(opacity).allowsHitTesting(opacity == 1).accessibilityHidden(opacity < 1)
+                    }
             }
             if let insertion = inlineEmojiTarget {
                 Color.clear.contentShape(Rectangle()).onTapGesture { closeMenus() }
@@ -268,14 +298,14 @@ struct Launcher: View {
         .overlay(alignment: .topLeading) {
             if let pageSwipeNeighbor {
                 pageSwipePreview(pageSwipeNeighbor)
-                    .frame(width: VisualStyle.launcherWidth, height: model.presentedLauncherHeight)
+                    .frame(width: VisualStyle.launcherWidth, height: VisualStyle.launcherExpandedHeight)
                     .modifier(LauncherSwipeOffset(motion: pageSwipeMotion,
                                                   spacing: CGFloat(pageSwipeDirection) * pageSwipeStride,
                                                   isSettled: pageSwipeAwaitingContent))
                     .opacity(pageSwipePreviewOpacity)
             }
         }
-        .frame(width: VisualStyle.launcherWidth, height: model.presentedLauncherHeight, alignment: .top)
+        .frame(width: VisualStyle.launcherWidth, height: VisualStyle.launcherExpandedHeight, alignment: .top)
         .clipped()
         .overlay(alignment: .top) {
             if launcherVisible, argumentTarget == nil, let loading {
@@ -295,10 +325,11 @@ struct Launcher: View {
                 .modifier(LauncherMenuSurface(open: false, tint: feedback.style.color.opacity(0.16)))
                 .padding(.horizontal, VisualStyle.launcherEdgeInset)
                 .padding(.bottom, VisualStyle.launcherBottomInset + 6)
+                .launcherViewportBottom(resize)
             }
         }
-        .scaleEffect(model.interfaceScale)
-        .frame(width: VisualStyle.launcherWidth * model.interfaceScale, height: model.presentedLauncherHeight * model.interfaceScale)
+        .scaleEffect(scale)
+        .frame(width: VisualStyle.launcherWidth * scale, height: VisualStyle.launcherExpandedHeight * scale)
         .scrollIndicators(.visible, axes: .vertical)
 
         .background { if reduceTransparency && !compactSurface { Color(nsColor: .windowBackgroundColor) } }
@@ -340,7 +371,9 @@ struct Launcher: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: VisualStyle.launcherCornerRadius, style: .continuous))
-        .keylaneTheme(backgroundOpacity: model.launcherBackdropOpacity)
+        .launcherFrameLayer(resize) { content, geometry in
+            content.keylaneTheme(backgroundOpacity: Model.launcherBackdropOpacity(at: geometry.height))
+        }
         .preferredColorScheme(model.colorScheme)
     }
 
@@ -740,14 +773,16 @@ struct Launcher: View {
 
     private func launcherSearchBar(compactSurface: Bool) -> some View {
         let split = compactSurface && model.isCompact
-        let glass = model.windowMode == "compact" ? 1 - model.launcherBackdropOpacity : 0
-        let separation = split ? 1 : 1 - model.compactBarMergeProgress
-        return CompactLauncherBar(model: model, separation: separation,
-                                  interactive: split, glassOpacity: glass) {
-            searchBar
+        let compactMode = model.windowMode == "compact"
+        let reduceMotion = reduceMotion
+        return searchBar.launcherFrameLayer(model.launcherResize) { content, geometry in
+            let glass = compactMode ? 1 - Model.launcherBackdropOpacity(at: geometry.height) : 0
+            let separation = split ? 1 : 1 - geometry.merge
+            return CompactLauncherBar(model: model, separation: separation,
+                                      interactive: split, glassOpacity: glass) { content }
+                .animation(reduceMotion ? nil : .spring(duration: split ? 0.46 : 0.24, bounce: split ? 0.18 : 0),
+                           value: split)
         }
-        .animation(reduceMotion ? nil : .spring(duration: split ? 0.46 : 0.24, bounce: split ? 0.18 : 0),
-                   value: split)
     }
 
     private var searchBar: some View {
@@ -851,7 +886,7 @@ struct Launcher: View {
                     ? model.fileSearchStatus : "试试应用名称、拼音或计算表达式")
                     .frame(maxWidth: .infinity).padding(.top, 80)
             }
-            ForEach(Array(results.enumerated()), id: \.element.commandID) { index, row in
+            ForEach(results.enumerated(), id: \.element.commandID) { index, row in
                 if row.id == "calculator" {
                     sectionHeader("计算器")
                 } else if showsFileResults {
