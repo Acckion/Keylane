@@ -44,16 +44,15 @@ final class Model: ObservableObject {
     let footerFeedback = LauncherFooterFeedbackPresenter()
     var interfaceScale: CGFloat { interfaceSize == "small" ? 0.9 : interfaceSize == "large" ? 1.1 : 1 }
     var isCompact: Bool { windowMode == "compact" && pageID == .root && query.isEmpty && !compactExpanded && footerFeedback.current == nil }
-    struct PresentedLauncherGeometry: Equatable {
-        let height: CGFloat
-        let merge: CGFloat
-    }
-    @Published private(set) var presentedLauncherGeometry = PresentedLauncherGeometry(height: 470, merge: 1)
-    var presentedLauncherHeight: CGFloat { presentedLauncherGeometry.height }
-    var compactBarMergeProgress: CGFloat { presentedLauncherGeometry.merge }
+    let launcherResize = LauncherResizePresentation(height: 470, compactHeight: VisualStyle.launcherTopInset,
+        footerHeight: VisualStyle.launcherTopInset + VisualStyle.launcherBottomInset)
+    let launcherGlassOpacity = CurrentValueSubject<CGFloat, Never>(1)
+    var presentedLauncherHeight: CGFloat { launcherResize.height }
+    var compactBarMergeProgress: CGFloat { launcherResize.merge }
     func presentLauncherGeometry(height: CGFloat, merge: CGFloat) {
-        let geometry = PresentedLauncherGeometry(height: height, merge: merge)
-        if geometry != presentedLauncherGeometry { presentedLauncherGeometry = geometry }
+        launcherResize.update(height: height, merge: merge)
+        let opacity = Self.launcherBackdropOpacity(at: height)
+        if opacity != launcherGlassOpacity.value { launcherGlassOpacity.send(opacity) }
     }
     enum LauncherPageSwipe {
         case drag(CGFloat)
@@ -74,10 +73,6 @@ final class Model: ObservableObject {
     }
 
     var launcherHeight: CGFloat { isCompact ? VisualStyle.launcherTopInset : 470 }
-    var launcherBackdropOpacity: CGFloat {
-        Self.launcherBackdropOpacity(at: presentedLauncherHeight)
-    }
-
     static func launcherBackdropOpacity(at height: CGFloat) -> CGFloat {
         let progress = min(1, max(0, (height - VisualStyle.launcherTopInset) / 210))
         return progress * progress * (3 - 2 * progress)
@@ -1190,9 +1185,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // The panel owns the viewport, including fractional interface scales.
         hosting.sizingOptions = []
         let backing = LauncherGlassHostView(content: hosting)
-        launcherGlassSubscription = model.$presentedLauncherGeometry.map {
-            Model.launcherBackdropOpacity(at: $0.height)
-        }.removeDuplicates().sink { [weak backing] opacity in
+        launcherGlassSubscription = model.launcherGlassOpacity.sink { [weak backing] opacity in
             backing?.glass.alphaValue = opacity
         }
         window.contentView = backing; window.isReleasedWhenClosed = false; window.center()
