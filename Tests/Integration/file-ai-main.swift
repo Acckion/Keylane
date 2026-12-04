@@ -455,8 +455,10 @@ try MainActor.assumeIsolated {
         for decision in ["allow", "deny", "revoke-approval", "revoke-flight", "cancel", "timeout", "invalid"] {
             let fixture = MCPReadFixture()
             let resource = "fixture://shelf/readme"
+            let endpoint = URL(string: "https://mcp.example.com/reference")!
             let reader = AIMCPResourceReader(expectedServer: "fixture-reference", uri: resource,
-                                             timeout: decision == "timeout" ? .seconds(1) : .seconds(5)) { request in
+                                             timeout: decision == "timeout" ? .seconds(1) : .seconds(5),
+                                             endpoint: endpoint) { request in
                 typealias Object = [String: AIToolValue]
                 let body = try JSONDecoder().decode(Object.self, from: request)
                 guard case .string(let method) = body["method"] else { preconditionFailure("Missing MCP method") }
@@ -516,6 +518,7 @@ try MainActor.assumeIsolated {
             precondition(conversation.toolApproval.pending != nil, "MCP request ended before approval: \(conversation.status)")
             let approval = conversation.toolApproval.pending!
             precondition(approval.arguments.contains(resource) && approval.arguments.contains(profile.service) &&
+                         approval.arguments.contains(endpoint.absoluteString) &&
                          approval.arguments.contains(connection.completionURL!.absoluteString) && fixture.methods.isEmpty)
             if decision == "revoke-approval" {
                 catalog.configure(nil)

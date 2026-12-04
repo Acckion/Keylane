@@ -31,6 +31,7 @@ import KeylaneCore
                       !recipient.destination.isEmpty, !recipient.model.isEmpty else { throw AIToolContractError.unavailable }
                 return .init(displayArguments: profile.resourceTitle, approvalArguments: """
                     MCP 服务：\(profile.service)
+                    连接：\(profile.reader.endpoint?.absoluteString ?? "宿主注入的隔离传输")
                     资源：\(profile.resourceTitle)
                     资源 URI：\(profile.reader.uri)
                     只向该服务发送连接握手与资源标识。读取的正文发送给所选模型。

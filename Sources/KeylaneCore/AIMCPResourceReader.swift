@@ -10,13 +10,15 @@ package struct AIMCPResourceReader: Sendable {
 
     package let expectedServer: String
     package let uri: String
+    package let endpoint: URL?
     private let exchange: Exchange
     private let timeout: Duration
 
-    package init(expectedServer: String, uri: String, timeout: Duration = .seconds(5),
+    package init(expectedServer: String, uri: String, timeout: Duration = .seconds(5), endpoint: URL? = nil,
                  exchange: @escaping Exchange) {
         self.expectedServer = expectedServer
         self.uri = uri
+        self.endpoint = endpoint
         self.timeout = timeout
         self.exchange = exchange
     }
