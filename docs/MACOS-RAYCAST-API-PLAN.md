@@ -541,3 +541,23 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 使用真实 React 和首方签名视图宿主组装 `useExec` 原型，复用 `useAI` 的显式动作、取消和过期结果管理。替身只接收一个固定操作的短文本，在内存构造输出。正式 `useExec` 入口明确报告不可用，替身代码只存在于测试目录。
 - 覆盖挂载时无请求、重复点击只启动一次、成功输出与 `parseOutput`、失败、超时、修改参数、卸载、模拟撤权与重新授权后丢弃旧结果。替身拒绝 shell 选项。本轮的超时和撤权都是模拟输入，可证明页面效果。已有 AI 签名回归另覆盖切页。
 - 27 项签名场景通过，含 1 项用例按顺序检查上述 `useExec` 行为和 26 项已有 AI 场景。176 项定向 Swift 测试无失败，其中 1 项可选公网用例跳过。真实进程、缓存与完整 hook 语义仍待评估。AppleScript 和 PowerShell 继续保留为不支持，未更改兼容计数。 [签名测试记录](evidence/macos-runtime-m2/batch-11-use-exec-prototype-signed.json)
+
+## 第 12 批首段：商店状态与固定公开样本
+
+2026-12-04 · EXT-01-a · 草稿 #261 · 静态基线 `73323bfb`，其 GitHub Checks 已通过。
+
+目录、安装、启动和核心操作是四个不同的状态，按来源修订、命令 ID 或 Tool 名称记录：
+
+- **可浏览。** 商店列表读取公开目录元数据，即使没有兼容审查或运行配置也可以列出。点击「安装扩展」仅发起尝试，目前按钮主要检查运行后端和 macOS 平台；逐命令准入仍由固定来源、SDK 版本、清单、签名和能力校验确定。
+- **可安装。** 只有构建和签名收据实际提交后才记已安装。收据只列入通过准入的入口，详情能标记目录中未纳入安装的命令。能读取清单、存在接口导出和点击安装按钮均不计入。
+- **可启动。** 已安装命令按安装 ID、命令 ID、安装代次、偏好和能力核对就绪状态。就绪仍须实际启动才能获得启动证据。Tool 另走审核、授权、发现和逐次确认入口。
+- **核心操作通过。** 现有启动反馈、就绪和本机诊断没有形成逐命令的核心操作记录。后续样本须记录操作预期和实际结果，并注明是签名夹具还是安装版，不能把成功打开页面或退出当作操作成功。
+
+| 入口 | 固定清单与依赖 | 现有证据与待办 |
+| --- | --- | --- |
+| UUID Generator `formatUuid`，no-view | SDK 1.93.2。源码使用偏好、剪贴板、HUD 和 Toast。 [源码](https://github.com/raycast/extensions/blob/886cbd73fe377ad1d8f0c17083e6cd4c96748a33/extensions/uuid-generator/src/formatUuid.ts) | 当前审核表包含命令，既有签名测试已验证复制路径。安装版优先验证实际剪贴板、重新启动及卸载。粘贴分支使用已有接口，但该命令的审核能力未授予粘贴。 |
+| CHMOD Lookup `chmod`，view | SDK 1.104.24。源码使用 List、命令参数或回退查询、React 状态及本地权限换算。 [源码与清单](https://github.com/raycast/extensions/tree/d1e3f6e498147698d981c6a1d5be848b80a6c744/extensions/chmod-lookup) | 第 05 批已用临时签名宿主验证视图换算和复制意图。商店尚未审核该修订，且原清单的可选 `input` 被当前视图入口的无参数限制挡住。需要先接通视图参数；原版安装、输入法与复制待验。 |
+| Work Time Countdown `index`，menu-bar | SDK 1.43.2、date-fns 2.29.3，清单声明每分钟刷新，源码使用菜单栏、偏好和命令元数据。 [源码与清单](https://github.com/raycast/extensions/tree/72ab63313b0e2f0afbeb8eae9a6b48435583037e/extensions/work-time-countdown) | 第 07 批已有签名样板。静态核对未发现阻断主路径的缺失导入；该修订仍待商店审核，以及安装版点击、刷新、睡眠唤醒和空闲开销验证。 |
+| Duck Facts `generate-fact`，tool | SDK 1.104.25。清单声明 Tool，入口在 `src/tools/generate-fact.ts`，执行时等待 `AI.ask` 后返回对象。 [源码与清单](https://github.com/raycast/extensions/tree/e38232e713cc42a58cac81b8d3af9261fd1624e5/extensions/duck-facts) | 当前生产 Tool 审核表为空。目前审核入口要求 `src/<name>.ts` 或 `.js`，且 AI 请求仅接到视图。两个都是实现缺口，不能归为待实测；同扩展的 `index` 视图另行验收。 |
+
+优先顺序为 UUID 的复制流程、Work Time Countdown 的审核与菜单栏验收、CHMOD 的视图参数接入。Duck Facts Tool 等入口路径及 Tool 内 AI 权限收口后再进入运行验收。本轮仅做固定源码和宿主路径静态比对，兼容计数和商店准入保持原值。
