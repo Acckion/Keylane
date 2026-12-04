@@ -62,3 +62,26 @@ package final class LauncherResizePresentation {
         if self.merge != merge { self.merge = merge }
     }
 }
+
+/// These are the logical inputs that determine size, before backing-pixel rounding.
+/// Search text and page identity are deliberately excluded when they do not change size.
+package struct LauncherResizeIntent: Equatable {
+    package let compact: Bool
+    package let scale: CGFloat
+
+    package init(compact: Bool, scale: CGFloat) {
+        self.compact = compact
+        self.scale = scale
+    }
+
+    package enum Disposition: Equatable {
+        case proceed
+        case superseded
+        case retarget
+    }
+
+    package func disposition(latest: Self, ownsCallback: Bool) -> Disposition {
+        guard ownsCallback else { return .superseded }
+        return self == latest ? .proceed : .retarget
+    }
+}

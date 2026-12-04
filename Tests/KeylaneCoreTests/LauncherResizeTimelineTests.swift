@@ -4,6 +4,26 @@ import Synchronization
 @testable import KeylaneCore
 
 final class LauncherResizeTimelineTests: XCTestCase {
+    func testReverseRequestDiscardsOldTickBeforeCoalescedUpdate() {
+        let expanding = LauncherResizeIntent(compact: false, scale: 1)
+        let collapsing = LauncherResizeIntent(compact: true, scale: 1)
+        // A nonempty query edited to another nonempty query keeps the same target.
+        XCTAssertEqual(expanding.disposition(latest: expanding, ownsCallback: true), .proceed)
+        // A clear request changes the target before the debounced update has swapped the callback.
+        XCTAssertEqual(expanding.disposition(latest: collapsing, ownsCallback: true), .retarget)
+        // The same gate also protects a change to the AppKit viewport scale.
+        XCTAssertEqual(expanding.disposition(latest: .init(compact: false, scale: 0.9),
+                                              ownsCallback: true), .retarget)
+    }
+
+    func testReturningOldCallCannotFinishReplacementEvenWithIdenticalTarget() {
+        let target = LauncherResizeIntent(compact: false, scale: 1)
+        let changed = LauncherResizeIntent(compact: true, scale: 1)
+        XCTAssertEqual(target.disposition(latest: target, ownsCallback: false), .superseded)
+        XCTAssertEqual(target.disposition(latest: changed, ownsCallback: false), .superseded)
+        XCTAssertEqual(changed.disposition(latest: changed, ownsCallback: true), .proceed)
+    }
+
     func testOnlyLayoutThresholdsInvalidateTheLauncherStructure() {
         let resize = LauncherResizePresentation(height: 61, compactHeight: 61, footerHeight: 113)
         let structureChanges = Mutex(0)

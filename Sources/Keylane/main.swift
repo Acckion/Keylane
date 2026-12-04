@@ -76,6 +76,7 @@ final class Model: ObservableObject {
         NSSize(width: VisualStyle.launcherWidth * interfaceScale,
                height: VisualStyle.launcherExpandedHeight * interfaceScale)
     }
+    var launcherResizeIntent: LauncherResizeIntent { .init(compact: isCompact, scale: interfaceScale) }
     var launcherHeight: CGFloat { isCompact ? VisualStyle.launcherTopInset : VisualStyle.launcherExpandedHeight }
     static func launcherBackdropOpacity(at height: CGFloat) -> CGFloat {
         let progress = min(1, max(0, (height - VisualStyle.launcherTopInset) / 210))
@@ -1554,14 +1555,16 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func updateLauncherGeometry(animated: Bool = true) {
         guard window != nil, restingLauncherFrame == nil else { return }
-        (window.contentView as? LauncherGlassHostView)?
-            .setCanvasSize(model.launcherCanvasSize)
+        let intent = model.launcherResizeIntent
+        let logicalHeight = intent.compact ? VisualStyle.launcherTopInset : VisualStyle.launcherExpandedHeight
+        let scale = intent.scale
+        (window.contentView as? LauncherGlassHostView)?.setCanvasSize(model.launcherCanvasSize)
         let backingScale = max(1, window.backingScaleFactor)
         // Align the requested size before comparing it with AppKit's frame.
         // A value like 760 * 1.1 can otherwise round up by an entire point.
         let size = NSSize(
-            width: (VisualStyle.launcherWidth * model.interfaceScale * backingScale).rounded() / backingScale,
-            height: (model.launcherHeight * model.interfaceScale * backingScale).rounded() / backingScale
+            width: (VisualStyle.launcherWidth * scale * backingScale).rounded() / backingScale,
+            height: (logicalHeight * scale * backingScale).rounded() / backingScale
         )
         let start = window.frame
         let tolerance = 1 / backingScale
@@ -1580,16 +1583,15 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             target.origin.y = max(area.minY, min(target.origin.y, area.maxY - size.height))
         }
         guard abs(start.width - size.width) >= tolerance || abs(start.height - size.height) >= tolerance else {
-            model.presentLauncherGeometry(height: model.launcherHeight, merge: model.isCompact ? 0 : 1)
+            model.presentLauncherGeometry(height: logicalHeight, merge: intent.compact ? 0 : 1)
             return
         }
-        let scale = model.interfaceScale
         // AppKit may round a scaled hosting view's width by an extra point.
         let sameInterfaceWidth = abs(start.width - target.width) <= 1 + tolerance
         guard animated, window.isVisible, window.occlusionState.contains(.visible),
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               abs(start.height - target.height) > 1, sameInterfaceWidth else {
-            model.presentLauncherGeometry(height: model.launcherHeight, merge: model.isCompact ? 0 : 1)
+            model.presentLauncherGeometry(height: logicalHeight, merge: intent.compact ? 0 : 1)
             window.setFrame(target, display: true)
             return
         }
@@ -1600,9 +1602,10 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let began = CACurrentMediaTime()
         let timingID = frameTiming?.begin(expands: target.height > start.height)
         let driver = LauncherResizeDisplayTarget { [weak self] link in
-            guard let self, self.resizeLink === link else { link.invalidate(); return }
+            guard let self else { link.invalidate(); return }
+            guard self.shouldContinueLauncherResize(link, intent: intent) else { return }
             let entry = CACurrentMediaTime()
-            let frame = timeline.frame(at: entry - began, endsCompact: self.model.isCompact)
+            let frame = timeline.frame(at: entry - began, endsCompact: intent.compact)
             guard let eased = frame.resize else {
                 self.model.presentLauncherGeometry(height: self.model.presentedLauncherHeight, merge: frame.merge)
                 if let timingID {
@@ -1614,8 +1617,9 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let top = start.maxY + (target.maxY - start.maxY) * eased
             let x = start.minX + (target.minX - start.minX) * eased
             let width = start.width + (target.width - start.width) * eased
-            self.model.presentLauncherGeometry(height: frame.complete ? self.model.launcherHeight : height / scale,
-                                               merge: frame.merge)
+            self.model.presentLauncherGeometry(height: frame.complete ? logicalHeight : height / scale, merge: frame.merge)
+            // A synchronous observer could request a new target during publication.
+            guard self.shouldContinueLauncherResize(link, intent: intent) else { return }
             let resizeStart = timingID.map { _ in CACurrentMediaTime() }
             self.window.setFrame(NSRect(x: x, y: top - height, width: width, height: height), display: false)
             if let timingID {
@@ -1623,6 +1627,9 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.frameTiming?.record(id: timingID, entry: entry, expectedStep: link.targetTimestamp - link.timestamp,
                                          resizeStart: resizeStart, resizeReturn: resizeReturn)
             }
+            // AppKit may synchronously process work while applying the native frame.
+            // Do not clear a replacement link or finish an obsolete target on return.
+            guard self.shouldContinueLauncherResize(link, intent: intent) else { return }
             if frame.complete {
                 if let timingID { self.frameTiming?.finish(completed: true, id: timingID) }
                 link.invalidate()
@@ -1635,6 +1642,25 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         resizeLink = link
         link.add(to: .main, forMode: .common)
     }
+    private func shouldContinueLauncherResize(_ link: CADisplayLink, intent: LauncherResizeIntent) -> Bool {
+        // Geometry updates are coalesced on the main queue, but a display callback
+        // can run after the model changes and before that queued retarget is applied.
+        switch intent.disposition(latest: model.launcherResizeIntent, ownsCallback: resizeLink === link) {
+        case .proceed:
+            return true
+        case .superseded:
+            link.invalidate()
+        case .retarget:
+            frameTiming?.request(source: "stale_target_skipped")
+            frameTiming?.finish(completed: false)
+            link.invalidate()
+            resizeLink = nil
+            resizeTarget = nil
+            // The subscribed update uses the current panel frame as its new starting point.
+        }
+        return false
+    }
+
     @objc func show() { activateLauncher(toggle: true) }
 
     private func activateLauncher(toggle: Bool) {
