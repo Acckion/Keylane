@@ -47,7 +47,7 @@
 | APP-01 | 应用发现、拼音搜索、收藏及刷新 | 部分实现 | 外置/网络卷、扫描深度和失效路径继续验收 | [应用生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/applications) |
 | APP-02 | 应用正常退出、卸载与残留预览 | 部分实现 | 应用差异、拒绝权限及残留范围逐项验收 | [卸载](UNINSTALL-PREVIEW.md) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
-| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；动态元数据调度待合并，按卷启动恢复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[Raycast](https://manual.raycast.com/file-search) |
+| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；按卷启动恢复已合入 #247，动态元数据调度待合并；浅层增量写入去重、回放压缩、空历史扩窗和检查点归属修复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[增量写入](INDEX-INCREMENTAL-WRITES.md)、[启动恢复](FILE-INDEX-RESTART.md)、[Raycast](https://manual.raycast.com/file-search) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 无待退出应用时不再定时唤醒（待合并，AppKit 夹具）；各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
 | FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复和正文队列拆分已合入，查询调度待合并，安装版长期能耗待复验 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/file-search) |
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
@@ -496,3 +496,15 @@
 维护记录：2026-12-04，EXT-01-a／第 11 批首段，草稿 #261。接通快捷链接与文字片段的原生草稿入口及旧动作别名，保存复用原编辑器。待构建、签名样板与安装交互验证。 [创建动作](MACOS-RAYCAST-API-PLAN.md#第-11-批首段快捷链接与文字片段草稿)
 
 维护记录：2026-12-04，EXT-01-a／第 11 批续作，草稿 #261。扩展的 MCP 安装动作与旧别名可通过原生确认登记无凭据 HTTPS 服务。扩展详情可查看或移除配置，真实传输待 AI-17。 [MCP 服务登记](MACOS-RAYCAST-API-PLAN.md#第-11-批续作mcp-服务登记)
+
+维护记录：2026-12-02，FILE-01 / BASE-11，`fix/index-incremental-redundant-writes`（基线 dev `bbee4c88`）：浅层文件事件使用临时标记，按卷恢复不重写完全相同的历史检查点。功能分支待合并，日用安装版未更换，实机峰值与能耗仍待复验。见 [实现与验收](INDEX-INCREMENTAL-WRITES.md)。
+
+维护记录：2026-12-03，FILE-01 / BASE-11，`fix/bounded-volume-index-replay`：启动恢复按索引归属过滤普通历史通知、压缩同路径同标记的重复事件，并对空历史窗口有界扩窗。保留真实锚点、丢事件回退和正文授权保护。待合并，日用版未更换。见 [按卷恢复](FILE-INDEX-RESTART.md)。
+
+维护记录：2026-12-03，FILE-01 / BASE-11，`fix/index-cold-start-integration` 将浅层增量写入去重与启动历史压缩合到 dev `49c97bd4` 基线。独立进程复验两根有效时不遍历目录、单根失效时只补扫该根，浅层通知后重启仍可恢复。日用版未替换，家目录与 iCloud 仍缺检查点，长时能耗待验收。
+
+维护记录：2026-12-03，FILE-01 / BASE-11，修正跨范围实时补丁及自动排除变化导致的按卷检查点丢失。保留真实事件、授权及安全回退检查，功能分支待合并，日用版未替换。见 [按卷恢复](FILE-INDEX-RESTART.md)。
+
+维护记录：2026-12-04，FILE-01 / BASE-11，按卷启动探测增加稀疏锚点的受限扩窗，保留窄窗口已核实结果和失效回退。实机只读探测三范围各 8 个锚点，未安装，长期锚点保鲜仍待验收。见 [按卷恢复](FILE-INDEX-RESTART.md)。
+
+维护记录：2026-12-04，FILE-01 / BASE-11，混合启动补扫分离正文重认证与元数据强制写入，同时使用临时标记。合成入队阶段 WAL 写入约降 58.2%；真实 9 GB 场景尚未用修复版复测。见 [增量写入](INDEX-INCREMENTAL-WRITES.md)。

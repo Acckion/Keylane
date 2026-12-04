@@ -11,7 +11,7 @@ public struct FileIndexVolumeHistory: Equatable, Sendable {
         public let inode: UInt64
     }
 
-    public struct Anchor: Codable, Equatable, Sendable {
+    public struct Anchor: Codable, Hashable, Sendable {
         public let eventID: UInt64
         public let path: String
 
@@ -62,9 +62,14 @@ public struct FileIndexVolumeHistory: Equatable, Sendable {
         var translated = stat()
         guard lstat(prefix + relative, &translated) == 0,
               translated.st_dev == root.st_dev, translated.st_ino == root.st_ino else { return nil }
+        self.init(identity: .init(path: authorizedRoot, relativePath: relative, historyUUID: historyUUID, inode: root.st_ino),
+                  device: root.st_dev, mount: mount)
+    }
+
+    init(identity: Identity, device: Int32, mount: String) {
+        self.identity = identity
+        self.device = device
         self.mount = mount
-        device = root.st_dev
-        identity = .init(path: authorizedRoot, relativePath: relative, historyUUID: historyUUID, inode: root.st_ino)
     }
 
     public func replayPosition(_ checkpoint: Checkpoint?, configuration: String, upperEventID: UInt64) -> UInt64? {
@@ -121,6 +126,17 @@ public struct FileIndexVolumeHistory: Equatable, Sendable {
         }
     }
 
+    /// Ownership shared by traversal and replay. Home traversal does not
+    /// enter Library, but an explicitly authorized Library scope may.
+    public static func ownsIndexPath(_ path: String, root: String, skippedLibrary: String) -> Bool {
+        func contains(_ path: String, in root: String) -> Bool {
+            path == root || path.hasPrefix(root == "/" ? "/" : root + "/")
+        }
+        if path == root { return true }
+        return contains(path, in: root)
+            && !(root != skippedLibrary && contains(skippedLibrary, in: root) && contains(path, in: skippedLibrary))
+    }
+
     public func currentEventID() -> UInt64 {
         FSEventsGetLastEventIdForDeviceBeforeTime(device, CFAbsoluteTimeGetCurrent())
     }
@@ -140,6 +156,34 @@ public struct FileIndexVolumeHistory: Equatable, Sendable {
         Self(authorizedRoot: identity.path).map {
             $0.identity == identity && $0.device == device && $0.mount == mount
         } ?? false
+    }
+}
+
+/// Seed only from real events returned through a completed device history
+/// barrier. Sparse successful windows remain usable if a wider probe fails.
+public struct FileIndexStartupAnchors {
+    public static let minimumPreferred = 4
+    public static let maximum = 8
+    public private(set) var anchors: [FileIndexVolumeHistory.Anchor] = []
+
+    public init() {}
+
+    public var needsMore: Bool { anchors.count < Self.minimumPreferred }
+
+    public mutating func merge(_ events: [FileIndexVolumeReplay.Event]) {
+        let candidates = anchors + events.compactMap { event in
+            guard event.id > 1, event.id < UInt64.max,
+                  event.flags & UInt32(kFSEventStreamEventFlagHistoryDone) == 0 else { return nil }
+            return FileIndexVolumeHistory.Anchor(eventID: event.id, path: event.path)
+        }
+        var seen: Set<String> = []
+        anchors.removeAll(keepingCapacity: true)
+        for candidate in candidates.sorted(by: { a, b in
+            a.eventID == b.eventID ? a.path < b.path : a.eventID > b.eventID
+        }) where seen.insert(candidate.path).inserted {
+            anchors.append(candidate)
+            if anchors.count == Self.maximum { break }
+        }
     }
 }
 
@@ -168,18 +212,44 @@ public struct FileIndexVolumeReplay {
     private let start: UInt64
     private let limit: Int
     private var buffered: [Event] = []
+    private struct EventKey: Hashable {
+        let path: String
+        let flags: UInt32
+    }
+    private let startup: StartupPolicy?
+    private var positions: [EventKey: Int] = [:]
+    private var witnesses: Set<FileIndexVolumeHistory.Anchor> = []
+    private var rawCount = 0
+
+    /// Only startup replay compacts history. Keep anchors verbatim and
+    /// deduplicate actionable events by exact path and flags so a rename or
+    /// permission change is never hidden by a later metadata notification.
+    public struct StartupPolicy: Sendable {
+        fileprivate let library: String
+        fileprivate let checkpoint: FileIndexVolumeHistory.Checkpoint?
+        fileprivate let rawLimit: Int
+
+        public init(skippedLibrary: String, checkpoint: FileIndexVolumeHistory.Checkpoint? = nil, rawLimit: Int = 65_536) {
+            self.library = skippedLibrary
+            self.checkpoint = checkpoint
+            self.rawLimit = max(0, rawLimit)
+        }
+    }
+
+    public static let startupSeedLookbacks: [UInt64] = [8_192, 32_768, 131_072, 524_288]
     private var high: UInt64
     private var delivered: Ticket?
     private var historyBarrierPending = false
     private var ready: Bool = false
     private var failed: Bool = false
 
-    public init(volume: FileIndexVolumeHistory, since: UInt64, configuration: String, limit: Int = 4096) {
+    public init(volume: FileIndexVolumeHistory, since: UInt64, configuration: String, limit: Int = 4096, startup: StartupPolicy? = nil) {
         self.volume = volume
         self.start = since
         self.configuration = configuration
         self.high = since
         self.limit = max(0, limit)
+        self.startup = startup
     }
 
     public mutating func receive(_ batch: [Event]) -> Delivery {
@@ -196,8 +266,30 @@ public struct FileIndexVolumeReplay {
                 continue
             }
             guard let path = volume.authorizedPath(for: event.path), event.id >= start,
-                  event.id != kFSEventStreamEventIdSinceNow, buffered.count < limit else { return invalidate() }
-            buffered.append(.init(path: path, flags: flags, id: event.id))
+                  event.id != kFSEventStreamEventIdSinceNow else { return invalidate() }
+            let normalized = Event(path: path, flags: flags, id: event.id)
+            if let startup {
+                guard rawCount < startup.rawLimit else { return invalidate() }
+                rawCount += 1
+                guard FileIndexVolumeHistory.ownsIndexPath(path, root: volume.identity.path, skippedLibrary: startup.library)
+                else { continue }
+
+                if let checkpoint = startup.checkpoint, event.id <= checkpoint.eventID {
+                    let witness = FileIndexVolumeHistory.Anchor(eventID: event.id, path: path)
+                    guard checkpoint.anchors?.contains(witness) == true else { continue }
+                    guard witnesses.insert(witness).inserted else { continue }
+                } else {
+                    let key = EventKey(path: path, flags: flags)
+                    if let index = positions[key] {
+                        if buffered[index].id < event.id { buffered[index] = normalized }
+                        high = max(high, event.id)
+                        continue
+                    }
+                    positions[key] = buffered.count
+                }
+            }
+            guard buffered.count < limit else { return invalidate() }
+            buffered.append(normalized)
             // File events in one delivery need not be sorted by ID.
             high = max(high, event.id)
         }
@@ -222,6 +314,8 @@ public struct FileIndexVolumeReplay {
         delivered = ticket
         let events = buffered
         buffered = []
+        positions.removeAll()
+        witnesses.removeAll()
         return .apply(events, ticket)
     }
 
@@ -229,6 +323,8 @@ public struct FileIndexVolumeReplay {
     public mutating func invalidate() -> Delivery {
         failed = true
         buffered = []
+        positions.removeAll()
+        witnesses.removeAll()
         delivered = nil
         return .reconcile
     }
