@@ -147,6 +147,23 @@ final class RaycastStoreProtectedReceiptStateTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), disk)
     }
 
+    func testAllKnownReviewSDKPredecessorsUpgradeWithoutReplacingTheProtectedHead() throws {
+        let approved = MacOSBuildProfile.qualifiedRuntimeSDKVersions
+        let known = [MacOSBuildProfile.sdkVersionsBefore1432, MacOSBuildProfile.sdkVersionsBeforeCHMOD, MacOSBuildProfile.sdkVersionsBeforeDuckTool]
+        for versions in known {
+            let storage = ProtectedReceiptFixtureStore(), id = UUID(), key = P256.Signing.PrivateKey().publicKey
+            let original = try RaycastStoreProtectedReceiptState(storage: storage, registryID: id, publicKey: key, recipe: scheme(versions: versions))
+            try original.initializeNewRegistry(observedRegistryDigest: nil)
+            try original.advance(previousDigest: nil, to: first)
+            let current = try RaycastStoreProtectedReceiptState(storage: storage, registryID: id, publicKey: key,
+                recipe: scheme(versions: approved), owner: nil, previousQualifiedAPIVersions: Set(known))
+            try XCTUnwrap(current.predecessorForMigration()).verify(expectedDigest: first)
+            try current.migrateQualifiedAPIVersions(verifiedRegistryDigest: first)
+            try current.verify(expectedDigest: first)
+            XCTAssertNil(try current.predecessorForMigration())
+        }
+    }
+
     func testSDKMigrationRecoversOnlyAuthenticatedPendingPublicationAndRetriesConflict() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

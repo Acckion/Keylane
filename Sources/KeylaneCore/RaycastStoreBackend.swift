@@ -52,6 +52,7 @@ public struct RaycastStoreInstallation: Sendable {
         package let definition: AIToolDefinition
         package let authorization: UUID?
         package let hasConfirmation: Bool
+        package let requiresReviewedAI: Bool
     }
     package struct AIRequestAuthorization: Codable, Equatable, Sendable {
         package let connectionID: UUID

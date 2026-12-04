@@ -30,12 +30,12 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
               project.runtimeAPIVersion.map(sealAPIVersions.contains) ?? true,
               let manifestBytes = project.files.first(where: { $0.path == "package.json" })?.body else { throw MacOSExtensionBuild.Failure.project }
         let toolEntries = try seal.toolEntries(project: project)
-        let allowsToolOnly = !toolEntries.isEmpty && project.runtimeAPIVersion == nil
+        let allowsToolOnly = !toolEntries.isEmpty && (project.runtimeAPIVersion == nil || MacOSReviewedStoreTool.reviewedSDK(for: source) == project.runtimeAPIVersion)
         let declared = try MacOSReviewedRaycastCommand.manifest(
             data: manifestBytes, files: Set(project.files.map(\.path)), source: source, apiVersion: project.runtimeAPIVersion,
             allowsToolOnly: allowsToolOnly)
         guard declared.name == source.slug else { throw MacOSExtensionBuild.Failure.project }
-        let reviewed = try project.runtimeAPIVersion.map {
+        let reviewed = try (allowsToolOnly ? nil : project.runtimeAPIVersion).map {
             try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: $0)
         } ?? []
         let policy = Dictionary(uniqueKeysWithValues: reviewed.map { ($0.commandID, $0.capabilities) })
@@ -91,8 +91,15 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
     }
 
     func runTool(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
-                 call: AIToolCall, registry: RaycastStoreDiskRegistry) async throws -> AIToolResult {
-        try await .init(text: runToolPhase(installation, tool: tool, call: call, registry: registry, confirmation: false))
+                 call: AIToolCall, registry: RaycastStoreDiskRegistry,
+                 approvedPrompt: String? = nil, generate: (@Sendable () async throws -> String)? = nil) async throws -> AIToolResult {
+        try await .init(text: runToolPhase(installation, tool: tool, call: call, registry: registry, confirmation: false,
+                                          approvedPrompt: approvedPrompt, generate: generate))
+    }
+
+    func prepareToolAI(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
+                       call: AIToolCall, registry: RaycastStoreDiskRegistry) async throws -> String {
+        try await runToolPhase(installation, tool: tool, call: call, registry: registry, confirmation: false, probeAI: true)
     }
 
     func toolConfirmation(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
@@ -102,7 +109,9 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
     }
 
     private func runToolPhase(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
-                              call: AIToolCall, registry: RaycastStoreDiskRegistry, confirmation: Bool) async throws -> String {
+                              call: AIToolCall, registry: RaycastStoreDiskRegistry, confirmation: Bool,
+                              probeAI: Bool = false, approvedPrompt: String? = nil,
+                              generate: (@Sendable () async throws -> String)? = nil) async throws -> String {
         guard let driver, let authorization = tool.authorization else { throw AIToolContractError.unavailable }
         let text = try await runtimeSlot.run(installation: installation.id, generation: installation.generation, authorization: authorization) { [seal] in
             let (current, reviewed, artifact) = try await registry.toolSnapshot(installationID: installation.id,
@@ -113,10 +122,23 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
             let bytes = try seal.openTool(artifact, installation: current, tool: reviewed)
             let entry = MacOSReviewedExtensionAITools.Entry(installation: current.id, generation: current.generation,
                 name: reviewed.declaration.name, artifactDigest: reviewed.digest)
-            guard !confirmation || reviewed.hasConfirmation else { throw AIToolContractError.unavailable }
+            let generating = approvedPrompt != nil && generate != nil
+            guard !confirmation || reviewed.hasConfirmation, reviewed.requiresReviewedAI == (probeAI || generating),
+                  (approvedPrompt == nil) == (generate == nil), !probeAI || !generating,
+                  !reviewed.requiresReviewedAI || !confirmation else { throw AIToolContractError.unavailable }
+            let ai: MacOSReviewedStoreTool.AIInvocation?
+            if let approvedPrompt, let generate {
+                let answer = try await generate()
+                try Task.checkCancellation()
+                try await registry.validateToolAuthorization(installationID: current.id, generation: current.generation,
+                                                             name: tool.name, authorization: authorization)
+                ai = .complete(prompt: approvedPrompt, answer: answer)
+            } else { ai = probeAI ? .probe : nil }
+            let arguments = try ai?.packet(call.arguments) ?? call.arguments
             let phase: MacOSRestrictedNoViewDriver.ToolPhase? = confirmation ? .confirmation :
                 (reviewed.hasConfirmation ? .approvedExecution : nil)
-            let text = try await driver.runToolPhase(bytes: bytes, entry: entry, arguments: call.arguments, phase: phase)
+            let text = try await driver.runToolPhase(bytes: bytes, entry: entry, arguments: arguments, phase: phase)
+            try ai?.validateResult(text)
             try Task.checkCancellation()
             try await registry.validateToolAuthorization(installationID: current.id, generation: current.generation,
                                                          name: tool.name, authorization: authorization)

@@ -26,6 +26,27 @@ public struct RaycastStorePresentationState: Sendable {
         readinessMessages.removeAll()
     }
 
+    package enum CatalogAdmission: Equatable {
+        case unsupportedPlatform
+        case browseOnly
+        case reviewed(commands: Int, tools: Int)
+    }
+
+    /// A catalog listing does not establish capability support or successful
+    /// installation. Only exact reviewed candidates can reach Store install.
+    package static func catalogAdmission(source: RaycastStoreSource, supportsMacOS: Bool?) -> CatalogAdmission {
+        if supportsMacOS == false { return .unsupportedPlatform }
+        let modules = MacOSReviewedRaycastCommand.entries.filter {
+            guard $0.slug == source.slug, $0.revision == source.revision else { return false }
+            switch $0.mode {
+            case .noView: return $0.capabilities.isSubset(of: MacOSNoViewCapabilities.supported)
+            case .view, .menuBar: return MacOSReviewedViewSession.canRun($0.capabilities)
+            }
+        }
+        let toolCount = MacOSReviewedStoreTool.production.first { $0.source == source }?.entries.count ?? 0
+        return modules.isEmpty && toolCount == 0 ? .browseOnly : .reviewed(commands: modules.count, tools: toolCount)
+    }
+
     public static func source(slug: String, installed: RaycastStoreSource?,
                               detail: RaycastStoreSource?, catalog: RaycastPublicCatalog.Index?) -> RaycastStoreSource? {
         // Installed provenance must never silently advance with the public catalog.

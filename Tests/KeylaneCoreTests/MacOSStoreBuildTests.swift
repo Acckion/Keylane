@@ -70,7 +70,7 @@ private final class M1Trust: RaycastStoreArtifactTrust, @unchecked Sendable {
         XCTAssertTrue(entry.argumentNames.isEmpty)
         XCTAssertEqual(entry.capabilities, ["view.render", "preferences.read", "preferences.open", "command.metadata"])
         XCTAssertTrue(entry.networkHosts.isEmpty)
-        XCTAssertEqual(MacOSBuildProfile.qualifiedRuntimeSDKVersions, MacOSBuildProfile.sdkVersionsBeforeCHMOD.union(["1.104.24"]))
+        XCTAssertEqual(MacOSBuildProfile.qualifiedRuntimeSDKVersions, MacOSBuildProfile.sdkVersionsBeforeDuckTool.union(["1.104.25"]))
         let differentRevision = try RaycastStoreSource(slug: slug,
             catalog: .init(revision: String(repeating: "0", count: 40), slugs: [slug]))
         XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: differentRevision, apiVersion: "1.43.2"))
@@ -236,6 +236,107 @@ private final class M1Trust: RaycastStoreArtifactTrust, @unchecked Sendable {
                 try file.body.write(to: url, options: .withoutOverwriting)
             }
         }
+    }
+
+    func testReviewedToolAIPacketsBoundResultsAndHideHostDetails() throws {
+        let args: [String: AIToolValue] = ["duckType": .string("Mallard"), "length": .string("short")]
+        XCTAssertEqual(try MacOSReviewedStoreTool.AIInvocation.probe.packet(args), ["mode": .string("probe"), "arguments": .object(args)])
+        XCTAssertThrowsError(try MacOSReviewedStoreTool.AIInvocation.probe.validateResult("fake\nrecipient"))
+        let completed = MacOSReviewedStoreTool.AIInvocation.complete(prompt: "Tell me about ducks", answer: "Ducks have webbed feet.")
+        XCTAssertNoThrow(try completed.validateResult(#"{"fact":"Ducks have webbed feet."}"#))
+        for invalid in [#"{"fact":"different"}"#, #"{"fact":"Ducks have webbed feet.","extra":"secret"}"#, "Ducks"] {
+            XCTAssertThrowsError(try completed.validateResult(invalid))
+        }
+    }
+
+    func testDuckFactsOfflineToolOnlyBuildAndAuthorization() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let fixturePath = environment["KEYLANE_DUCK_FIXTURE_ROOT"] else {
+            throw XCTSkip("Provide the pinned offline Duck Facts fixture")
+        }
+        let fixture = URL(fileURLWithPath: fixturePath, isDirectory: true)
+        let review = try XCTUnwrap(MacOSReviewedStoreTool.production.first)
+        let source = review.source
+        let path = "src/tools/generate-fact.ts"
+        let snapshot = try XCTUnwrap(MacOSReviewedStoreTool.snapshot(for: source))
+        let files = try Dictionary(uniqueKeysWithValues: snapshot.files.map {
+            ($0.path, try Data(contentsOf: fixture.appendingPathComponent($0.path)))
+        })
+        let package = try RaycastStoreSourcePackage(snapshot: snapshot, files: files)
+        let versions = MacOSBuildProfile.qualifiedRuntimeSDKVersions
+        let project = try RaycastStoreBuildProject(source: package, supportedRuntimeAPIVersions: versions, tarballs: [:], target: .macOSArm64)
+        let runtime = String(repeating: "3", count: 64)
+        let build = try MacOSExtensionBuild.Recipe(compilerSHA256: String(repeating: "1", count: 64),
+                                                   helperSHA256: String(repeating: "2", count: 64))
+        let seal = try RaycastStoreArtifactSeal(publicKey: key.publicKey,
+            recipe: .init(identifier: "duck-offline", runtimeDigest: runtime, qualifiedAPIVersions: versions, buildRecipe: build))
+        let entries = try seal.toolEntries(project: project)
+        XCTAssertEqual(entries, [path])
+        let manifest = try MacOSReviewedRaycastCommand.manifest(data: XCTUnwrap(files["package.json"]), files: Set(project.files.map(\.path)),
+                                                               source: source, apiVersion: project.runtimeAPIVersion, allowsToolOnly: true)
+        XCTAssertTrue(manifest.commands.isEmpty)
+        let plan = try MacOSReviewedRaycastViewAdapter.installationPlan(project: project, manifest: manifest,
+                                                                        commandGrants: [:], toolEntries: entries)
+        XCTAssertEqual(plan.entries, [path])
+        XCTAssertNil(plan.viewEntries)
+        if let stagePath = environment["KEYLANE_DUCK_OFFLINE_STAGE"] {
+            let stage = URL(fileURLWithPath: stagePath, isDirectory: true)
+            try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+            for file in plan.files {
+                let url = stage.appendingPathComponent(file.path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try file.body.write(to: url, options: .withoutOverwriting)
+            }
+        }
+        let useBundle = environment["KEYLANE_DUCK_OFFLINE_BUNDLE"]
+        let bundle = try useBundle.map { try Data(contentsOf: URL(fileURLWithPath: $0)) } ?? Data("inert test artifact".utf8)
+        let request = try MacOSExtensionBuild.Request(recipe: build, plan: plan)
+        let artifact = try MacOSExtensionBuild.Artifact(request: request, reply: .init(id: request.id,
+            recipeDigest: build.digest, projectDigest: plan.digest, commands: [.init(path: path, body: bundle)]))
+        let id = UUID()
+        let built = StoreRuntimeBridge.BuiltCommand(receipt: .init(provenance: .init(
+            installation: .init(id: id.uuidString, generation: 0), entry: path,
+            projectDigest: review.projectDigest, runtimeDigest: runtime), artifactDigest: MacOSExtensionBuild.hash(bundle)),
+            artifact: bundle)
+        let issued = try seal.issue(source: source, installationID: id, project: project, built: [built], capabilities: [],
+                                     commandCapabilities: [:], buildArtifact: artifact, sign: { try self.key.signature(for: $0) })
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let registry = try RaycastStoreDiskRegistry(root: root, trust: M1Trust(seal), anchor: M1Anchor())
+        let staged = try await registry.prepare(bytes: issued.bytes, expectedDigest: issued.digest, source: source,
+                                                grantedCapabilities: [], installationID: id)
+        let active = try await registry.activate(staged)
+        XCTAssertTrue(active.manifest.commands.isEmpty)
+        let tool = try XCTUnwrap(active.tools.first)
+        XCTAssertEqual(tool.name, "generate-fact")
+        XCTAssertNil(tool.authorization)
+        XCTAssertTrue(tool.requiresReviewedAI)
+        XCTAssertEqual(Set(tool.definition.parameters.map(\.name)), ["duckType", "aspect", "length", "includeScientific"])
+        let (granted, _) = try await registry.setToolAuthorization(installationID: id, generation: active.generation,
+                                                                   name: tool.name, granted: true)
+        let token = try XCTUnwrap(granted.tools.first?.authorization)
+        let (current, checked, signed) = try await registry.toolSnapshot(installationID: id, generation: active.generation,
+                                                                         name: tool.name, authorization: token)
+        XCTAssertEqual(try seal.openTool(signed, installation: current, tool: checked), bundle)
+        _ = try await registry.setToolAuthorization(installationID: id, generation: active.generation, name: tool.name, granted: false)
+        do {
+            try await registry.validateToolAuthorization(installationID: id, generation: active.generation, name: tool.name, authorization: token)
+            XCTFail("Revocation must invalidate a prepared Duck Facts request")
+        } catch RaycastStoreDiskRegistry.Failure.capability {}
+    }
+
+    func testCatalogAdmissionRequiresExactReviewedCapabilitiesButDoesNotRepresentInstallation() throws {
+        func source(_ slug: String, _ revision: String) throws -> RaycastStoreSource {
+            try .init(slug: slug, catalog: .init(revision: revision, slugs: [slug]))
+        }
+        let chmod = try XCTUnwrap(MacOSReviewedRaycastCommand.entry(forSlug: "chmod-lookup"))
+        let duck = try XCTUnwrap(MacOSReviewedStoreTool.productionSource(forSlug: "duck-facts"))
+        XCTAssertEqual(RaycastStorePresentationState.catalogAdmission(source: try source(chmod.slug, chmod.revision), supportsMacOS: nil),
+                       .reviewed(commands: 1, tools: 0))
+        XCTAssertEqual(RaycastStorePresentationState.catalogAdmission(source: duck, supportsMacOS: true), .reviewed(commands: 0, tools: 1))
+        XCTAssertEqual(RaycastStorePresentationState.catalogAdmission(source: duck, supportsMacOS: false), .unsupportedPlatform)
+        XCTAssertEqual(RaycastStorePresentationState.catalogAdmission(source: try source(duck.slug, String(repeating: "f", count: 40)),
+                                                                       supportsMacOS: true), .browseOnly)
     }
 
     func testPreviouslySealedSingleCommandRemainsTheOnlyCommandOnReopen() throws {

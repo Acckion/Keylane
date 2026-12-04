@@ -92,7 +92,8 @@ package enum MacOSReviewedRaycastViewAdapter {
         let views = Set(manifest.commands.filter {
             $0.mode != .noView && MacOSReviewedViewSession.canRun(commandGrants[$0.id] ?? [])
         }.map(\.entry))
-        return try plan(files: files, entries: entries, wrapped: views, perEntryAdapter: true)
+        return try plan(files: MacOSReviewedStoreTool.wrap(files, entries: toolEntries, source: project.source),
+                        entries: entries, wrapped: views, perEntryAdapter: true)
     }
 
     package static func plan(files: [MacOSExtensionBuild.File], entries: [String], wrapped: Set<String>,

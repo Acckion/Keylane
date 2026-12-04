@@ -522,3 +522,5 @@
 维护记录：2026-12-05，EXT-01-a／第 12 批续作，草稿 #261。仅审核固定版本 Work Time Countdown 的 `index` 菜单栏命令。离线已验证商店构建计划、测试签名收据及旧收据回归。安装版运行、刷新和睡眠唤醒待验。 [Countdown 逐命令准入](MACOS-RAYCAST-API-PLAN.md#第-12-批续作work-time-countdown-逐命令准入)
 
 维护记录：2026-12-05，EXT-01-a／第 12 批续作，草稿 #261。接通并审核固定 CHMOD Lookup 的可选视图参数；原始源码离线构建、参数优先级、空参示例和旧收据回归通过，安装版待验。 [CHMOD 视图参数](MACOS-RAYCAST-API-PLAN.md#第-12-批续作chmod-lookup-视图参数)
+
+维护记录：2026-12-05，EXT-01-a／第 12 批续作，草稿 #261。逐命令审核 CHMOD Lookup 与 Duck Facts Tool，收口基于审核和能力的商店安装入口。离线核对 SDK 升级、固定 Tool 模型请求与撤权、无 VM 发行回退。实机、真实模型和安装包签名验收暂缓。 [Duck Facts 与商店收口](MACOS-RAYCAST-API-PLAN.md#第-12-批续作duck-facts-tool-与商店兼容收口)

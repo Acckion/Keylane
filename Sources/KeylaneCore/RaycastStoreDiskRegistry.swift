@@ -331,7 +331,7 @@ public actor RaycastStoreDiskRegistry {
             return .init(name: tool.declaration.name, title: tool.declaration.title,
                 definition: try .init(name: entry.providerName, title: tool.declaration.title, description: tool.declaration.description,
                                       parameters: tool.parameters), authorization: record.toolAuthorizations?[tool.declaration.name],
-                hasConfirmation: tool.hasConfirmation)
+                hasConfirmation: tool.hasConfirmation, requiresReviewedAI: tool.requiresReviewedAI)
         }
         return .init(id: record.id, source: try record.source, generation: record.generation, manifest: description.manifest,
                      enabled: record.enabled && record.phase == .active, pendingOperation: record.phase == .pending, tools: tools,

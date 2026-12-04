@@ -257,7 +257,7 @@ final class RaycastStoreArtifactSealTests: XCTestCase {
         let oldRecipe = RaycastStoreArtifactSeal.Recipe(identifier: "test-only", runtimeDigest: digest, qualifiedAPIVersions: oldVersions)
         let newRecipe = RaycastStoreArtifactSeal.Recipe(identifier: "test-only", runtimeDigest: digest,
                                                        qualifiedAPIVersions: MacOSBuildProfile.qualifiedRuntimeSDKVersions)
-        XCTAssertEqual(newRecipe.qualifiedAPIVersions, oldVersions.union(["1.43.2", "1.104.24"]))
+        XCTAssertEqual(newRecipe.qualifiedAPIVersions, oldVersions.union(["1.43.2", "1.104.24", "1.104.25"]))
         let before = try RaycastStoreProtectedReceiptState(storage: storage, registryID: registryID, publicKey: key, recipe: oldRecipe)
         try before.initializeNewRegistry(observedRegistryDigest: nil)
         let oldRegistry = try RaycastStoreDiskRegistry(root: root, trust: FixtureSealTrust(seal: oldSeal), anchor: before)

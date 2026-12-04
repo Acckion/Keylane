@@ -110,6 +110,7 @@ public struct RaycastPublicCatalog {
         if MacOSReviewedRaycastCommand.supports(source) {
             return try MacOSReviewedRaycastCommand.snapshot(for: source)
         }
+        if let reviewed = try MacOSReviewedStoreTool.snapshot(for: source) { return reviewed }
         let root = try await tree(source.revision)
         guard let folder = root.tree.first(where: { $0.path == "extensions" && $0.type == "tree" }),
               Self.isRevision(folder.sha) else { throw Failure.malformedIndex }

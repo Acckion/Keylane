@@ -81,7 +81,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
 
     func toolEntries(project: RaycastStoreBuildProject) throws -> [String] {
         guard let review = toolReviews.first(where: { $0.source == project.source }) else { return [] }
-        guard recipe.buildRecipe != nil, project.target == .macOSArm64,
+        guard recipe.buildRecipe != nil, project.target == .macOSArm64, project.runtimeAPIVersion == review.sdkVersion,
               let manifest = project.files.first(where: { $0.path == "package.json" })?.body,
               let entry = review.entries.keys.sorted().first,
               try StoreRuntimeBridge.projectDigest(entry: entry, files: project.files.map {
@@ -105,7 +105,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
         let manifestFiles = project.files.map(\.path).filter { $0.hasPrefix("src/") || $0.hasPrefix("assets/") }
         let toolPaths = Set(try toolEntries(project: project))
         guard toolPaths.isEmpty || commandCapabilities != nil else { throw Failure.recipe }
-        let allowsToolOnly = !toolPaths.isEmpty && project.runtimeAPIVersion == nil
+        let allowsToolOnly = !toolPaths.isEmpty && (project.runtimeAPIVersion == nil || MacOSReviewedStoreTool.reviewedSDK(for: source) == project.runtimeAPIVersion)
         let commandUnits = built.filter { !toolPaths.contains($0.receipt.provenance.entry) }
         let toolUnits = built.filter { toolPaths.contains($0.receipt.provenance.entry) }
         let declared = try manifest(manifestData, files: Set(manifestFiles), source: source, apiVersion: project.runtimeAPIVersion,
@@ -186,7 +186,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
 
     private func checkedTools(_ payload: Payload, source: RaycastStoreSource) throws -> [MacOSReviewedStoreTool.Tool] {
         guard let tools = payload.tools else { return [] }
-        guard let review = toolReviews.first(where: { $0.source == source }), recipe.buildRecipe != nil,
+        guard let review = toolReviews.first(where: { $0.source == source }), recipe.buildRecipe != nil, review.sdkVersion == payload.apiVersion,
               payload.commandCapabilities != nil, !tools.isEmpty, tools.count == review.entries.count,
               Set(tools.map(\.receipt.provenance.entry)) == Set(review.entries.keys) else { throw Failure.recipe }
         return try MacOSReviewedStoreTool.declared(manifest: payload.manifest, files: Set(payload.manifestFiles), review: review)
@@ -198,7 +198,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
                       unit.receipt.provenance.projectDigest == review.projectDigest, (1...256 * 1024).contains(unit.bytes.count),
                       Self.hex(unit.bytes) == unit.receipt.artifactDigest else { throw Failure.integrity }
                 return .init(declaration: declaration, path: path, parameters: parameters, digest: unit.receipt.artifactDigest,
-                             hasConfirmation: review.confirmationEntries.contains(path))
+                             hasConfirmation: review.confirmationEntries.contains(path), requiresReviewedAI: review.exposesAI)
             }
     }
 
@@ -243,7 +243,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
               payload.commands.count <= 256, (payload.tools?.count ?? 0) <= 16,
               (1...256).contains(payload.commands.count + (payload.tools?.count ?? 0)) else { throw Failure.limit }
         let tools = try checkedTools(payload, source: source)
-        let allowsToolOnly = !tools.isEmpty && payload.apiVersion == nil
+        let allowsToolOnly = !tools.isEmpty && (payload.apiVersion == nil || MacOSReviewedStoreTool.reviewedSDK(for: source) == payload.apiVersion)
         let sealedEntries = Set(payload.commands.map(\.receipt.provenance.entry))
         let declared = try manifest(payload.manifest, files: Set(payload.manifestFiles), source: source, apiVersion: payload.apiVersion,
                                     sealedEntries: payload.commandCapabilities == nil ? sealedEntries : nil,
@@ -258,7 +258,9 @@ public struct RaycastStoreArtifactSeal: Sendable {
                   scoped.values.allSatisfy({ $0.count <= 128 && Set($0).count == $0.count }),
                   Set(scoped.values.flatMap { $0 }) == aggregate else { throw Failure.command }
         }
-        if recipe.buildRecipe != nil, let version = payload.apiVersion {
+        if let version = payload.apiVersion, allowsToolOnly {
+            guard MacOSReviewedStoreTool.reviewedSDK(for: source) == version, manifest.commands.isEmpty else { throw Failure.recipe }
+        } else if recipe.buildRecipe != nil, let version = payload.apiVersion {
             let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: version)
             if let scoped = payload.commandCapabilities {
                 let ceilings = Dictionary(uniqueKeysWithValues: reviewed.map { ($0.commandID, $0.capabilities) })

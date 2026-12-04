@@ -72,20 +72,30 @@ public struct RaycastStoreBuildProject: Sendable {
             }
         }
         if target == .macOSArm64, let version = selection.runtimeAPIVersion {
-            let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: version)
-            let capabilities = Set(reviewed.flatMap(\.capabilities))
-            if !capabilities.isDisjoint(with: [MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability, "files.selection.read"]) {
-                for file in MacOSReviewedRaycastAssets.files { try append(file.path, body: file.body) }
-            }
-            var adapterFiles = MacOSReviewedRaycastAPI.files
-            if staging.usesRenderer {
-                guard let license = entries.first(where: { $0.path == "node_modules/react/LICENSE" })?.body else {
-                    throw RaycastStoreDependencyArchive.Failure.integrity
+            if let toolSDK = MacOSReviewedStoreTool.reviewedSDK(for: source.source) {
+                guard version == toolSDK, staging.archives.isEmpty,
+                      let approved = try MacOSReviewedStoreTool.snapshot(for: source.source),
+                      Set(source.files.keys) == Set(approved.files.map(\.path)),
+                      approved.files.allSatisfy({ file in source.files[file.path].map(file.verifies) == true }) else {
+                    throw RaycastStoreArtifactSeal.Failure.integrity
                 }
-                adapterFiles += try MacOSReviewedRaycastViewAdapter.stagedFiles(retainingLicense: license)
-            }
-            for file in adapterFiles {
-                try append(file.path, body: file.body)
+                for file in MacOSReviewedStoreTool.adapterFiles { try append(file.path, body: file.body) }
+            } else {
+                let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: version)
+                let capabilities = Set(reviewed.flatMap(\.capabilities))
+                if !capabilities.isDisjoint(with: [MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability, "files.selection.read"]) {
+                    for file in MacOSReviewedRaycastAssets.files { try append(file.path, body: file.body) }
+                }
+                var adapterFiles = MacOSReviewedRaycastAPI.files
+                if staging.usesRenderer {
+                    guard let license = entries.first(where: { $0.path == "node_modules/react/LICENSE" })?.body else {
+                        throw RaycastStoreDependencyArchive.Failure.integrity
+                    }
+                    adapterFiles += try MacOSReviewedRaycastViewAdapter.stagedFiles(retainingLicense: license)
+                }
+                for file in adapterFiles {
+                    try append(file.path, body: file.body)
+                }
             }
         }
         self.source = source.source

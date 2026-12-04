@@ -56,7 +56,9 @@ package final class MacOSBuildProfile: @unchecked Sendable {
     // Eligibility of a source still requires its own reviewed command entries.
     static let sdkVersionsBefore1432: Set<String> = ["1.85.2", "1.93.2", "2.12.1"]
     static let sdkVersionsBeforeCHMOD = sdkVersionsBefore1432.union(["1.43.2"])
-    static let qualifiedRuntimeSDKVersions = Set(MacOSReviewedRaycastCommand.entries.map(\.apiVersion)).union(["1.43.2"])
+    static let sdkVersionsBeforeDuckTool = sdkVersionsBeforeCHMOD.union(["1.104.24"])
+    static let qualifiedRuntimeSDKVersions = Set(MacOSReviewedRaycastCommand.entries.map(\.apiVersion))
+        .union(["1.43.2"]).union(MacOSReviewedStoreTool.production.compactMap(\.sdkVersion))
 
     package var sealRecipe: RaycastStoreArtifactSeal.Recipe {
         get throws {
@@ -76,7 +78,7 @@ package final class MacOSBuildProfile: @unchecked Sendable {
                 rootDevice: directory.device, rootInode: directory.inode, lockDevice: owner.device, lockInode: owner.inode)
             let recipe = try sealRecipe
             let previous: Set<Set<String>> = recipe.qualifiedAPIVersions == Self.qualifiedRuntimeSDKVersions
-                ? [Self.sdkVersionsBefore1432, Self.sdkVersionsBeforeCHMOD] : []
+                ? [Self.sdkVersionsBefore1432, Self.sdkVersionsBeforeCHMOD, Self.sdkVersionsBeforeDuckTool] : []
             return try .init(storage: storage, registryID: id, publicKey: publicKey, recipe: recipe,
                              owner: binding, previousQualifiedAPIVersions: previous)
         }

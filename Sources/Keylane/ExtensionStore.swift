@@ -261,9 +261,10 @@ final class ExtensionStoreController: ObservableObject {
             })
     }
 
-    @MainActor func aiToolRegistrations() -> [AIToolRegistration] {
+    @MainActor func aiToolRegistrations(configuration: AIConfiguration, runtime: AIRuntime) -> [AIToolRegistration] {
         guard let backend, inventoryStatus == nil else { return [] }
-        return AIReviewedExtensionTool.installedRegistrations(Array(installed.values), backend: backend) { [weak self] installation, tool in
+        return AIReviewedExtensionTool.installedRegistrations(Array(installed.values), backend: backend,
+                                                             configuration: configuration, runtime: runtime) { [weak self] installation, tool in
             guard let self, self.backend === backend, self.inventoryStatus == nil,
                   self.savingToolAuthorization != installation.id.uuidString + "/" + tool.name,
                   !self.pendingInstallations.contains(installation.source.slug),
@@ -307,11 +308,21 @@ final class ExtensionStoreController: ObservableObject {
         installed[slug].map { Set($0.manifest.commands.map(\.name)) }
     }
 
+    private func catalogAdmission(_ source: RaycastStoreSource) -> RaycastStorePresentationState.CatalogAdmission {
+        RaycastStorePresentationState.catalogAdmission(source: source, supportsMacOS: metadata[source.slug]?.supportsMacOS)
+    }
+
     func installationStatus(_ slug: String) -> String? {
         if let message = presentation.installationMessages[slug] { return message }
         if let receipt = installed[slug] { return receipt.enabled ? "已安装并启用" : "已安装，已停用" }
-        if metadata[slug]?.supportsMacOS == false { return "此扩展不支持 macOS" }
-        return nil
+        guard let source = source(slug) else { return nil }
+        switch catalogAdmission(source) {
+        case .unsupportedPlatform: return "此扩展不支持 macOS。"
+        case .browseOnly: return "此版本可浏览，尚无命令或工具通过 Keylane 的兼容审核。"
+        case .reviewed(let commands, let tools):
+            let parts = [commands > 0 ? "\(commands) 条命令" : nil, tools > 0 ? "\(tools) 个 AI 工具" : nil].compactMap { $0 }
+            return "固定版本中有" + parts.joined(separator: "、") + "通过兼容审核，尚未安装。"
+        }
     }
 
     func installationActions(_ slug: String) -> [LauncherAction] {
@@ -372,7 +383,8 @@ final class ExtensionStoreController: ObservableObject {
                 }
             ]
         }
-        return [.init(id: "store-install", title: "安装扩展", icon: "arrow.down.circle", enabled: available && metadata[slug]?.supportsMacOS != false) {
+        guard case .reviewed = catalogAdmission(source) else { return [] }
+        return [.init(id: "store-install", title: "安装扩展", icon: "arrow.down.circle", enabled: available) {
             Task { @MainActor in await self.mutate(source, operation: .install) }
         }]
     }
@@ -387,7 +399,11 @@ final class ExtensionStoreController: ObservableObject {
         presentation.installationMessages[source.slug] = "正在处理；尚未确认完成…"
         do {
             switch operation {
-            case .install: _ = try await installer.prepareAndInstall(source)
+            case .install:
+                guard case .reviewed = catalogAdmission(source) else {
+                    throw RaycastStoreInstaller.Failure.noRunnableCommands
+                }
+                _ = try await installer.prepareAndInstall(source)
             case .toggle(let enabled): try await installer.setEnabled(slug: source.slug, enabled: enabled)
             case .uninstall: try await installer.uninstall(slug: source.slug)
             case .reconcile: try await installer.reconcile(slug: source.slug)
@@ -509,7 +525,8 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     var results: [String] {
-        let reviewed = runtimeConfiguration?.runHelperSHA256 == nil ? [] : MacOSReviewedRaycastCommand.entries.map(\.slug)
+        let reviewed = runtimeConfiguration?.runHelperSHA256 == nil ? [] :
+            MacOSReviewedRaycastCommand.entries.map(\.slug) + MacOSReviewedStoreTool.production.map(\.source.slug)
         let names = category == "__installed" ? installed.keys.sorted()
             : Set((index?.slugs ?? []) + installed.keys + reviewed).sorted()
         return names.filter { slug in
@@ -538,6 +555,8 @@ final class ExtensionStoreController: ObservableObject {
         if let reviewed = MacOSReviewedRaycastCommand.entry(forSlug: slug), runtimeConfiguration?.runHelperSHA256 != nil, installed[slug] == nil {
             return try? RaycastStoreSource(slug: slug, catalog: .init(revision: reviewed.revision, slugs: [slug]))
         }
+        if installed[slug] == nil, runtimeConfiguration?.runHelperSHA256 != nil,
+           let reviewed = MacOSReviewedStoreTool.productionSource(forSlug: slug) { return reviewed }
         return RaycastStorePresentationState.source(slug: slug, installed: installed[slug]?.source,
                                              detail: detailSource, catalog: index)
     }

@@ -208,9 +208,16 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
     }
 
     package func runTool(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
-                         call: AIToolCall) async throws -> AIToolResult {
+                         call: AIToolCall, approvedPrompt: String? = nil,
+                         generate: (@Sendable () async throws -> String)? = nil) async throws -> AIToolResult {
         guard let service = service as? MacOSStoreBuildInstallationService else { throw AIToolContractError.unavailable }
-        return try await service.runTool(installation, tool: tool, call: call, registry: registry)
+        return try await service.runTool(installation, tool: tool, call: call, registry: registry, approvedPrompt: approvedPrompt, generate: generate)
+    }
+
+    package func prepareToolAI(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
+                               call: AIToolCall) async throws -> String {
+        guard let service = service as? MacOSStoreBuildInstallationService else { throw AIToolContractError.unavailable }
+        return try await service.prepareToolAI(installation, tool: tool, call: call, registry: registry)
     }
 
     package func toolConfirmation(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,

@@ -422,6 +422,14 @@ package enum MacOSReviewedRaycastCommand {
                          apiVersion: String?, sealedEntries: Set<String>? = nil,
                          allowsToolOnly: Bool = false) throws -> RaycastExtensionManifest {
         guard let apiVersion else { return try .readStoreManifest(data, files: files, allowsToolOnly: allowsToolOnly) }
+        if allowsToolOnly, MacOSReviewedStoreTool.reviewedSDK(for: source) == apiVersion {
+            // This review admits Tools only. The upstream Launcher view remains browse-only.
+            guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw RaycastStoreArtifactSeal.Failure.command
+            }
+            object["commands"] = []
+            return try .readStoreManifest(JSONSerialization.data(withJSONObject: object), files: files, allowsToolOnly: true)
+        }
         let reviewed = try buildEntries(for: source, apiVersion: apiVersion)
         guard let entry = reviewed.first,
               var object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
