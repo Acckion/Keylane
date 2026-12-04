@@ -26,9 +26,13 @@ let hosting = NSHostingView(rootView:
     CompactLauncherBar(model: model, separation: 1, interactive: true, glassOpacity: 1) {
         TextField("搜索应用、文件和命令…", text: .constant(""))
             .textFieldStyle(.plain).padding(.horizontal, 19).frame(height: 61)
-    })
+    }
+    .frame(width: VisualStyle.launcherWidth, height: VisualStyle.launcherExpandedHeight, alignment: .top))
 hosting.sizingOptions = []
-window.contentView = hosting
+let compactHost = LauncherGlassHostView(content: hosting,
+    canvasSize: NSSize(width: VisualStyle.launcherWidth, height: VisualStyle.launcherExpandedHeight))
+compactHost.glass.alphaValue = 0
+window.contentView = compactHost
 window.makeKeyAndOrderFront(nil)
 pump(0.2)
 for (index, shortcut) in CompactLauncherShortcut.allCases.enumerated() {
@@ -141,3 +145,59 @@ for theme in [ThemeDefinition.builtins[0], ThemeDefinition.builtins[1], ThemeDef
 }
 window.orderOut(nil)
 print("PASS compact theme backgrounds: default dark/light, harbor/forest, transparent gaps, visible surfaces, clickable shortcuts, reduced transparency, and expanded reveal")
+
+
+// Replay the same native window-height steps through both hosting arrangements.
+// A fixed canvas must retain its size and top anchor, while the real window and glass resize.
+struct ResizeFixture: View {
+    var body: some View {
+        ScrollView {
+            LazyVStack {
+                ForEach(0..<300) { index in
+                    Label("Synthetic result \(index)", systemImage: "doc")
+                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                }
+            }
+        }
+    }
+}
+func compareViewport(fixed: Bool, scale: CGFloat) {
+    let width = VisualStyle.launcherWidth * scale
+    let height = VisualStyle.launcherExpandedHeight * scale
+    let fixtureWindow = NSWindow(contentRect: NSRect(x: 100, y: 100, width: width, height: height),
+                                 styleMask: [.borderless], backing: .buffered, defer: false)
+    let content = NSHostingView(rootView: ResizeFixture())
+    content.sizingOptions = []
+    let host = LauncherGlassHostView(content: content,
+        canvasSize: fixed ? NSSize(width: width, height: height) : nil)
+    fixtureWindow.contentView = host
+    fixtureWindow.orderFront(nil)
+    defer { fixtureWindow.orderOut(nil) }
+    let original = fixtureWindow.frame
+    var proposals: Set<CGFloat> = []
+    for step in Array(0...30) + Array((0..<30).reversed()) {
+        let visible = (61 + CGFloat(step) * 409 / 30) * scale
+        fixtureWindow.setFrame(NSRect(x: original.minX, y: original.maxY - visible, width: width, height: visible), display: false)
+        host.layoutSubtreeIfNeeded()
+        let canvas = content.convert(content.bounds, to: host)
+        precondition(abs(canvas.maxY - host.bounds.maxY) < 1, "canvas top drifted during resize")
+        precondition(abs(host.glass.frame.height - host.bounds.height) < 1, "native glass did not track window")
+        precondition(abs(host.bounds.height - visible) < 1, "window hit bounds did not track resize")
+        if fixed {
+            precondition(abs(canvas.width - width) < 1 && abs(canvas.height - height) < 1, "list viewport was resized")
+        }
+        proposals.insert(canvas.height)
+    }
+    precondition(fixed ? proposals.count == 1 : proposals.count == 31,
+                 "unexpected distinct sizes seen by SwiftUI: \(proposals.count)")
+    if fixed {
+        host.setCanvasSize(NSSize(width: width - 10, height: height - 10))
+        host.layoutSubtreeIfNeeded()
+        precondition(abs(content.bounds.height - (height - 10)) < 1, "scale changes must resize canvas")
+    }
+}
+for scale: CGFloat in [0.9, 1, 1.1] {
+    compareViewport(fixed: false, scale: scale)
+    compareViewport(fixed: true, scale: scale)
+}
+print("PASS native window reveal: 31 varying heights vs 1 fixed SwiftUI canvas at each of 3 scales")
