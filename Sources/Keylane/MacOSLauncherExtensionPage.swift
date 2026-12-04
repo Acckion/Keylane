@@ -634,6 +634,24 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             case .snippet(let name, let text, let keyword):
                 let snippet = Snippet(title: name ?? "", text: text, keyword: keyword ?? "")
                 opened = SnippetsModule.presentExtensionDraft(snippet, returningTo: id, model: model)
+            case .mcpServer(let server):
+                let alert = NSAlert()
+                alert.messageText = "登记 MCP 服务配置？"
+                alert.informativeText = [
+                    "来源：\(installation.manifest.title) · \(command.title)",
+                    "服务：\(server.name)",
+                    "地址：\(server.endpoint.absoluteString)",
+                    "登记后可在扩展详情中查看或移除，服务保持未连接。"
+                ].joined(separator: "\n")
+                alert.addButton(withTitle: "保存配置")
+                alert.addButton(withTitle: "取消")
+                guard await confirmDesktop(alert, in: window), active() else { return nil }
+                guard model.extensionStore.registerMCPDeclaration(server, installation: installation, commandID: command.id) else {
+                    delegate.showLauncherFeedback("无法登记 MCP 服务配置。", style: .failure)
+                    return nil
+                }
+                delegate.showLauncherFeedback("已登记 MCP 服务配置", style: .success)
+                return Data(#"{"registered":true}"#.utf8)
             }
             return opened ? Data(#"{"opened":true}"#.utf8) : nil
         case .query(let query, nil) where query.readsWindows:

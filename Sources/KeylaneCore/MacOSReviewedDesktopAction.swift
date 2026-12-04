@@ -45,10 +45,46 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
     package enum Creation: Sendable {
         case quicklink(name: String?, link: String, applicationID: String?)
         case snippet(name: String?, text: String, keyword: String?)
+        case mcpServer(MCPServerDeclaration)
 
         static let quicklinkCapability = "launcher.quicklink.draft"
         static let snippetCapability = "launcher.snippet.draft"
-        static let capabilities: Set<String> = [quicklinkCapability, snippetCapability]
+        static let mcpCapability = "launcher.mcp.draft"
+        static let capabilities: Set<String> = [quicklinkCapability, snippetCapability, mcpCapability]
+
+        package struct MCPServerDeclaration: Codable, Equatable, Sendable {
+            package let name: String
+            package let description: String?
+            package let endpoint: URL
+
+            fileprivate init?(payload: Data) {
+                guard payload.count <= 8192,
+                      let fields = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+                      Set(fields.keys).isSubset(of: ["name", "description", "transport", "url"]),
+                      let rawName = fields["name"] as? String,
+                      fields["transport"] as? String == "sse",
+                      let rawURL = fields["url"] as? String,
+                      rawURL.utf8.count <= 2048,
+                      !rawURL.unicodeScalars.contains(where: CharacterSet.whitespacesAndNewlines.union(.controlCharacters).contains),
+                      let components = URLComponents(string: rawURL), components.scheme?.lowercased() == "https",
+                      let host = components.host, !host.isEmpty, components.user == nil, components.password == nil,
+                      components.query == nil, components.fragment == nil,
+                      let endpoint = components.url else { return nil }
+                let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty, Creation.validName(rawName) else { return nil }
+                let description: String?
+                if let supplied = fields["description"] {
+                    guard let text = supplied as? String, text.utf8.count <= 1024,
+                          !text.utf8.contains(0) else { return nil }
+                    description = text
+                } else {
+                    description = nil
+                }
+                self.name = name
+                self.description = description
+                self.endpoint = endpoint
+            }
+        }
 
         private struct QuicklinkFields: Decodable {
             let name: String?
@@ -78,6 +114,9 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
                       (1...8192).contains(fields.text.utf8.count), !fields.text.utf8.contains(0),
                       Self.validName(fields.name), fields.keyword.map(Snippet.validKeyword) ?? true else { return nil }
                 self = .snippet(name: fields.name, text: fields.text, keyword: fields.keyword)
+            case "installMCPServer":
+                guard let declaration = MCPServerDeclaration(payload: data) else { return nil }
+                self = .mcpServer(declaration)
             default: return nil
             }
         }
@@ -101,6 +140,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
             switch self {
             case .quicklink: Self.quicklinkCapability
             case .snippet: Self.snippetCapability
+            case .mcpServer: Self.mcpCapability
             }
         }
     }
@@ -150,7 +190,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
                 guard payload.utf8.count <= 512,
                       let change = try? JSONDecoder().decode(MacOSReviewedWindowChange.self, from: Data(payload.utf8)) else { return nil }
                 self = .setWindowBounds(change)
-            case "createQuicklink", "createSnippet":
+            case "createQuicklink", "createSnippet", "installMCPServer":
                 guard let method, let draft = Creation(method: method, payload: payload) else { return nil }
                 self = .creation(draft)
             case "query":

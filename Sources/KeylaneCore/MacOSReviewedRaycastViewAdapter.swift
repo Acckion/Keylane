@@ -424,6 +424,21 @@ package enum MacOSReviewedRaycastViewAdapter {
     });
     Action.CreateQuicklink = props => grants.has("launcher.quicklink.draft") ? createQuicklink(props) : null;
     Action.CreateSnippet = props => grants.has("launcher.snippet.draft") ? createSnippet(props) : null;
+    function remoteMCPDeclaration(server) {
+      if (server == null || typeof server !== "object" || Array.isArray(server) || server.transport !== "sse" ||
+          Object.keys(server).some(key => !["name", "description", "transport", "url", "icon"].includes(key))) return null;
+      const { name, description, transport, url } = server;
+      if (typeof name !== "string" || typeof url !== "string" ||
+          (description != null && typeof description !== "string")) return null;
+      return { name, description: description ?? undefined, transport, url };
+    }
+    const installMCPServer = nativeAction("Install MCP Server", async ({ server }) => {
+      const draft = remoteMCPDeclaration(server);
+      if (!draft) throw new TypeError("Only an HTTPS MCP declaration without credentials is supported");
+      await desktopRead("installMCPServer", "launcher.mcp.draft", JSON.stringify(draft), true);
+    });
+    Action.InstallMCPServer = props => grants.has("launcher.mcp.draft") && remoteMCPDeclaration(props.server)
+      ? installMCPServer(props) : null;
     Action.SubmitForm = ({ onSubmit, title = "Submit", ...props }) => h("submit-form", { ...props, title, onSubmit });
     Action.PickDate = props => h(ActionDate, props);
     const ActionPanel = ({ children, ...props }) => h("panel", props, children);

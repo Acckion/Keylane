@@ -46,6 +46,17 @@ final class ExtensionStoreController: ObservableObject {
     @Published private var presentation = RaycastStorePresentationState()
     var readinessMessages: [String: String] { presentation.readinessMessages }
     @Published private var installed: [String: RaycastStoreInstallation] = [:]
+    private typealias MCPDeclaration = MacOSReviewedDesktopAction.Creation.MCPServerDeclaration
+    private struct SavedMCPDeclaration: Codable, Identifiable {
+        let id: UUID
+        let slug: String
+        let revision: String
+        let commandID: String
+        let declaration: MCPDeclaration
+    }
+    private static let mcpDeclarationsKey = "extensionStore.savedMCPDeclarations.v1"
+    @Published private var savedMCPDeclarations = ExtensionStoreController.readMCPDeclarations()
+
     @Published private var savingAIRequestAuthorization: String?
     @Published private var aiRequestAuthorizationError: String?
     @Published private var savingToolAuthorization: String?
@@ -144,6 +155,59 @@ final class ExtensionStoreController: ObservableObject {
                     if self.focusedPreferences == command.id { form }
                     else { DisclosureGroup("配置：" + command.title) { form } }
                 } else { Text("命令配置结构无效，无法编辑。") }
+            }
+        })
+    }
+
+    private static func readMCPDeclarations() -> [SavedMCPDeclaration]? {
+        guard let data = UserDefaults.standard.data(forKey: mcpDeclarationsKey) else { return [] }
+        guard data.count <= 512 * 1024 else { return nil }
+        return try? JSONDecoder().decode([SavedMCPDeclaration].self, from: data)
+    }
+
+    @MainActor private func storeMCPDeclarations(_ entries: [SavedMCPDeclaration]) -> Bool {
+        guard entries.count <= 64, let data = try? JSONEncoder().encode(entries), data.count <= 512 * 1024 else { return false }
+        UserDefaults.standard.set(data, forKey: Self.mcpDeclarationsKey)
+        savedMCPDeclarations = entries
+        return true
+    }
+
+    @MainActor func registerMCPDeclaration(_ declaration: MacOSReviewedDesktopAction.Creation.MCPServerDeclaration,
+                                           installation: RaycastStoreInstallation, commandID: String) -> Bool {
+        let slug = installation.source.slug
+        guard inventoryStatus == nil, !pendingInstallations.contains(slug),
+              let current = installed[slug], current.enabled, current.id == installation.id,
+              current.generation == installation.generation, current.source == installation.source,
+              current.manifest.commands.contains(where: { $0.id == commandID && $0.mode == .view && !$0.disabledByDefault }),
+              var entries = savedMCPDeclarations else { return false }
+        if entries.contains(where: { $0.slug == slug && $0.declaration.endpoint == declaration.endpoint }) {
+            return true
+        }
+        entries.append(.init(id: UUID(), slug: slug, revision: current.source.revision,
+                             commandID: commandID, declaration: declaration))
+        return storeMCPDeclarations(entries)
+    }
+
+    @MainActor func mcpDeclarationsView(_ slug: String) -> AnyView? {
+        let entries = savedMCPDeclarations?.filter { $0.slug == slug } ?? []
+        guard !entries.isEmpty else { return nil }
+        return AnyView(DisclosureGroup("已登记的 MCP 服务") {
+            ForEach(entries) { entry in
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(entry.declaration.name)
+                        Text(entry.declaration.endpoint.absoluteString).font(.caption).foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                        if let description = entry.declaration.description, !description.isEmpty {
+                            Text(description).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button("移除", role: .destructive) {
+                        guard let entries = self.savedMCPDeclarations else { return }
+                        _ = self.storeMCPDeclarations(entries.filter { $0.id != entry.id })
+                    }
+                }
             }
         })
     }
@@ -762,6 +826,7 @@ private struct ExtensionStoreView: View {
                 }
                 if store.focusedPreferences == nil, let preferences = store.preferencesView(slug) { preferences }
                 if store.focusedPreferences == nil, let tools = store.toolAuthorizationView(slug) { tools }
+                if store.focusedPreferences == nil, let declarations = store.mcpDeclarationsView(slug) { declarations }
                 if store.focusedPreferences == nil, let requests = store.aiRequestAuthorizationView(slug, configuration: aiConfiguration) { requests }
                 let samples = store.diagnostics(slug)
                 if !samples.isEmpty {

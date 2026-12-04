@@ -525,3 +525,11 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 原生 Launcher 视图接入 `Action.CreateQuicklink` 和 `Action.CreateSnippet`，旧版 `ActionPanel.Item.*` 复用同一实现。签名票据分别授予两项草稿权限，当前视图的用户动作可将有界字段交给内置编辑器。保存由编辑器处理；返回原扩展时启动新的页面会话。
 - 快捷链接预填名称、地址和可选应用 bundle ID，使用现有占位符与打开方式。Raycast 的快捷链接图标和按名称指定应用暂不映射。片段预填名称、纯文本和可选关键词。动作仍可自定义标题和快捷键。 [Raycast 创建动作](https://developers.raycast.com/api-reference/user-interface/actions#action.createquicklink)
 - 开发状态为「已实现待验证」。Duck Facts 安装验收留待后续；本段的构建、签名样板、保存及返回交互同样待验证。MCP 安装动作和三项脚本接口待推进。
+
+### 第 11 批续作：MCP 服务登记
+
+2026-12-04 · EXT-01-a · 草稿 #261 · 前序 `04f9b054`。
+
+- 接入 `Action.InstallMCPServer` 和 `ActionPanel.Item.InstallMCPServer` 的配置登记。已签名视图持有独立权限且用户触发动作时，由 Launcher 显示原生确认，列出来源扩展、命令、服务名和准确地址。点击保存前再次核对当前窗口、页面、命令票据和安装代次。
+- 首段接受 Raycast 标为 `sse` 的无凭据 HTTPS 声明，保存名称、可选描述、地址和来源。扩展详情可查看或移除，同一来源的同一地址不会重复登记。带认证字段、stdio 命令、参数或环境变量的配置未接通。[Raycast 配置示例](https://github.com/raycast/extensions/blob/bf168693b5ace22ae1f964381701d833acd3a141/extensions/model-context-protocol-registry/src/registries/builtin/configuration.ts)
+- 登记服务保持未连接，真实传输属于 AI-17 后续工作。第 11 批三个脚本接口仍待处理。此段本地构建、签名样板与安装版交互暂缓，保留为已实现待验证。
