@@ -74,6 +74,49 @@ final class ContentRetryTests: XCTestCase {
         XCTAssertFalse(try db.hasEventDeferredContent())
         XCTAssertTrue(try db.search("stablebody", options: options).isEmpty)
     }
+    func testRevalidationKeepsUnchangedMetadataButHidesOfflineBodyWithSameMtime() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("fixture.txt")
+        let stamp = Date(timeIntervalSince1970: 1_700_000_000)
+        let old = "cachedsecrettoken"
+        let new = "revisedlocalbody"
+        func writePreservingTimestamp(_ value: String) throws {
+            try Data(value.utf8).write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: file.path)
+        }
+        try writePreservingTimestamp(old)
+        let modified = try XCTUnwrap(file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate).timeIntervalSince1970
+        let row = FileIndexRecord(path: file.path, name: file.lastPathComponent, volume: "/", modified: modified,
+                                  directory: false, symlink: false)
+        let db = try FileSearchIndex(url: folder.appendingPathComponent("index.sqlite"))
+        var options = FileSearchOptions(roots: [folder.path]); options.contentSearch = true
+        try db.stageMetadata(row, root: folder.path, epoch: "c:before", contentSearch: true)
+        let original = try XCTUnwrap(db.nextContentJobs(certifiedOnly: true).first)
+        XCTAssertTrue(try db.completeContent(original, body: FileContentReader.read(original)))
+        XCTAssertEqual(try db.search(old, options: options).count, 1)
+
+        try writePreservingTimestamp(new)
+        let changed = URL(fileURLWithPath: file.path)
+        XCTAssertEqual(try changed.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970, modified)
+        let diagnostics = db.writeDiagnostics
+        try db.prepareTransientSeen(epoch: "c:replay")
+        try db.stageMetadata(row, root: folder.path, epoch: "c:replay", contentSearch: true, revalidateUnchangedBody: true)
+        let checked = try XCTUnwrap(db.nextContentJobs(certifiedOnly: true).first)
+        XCTAssertNotEqual(checked.proof, original.proof)
+        XCTAssertEqual(db.writeDiagnostics.metadataWrites, diagnostics.metadataWrites)
+        XCTAssertEqual(db.writeDiagnostics.seenWrites, diagnostics.seenWrites)
+        XCTAssertEqual(db.writeDiagnostics.metadataSkips, diagnostics.metadataSkips + 1)
+        XCTAssertTrue(try db.search(old, options: options).isEmpty)
+        XCTAssertEqual(try db.search("fixture", options: options).count, 1)
+        try db.stageMetadata(row, root: folder.path, epoch: "c:replay", contentSearch: true, revalidateUnchangedBody: true)
+        XCTAssertEqual(try db.nextContentJob()?.token, checked.token, "Matching queued certificate need not be rewritten")
+        XCTAssertTrue(try db.completeContent(checked, body: FileContentReader.read(checked)))
+        XCTAssertTrue(try db.search(old, options: options).isEmpty)
+        XCTAssertEqual(try db.search(new, options: options).count, 1)
+    }
+
     func testNativeUnreadableFileClassifiesAsPermission() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
