@@ -182,10 +182,16 @@ struct AIMessage: Encodable, Sendable {
     }
 }
 
-private final class AIRedirectPolicy: NSObject, URLSessionTaskDelegate {
+final class AIRedirectPolicy: NSObject, URLSessionTaskDelegate {
+    private let allowsSameOriginRedirect: Bool
+
+    init(allowsSameOriginRedirect: Bool = true) {
+        self.allowsSameOriginRedirect = allowsSameOriginRedirect
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let first = task.originalRequest?.url, let next = request.url,
+        guard allowsSameOriginRedirect, let first = task.originalRequest?.url, let next = request.url,
               !first.path.hasSuffix("/audio/transcriptions"), !first.path.hasSuffix("/speech-to-text"),
               first.scheme == next.scheme, first.host == next.host, first.port == next.port,
               next.user == nil, next.password == nil, task.originalRequest?.httpMethod == "POST", request.httpMethod == "POST"
@@ -227,6 +233,13 @@ actor AIRuntime {
 
     private let configuration: URLSessionConfiguration
     private lazy var session = URLSession(configuration: configuration, delegate: AIRedirectPolicy(), delegateQueue: nil)
+    private lazy var reviewedExtensionSession: URLSession = {
+        let isolated = self.configuration.copy() as! URLSessionConfiguration
+        isolated.urlCredentialStorage = nil
+        isolated.httpCookieStorage = nil
+        isolated.httpAdditionalHeaders = nil
+        return URLSession(configuration: isolated, delegate: AIRedirectPolicy(allowsSameOriginRedirect: false), delegateQueue: nil)
+    }()
 
     init(configuration: URLSessionConfiguration = .ephemeral) {
         configuration.httpShouldSetCookies = false
@@ -373,6 +386,56 @@ actor AIRuntime {
         let models = try await listModels(connection: connection, readKey: readKey)
         guard !models.isEmpty else { throw AIResponseError.invalidResponse }
         return "提供方模型目录可访问；语音识别效果及模型权限仍需在听写中实测。"
+    }
+
+    /// Host-only entry point. The caller must already have obtained native
+    /// approval for this request. No production extension installs this adapter.
+    func generateReviewedExtensionText(approved: MacOSReviewedAIAsk.Request, selected: AIConnection,
+                                       isCurrent: @Sendable () async -> Bool,
+                                       readKey: @Sendable (AIConnection) throws -> String?) async throws -> String {
+        guard selected.protocolKind == .openAI, selected.taskKind == .text, selected.isConfigured,
+              selected.completionURL == approved.recipient.endpoint, selected.model == approved.recipient.model,
+              selected.additionalParametersJSON == nil, (1...4096).contains(approved.prompt.utf8.count),
+              !approved.prompt.utf8.contains(0) else { throw MacOSReviewedAIAsk.Failure.unavailable }
+        try Task.checkCancellation()
+        guard await isCurrent() else { throw CancellationError() }
+
+        var request = URLRequest(url: approved.recipient.endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONEncoder().encode(Payload(model: approved.recipient.model, stream: false,
+            messages: [.init(role: .user, content: approved.prompt)]))
+        try Task.checkCancellation()
+        guard await isCurrent() else { throw CancellationError() }
+        try Task.checkCancellation()
+        authorize(&request, connection: selected, key: try readKey(selected))
+        guard await isCurrent() else { throw CancellationError() }
+        try Task.checkCancellation()
+
+        let (bytes, response) = try await reviewedExtensionSession.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard let response = response as? HTTPURLResponse, response.url == approved.recipient.endpoint else {
+            throw AIResponseError.invalidResponse
+        }
+        guard (200..<300).contains(response.statusCode) else { throw AIResponseError.http(response.statusCode) }
+        var body = Data()
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            guard body.count < 65_536 else { throw AIResponseError.tooLarge }
+            body.append(byte)
+        }
+        let reply = try JSONDecoder().decode(AICompletionEnvelope.self, from: body)
+        guard !reply.failed else { throw AIResponseError.serviceError }
+        guard let message = reply.choices?.first?.message else { throw AIResponseError.invalidResponse }
+        var progressBuffer = OpenAIProgressBuffer()
+        _ = try progressBuffer.events(message, delta: false)
+        if progressBuffer.requestedTools { throw AIResponseError.toolsUnavailable }
+        guard let text = message.content, (1...8192).contains(text.utf8.count) else { throw AIResponseError.invalidResponse }
+        try Task.checkCancellation()
+        guard await isCurrent() else { throw CancellationError() }
+        try Task.checkCancellation()
+        return text
     }
 
     func generate(connection: AIConnection, readKey: @Sendable (AIConnection) throws -> String?, messages: [AIMessage],

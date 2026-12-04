@@ -22,6 +22,15 @@ import os
         package let prompt: String
         package let modelSelector: String?
         package let recipient: Recipient
+
+        package init(commandID: String, installation: StoreRuntimeBridge.Installation,
+                     prompt: String, modelSelector: String?, recipient: Recipient) {
+            self.commandID = commandID
+            self.installation = installation
+            self.prompt = prompt
+            self.modelSelector = modelSelector
+            self.recipient = recipient
+        }
     }
 
     package enum Failure: Error { case unavailable, modelUnavailable, denied, limit, timedOut }
