@@ -88,6 +88,9 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         self.acquireProject = acquireProject
     }
 
+    package func migrateSDKQualifications() async throws {
+        _ = try await registry.migrateSDKQualifications()
+    }
     package func verifyExistingProtectedRegistry() async throws {
         try await registry.verifyExistingProtectedRegistry()
     }

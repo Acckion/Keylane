@@ -140,7 +140,8 @@ public actor RaycastStoreDiskRegistry {
         return fd
     }
     private func unlock(_ fd: Int32) { flock(fd, LOCK_UN); close(fd) }
-    private func read(rememberVerifiedState: Bool = true) throws -> State {
+    private func read(rememberVerifiedState: Bool = true, using authority: (any RaycastStoreRegistryAnchor)? = nil) throws -> State {
+        let authority = authority ?? anchor
         try trust.verifyRegistryAccess()
         let path = root.appendingPathComponent("registry.json").path
         // Check metadata first: on restricted macOS executors, a read-open of a
@@ -152,7 +153,7 @@ public actor RaycastStoreDiskRegistry {
         }
         if !exists {
             if statError == ENOENT {
-                try verifyStateDigest(nil, remember: rememberVerifiedState)
+                try verifyStateDigest(nil, authority: authority, remember: rememberVerifiedState)
                 return State()
             }
             throw POSIXError(POSIXErrorCode(rawValue: statError) ?? .EIO)
@@ -168,7 +169,7 @@ public actor RaycastStoreDiskRegistry {
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= 64 * 1024 * 1024 else { throw Failure.limit }
         let bytes = try handle.read(upToCount: 64 * 1024 * 1024 + 1) ?? Data()
         guard bytes.count <= 64 * 1024 * 1024 else { throw Failure.limit }
-        try verifyStateDigest(anchor == nil ? nil : Self.digest(bytes), remember: rememberVerifiedState)
+        try verifyStateDigest(authority == nil ? nil : Self.digest(bytes), authority: authority, remember: rememberVerifiedState)
         return try decode(bytes)
     }
     private func decode(_ bytes: Data) throws -> State {
@@ -234,6 +235,28 @@ public actor RaycastStoreDiskRegistry {
     public func recoverPendingPublication() throws -> PublicationRecovery {
         guard let anchor else { throw Failure.anchor }
         let lockFD = try lock(); defer { unlock(lockFD) }
+        return try recoverPendingPublication(using: anchor)
+    }
+
+    package func migrateSDKQualifications() throws -> Bool {
+        guard let current = anchor as? RaycastStoreProtectedReceiptState, current.hasSDKMigration else { return false }
+        let lockFD = try lock(); defer { unlock(lockFD) }
+        do {
+            guard let predecessor = try current.predecessorForMigration() else { return false }
+            // An interrupted pre-upgrade publication belongs to the old head.
+            // Resolve it using the same recovery path before rebinding that head.
+            _ = try recoverPendingPublication(using: predecessor)
+            _ = try read(using: predecessor)
+            try trust.verifyRegistryAccess()
+            try current.migrateQualifiedAPIVersions(verifiedRegistryDigest: verifiedStateDigest)
+            try current.verify(expectedDigest: verifiedStateDigest)
+            return true
+        } catch RaycastStoreProtectedReceiptState.Failure.review(let recovery) {
+            throw Failure.protectedStateRecovery(recovery)
+        }
+    }
+
+    private func recoverPendingPublication(using authority: any RaycastStoreRegistryAnchor) throws -> PublicationRecovery {
         func bytes(_ name: String) throws -> Data? {
             let path = root.appendingPathComponent(name).path
             var info = stat()
@@ -248,26 +271,26 @@ public actor RaycastStoreDiskRegistry {
             let body = try file.read(upToCount: 64 * 1024 * 1024 + 1) ?? Data()
             guard body.count <= 64 * 1024 * 1024 else { throw Failure.limit }; return body
         }
-        guard let pending = try bytes("registry.pending") else { _ = try read(); return .nothing }
+        guard let pending = try bytes("registry.pending") else { _ = try read(using: authority); return .nothing }
         let directory = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directory >= 0 else { throw Failure.io }; defer { close(directory) }
         let committed: Bool
-        do { try anchor.verify(expectedDigest: Self.digest(pending)); committed = true } catch { committed = false }
+        do { try authority.verify(expectedDigest: Self.digest(pending)); committed = true } catch { committed = false }
         if committed {
             _ = try decode(pending); try trust.verifyRegistryAccess()
             guard renameat(directory, "registry.pending", directory, "registry.json") == 0, fsync(directory) == 0 else { throw Failure.io }
-            _ = try read(); return .completed
+            _ = try read(using: authority); return .completed
         }
         let live = try bytes("registry.json")
-        try anchor.verify(expectedDigest: live.map(Self.digest))
+        try authority.verify(expectedDigest: live.map(Self.digest))
         if let live { _ = try decode(live) }
         try trust.verifyRegistryAccess()
         guard unlinkat(directory, "registry.pending", 0) == 0, fsync(directory) == 0 else { throw Failure.io }
         return .discardedUncommitted
     }
 
-    private func verifyStateDigest(_ digest: String?, remember: Bool) throws {
-        do { try anchor?.verify(expectedDigest: digest) }
+    private func verifyStateDigest(_ digest: String?, authority: (any RaycastStoreRegistryAnchor)?, remember: Bool) throws {
+        do { try authority?.verify(expectedDigest: digest) }
         catch RaycastStoreProtectedReceiptState.Failure.review(let recovery) { throw Failure.protectedStateRecovery(recovery) }
         catch { throw Failure.anchor }
         if remember { verifiedStateDigest = digest }

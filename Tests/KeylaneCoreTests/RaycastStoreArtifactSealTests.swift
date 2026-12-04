@@ -247,6 +247,60 @@ final class RaycastStoreArtifactSealTests: XCTestCase {
     }
 
     @MainActor
+    func testSDKExpansionPreservesPreviouslyInstalledSignedCommand() async throws {
+        let (oldSeal, issued, source, id, key) = try await fixture()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = ProtectedReceiptFixtureStore()
+        let registryID = UUID()
+        let oldVersions: Set<String> = ["1.85.2", "1.93.2", "2.12.1"]
+        let oldRecipe = RaycastStoreArtifactSeal.Recipe(identifier: "test-only", runtimeDigest: digest, qualifiedAPIVersions: oldVersions)
+        let newRecipe = RaycastStoreArtifactSeal.Recipe(identifier: "test-only", runtimeDigest: digest,
+                                                       qualifiedAPIVersions: oldVersions.union(["1.43.2"]))
+        let before = try RaycastStoreProtectedReceiptState(storage: storage, registryID: registryID, publicKey: key, recipe: oldRecipe)
+        try before.initializeNewRegistry(observedRegistryDigest: nil)
+        let oldRegistry = try RaycastStoreDiskRegistry(root: root, trust: FixtureSealTrust(seal: oldSeal), anchor: before)
+        let staged = try await oldRegistry.prepare(bytes: issued.bytes, expectedDigest: issued.digest, source: source,
+                                                   grantedCapabilities: issued.capabilities, installationID: id)
+        let file = root.appendingPathComponent("registry.json")
+        let stagedSnapshot = try Data(contentsOf: file)
+        let active = try await oldRegistry.activate(staged)
+        let activeSnapshot = try Data(contentsOf: file)
+
+        let upgraded = try RaycastStoreProtectedReceiptState(storage: storage, registryID: registryID, publicKey: key,
+                                                            recipe: newRecipe, owner: nil, previousQualifiedAPIVersions: oldVersions)
+        let seal = try RaycastStoreArtifactSeal(publicKey: key, recipe: newRecipe)
+        let registry = try RaycastStoreDiskRegistry(root: root, trust: FixtureSealTrust(seal: seal), anchor: upgraded)
+        let didMigrate = try await registry.migrateSDKQualifications()
+        XCTAssertTrue(didMigrate)
+        XCTAssertEqual(try Data(contentsOf: file), activeSnapshot)
+        let restored = try await registry.installations()
+        XCTAssertEqual(restored.first?.id, active.id)
+        XCTAssertEqual(restored.first?.generation, active.generation)
+        XCTAssertEqual(restored.first?.enabled, true)
+        let artifact = try await registry.validate(installationID: id, generation: active.generation,
+                                                   commandID: commandID, capabilities: ["toast"])
+        let command = try seal.open(artifact, installation: active, commandID: commandID)
+        let driver = SyntheticSealDriver()
+        let checkedCommand = commandID
+        let bridge = StoreRuntimeBridge(engine: engine(driver)) { installation, operation in
+            guard operation == .enabledRun else { return false }
+            return (try? await registry.validate(installationID: id, generation: installation.generation,
+                                                  commandID: checkedCommand, capabilities: ["toast"])) != nil
+        }
+        try await bridge.run(artifact: command.bytes, expectedReceipt: command.receipt,
+                             installation: .init(id: id.uuidString, generation: active.generation))
+        XCTAssertEqual(driver.runGenerations, [active.generation])
+        let didMigrateAgain = try await registry.migrateSDKQualifications()
+        XCTAssertFalse(didMigrateAgain)
+        try stagedSnapshot.write(to: file, options: .atomic)
+        do {
+            _ = try await registry.installations()
+            XCTFail("The old signed snapshot must not revive a previous generation")
+        } catch RaycastStoreDiskRegistry.Failure.protectedStateRecovery(.interruptedWriteOrRollback) {}
+    }
+
+    @MainActor
     func testReopenedRegistryRejectsRollbackAfterFailedRevocation() async throws {
         let (seal, issued, source, id, key) = try await fixture()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

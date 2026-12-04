@@ -147,6 +147,50 @@ final class RaycastStoreProtectedReceiptStateTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), disk)
     }
 
+    func testSDKMigrationRecoversOnlyAuthenticatedPendingPublicationAndRetriesConflict() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = ProtectedReceiptFixtureStore(), id = UUID(), key = P256.Signing.PrivateKey().publicKey
+        let before = try RaycastStoreProtectedReceiptState(storage: storage, registryID: id, publicKey: key, recipe: scheme())
+        let after = try RaycastStoreProtectedReceiptState(storage: storage, registryID: id, publicKey: key,
+            recipe: scheme(versions: ["1.0.0", "1.43.2"]), owner: nil, previousQualifiedAPIVersions: ["1.0.0"])
+        let service = RecoveryOnlyStoreService()
+        let registry = try RaycastStoreDiskRegistry(root: root, trust: service, anchor: after)
+        let file = root.appendingPathComponent("registry.json")
+        let pending = root.appendingPathComponent("registry.pending")
+        let old = Data(#"{"version":1,"records":[]}"#.utf8)
+        let newer = Data(#"{"version":1,"records":[],"candidates":[]}"#.utf8)
+        func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+
+        try before.initializeNewRegistry(observedRegistryDigest: nil)
+        try before.advance(previousDigest: nil, to: digest(old))
+        try old.write(to: file)
+        try before.advance(previousDigest: digest(old), to: digest(newer))
+        let originalAuthority = try storage.read()
+        do {
+            _ = try await registry.migrateSDKQualifications()
+            XCTFail("Migration must not rebind a rolled-back disk")
+        } catch RaycastStoreDiskRegistry.Failure.protectedStateRecovery(.interruptedWriteOrRollback) {}
+        XCTAssertEqual(try storage.read(), originalAuthority)
+
+        try newer.write(to: pending)
+        storage.rejectReplacement()
+        do {
+            _ = try await registry.migrateSDKQualifications()
+            XCTFail("Failed CAS must be visible")
+        } catch RaycastStoreProtectedReceiptState.Failure.conflict {}
+        XCTAssertEqual(try storage.read(), originalAuthority)
+        XCTAssertEqual(try Data(contentsOf: file), newer)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pending.path))
+        try before.verify(expectedDigest: digest(newer))
+
+        let didMigrate = try await registry.migrateSDKQualifications()
+        XCTAssertTrue(didMigrate)
+        try after.verify(expectedDigest: digest(newer))
+        XCTAssertEqual(after.recoveryStatus(observedRegistryDigest: digest(old)), .interruptedWriteOrRollback)
+        XCTAssertEqual(before.recoveryStatus(observedRegistryDigest: digest(newer)), .migrationRequired)
+    }
+
     func testConflictingOrUnreadableProtectedWritesFailClosed() throws {
         let storage = ProtectedReceiptFixtureStore()
         let current = try RaycastStoreProtectedReceiptState(storage: storage, registryID: UUID(),

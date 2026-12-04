@@ -158,6 +158,7 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
         let profile = try MacOSBuildProfile.open(id: id, application: application, hostIdentifier: hostIdentifier)
         if requiresRuntime, profile.configuration.runHelperSHA256 == nil { throw MacOSBuildProfile.Failure.unavailable }
         let backend = try RaycastStoreInstallCoordinator(root: profile.root, service: Self(profile: profile, deliver: deliver), anchor: profile.anchor, requiresExistingRoot: true, preferenceVault: profile.preferenceVault)
+        try await backend.migrateSDKQualifications()
         _ = try await backend.recoverPendingPublication()
         try await backend.verifyExistingProtectedRegistry()
         return backend
