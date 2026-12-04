@@ -53,6 +53,10 @@ public struct RaycastStoreInstallation: Sendable {
         package let authorization: UUID?
         package let hasConfirmation: Bool
     }
+    package struct AIRequestAuthorization: Codable, Equatable, Sendable {
+        package let connectionID: UUID
+        let revision: UUID
+    }
     public let id: UUID
     public let source: RaycastStoreSource
     public let generation: UInt64
@@ -60,8 +64,11 @@ public struct RaycastStoreInstallation: Sendable {
     public let enabled: Bool
     public let pendingOperation: Bool
     package let tools: [Tool]
+    package let reviewedAICommands: Set<String>
+    package let aiRequestAuthorizations: [String: AIRequestAuthorization]
     init(id: UUID, source: RaycastStoreSource, generation: UInt64,
-         manifest: RaycastExtensionManifest, enabled: Bool, pendingOperation: Bool = false, tools: [Tool] = []) {
+         manifest: RaycastExtensionManifest, enabled: Bool, pendingOperation: Bool = false, tools: [Tool] = [],
+         reviewedAICommands: Set<String> = [], aiRequestAuthorizations: [String: AIRequestAuthorization] = [:]) {
         self.id = id
         self.source = source
         self.generation = generation
@@ -69,6 +76,8 @@ public struct RaycastStoreInstallation: Sendable {
         self.enabled = enabled
         self.pendingOperation = pendingOperation
         self.tools = tools
+        self.reviewedAICommands = reviewedAICommands
+        self.aiRequestAuthorizations = aiRequestAuthorizations
     }
 }
 

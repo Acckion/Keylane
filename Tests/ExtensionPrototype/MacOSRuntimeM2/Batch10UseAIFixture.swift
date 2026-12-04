@@ -14,7 +14,8 @@ enum Batch10UseAIFixture {
         var context = StoreGuestLaunchContext()
         context.mode = .view
         let ticket = StoreGuestRunTicket(id: UUID(), profileID: UUID(), installation: installation, receipt: receipt,
-            commandID: "extension:raycast:fixture/ai/hook", capabilities: [MacOSReviewedViewSession.capability],
+            commandID: "extension:raycast:fixture/ai/hook", capabilities: mode == "no-grant" ? [MacOSReviewedViewSession.capability]
+                : [MacOSReviewedViewSession.capability, MacOSReviewedAIAsk.capability],
             launchContext: context, macOSLease: lifetime, liveLease: { lifetime.withLock { $0 } })
         let mailbox = MacOSReviewedViewSession.Mailbox()
         let approval = AIToolApprovalBroker()

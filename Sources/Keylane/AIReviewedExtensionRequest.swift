@@ -45,20 +45,30 @@ final class AIReviewedExtensionRequest {
         }
     }
 
+    static func isSelectable(_ connection: AIConnection) -> Bool {
+        Routes.Target(connection) != nil
+    }
+
     let bridge: MacOSReviewedAIAsk
     private let live: OSAllocatedUnfairLock<Bool>
     private let broker: AIToolApprovalBroker
     private var observation: AnyCancellable?
+    private var authorizationObservation: AnyCancellable?
 
     convenience init?(configuration: AIConfiguration, selection: Selection, extensionTitle: String, commandTitle: String,
                       broker: AIToolApprovalBroker, runtime: AIRuntime,
+                      authorization: AnyPublisher<Bool, Never>? = nil,
+                      verifyAuthorization: @escaping @Sendable () async -> Bool = { true },
                       readKey: @escaping @Sendable (AIConnection) throws -> String?) {
         self.init(state: configuration.state, changes: configuration.$state.eraseToAnyPublisher(), selection: selection,
-                  extensionTitle: extensionTitle, commandTitle: commandTitle, broker: broker, runtime: runtime, readKey: readKey)
+                  extensionTitle: extensionTitle, commandTitle: commandTitle, broker: broker, runtime: runtime,
+                  authorization: authorization, verifyAuthorization: verifyAuthorization, readKey: readKey)
     }
 
     init?(state: AIConfiguration.State, changes: AnyPublisher<AIConfiguration.State, Never>, selection: Selection,
           extensionTitle: String, commandTitle: String, broker: AIToolApprovalBroker, runtime: AIRuntime,
+          authorization: AnyPublisher<Bool, Never>? = nil,
+          verifyAuthorization: @escaping @Sendable () async -> Bool = { true },
           readKey: @escaping @Sendable (AIConnection) throws -> String?) {
         let routes = Routes(state: state, selection: selection)
         guard routes.standard != nil || !routes.mapped.isEmpty else { return nil }
@@ -68,7 +78,7 @@ final class AIReviewedExtensionRequest {
         let bridge = MacOSReviewedAIAsk(recipient: routes.standard?.recipient, modelMappings: routes.mapped.mapValues(\.recipient),
             isAuthorized: { live.withLock { $0 } }, approve: { request in
                 guard let target = routes.target(request.modelSelector), target.recipient == request.recipient,
-                      live.withLock({ $0 }) else { return false }
+                      live.withLock({ $0 }), await verifyAuthorization(), live.withLock({ $0 }) else { return false }
                 let fields = ["扩展": extensionTitle, "命令": commandTitle, "连接": target.connection.displayName,
                               "接收地址": target.recipient.endpoint.absoluteString, "模型": target.recipient.model,
                               "发送内容": request.prompt]
@@ -80,13 +90,21 @@ final class AIReviewedExtensionRequest {
                 guard let target = routes.target(approval.request.modelSelector), approval.request.recipient == target.recipient else {
                     throw MacOSReviewedAIAsk.Failure.modelUnavailable
                 }
-                return try await runtime.generateReviewedExtensionText(approval: approval, selected: target.connection, readKey: readKey)
+                guard await verifyAuthorization() else { throw CancellationError() }
+                let answer = try await runtime.generateReviewedExtensionText(approval: approval, selected: target.connection, readKey: readKey)
+                guard await verifyAuthorization(), approval.isCurrent() else { throw CancellationError() }
+                return answer
             })
         self.bridge = bridge
         observation = changes.sink { [weak bridge] state in
             guard Routes(state: state, selection: selection) != routes else { return }
             // Retire synchronously, including queued replies, before scheduling
             // UI cancellation. Returning to the old configuration cannot revive it.
+            live.withLock { $0 = false }
+            Task { @MainActor in bridge?.revoke() }
+        }
+        authorizationObservation = authorization?.sink { [weak bridge] authorized in
+            guard !authorized else { return }
             live.withLock { $0 = false }
             Task { @MainActor in bridge?.revoke() }
         }
@@ -97,5 +115,6 @@ final class AIReviewedExtensionRequest {
         bridge.revoke()
         broker.cancel()
         observation = nil
+        authorizationObservation = nil
     }
 }

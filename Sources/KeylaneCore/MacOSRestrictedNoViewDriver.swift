@@ -127,7 +127,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                         guard ticket.consumeForStart() else { throw Failure.rejected }
                         try MacOSReviewedViewSession.run(helper: helper, source: source, process: process,
                             timeout: ticket.launchContext.mode == .menuBar ? .seconds(12) : .seconds(180), ownership: ownership?.descriptor,
-                            capabilities: presentation.aiAsk == nil ? ticket.capabilities : ticket.capabilities.union(["synthetic.ai.ask"]),
+                            capabilities: presentation.aiAsk != nil && ticket.launchContext.mode == .view
+                                ? ticket.capabilities : ticket.capabilities.subtracting([MacOSReviewedAIAsk.capability]),
                             storage: storageSeed, assets: ticket.launchContext.packagedAssets, launch: ticket.launchContext, identity: environment(for: ticket), preferencesJSON: preferencesJSON, broker: broker, mailbox: presentation.mailbox, isCurrent: { ticket.isCurrent() },
                             canAdvance: { index in committedFrame.withLock { $0 == index } },
                             publish: { snapshot, revision in
@@ -178,15 +179,16 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                     }
                                                 }, aiAsk: { request in
                                                     guard !scheduledAI, snapshot.allowsAIAsk, ticket.launchContext.mode == .view,
+                                                          ticket.capabilities.contains(MacOSReviewedAIAsk.capability),
                                                           let provider = presentation.aiAsk, let prompt = request.prompt else { return nil }
                                                     scheduledAI = true
                                                     return {
                                                         do {
                                                             let answer = try await provider.ask(prompt, modelSelector: request.modelSelector, commandID: ticket.commandID,
-                                                                installation: ticket.installation, isCurrent: { ticket.isCurrent() },
+                                                                installation: ticket.installation, isCurrent: { ticket.allowsEffect(MacOSReviewedAIAsk.capability) },
                                                                 isVisible: { presentation.isVisible() })
                                                             return .init(id: request.id, status: 200, headers: [:], body: Data(answer.text.utf8),
-                                                                         url: "synthetic-ai", publication: answer.isCurrent)
+                                                                         url: "reviewed-ai", publication: answer.isCurrent)
                                                         } catch MacOSReviewedAIAsk.Failure.modelUnavailable {
                                                             return .init(id: request.id, error: "model-unavailable")
                                                         } catch {

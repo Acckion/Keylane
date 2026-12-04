@@ -30,6 +30,13 @@ public struct RaycastStoreTrustedDescription: Sendable {
         if let commandCapabilities { return commandCapabilities[commandID] ?? [] }
         return requiredCapabilities
     }
+    var reviewedAICommands: Set<String> {
+        guard let commandCapabilities else { return [] }
+        return Set(manifest.commands.lazy.filter {
+            $0.mode == .view && !$0.disabledByDefault && commandCapabilities[$0.id]?.contains(MacOSReviewedAIAsk.capability) == true
+        }.map(\.id))
+    }
+
     // Core verifier factory owns creation; tests use @testable controlled fixtures.
     init(extensionID: String, manifest: RaycastExtensionManifest, requiredCapabilities: Set<String>,
          commandCapabilities: [String: Set<String>]? = nil, tools: [MacOSReviewedStoreTool.Tool] = []) {
@@ -82,6 +89,7 @@ public actor RaycastStoreDiskRegistry {
         var baseGeneration: UInt64? = nil
         var baseEnabled: Bool? = nil
         var toolAuthorizations: [String: UUID]? = nil
+        var aiRequestAuthorizations: [String: RaycastStoreInstallation.AIRequestAuthorization]? = nil
         var source: RaycastStoreSource { get throws { try .init(slug: slug, catalog: .init(revision: revision, slugs: [slug])) } }
     }
     private struct State: Codable { var version = 1; var records: [Record] = []; var candidates: [Record]? = nil }
@@ -283,6 +291,10 @@ public actor RaycastStoreDiskRegistry {
             guard record.phase == .active, record.enabled,
                   Set(grants.keys).isSubset(of: Set(description.tools.map(\.declaration.name))) else { throw Failure.capability }
         }
+        if let grants = record.aiRequestAuthorizations, !grants.isEmpty {
+            guard record.phase == .active, record.enabled,
+                  Set(grants.keys).isSubset(of: description.reviewedAICommands) else { throw Failure.capability }
+        }
         _ = try preferenceValues(record, manifest: description.manifest)
         return description
     }
@@ -299,7 +311,40 @@ public actor RaycastStoreDiskRegistry {
                 hasConfirmation: tool.hasConfirmation)
         }
         return .init(id: record.id, source: try record.source, generation: record.generation, manifest: description.manifest,
-                     enabled: record.enabled && record.phase == .active, pendingOperation: record.phase == .pending, tools: tools)
+                     enabled: record.enabled && record.phase == .active, pendingOperation: record.phase == .pending, tools: tools,
+                     reviewedAICommands: description.reviewedAICommands, aiRequestAuthorizations: record.aiRequestAuthorizations ?? [:])
+    }
+
+    func setAIRequestAuthorization(installation: RaycastStoreInstallation, commandID: String,
+                                   connectionID: UUID?) throws -> RaycastStoreInstallation {
+        guard anchor != nil else { throw Failure.anchor }
+        let fd = try lock(); defer { unlock(fd) }
+        var state = try read()
+        let index = try preferenceIndex(state, installationID: installation.id, generation: installation.generation)
+        var record = state.records[index]
+        let trusted = try verified(record)
+        guard try record.source == installation.source else { throw Failure.identity }
+        guard trusted.reviewedAICommands.contains(commandID) else { throw Failure.capability }
+        var grants = record.aiRequestAuthorizations ?? [:]
+        guard grants[commandID] == installation.aiRequestAuthorizations[commandID] else { throw Failure.stale }
+        if grants[commandID]?.connectionID != connectionID {
+            grants[commandID] = connectionID.map { .init(connectionID: $0, revision: UUID()) }
+            record.aiRequestAuthorizations = grants.isEmpty ? nil : grants
+            state.records[index] = record
+            try write(state)
+        }
+        return try receipt(record, trusted)
+    }
+
+    func validateAIRequestAuthorization(installation: RaycastStoreInstallation, commandID: String,
+                                        authorization: RaycastStoreInstallation.AIRequestAuthorization) throws {
+        guard anchor != nil else { throw Failure.anchor }
+        let fd = try lock(); defer { unlock(fd) }
+        let state = try read()
+        let index = try preferenceIndex(state, installationID: installation.id, generation: installation.generation)
+        let record = state.records[index]
+        guard try record.source == installation.source,
+              record.aiRequestAuthorizations?[commandID] == authorization else { throw Failure.capability }
     }
 
     package func setToolAuthorization(installationID: UUID, generation: UInt64, name: String,
@@ -525,7 +570,7 @@ public actor RaycastStoreDiskRegistry {
             try Task.checkCancellation()
             try trust.quarantine(installationID: old.id, before: target)
             if old.phase != .pending {
-                old.generation = target; old.phase = .pending; old.enabled = false; old.toolAuthorizations = nil; state.records[index] = old
+                old.generation = target; old.phase = .pending; old.enabled = false; old.toolAuthorizations = nil; old.aiRequestAuthorizations = nil; state.records[index] = old
                 try write(state)
             }
             try await trust.revoke(installationID: old.id, before: target)
@@ -714,6 +759,7 @@ public actor RaycastStoreDiskRegistry {
         guard record.generation == expectedGeneration, record.phase != .prepared, record.generation < UInt64.max else { throw Failure.stale }
         record.generation += 1; record.enabled = false; record.phase = .pending
         record.toolAuthorizations = nil
+        record.aiRequestAuthorizations = nil
         try trust.quarantine(installationID: record.id, before: record.generation)
         state.records[index] = record
         // Lifecycle changes invalidate the user's earlier update confirmation.

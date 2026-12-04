@@ -177,6 +177,18 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         try await registry.save(installationID: installationID, generation: generation, changes: changes)
     }
 
+    package func setAIRequestAuthorization(_ installation: RaycastStoreInstallation, commandID: String,
+                                           connectionID: UUID?) async throws -> RaycastStoreInstallation {
+        guard service is MacOSStoreBuildInstallationService else { throw RaycastStoreInstaller.Failure.unavailable }
+        return try await registry.setAIRequestAuthorization(installation: installation, commandID: commandID, connectionID: connectionID)
+    }
+
+    package func isAIRequestCurrent(_ installation: RaycastStoreInstallation, commandID: String,
+                                    authorization: RaycastStoreInstallation.AIRequestAuthorization) async -> Bool {
+        (try? await registry.validateAIRequestAuthorization(installation: installation, commandID: commandID,
+                                                             authorization: authorization)) != nil
+    }
+
     package func setToolAuthorization(_ installation: RaycastStoreInstallation, name: String,
                                      granted: Bool) async throws -> RaycastStoreInstallation {
         guard let service = service as? MacOSStoreBuildInstallationService else { throw RaycastStoreInstaller.Failure.unavailable }

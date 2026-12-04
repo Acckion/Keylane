@@ -7,7 +7,7 @@ enum Batch10AIAskFixture {
 
     @MainActor static func run(_ mode: String, driver: MacOSRestrictedNoViewDriver, scratch: URL) async throws {
         let runsSlowly = ["revoke", "cancel", "timeout", "mapped-revoke"].contains(mode)
-        let expectsNoApproval = ["no-bridge", "unmapped", "unknown", "missing-symbol", "override-target"].contains(mode)
+        let expectsNoApproval = ["no-bridge", "no-grant", "unmapped", "unknown", "missing-symbol", "override-target"].contains(mode)
         let usesMapping = mode.hasPrefix("mapped")
         let bytes = try Data(contentsOf: scratch.appendingPathComponent("Batch10AIAsk.js"))
         let installation = StoreRuntimeBridge.Installation(id: UUID().uuidString, generation: 1)
@@ -17,7 +17,8 @@ enum Batch10AIAskFixture {
         var context = StoreGuestLaunchContext(arguments: ["mode": mode])
         context.mode = .view
         let ticket = StoreGuestRunTicket(id: UUID(), profileID: UUID(), installation: installation, receipt: receipt,
-            commandID: "extension:raycast:fixture/ai/ask", capabilities: [MacOSReviewedViewSession.capability],
+            commandID: "extension:raycast:fixture/ai/ask", capabilities: mode == "no-grant" ? [MacOSReviewedViewSession.capability]
+                : [MacOSReviewedViewSession.capability, MacOSReviewedAIAsk.capability],
             launchContext: context, macOSLease: lifetime, liveLease: { lifetime.withLock { $0 } })
         let mailbox = MacOSReviewedViewSession.Mailbox()
         let approval = AIToolApprovalBroker()
@@ -109,7 +110,7 @@ enum Batch10AIAskFixture {
                   snapshots.last == "synthetic answer 中文" else {
                 throw Failure.expectation("signed view did not receive final result")
             }
-        case "no-bridge", "deny", "change-endpoint", "change-model", "mapped-route-change", "override-target":
+        case "no-bridge", "no-grant", "deny", "change-endpoint", "change-model", "mapped-route-change", "override-target":
             guard calls.isEmpty, snapshots.last == "ask-denied", confirmations.count == (expectsNoApproval ? 0 : 1)
             else { throw Failure.expectation("unauthorized request reached provider") }
         case "unmapped", "unknown", "missing-symbol":

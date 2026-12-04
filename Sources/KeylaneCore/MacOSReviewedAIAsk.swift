@@ -4,6 +4,8 @@ import os
 /// Host-only policy for a reviewed, user-initiated view request. The presenter
 /// and provider are supplied independently of the isolated JavaScript process.
 @MainActor package final class MacOSReviewedAIAsk {
+    nonisolated package static let capability = "ai.ask"
+
     package struct Recipient: Equatable, Sendable {
         package let endpoint: URL
         package let model: String
@@ -56,7 +58,7 @@ import os
 
     package struct Answer: Sendable {
         package let text: String
-        let isCurrent: @Sendable () -> Bool
+        package let isCurrent: @Sendable () -> Bool
     }
 
     private var recipient: Recipient?

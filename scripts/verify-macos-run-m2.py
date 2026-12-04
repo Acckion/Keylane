@@ -279,7 +279,7 @@ def main():
             bundle_reviewed_fixture(host, task, compiler, 'Batch03HUD')
             bundle_react_fixture(task, archives)
             bundle_native_view_fixtures(host, task, False, False, None, False, False, None, False, False, batch10_ask=True)
-            for name in ('allow', 'no-bridge', 'deny', 'change-endpoint', 'change-model', 'revoke', 'cancel', 'timeout',
+            for name in ('allow', 'no-bridge', 'no-grant', 'deny', 'change-endpoint', 'change-model', 'revoke', 'cancel', 'timeout',
                          'mapped', 'unmapped', 'unknown', 'missing-symbol', 'override-target', 'mapped-route-change', 'mapped-revoke'):
                 result = subprocess.run([str(host), 'batch-10-ask-' + name, str(task)], timeout=12, capture_output=True, text=True)
                 if result.returncode:

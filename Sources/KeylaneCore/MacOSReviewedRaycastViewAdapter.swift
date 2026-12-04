@@ -315,7 +315,7 @@ package enum MacOSReviewedRaycastViewAdapter {
         const modelSelector = explicitModel ? options.model : undefined;
         if (explicitModel && (typeof modelSelector !== "string" || !/^[!-~]{1,128}$/.test(modelSelector)))
           throw new Error("Reviewed AI model unavailable");
-        const reply = await requestData({ prompt, modelSelector }, [options.signal], { capability: "synthetic.ai.ask" }, "aiAsk");
+        const reply = await requestData({ prompt, modelSelector }, [options.signal], { capability: "ai.ask" }, "aiAsk");
         const text = globalThis.keylane.decodeDataText(reply.body);
         if (typeof text !== "string") throw new Error("Invalid reviewed AI answer");
         return text;
@@ -722,7 +722,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       ActionPanelSubmenu: ActionPanel.Submenu, PushAction: Action.Push, confirmAlert, Toast, ToastStyle: Toast.Style, showToast, render,
       PopToRootType, showHUD, closeMainWindow, clearSearchBar, popToRoot,
       useNavigation: () => navigation, useActionPanel, useId: React.useId, requestData, closeDataStream,
-      useAIPage: () => React.useContext(Page), isAIAvailable: () => grants.has("synthetic.ai.ask"),
+      useAIPage: () => React.useContext(Page), isAIAvailable: () => grants.has("ai.ask"),
       isAIAction: page => page !== undefined && page === userActionPage && page === stack.at(-1)?.id,
       start, onEvent };
     """#

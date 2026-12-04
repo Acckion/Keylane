@@ -57,7 +57,7 @@ final class RaycastStoreArtifactSealTests: XCTestCase {
     private let commandID = "extension:raycast:fixture/seal-fixture/hello"
 
     @MainActor
-    private func fixture(scoped: [String: Set<String>]? = nil, second: Bool = false, buildSecond: Bool = true) async throws -> (RaycastStoreArtifactSeal, RaycastStoreInstallCoordinator.BuiltArtifact,
+    private func fixture(scoped: [String: Set<String>]? = nil, additionalViewGrants: Set<String> = [], second: Bool = false, buildSecond: Bool = true) async throws -> (RaycastStoreArtifactSeal, RaycastStoreInstallCoordinator.BuiltArtifact,
                                              RaycastStoreSource, UUID, P256.Signing.PublicKey) {
         let privateKey = P256.Signing.PrivateKey() // Disposable in-memory test only.
         let recipe = RaycastStoreArtifactSeal.Recipe(identifier: "test-only", runtimeDigest: digest, qualifiedAPIVersions: [])
@@ -92,7 +92,7 @@ final class RaycastStoreArtifactSealTests: XCTestCase {
         }
         XCTAssertEqual(driver.buildCount, second && buildSecond ? 2 : 1)
         let issued = try seal.issue(source: source, installationID: id, project: project, built: built,
-            capabilities: second ? (buildSecond ? ["feedback.toast", "view.render"] : ["feedback.toast"]) : ["toast"], commandCapabilities: scoped, sign: { try privateKey.signature(for: $0) })
+            capabilities: second ? (buildSecond ? Set(["feedback.toast", "view.render"]).union(additionalViewGrants) : ["feedback.toast"]) : ["toast"], commandCapabilities: scoped, sign: { try privateKey.signature(for: $0) })
         return (seal, issued, source, id, privateKey.publicKey)
     }
 
@@ -114,6 +114,54 @@ final class RaycastStoreArtifactSealTests: XCTestCase {
         XCTAssertThrowsError(try seal.verify(bytes: downgraded, source: source, installationID: id)) {
             XCTAssertEqual($0 as? RaycastStoreArtifactSeal.Failure, .untrusted)
         }
+    }
+
+    @MainActor
+    func testReviewedAIRequestGrantBindsSignedCommandGenerationAndRevocation() async throws {
+        let view = "extension:raycast:fixture/seal-fixture/view"
+        let capability = MacOSReviewedAIAsk.capability
+        let (seal, artifact, source, id, _) = try await fixture(
+            scoped: [commandID: ["feedback.toast"], view: ["view.render", capability]],
+            additionalViewGrants: [capability], second: true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let anchor = FixtureRegistryAnchor()
+        let registry = try RaycastStoreDiskRegistry(root: root, trust: FixtureSealTrust(seal: seal), anchor: anchor)
+        let prepared = try await registry.prepare(bytes: artifact.bytes, expectedDigest: artifact.digest, source: source,
+                                                  grantedCapabilities: artifact.capabilities, installationID: id)
+        let initial = try await registry.activate(prepared)
+        let connection = UUID()
+        XCTAssertEqual(initial.reviewedAICommands, [view])
+        XCTAssertTrue(initial.aiRequestAuthorizations.isEmpty)
+        do {
+            _ = try await registry.setAIRequestAuthorization(installation: initial, commandID: commandID, connectionID: connection)
+            XCTFail("Unsigned sibling permission changed")
+        } catch RaycastStoreDiskRegistry.Failure.capability {}
+
+        let granted = try await registry.setAIRequestAuthorization(installation: initial, commandID: view, connectionID: connection)
+        let authorization = try XCTUnwrap(granted.aiRequestAuthorizations[view])
+        XCTAssertEqual(authorization.connectionID, connection)
+        let reopened = try RaycastStoreDiskRegistry(root: root, trust: FixtureSealTrust(seal: seal), anchor: anchor)
+        try await reopened.validateAIRequestAuthorization(installation: granted, commandID: view, authorization: authorization)
+        do {
+            _ = try await reopened.setAIRequestAuthorization(installation: initial, commandID: view, connectionID: UUID())
+            XCTFail("Stale settings may not replace a newer grant")
+        } catch RaycastStoreDiskRegistry.Failure.stale {}
+        let revoked = try await reopened.setAIRequestAuthorization(installation: granted, commandID: view, connectionID: nil)
+        XCTAssertTrue(revoked.aiRequestAuthorizations.isEmpty)
+        let restored = try await reopened.setAIRequestAuthorization(installation: revoked, commandID: view, connectionID: connection)
+        XCTAssertNotEqual(authorization, restored.aiRequestAuthorizations[view])
+        do {
+            try await reopened.validateAIRequestAuthorization(installation: granted, commandID: view, authorization: authorization)
+            XCTFail("Regrant must not restore old authorization")
+        } catch RaycastStoreDiskRegistry.Failure.capability {}
+        let disabled = try await reopened.setEnabled(installationID: id, expectedGeneration: restored.generation, enabled: false)
+        let reenabled = try await reopened.setEnabled(installationID: id, expectedGeneration: disabled.generation, enabled: true)
+        XCTAssertTrue(reenabled.aiRequestAuthorizations.isEmpty)
+        do {
+            _ = try await reopened.setAIRequestAuthorization(installation: restored, commandID: view, connectionID: connection)
+            XCTFail("An older installation cannot grant access")
+        } catch RaycastStoreDiskRegistry.Failure.stale {}
     }
 
     @MainActor

@@ -46,6 +46,8 @@ final class ExtensionStoreController: ObservableObject {
     @Published private var presentation = RaycastStorePresentationState()
     var readinessMessages: [String: String] { presentation.readinessMessages }
     @Published private var installed: [String: RaycastStoreInstallation] = [:]
+    @Published private var savingAIRequestAuthorization: String?
+    @Published private var aiRequestAuthorizationError: String?
     @Published private var savingToolAuthorization: String?
     @Published private var toolAuthorizationError: String?
     private var toolAuthorizationRevision: UInt64 = 0
@@ -144,6 +146,55 @@ final class ExtensionStoreController: ObservableObject {
                 } else { Text("命令配置结构无效，无法编辑。") }
             }
         })
+    }
+
+    @MainActor func makeAIRequest(installation: RaycastStoreInstallation, command: RaycastExtensionManifest.Command,
+                                  configuration: AIConfiguration, runtime: AIRuntime,
+                                  broker: AIToolApprovalBroker) -> AIReviewedExtensionRequest? {
+        let slug = installation.source.slug
+        guard let backend, let current = installed[slug], current.id == installation.id,
+              current.generation == installation.generation, current.enabled, inventoryStatus == nil,
+              !pendingInstallations.contains(slug), savingAIRequestAuthorization != slug,
+              let authorization = current.aiRequestAuthorizations[command.id] else { return nil }
+        let changes = Publishers.CombineLatest4($installed, $pendingInstallations, $inventoryStatus, $savingAIRequestAuthorization)
+            .map { records, pending, status, saving in
+                guard status == nil, !pending.contains(slug), saving != slug, let latest = records[slug],
+                      latest.enabled, latest.id == current.id, latest.generation == current.generation,
+                      latest.reviewedAICommands.contains(command.id) else { return false }
+                return latest.aiRequestAuthorizations[command.id] == authorization
+            }.removeDuplicates().eraseToAnyPublisher()
+        return AIReviewedExtensionRequest(configuration: configuration, selection: .init(defaultID: authorization.connectionID),
+            extensionTitle: current.manifest.title, commandTitle: command.title, broker: broker, runtime: runtime,
+            authorization: changes, verifyAuthorization: {
+                await backend.isAIRequestCurrent(current, commandID: command.id, authorization: authorization)
+            }, readKey: { try AIConfiguration.key(for: $0) })
+    }
+
+    @MainActor func aiRequestAuthorizationView(_ slug: String, configuration: AIConfiguration) -> AnyView? {
+        guard let installation = installed[slug], let backend, installation.enabled, inventoryStatus == nil,
+              !installation.reviewedAICommands.isEmpty else { return nil }
+        return AnyView(ExtensionAIRequestSettings(configuration: configuration, installation: installation,
+            disabled: savingAIRequestAuthorization != nil || pendingInstallations.contains(slug), error: aiRequestAuthorizationError) { command, modelID in
+                guard self.savingAIRequestAuthorization == nil, !self.pendingInstallations.contains(slug) else { return }
+                if let modelID {
+                    guard configuration.state.enabled, configuration.state.connections.contains(where: {
+                        $0.id == modelID && AIReviewedExtensionRequest.isSelectable($0)
+                    }) else { return }
+                }
+                self.savingAIRequestAuthorization = slug
+                self.aiRequestAuthorizationError = nil
+                Task { @MainActor in
+                    defer { self.savingAIRequestAuthorization = nil }
+                    do {
+                        let receipt = try await backend.setAIRequestAuthorization(installation, commandID: command, connectionID: modelID)
+                        if self.backend === backend, self.installed[slug]?.id == receipt.id,
+                           self.installed[slug]?.generation == receipt.generation { self.installed[slug] = receipt }
+                    } catch {
+                        self.aiRequestAuthorizationError = "未能保存 AI 请求授权，请重试。"
+                        await self.restoreInstalled()
+                    }
+                }
+            })
     }
 
     @MainActor func aiToolRegistrations() -> [AIToolRegistration] {
@@ -302,9 +353,10 @@ final class ExtensionStoreController: ObservableObject {
 
     func page(model: Model) -> LauncherPage {
         let width: CGFloat = 170
+        let aiConfiguration = model.aiSettings
         return LauncherPage(
             id: Self.pageID, placeholder: "搜索商店扩展…", badge: ("Store", Self.symbol),
-            contentPlacement: .underChrome, content: { AnyView(ExtensionStoreView(store: self)) },
+            contentPlacement: .underChrome, content: { AnyView(ExtensionStoreView(store: self, aiConfiguration: aiConfiguration)) },
             queryChanged: { self.setQuery($0) },
             back: { [weak model] in
                 if self.detail != nil { self.closeDetail() }
@@ -544,8 +596,41 @@ final class ExtensionStoreController: ObservableObject {
     }
 }
 
+@MainActor
+private struct ExtensionAIRequestSettings: View {
+    @ObservedObject var configuration: AIConfiguration
+    let installation: RaycastStoreInstallation
+    let disabled: Bool
+    let error: String?
+    let select: (String, UUID?) -> Void
+
+    var body: some View {
+        DisclosureGroup("扩展 AI 请求") {
+            Text("为已审核的命令选择连接。默认关闭，每次发送仍需确认。停用或更新扩展后须重新授权。")
+                .font(.caption).foregroundStyle(.secondary)
+            let eligible = configuration.state.enabled ? configuration.state.connections.filter {
+                AIReviewedExtensionRequest.isSelectable($0)
+            } : []
+            ForEach(installation.manifest.commands.filter { installation.reviewedAICommands.contains($0.id) }, id: \.id) { command in
+                let selected = installation.aiRequestAuthorizations[command.id]?.connectionID
+                Picker(command.title, selection: Binding(get: { selected }, set: { select(command.id, $0) })) {
+                    Text("不允许").tag(nil as UUID?)
+                    if let selected, !eligible.contains(where: { $0.id == selected }) {
+                        Text("当前连接不可用").tag(Optional(selected))
+                    }
+                    ForEach(eligible) { connection in
+                        Text(connection.displayName + " · " + connection.destinationLabel).tag(Optional(connection.id))
+                    }
+                }.disabled(disabled)
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+}
+
 private struct ExtensionStoreView: View {
     @ObservedObject var store: ExtensionStoreController
+    let aiConfiguration: AIConfiguration
     @State private var confirmsSetup = false
 
     var body: some View {
@@ -677,6 +762,7 @@ private struct ExtensionStoreView: View {
                 }
                 if store.focusedPreferences == nil, let preferences = store.preferencesView(slug) { preferences }
                 if store.focusedPreferences == nil, let tools = store.toolAuthorizationView(slug) { tools }
+                if store.focusedPreferences == nil, let requests = store.aiRequestAuthorizationView(slug, configuration: aiConfiguration) { requests }
                 let samples = store.diagnostics(slug)
                 if !samples.isEmpty {
                     DisclosureGroup("本机运行诊断") {

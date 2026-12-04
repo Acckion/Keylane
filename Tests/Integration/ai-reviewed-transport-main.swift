@@ -210,7 +210,48 @@ Task { @MainActor in
         } catch MacOSReviewedAIAsk.Failure.unavailable {}
         precondition(keyReads.withLock { $0 } == [mapped.id] && ReviewedAITransportFixture.observed.withLock { $0.count } == 1)
         composition.retire()
-        print("PASS reviewed extension application composition: explicit models, single native approval, stale selection and approval rejected")
+        let grantChanges = CurrentValueSubject<Bool, Never>(true)
+        let receiptCurrent = OSAllocatedUnfairLock(initialState: true)
+        let gated = AIReviewedExtensionRequest(state: config, changes: changes.eraseToAnyPublisher(), selection: selection,
+            extensionTitle: "Fixture", commandTitle: "Test", broker: broker, runtime: runtime,
+            authorization: grantChanges.eraseToAnyPublisher(),
+            verifyAuthorization: { receiptCurrent.withLock { $0 } }, readKey: read)!
+        @MainActor func askWithGrant() -> Task<MacOSReviewedAIAsk.Answer, Error> {
+            Task { @MainActor in
+                try await gated.bridge.ask("protected receipt", commandID: "fixture", installation: installation,
+                                           isCurrent: { true }, isVisible: { true })
+            }
+        }
+
+        let pendingRevocation = askWithGrant()
+        let revokedApproval = try await pending()
+        receiptCurrent.withLock { $0 = false }
+        broker.resolve(revokedApproval.id, allow: true)
+        do {
+            _ = try await pendingRevocation.value
+            preconditionFailure("An invalid receipt dispatched the request")
+        } catch is CancellationError {}
+        precondition(keyReads.withLock { $0 } == [mapped.id])
+        do {
+            _ = try await askWithGrant().value
+            preconditionFailure("An invalid receipt reached approval")
+        } catch MacOSReviewedAIAsk.Failure.denied {}
+        precondition(broker.pending == nil)
+
+        receiptCurrent.withLock { $0 = true }
+        let queued = askWithGrant()
+        let queuedApproval = try await pending()
+        broker.resolve(queuedApproval.id, allow: true)
+        let queuedAnswer = try await queued.value
+        grantChanges.send(false)
+        grantChanges.send(true)
+        precondition(!queuedAnswer.isCurrent())
+        do {
+            _ = try await askWithGrant().value
+            preconditionFailure("The old visit resumed after grant restoration")
+        } catch MacOSReviewedAIAsk.Failure.unavailable {}
+        gated.retire()
+        print("PASS reviewed extension application composition: explicit models, single native approval, stale selection, approval and installation grants rejected")
     } catch { fatalError("Reviewed AI application composition fixture failed: \(error)") }
     reviewedAIApplicationFinished = true
 }

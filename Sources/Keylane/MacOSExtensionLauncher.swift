@@ -239,7 +239,12 @@ extension Delegate {
             }
             if command.mode == .view {
                 guard let delegate else { continue }
-                let view = MacOSLauncherExtensionPage(installation: installation, command: command, backend: backend, delegate: delegate)
+                let view = MacOSLauncherExtensionPage(installation: installation, command: command, backend: backend, delegate: delegate,
+                    makeAIRequest: { [weak delegate, installation] broker in
+                        guard let model = delegate?.model else { return nil }
+                        return model.extensionStore.makeAIRequest(installation: installation, command: command,
+                            configuration: model.aiSettings, runtime: model.aiRuntime, broker: broker)
+                    })
                 pages.append(view.page)
                 commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
                     detail: command.description ?? installation.manifest.title, symbol: "puzzlepiece.extension",
