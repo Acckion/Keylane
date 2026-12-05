@@ -477,26 +477,131 @@ struct ScreenshotLibraryCheck {
         defer { defaults.removePersistentDomain(forName: identifier) }
         defaults.set(try JSONEncoder().encode([ScreenshotScope(path: root.path, bookmark: nil)]), forKey: "screenshotScopes")
         try writeImage(root.appendingPathComponent("Screenshot old.png"))
+        let clutter = root.appendingPathComponent("Large screenshot library", isDirectory: true)
+        try FileManager.default.createDirectory(at: clutter, withIntermediateDirectories: true)
+        for i in 0..<2_400 {
+            // Valid media names that are not screenshots. The baseline scanner must
+            // classify these siblings after every event, even with the browser closed.
+            try Data([0]).write(to: clutter.appendingPathComponent("ordinary-\(i).png"))
+        }
+        var hiddenFolder = root.appendingPathComponent("Hidden Captures", isDirectory: true)
+        try FileManager.default.createDirectory(at: hiddenFolder, withIntermediateDirectories: false)
+        var hiddenAttributes = URLResourceValues()
+        hiddenAttributes.isHidden = true
+        try hiddenFolder.setResourceValues(hiddenAttributes)
+        var toggleDirectory = root.appendingPathComponent("Toggle Visibility", isDirectory: true)
+        try FileManager.default.createDirectory(at: toggleDirectory, withIntermediateDirectories: false)
+        let toggleCapture = toggleDirectory.appendingPathComponent("Screenshot historical nested.png")
+        try writeImage(toggleCapture)
         let library = ScreenshotLibrary(defaults: defaults)
         var received: [URL] = []
         library.addToShelf = { received += $0; return true }
-        library.autoShelf = true; library.enabled = true; library.start()
-        try await wait("screenshot baseline") { !library.scanning && library.results.count == 1 }
-        try require(received.isEmpty, "Existing captures must not auto-open shelves")
-        library.stop() // Closing the page retains the SAME library watcher for opted-in delivery.
+        // Never open the screenshot page: AI candidate lookup must share the
+        // opt-in background catalog without depending on a browser refresh.
+        library.autoShelf = true; library.enabled = true
+        try await wait("background screenshot baseline") {
+            Set(library.aiContextItems.map(\.name)) == ["Screenshot old.png", toggleCapture.lastPathComponent]
+        }
+        try require(received.isEmpty && library.results.isEmpty, "Background baseline must not open shelves or the screenshot page")
+        #if KEYLANE_SCREENSHOT_TESTING
+        try require(library.testHiddenCatalogDirectories.contains(hiddenFolder.standardizedFileURL.path),
+                    "A non-dot hidden folder must seed directory visibility")
+        let scansBeforeCapture = library.testCatalogScans
+        #endif
         let captureStarted = ProcessInfo.processInfo.systemUptime
         try writeImage(root.appendingPathComponent("Screenshot new.png"))
         try await wait("background capture delivered") { received.count == 1 }
         print(String(format: "MEASURE screenshot write to shelf handoff: %.3f s", ProcessInfo.processInfo.systemUptime - captureStarted))
         try require(received[0].lastPathComponent == "Screenshot new.png", "Only the new capture should be delivered")
+        try require(library.aiContextItems.contains { $0.name == "Screenshot new.png" }, "AI choices missed a background capture")
+        try require(library.results.isEmpty, "Background update must not publish screenshot-page results")
+        #if KEYLANE_SCREENSHOT_TESTING
+        try require(library.testCatalogScans == scansBeforeCapture && library.testEventPathProbes > 0,
+                    "An ordinary capture event must not enumerate the background library")
+        print("PASS ordinary screenshot path delivery performs no full library scan")
+        #endif
+        // A prepared screenshot moved atomically into the same authorized scope.
+        let temporary = root.appendingPathComponent(".in-progress.png")
+        let renamed = root.appendingPathComponent("Screenshot renamed.png")
+        try writeImage(temporary)
+        try FileManager.default.moveItem(at: temporary, to: renamed)
+        try await wait("atomic capture rename delivered") { received.count == 2 }
+        try require(received.last?.lastPathComponent == renamed.lastPathComponent, "The final path must be delivered, not the staging file")
+        try FileManager.default.removeItem(at: renamed)
+        try await wait("deleted file removed from AI choices") {
+            !library.aiContextItems.contains { $0.name == renamed.lastPathComponent }
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        try writeImage(renamed)
+        try await wait("same-name replacement delivered") { received.count == 3 }
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        var hiddenFile = staging.appendingPathComponent("Screenshot hidden.png")
+        try writeImage(hiddenFile)
+        try hiddenFile.setResourceValues(hiddenAttributes)
+        let movedHidden = root.appendingPathComponent(hiddenFile.lastPathComponent)
+        try FileManager.default.moveItem(at: hiddenFile, to: movedHidden)
+        let hiddenAfterMove = try movedHidden.resourceValues(forKeys: [.isHiddenKey]).isHidden
+        try require(hiddenAfterMove == true, "Fixture must have a non-dot-prefixed hidden file")
+        try writeImage(hiddenFolder.appendingPathComponent("Screenshot hidden parent.png"))
+        let visible = root.appendingPathComponent("Screenshot still visible.png")
+        try writeImage(visible)
+        try await wait("visible capture delivered alongside hidden events") {
+            received.contains { $0.lastPathComponent == visible.lastPathComponent }
+        }
+        try await Task.sleep(for: .seconds(1))
+        try require(received.count == 4 && received.last?.lastPathComponent == visible.lastPathComponent,
+                    "Filesystem-hidden captures and captures inside hidden folders must not open a shelf")
+        try require(!library.aiContextItems.contains { $0.name == "Screenshot hidden.png" || $0.name == "Screenshot hidden parent.png" },
+                    "Filesystem-hidden captures must also stay out of AI choices")
+        try FileManager.default.moveItem(at: visible, to: staging.appendingPathComponent(visible.lastPathComponent))
+        try await wait("moved-out file removed from AI choices") {
+            !library.aiContextItems.contains { $0.name == visible.lastPathComponent }
+        }
+        #if KEYLANE_SCREENSHOT_TESTING
+        try require(library.testCatalogScans == scansBeforeCapture, "AI updates unexpectedly scanned the full library")
+        #endif
+        // Hidden-directory changes arrive with the same flags as this ordinary mtime edit.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -200)],
+                                              ofItemAtPath: toggleDirectory.path)
+        try await Task.sleep(for: .milliseconds(350))
+        try require(library.aiContextItems.contains { $0.name == toggleCapture.lastPathComponent },
+                    "Ordinary directory metadata must not clear the catalog")
+        try toggleDirectory.setResourceValues(hiddenAttributes)
+        try await wait("hidden directory removes descendants from background AI choices") {
+            !library.aiContextItems.contains { $0.name == toggleCapture.lastPathComponent }
+        }
+        var visibleAttributes = URLResourceValues()
+        visibleAttributes.isHidden = false
+        try toggleDirectory.setResourceValues(visibleAttributes)
+        try await wait("unhidden directory restores descendants to background AI choices") {
+            library.aiContextItems.contains { $0.name == toggleCapture.lastPathComponent }
+        }
+        // Also unhide a directory that was hidden when the first baseline was built.
+        try hiddenFolder.setResourceValues(visibleAttributes)
+        let initialHiddenState = try URL(fileURLWithPath: hiddenFolder.path).resourceValues(forKeys: [.isHiddenKey]).isHidden
+        try require(initialHiddenState == false, "Fixture system metadata did not unhide the initially hidden directory")
+        try await wait("originally hidden directory is reconciled on unhide") {
+            library.aiContextItems.contains { $0.name == "Screenshot hidden parent.png" }
+        }
+        try await Task.sleep(for: .milliseconds(650))
+        try require(received.count == 4 && library.results.isEmpty,
+                    "Revealing existing captures must neither open shelves nor publish a closed screenshot page")
+        #if KEYLANE_SCREENSHOT_TESTING
+        try require(library.testCatalogScans == scansBeforeCapture, "Directory visibility or mtime triggered a full scan")
+        #endif
+        print("PASS directory hide/unhide refreshes only its subtree and never emits historical captures")
+        print("PASS background AI catalog adds, removes and filters paths without opening the screenshot page")
+        print("PASS filesystem-hidden file and parent stay out of the shelf")
         try writeImage(root.appendingPathComponent("ordinary.png"))
         library.refresh()
         try await Task.sleep(for: .seconds(3))
-        try require(received.count == 1, "Ordinary images and duplicate events must not create shelves")
+        try require(received.count == 4, "Ordinary images and duplicate events must not create shelves")
         library.enabled = false
         try writeImage(root.appendingPathComponent("Screenshot disabled.png"))
         try await Task.sleep(for: .seconds(3))
-        try require(received.count == 1, "Disabling screenshots must stop background delivery")
+        try require(received.count == 4, "Disabling screenshots must stop background delivery")
         print("PASS screenshot shelf integration: baseline, shared background watcher, new capture, dedupe, disable")
     }
 
