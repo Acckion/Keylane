@@ -198,4 +198,34 @@ final class MacOSReviewedSafariRelayTests: XCTestCase {
         let reopened = await control.arm()
         XCTAssertFalse(reopened)
     }
+
+    func testFirstPartyPreviewReadsOnlyOnePlainTextSnapshotAndRetires() async throws {
+        let relay = MacOSReviewedSafariRelay()
+        let control = MacOSReviewedSafariControl { await relay.receiveHost($0) }
+        let armed = await control.arm()
+        XCTAssertTrue(armed)
+        _ = try await send(relay, kind: "approved", fields: ["origin": origin])
+        let claimed = await control.claim()
+        let session = try XCTUnwrap(claimed)
+        let request = Task { await control.readPreview(from: session) }
+        let literal = "[not a link](https://fixture.invalid)\n<script>synthetic only</script>"
+        for (index, include) in [false, true, false].enumerated() {
+            let work = try await nextWork(relay)
+            XCTAssertEqual(work["includeText"] as? Bool, include)
+            if index == 0 {
+                let duplicate = await control.readPreview(from: session)
+                XCTAssertNil(duplicate)
+                XCTAssertTrue(control.active)
+            }
+            var sample = ["id": id.uuidString, "origin": origin]
+            if include { sample["text"] = literal }
+            let accepted = try await send(relay, kind: "sampleResult", fields: ["sequence": index + 1, "sample": sample])
+            XCTAssertEqual(accepted?["kind"] as? String, "accepted")
+        }
+        let result = await request.value
+        XCTAssertEqual(result, literal)
+        XCTAssertFalse(control.active)
+        let second = await control.readPreview(from: session)
+        XCTAssertNil(second)
+    }
 }

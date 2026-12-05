@@ -14,6 +14,7 @@ package final class MacOSReviewedSafariControl: Sendable {
 
     private let token = UUID()
     private let fence = OSAllocatedUnfairLock(initialState: true)
+    private let previewStarted = OSAllocatedUnfairLock(initialState: false)
     private let transport: @Sendable (Data) async -> Data?
 
     package init(transport: @escaping @Sendable (Data) async -> Data?) { self.transport = transport }
@@ -56,6 +57,21 @@ package final class MacOSReviewedSafariControl: Sendable {
             guard let frame = try? JSONEncoder().encode(Frame(kind: "revoke", visit: token)) else { return }
             _ = await transport(frame)
         }
+    }
+
+    /// The first-party preview is a single snapshot, not a live tab monitor.
+    /// Retire the relay before handing even a successful snapshot to the UI.
+    package func readPreview(from session: MacOSReviewedBrowserSession) async -> String? {
+        guard previewStarted.withLock({ started in
+            guard !started else { return false }
+            started = true
+            return true
+        }) else { return nil }
+        defer { retire() }
+        guard active, !Task.isCancelled,
+              let bytes = await session.text(.approvedPlainText, authorized: { [fence] in fence.withLock { $0 } }),
+              active, !Task.isCancelled else { return nil }
+        return try? JSONDecoder().decode(String.self, from: bytes)
     }
 
     private func send(_ kind: String) async -> Data? {

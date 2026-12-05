@@ -32,6 +32,13 @@ package actor MacOSReviewedBrowserSession {
         let format: String?
         private enum CodingKeys: String, CodingKey { case tabId, format, cssSelector }
 
+        static let approvedPlainText = Self(tabId: nil, format: "text")
+
+        private init(tabId: UInt32?, format: String?) {
+            self.tabId = tabId
+            self.format = format
+        }
+
         package init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             tabId = try fields.decodeIfPresent(UInt32.self, forKey: .tabId)
