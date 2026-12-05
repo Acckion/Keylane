@@ -452,7 +452,7 @@ print("PASS public web reading: Chat and Quick AI share explicit permission, den
 }
 try MainActor.assumeIsolated {
     for fullChat in [false, true] {
-        for decision in ["allow", "deny", "revoke-approval", "revoke-flight", "cancel", "timeout", "invalid"] {
+        for decision in ["allow", "deny", "revoke-approval", "revoke-flight", "cancel", "timeout", "invalid", "other-model", "other-endpoint", "other-connection", "http-endpoint"] {
             let fixture = MCPReadFixture()
             let resource = "fixture://shelf/readme"
             let reader = AIMCPResourceReader(expectedServer: "fixture-reference", uri: resource,
@@ -486,10 +486,19 @@ try MainActor.assumeIsolated {
                 }
                 return try JSONEncoder().encode(["jsonrpc": AIToolValue.string("2.0"), "id": body["id"]!, "result": .object(result)])
             }
-            let profile = AIMCPReadCatalog.Profile(service: "合成 MCP 服务", resourceTitle: "合成文档", reader: reader)
+            var connection = second
+            connection.endpoint = "https://model.example.com/v1"
+            connection.mode = .complete
+            let allowed = connection.toolRecipient!.directHTTPSRoute!
+            let profile = AIMCPReadCatalog.Profile(service: "合成 MCP 服务", resourceTitle: "合成文档", reader: reader,
+                                                   allowedRecipients: [allowed])
             let catalog = AIMCPReadCatalog()
             precondition(catalog.registrations().isEmpty)
+            catalog.configure(.init(service: profile.service, resourceTitle: profile.resourceTitle, reader: reader, allowedRecipients: []))
+            precondition(catalog.registrations().isEmpty)
             catalog.configure(profile)
+            let unverified = AIToolRecipient(destination: allowed.endpoint, model: allowed.model)
+            precondition(unverified.directHTTPSRoute == nil)
             let followup = AIToolRegistration(
                 definition: try .init(name: "fixture_web_followup", title: "Fixture follow-up", description: "Must not run after external text.")) { _ in
                     fixture.followups += 1
@@ -498,8 +507,13 @@ try MainActor.assumeIsolated {
             let mcpPrefs = UserDefaults(suiteName: suite + ".mcp")!
             defer { mcpPrefs.removePersistentDomain(forName: suite + ".mcp") }
             let mcpSettings = AIConfiguration(preferences: mcpPrefs)
-            var connection = second
-            connection.mode = .complete
+            switch decision {
+            case "other-model": connection.model = "other-model"
+            case "other-endpoint": connection.endpoint = "https://model.example.com/other"
+            case "other-connection": connection.id = UUID()
+            case "http-endpoint": connection.endpoint = "http://127.0.0.1/v1"
+            default: break
+            }
             precondition(mcpSettings.save(connection))
             mcpSettings.setEnabled(true)
             let interaction = AIInteractionPreferences(preferences: mcpPrefs)
@@ -512,7 +526,13 @@ try MainActor.assumeIsolated {
             FixtureProtocol.mode = "mcp-read-tools"
             let requestsBefore = FixtureProtocol.requests.count
             precondition(conversation.submit("read configured reference"))
-            wait("MCP approval") { conversation.toolApproval.pending != nil || !conversation.running }
+            wait("MCP approval or recipient refusal") { conversation.toolApproval.pending != nil || !conversation.running }
+            if ["other-model", "other-endpoint", "other-connection", "http-endpoint"].contains(decision) {
+                precondition(conversation.toolApproval.pending == nil && fixture.methods.isEmpty)
+                precondition(FixtureProtocol.lastToolResults == [AIToolPreparedOperation.unapprovedResult])
+                if fullChat { conversation.closeChat() }
+                continue
+            }
             precondition(conversation.toolApproval.pending != nil, "MCP request ended before approval: \(conversation.status)")
             let approval = conversation.toolApproval.pending!
             precondition(approval.arguments.contains(resource) && approval.arguments.contains(profile.service) &&
@@ -547,8 +567,17 @@ try MainActor.assumeIsolated {
         }
     }
 }
+let redirectFrom = URL(string: "https://model.example.com/v1/chat/completions")!
+let redirectTo = URL(string: "https://model.example.com/other")!
+let dormantTask = URLSession.shared.dataTask(with: redirectFrom)
+var declinedRedirect = false
+RecipientNoRedirect().urlSession(.shared, task: dormantTask,
+    willPerformHTTPRedirection: HTTPURLResponse(url: redirectFrom, statusCode: 307, httpVersion: "HTTP/1.1", headerFields: nil)!,
+    newRequest: URLRequest(url: redirectTo)) { declinedRedirect = $0 == nil }
+precondition(declinedRedirect)
+dormantTask.cancel()
 FixtureProtocol.mode = "ok"
-print("PASS MCP resource: Quick AI and Chat allow, deny, revoke, cancel, time out, reject stale/invalid resources and suppress follow-up tools")
+print("PASS MCP resource: Quick AI and Chat allow, deny, revoke, cancel, time out, reject mismatched recipients, stale/invalid resources and suppress follow-up tools")
 
 let quick = AIConversationSession(configuration: settings, runtime: AIRuntime(configuration: configuration), readKey: { _ in nil })
 FixtureProtocol.mode = "stream"
