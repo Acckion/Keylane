@@ -124,6 +124,7 @@
 | AI-17-c | MCP 正文接收方许可 | 待合并 | 精确匹配 HTTPS 模型连接、端点与模型标识，提交正文时禁止重定向；生产仍未启用 | [PR #275](https://github.com/Acckion/Keylane/pull/275)、[接收方边界](AI-MCP-RECIPIENTS.md) |
 | AI-17-d | MCP 多资源静态白名单 | 待合并 | 同一服务最多 16 项、逐项绑定接收方；每轮只公布当前模型获准项；不发现、不启用真实服务 | [PR #275](https://github.com/Acckion/Keylane/pull/275)、[MCP 只读资源](AI-MCP-READ.md) |
 | AI-17-e | MCP 公网连接约束 | 待合并 | 批准后解析一次，私有/特殊/本机地址拒绝，固定公网 IPv4、保留 TLS 域名校验；禁止代理、重定向、地址回退 | [PR #275](https://github.com/Acckion/Keylane/pull/275) |
+| AI-17-f | MCP 读取全程超时 | 待合并 | 独立计时覆盖首次授权复核、传输和交付前复核；测试合成权限回调停滞及丢弃正文 | [PR #275](https://github.com/Acckion/Keylane/pull/275) |
 | AI-18 | Skills 发现、加载与执行 | 未实现 | 现有入口说明尚未接入，需实现运行层与权限 | [入口实现](../Sources/Keylane/AIChatCapabilitySection.swift)、[参考](https://manual.raycast.com/ai/skills) |
 | AI-19 | Agents 可复用角色与配置 | 待核对 | 区分项目指令与独立 Agent 配置及切换 | [参考](https://manual.raycast.com/ai/agents) |
 | AI-20 | 定时/触发式 AI Automations | 待核对 | 调查持久调度、离线、重启、权限和结果通知 | [参考](https://manual.raycast.com/ai/automations) |
@@ -422,3 +423,5 @@
 维护记录：2026-12-05，SHOT-01 / BASE-11，PR #273 背景图库接收目录可见性变化；对子树增量同步已隐藏和恢复的数据，普通时间戳和单文件截图不触发整库枚举，恢复既有截图不入架。未替换安装。
 
 维护记录：2026-12-05，EXTRA-01 / `feat/drop-shelf-file-actions`：按顺序补齐复制到、打开方式、系统分享、显示信息和同卷移动到。复制与移动不覆盖同名，私有资产不可移动；已合入 `dev`（#272）。
+
+维护记录：2026-12-05，AI-17-f，PR #275 将 MCP 读取的超时与权限轮询分离。首次检查停滞不会启动传输，正文到达后检查停滞也不会返回正文。生产仍未启用，真实服务与安装版未验收。
