@@ -34,6 +34,9 @@ final class FolderChangeWatcher {
     var changed: ((_ rebuildWatch: Bool) -> Void)?
     var batchChanged: ((Batch) -> Void)?
     var isWatching: Bool { stream != nil }
+    #if KEYLANE_SCRIPT_TESTING
+    private(set) var testStreamStarts = 0
+    #endif
 
     init(latency: TimeInterval = 0.7) { self.latency = latency }
     deinit { stop() }
@@ -79,6 +82,9 @@ final class FolderChangeWatcher {
             return
         }
         self.stream = stream
+        #if KEYLANE_SCRIPT_TESTING
+        testStreamStarts += 1
+        #endif
     }
 
     func stop() {

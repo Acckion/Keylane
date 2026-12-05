@@ -22,6 +22,10 @@ public struct ScreenshotMedia: Identifiable, Hashable, Sendable {
     public internal(set) var identity: Identity? = nil
     public var id: String { url.path }
     public var name: String { url.lastPathComponent }
+
+    public func precedes(_ other: Self) -> Bool {
+        date == other.date ? id < other.id : date > other.date
+    }
 }
 
 public struct ScreenshotScan: Sendable {
@@ -30,11 +34,17 @@ public struct ScreenshotScan: Sendable {
 }
 
 public enum ScreenshotCatalog {
+    private static let mediaKeys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .isHiddenKey, .creationDateKey,
+        .contentModificationDateKey, .fileSizeKey, .fileAllocatedSizeKey, .isUbiquitousItemKey,
+        .ubiquitousItemDownloadingStatusKey, .fileResourceIdentifierKey, .volumeIdentifierKey]
+
+    public struct PathChanges: Sendable {
+        public let items: [ScreenshotMedia]
+        public let incoming: [IncomingFile]
+    }
+
     public static func scan(folders: [URL], includeAllMedia: Bool) -> ScreenshotScan {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .creationDateKey,
-                                        .contentModificationDateKey, .fileSizeKey, .fileAllocatedSizeKey,
-                                        .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
-                                        .fileResourceIdentifierKey, .volumeIdentifierKey]
+        let keys = mediaKeys
         let manager = FileManager.default
         var items: [ScreenshotMedia] = []
         var seen: Set<String> = []
@@ -51,30 +61,30 @@ public enum ScreenshotCatalog {
             for case let url as URL in children {
                 guard !Task.isCancelled else { break }
                 guard let values = try? url.resourceValues(forKeys: keys),
-                      values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+                      values.isRegularFile == true, values.isSymbolicLink != true, values.isHidden != true else { continue }
                 guard let kind = mediaKind(url) else { continue }
                 guard seen.insert(url.standardizedFileURL.path).inserted else { continue }
                 if !includeAllMedia && !isSystemCapture(url) { continue }
-                let modified = values.contentModificationDate ?? .distantPast
-                let cloud = needsCloudAccess(url, values: values)
-                let identity: ScreenshotMedia.Identity?
-                if let volume = values.volumeIdentifier as? Data, let file = values.fileResourceIdentifier as? Data {
-                    identity = .init(volume: volume, file: file)
-                } else {
-                    identity = nil
-                }
-                items.append(.init(url: url, date: values.creationDate ?? modified, modified: modified,
-                                   size: values.fileSize ?? 0, kind: kind, needsCloudAccess: cloud, identity: identity))
+                items.append(makeMedia(url, kind: kind, values: values))
             }
         }
-        return ScreenshotScan(items: items.sorted {
-            $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date
-        }, inaccessibleFolders: unreadable.count)
+        return ScreenshotScan(items: items.sorted(by: { $0.precedes($1) }), inaccessibleFolders: unreadable.count)
+    }
+
+    private static func makeMedia(_ url: URL, kind: ScreenshotMedia.Kind, values: URLResourceValues) -> ScreenshotMedia {
+        let modified = values.contentModificationDate ?? .distantPast
+        let identity: ScreenshotMedia.Identity?
+        if let volume = values.volumeIdentifier as? Data, let file = values.fileResourceIdentifier as? Data {
+            identity = .init(volume: volume, file: file)
+        } else { identity = nil }
+        return .init(url: url, date: values.creationDate ?? modified, modified: modified,
+                     size: values.fileSize ?? 0, kind: kind, needsCloudAccess: needsCloudAccess(url, values: values),
+                     identity: identity)
     }
 
     /// Metadata-only admission on a bounded set of changed paths. It never enumerates
     /// siblings or follows a nested symlink to another location.
-    public static func probeIncoming(paths: [String], in folders: [URL]) throws -> [IncomingFile] {
+    public static func probeChanges(paths: [String], in folders: [URL], includeAllMedia: Bool) throws -> PathChanges {
         let access = folders.filter { $0.startAccessingSecurityScopedResource() }
         defer { access.forEach { $0.stopAccessingSecurityScopedResource() } }
         let roots = folders.map { folder in
@@ -82,9 +92,8 @@ public enum ScreenshotCatalog {
             let physical = folder.resolvingSymlinksInPath().path
             return (logical == "/" ? "/" : logical + "/", physical == "/" ? "/" : physical + "/")
         }
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .isHiddenKey, .contentModificationDateKey,
-            .fileSizeKey, .fileAllocatedSizeKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
-        return try paths.compactMap { candidate in
+        var incoming: [IncomingFile] = []
+        let items: [ScreenshotMedia] = try paths.compactMap { candidate in
             try Task.checkCancellation()
             // Reconstruct the URL rather than reusing resource values cached by a scan.
             let url = URL(fileURLWithPath: candidate).standardizedFileURL
@@ -92,7 +101,7 @@ public enum ScreenshotCatalog {
             let relative = url.path.dropFirst(root.0.count)
             let components = relative.split(separator: "/")
             guard !components.isEmpty, !components.contains(where: { $0.hasPrefix(".") }),
-                  IncomingFiles.isCompleteName(url), url.resolvingSymlinksInPath().path == root.1 + relative else { return nil }
+                  url.resolvingSymlinksInPath().path == root.1 + relative else { return nil }
             // Match the full scanner's package and hidden-directory boundary.
             var parent = URL(fileURLWithPath: root.0, isDirectory: true)
             for part in components.dropLast() {
@@ -101,15 +110,25 @@ public enum ScreenshotCatalog {
                       values.isPackage != true, values.isSymbolicLink != true, values.isHidden != true else { return nil }
             }
             let values: URLResourceValues
-            do { values = try url.resourceValues(forKeys: keys) }
+            do { values = try url.resourceValues(forKeys: mediaKeys) }
             catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
                 return nil
             }
             guard values.isRegularFile == true, values.isSymbolicLink != true, values.isHidden != true,
-                  !needsCloudAccess(url, values: values), mediaKind(url) != nil, isSystemCapture(url) else { return nil }
-            return .init(url: url, modified: values.contentModificationDate ?? .distantPast,
-                         size: Int64(values.fileSize ?? 0))
+                  let kind = mediaKind(url) else { return nil }
+            let systemCapture = isSystemCapture(url)
+            guard includeAllMedia || systemCapture else { return nil }
+            let item = makeMedia(url, kind: kind, values: values)
+            if systemCapture, !item.needsCloudAccess, IncomingFiles.isCompleteName(url) {
+                incoming.append(.init(url: url, modified: item.modified, size: Int64(item.size)))
+            }
+            return item
         }
+        return .init(items: items, incoming: incoming)
+    }
+
+    public static func probeIncoming(paths: [String], in folders: [URL]) throws -> [IncomingFile] {
+        try probeChanges(paths: paths, in: folders, includeAllMedia: false).incoming
     }
 
     /// Fresh metadata for already pending captures, without re-enumerating their library.

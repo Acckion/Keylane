@@ -492,10 +492,11 @@ struct ScreenshotLibraryCheck {
         let library = ScreenshotLibrary(defaults: defaults)
         var received: [URL] = []
         library.addToShelf = { received += $0; return true }
-        library.autoShelf = true; library.enabled = true; library.start()
-        try await wait("screenshot baseline") { !library.scanning && library.results.count == 1 }
-        try require(received.isEmpty, "Existing captures must not auto-open shelves")
-        library.stop() // Closing the page retains the SAME library watcher for opted-in delivery.
+        // Never open the screenshot page: AI candidate lookup must share the
+        // opt-in background catalog without depending on a browser refresh.
+        library.autoShelf = true; library.enabled = true
+        try await wait("background screenshot baseline") { library.aiContextItems.map(\.name) == ["Screenshot old.png"] }
+        try require(received.isEmpty && library.results.isEmpty, "Background baseline must not open shelves or the screenshot page")
         #if KEYLANE_SCREENSHOT_TESTING
         let scansBeforeCapture = library.testCatalogScans
         #endif
@@ -504,6 +505,8 @@ struct ScreenshotLibraryCheck {
         try await wait("background capture delivered") { received.count == 1 }
         print(String(format: "MEASURE screenshot write to shelf handoff: %.3f s", ProcessInfo.processInfo.systemUptime - captureStarted))
         try require(received[0].lastPathComponent == "Screenshot new.png", "Only the new capture should be delivered")
+        try require(library.aiContextItems.contains { $0.name == "Screenshot new.png" }, "AI choices missed a background capture")
+        try require(library.results.isEmpty, "Background update must not publish screenshot-page results")
         #if KEYLANE_SCREENSHOT_TESTING
         try require(library.testCatalogScans == scansBeforeCapture && library.testEventPathProbes > 0,
                     "An ordinary capture event must not enumerate the background library")
@@ -517,6 +520,9 @@ struct ScreenshotLibraryCheck {
         try await wait("atomic capture rename delivered") { received.count == 2 }
         try require(received.last?.lastPathComponent == renamed.lastPathComponent, "The final path must be delivered, not the staging file")
         try FileManager.default.removeItem(at: renamed)
+        try await wait("deleted file removed from AI choices") {
+            !library.aiContextItems.contains { $0.name == renamed.lastPathComponent }
+        }
         try await Task.sleep(for: .milliseconds(350))
         try writeImage(renamed)
         try await wait("same-name replacement delivered") { received.count == 3 }
@@ -539,6 +545,16 @@ struct ScreenshotLibraryCheck {
         try await Task.sleep(for: .seconds(1))
         try require(received.count == 4 && received.last?.lastPathComponent == visible.lastPathComponent,
                     "Filesystem-hidden captures and captures inside hidden folders must not open a shelf")
+        try require(!library.aiContextItems.contains { $0.name == "Screenshot hidden.png" || $0.name == "Screenshot hidden parent.png" },
+                    "Filesystem-hidden captures must also stay out of AI choices")
+        try FileManager.default.moveItem(at: visible, to: staging.appendingPathComponent(visible.lastPathComponent))
+        try await wait("moved-out file removed from AI choices") {
+            !library.aiContextItems.contains { $0.name == visible.lastPathComponent }
+        }
+        #if KEYLANE_SCREENSHOT_TESTING
+        try require(library.testCatalogScans == scansBeforeCapture, "AI updates unexpectedly scanned the full library")
+        #endif
+        print("PASS background AI catalog adds, removes and filters paths without opening the screenshot page")
         print("PASS filesystem-hidden file and parent stay out of the shelf")
         try writeImage(root.appendingPathComponent("ordinary.png"))
         library.refresh()

@@ -119,7 +119,7 @@ final class ScreenshotLibrary: ObservableObject {
     @Published var includeAll: Bool {
         didSet {
             defaults.set(includeAll, forKey: "screenshotIncludeAll")
-            if pageActive, oldValue != includeAll { refresh() }
+            if enabled, oldValue != includeAll, pageActive || autoShelf { refresh() }
         }
     }
     @Published var recognizesText: Bool {
@@ -163,7 +163,10 @@ final class ScreenshotLibrary: ObservableObject {
     #endif
     private var scopeAccess: [URL] = []
     private var aiContextWork: [UUID: ImageTextRecognitionWork] = [:]
-    private var items: [ScreenshotMedia] = []
+    private var items: [ScreenshotMedia] = [] {
+        didSet { catalogPaths = Set(items.map(\.id)) }
+    }
+    private var catalogPaths = Set<String>()
     private var query = ""
     private var scanTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
@@ -452,7 +455,6 @@ final class ScreenshotLibrary: ObservableObject {
             scanAfterFolderChange()
             return
         }
-        if pageActive { needsRefresh = true }
         advanceWatcherWork()
     }
 
@@ -473,22 +475,44 @@ final class ScreenshotLibrary: ObservableObject {
         #if KEYLANE_SCREENSHOT_TESTING
         testEventPathProbes += paths.count
         #endif
+        let includeAll = includeAll
         scanTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let outcome = Result { try ScreenshotCatalog.probeIncoming(paths: paths.sorted(), in: folders) }
+            let outcome = Result { try ScreenshotCatalog.probeChanges(paths: paths.sorted(), in: folders, includeAllMedia: includeAll) }
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled else { return }
                 self.scanTask = nil
                 self.checkFolders()
                 if case .success(let changed) = outcome, self.unavailableScopePaths.isEmpty {
-                    let ready = self.incomingTracker.observeChanges(changed, paths: paths, settleFor: Self.settleTime)
+                    let ready = self.incomingTracker.observeChanges(changed.incoming, paths: paths, settleFor: Self.settleTime)
                     self.deliverAndSchedule(ready)
+                    self.applyCatalogChanges(changed.items, paths: paths)
                 } else {
                     self.needsRefresh = true
                 }
                 self.advanceWatcherWork()
             }
         }
+    }
+
+    private func applyCatalogChanges(_ changed: [ScreenshotMedia], paths: Set<String>) {
+        guard !changed.isEmpty || !catalogPaths.isDisjoint(with: paths) else { return }
+        let kept = items.filter { !paths.contains($0.id) }
+        let sorted = changed.sorted { $0.precedes($1) }
+        var updated: [ScreenshotMedia] = []
+        updated.reserveCapacity(kept.count + sorted.count)
+        var old = 0, new = 0
+        while old < kept.count, new < sorted.count {
+            if kept[old].precedes(sorted[new]) { updated.append(kept[old]); old += 1 }
+            else { updated.append(sorted[new]); new += 1 }
+        }
+        updated.append(contentsOf: kept[old...])
+        updated.append(contentsOf: sorted[new...])
+        guard updated != items else { return }
+        reconcilePins(in: updated)
+        let preferred = selectionAfterRename(in: updated)
+        items = updated
+        if pageActive { applySearch(query, preservingResults: true, preferred: preferred) }
     }
 
     private func recheckPendingCaptures() {
@@ -499,16 +523,18 @@ final class ScreenshotLibrary: ObservableObject {
             checkFolders()
             return
         }
-        let candidates = incomingTracker.pendingFiles
+        let paths = incomingTracker.pendingFiles.map(\.id)
+        let includeAll = includeAll
         scanTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let result = Result { try ScreenshotCatalog.recheckIncoming(candidates, in: folders) }
+            let result = Result { try ScreenshotCatalog.probeChanges(paths: paths, in: folders, includeAllMedia: includeAll) }
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled else { return }
                 self.scanTask = nil
                 self.checkFolders()
                 guard self.unavailableScopePaths.isEmpty else { return }
                 if case .success(let snapshot) = result {
-                    self.receiveNewCaptures(snapshot, complete: true, pendingOnly: true)
+                    self.receiveNewCaptures(snapshot.incoming, complete: true, pendingOnly: true)
+                    self.applyCatalogChanges(snapshot.items, paths: Set(paths))
                 } else { self.needsRefresh = true }
                 self.advanceWatcherWork()
             }
