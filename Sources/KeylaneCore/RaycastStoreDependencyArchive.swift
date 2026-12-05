@@ -17,10 +17,21 @@ public struct RaycastStoreDependencyArchive: Sendable {
     /// Published-registry authoring hook only; never invoked during data staging.
     public let hasInertPrepareMetadata: Bool
     public init(tarball: Data, node: RaycastStoreDependencyPlan.Node, target: RaycastStoreBuildDependencies.Target = .linuxArm64) throws {
+        try self.init(tarball: tarball, node: node, target: target, reviewedSource: nil)
+    }
+
+    // The fixed Countdown build uses esbuild's module-first resolver. Validate the
+    // whole pinned tarball before staging only its ESM distribution and license.
+    init(tarball: Data, node: RaycastStoreDependencyPlan.Node, target: RaycastStoreBuildDependencies.Target,
+         reviewedSource: RaycastStoreSource?) throws {
+        let countdownESM = target == .macOSArm64 &&
+            reviewedSource.flatMap { MacOSReviewedRaycastCommand.entry(for: $0)?.slug } == "work-time-countdown" &&
+            node.path == "node_modules/date-fns" && node.name == "date-fns" && node.version == "2.29.3" &&
+            node.integrity == "sha512-dDCnyH2WnnKusqvZZ6+jA1O51Ibt8ZMRNkDZdyAyK4YfbDwa/cEmuztzG5pk6hqlp9aSBPYcjOlktquahGwGeA=="
         guard node.verifiesTarball(tarball) else { throw Failure.integrity }
         guard node.permits(target), node.blockers(for: target).isEmpty else { throw Failure.blockedDependency }
         let tar = try Self.inflate(tarball)
-        let files = try Self.readTar(tar)
+        let files = try Self.readTar(tar, entryLimit: countdownESM ? 6_144 : 4_096)
         guard let data = files["package.json"], data.count <= 1024 * 1024,
               let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
               manifest.name == node.name, manifest.version == node.version,
@@ -57,7 +68,11 @@ public struct RaycastStoreDependencyArchive: Sendable {
             guard !path.contains("*"), files[path] != nil else { throw Failure.runtimeEntry }
         }
         hasInertPrepareMetadata = manifest.scripts?["prepare"] != nil
-        installationPath = node.path; name = node.name; version = node.version; self.files = files
+        installationPath = node.path; name = node.name; version = node.version
+        self.files = countdownESM ? files.filter { path, _ in
+            path == "package.json" || path == "LICENSE.md" ||
+                (path.hasPrefix("esm/") && (path.hasSuffix(".js") || path.hasSuffix("/package.json")))
+        } : files
     }
     private struct Manifest: Decodable {
         struct PeerMetadata: Decodable { let optional: Bool? }
@@ -97,7 +112,7 @@ public struct RaycastStoreDependencyArchive: Sendable {
             return result
         }
     }
-    private static func readTar(_ data: Data) throws -> [String: Data] {
+    private static func readTar(_ data: Data, entryLimit: Int) throws -> [String: Data] {
         guard data.count % 512 == 0 else { throw Failure.malformedTar }
         var offset = 0, entries = 0, files: [String: Data] = [:], seen = Set<String>(), filePaths = Set<String>()
         func string(_ bytes: ArraySlice<UInt8>) throws -> String {
@@ -124,7 +139,7 @@ public struct RaycastStoreDependencyArchive: Sendable {
                 }
                 return files
             }
-            entries += 1; guard entries <= 4096 else { throw Failure.limit }
+            entries += 1; guard entries <= entryLimit else { throw Failure.limit }
             var checksum = header; checksum.replaceSubrange(148..<156, with: repeatElement(UInt8(32), count: 8))
             guard try octal(header[148..<156]) == checksum.reduce(0, { $0 + Int($1) }) else { throw Failure.malformedTar }
             let magic = try string(header[257..<263])

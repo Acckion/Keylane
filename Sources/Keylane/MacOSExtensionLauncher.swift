@@ -1,0 +1,407 @@
+import AppKit
+import Combine
+import KeylaneCore
+
+@MainActor
+func withMacOSExtensionPresentation(_ delegate: Delegate?, title: String = "扩展命令", execute: () async throws -> Void) async rethrows {
+    let scope = delegate?.extensionNavigationScope()
+    let display = delegate?.extensionDisplayPreferences()
+    let desktop = delegate?.noViewDesktopScope(title: title)
+    try await MacOSNoViewCapabilities.$allowsNavigation.withValue(scope) {
+        try await MacOSNoViewCapabilities.$displayPreferences.withValue(display) {
+            try await MacOSNoViewCapabilities.$desktop.withValue(desktop) { try await execute() }
+        }
+    }
+}
+
+@MainActor
+enum MacOSExtensionInvocation {
+    @TaskLocal static var input = MacOSReviewedCommandLifecycle.Input()
+
+    static func run(_ backend: RaycastStoreInstallCoordinator, installation: RaycastStoreInstallation,
+                    commandID: String, arguments: [String: String] = [:], input: MacOSReviewedCommandLifecycle.Input) async throws {
+        for attempt in 0...12 {
+            do {
+                try await backend.launch(installation, commandID: commandID, arguments: arguments, input: input)
+                return
+            } catch MacOSExtensionRunAdmission.Failure.busy where attempt < 12 {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+}
+
+extension Delegate {
+    @MainActor func connectInstalledMacOSExtensions(createIfMissing: Bool = false, replaceIncompatibleProfile: Bool = false) {
+        let store = model.extensionStore
+        let defaults = UserDefaults.standard
+        let preferenceKey = store.profilePreferenceKey
+        let selector = defaults.string(forKey: preferenceKey)
+        guard !store.configuring, !store.backendReady, selector != nil || createIfMissing else { return }
+        guard !replaceIncompatibleProfile || (createIfMissing && store.canReplaceIncompatibleProfile) else { return }
+        let creating = selector == nil || replaceIncompatibleProfile
+        store.configuring = true
+        Task { @MainActor [weak self] in
+            defer { store.configuring = false }
+            guard let self else { return }
+            do {
+                let profileID: UUID
+                if !creating, let selector {
+                    guard let id = UUID(uuidString: selector) else { throw MacOSBuildProfile.Failure.identity }
+                    profileID = id
+                } else {
+                    try MacOSBuildProfile.verifyRuntimeConfiguration(application: .main)
+                    let approval = try MacOSBuildProfile.Approval(userConfirmed: createIfMissing)
+                    let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                              appropriateFor: nil, create: true)
+                    let profiles = support.appendingPathComponent("Keylane/ExtensionProfiles", isDirectory: true)
+                    try FileManager.default.createDirectory(at: profiles, withIntermediateDirectories: true,
+                                                            attributes: [.posixPermissions: 0o700])
+                    let root = profiles.appendingPathComponent(approval.profileID.uuidString, isDirectory: true)
+                    _ = try await MacOSBuildProfile.enroll(approval, root: root, application: .main)
+                    profileID = approval.profileID
+                }
+                let backend = try await MacOSStoreBuildInstallationService.open(id: profileID, application: .main,
+                    deliver: { [weak self] presentation in self?.presentMacOSExtensionEffect(presentation) },
+                    requiresRuntime: true)
+                let installations = try await backend.installations()
+                if creating {
+                    if let selector {
+                        let archiveKey = preferenceKey + ".previous"
+                        var archived = defaults.stringArray(forKey: archiveKey) ?? []
+                        if !archived.contains(selector) { archived.append(selector) }
+                        defaults.set(archived, forKey: archiveKey)
+                    }
+                    defaults.set(profileID.uuidString, forKey: preferenceKey)
+                }
+                store.attach(backend)
+                await store.restoreInstalled()
+                for installation in installations {
+                    await self.updateMacOSExtensionModule(installation, replacing: nil)
+                }
+            } catch MacOSBuildProfile.Failure.buildRecipeChanged {
+                store.canReplaceIncompatibleProfile = true
+                store.configurationError = "此预览版的扩展运行工具已更新。请重新配置运行环境。"
+            } catch RaycastStoreDiskRegistry.Failure.busy {
+                store.configurationError = "另一实例正在使用此扩展配置。请退出另一实例后重试。"
+            } catch {
+                store.configurationError = "无法打开扩展运行配置。请确认已登录 macOS 并解锁钥匙串后重试。"
+            }
+        }
+    }
+
+    @MainActor func updateMacOSExtensionModule(_ installation: RaycastStoreInstallation?, replacing previousID: UUID?) async {
+        let store = model.extensionStore
+        guard let backend = store.backend, let registry = model.launcherModules else { return }
+        do {
+            if let previousID, previousID != installation?.id {
+                if store.launcherModules[previousID]?.installed == true {
+                    try registry.uninstall(.init(rawValue: "store:" + previousID.uuidString))
+                }
+                store.launcherModules.removeValue(forKey: previousID)
+                store.discardMetadata(installationID: previousID)
+                UserDefaults.standard.removeObject(forKey: "extensions.confirmations." + previousID.uuidString)
+            }
+            guard let installation, store.launcherModules[installation.id]?.generation != installation.generation else { return }
+            store.discardMetadata(installationID: installation.id)
+            let module: LauncherModule?
+            if installation.enabled {
+                module = await InstalledMacOSExtension(installation: installation, backend: backend, delegate: self).module()
+            } else {
+                module = nil
+            }
+            if let module {
+                try registry.install(module)
+            } else if store.launcherModules[installation.id]?.installed == true {
+                try registry.uninstall(.init(rawValue: "store:" + installation.id.uuidString))
+            }
+            store.launcherModules[installation.id] = (installation.generation, module != nil)
+        } catch {
+            showLauncherFeedback("无法更新启动器中的扩展命令。", style: .failure)
+        }
+    }
+
+    @MainActor func openMacOSExtensionLink(_ link: MacOSReviewedCommandLifecycle.Link) {
+        guard let installation = model.extensionStore.activeInstallation(commandID: link.commandID),
+              let command = installation.manifest.commands.first(where: { $0.id == link.commandID }),
+              model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: link.commandID)) == true else { return }
+        let alert = NSAlert()
+        alert.messageText = "运行扩展命令？"
+        alert.informativeText = installation.manifest.title + " · " + command.title
+        alert.addButton(withTitle: "运行")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        dispatchMacOSExtension(installationID: installation.id.uuidString, generation: installation.generation,
+                              target: link.commandID, input: link.input, arguments: link.arguments)
+    }
+
+    @MainActor private func dispatchMacOSExtension(installationID: String, generation: UInt64, target: String,
+                                                 input: MacOSReviewedCommandLifecycle.Input, arguments: [String: String]) {
+        guard let installation = model.extensionStore.activeInstallation(commandID: target, id: installationID, generation: generation),
+              let entry = installation.manifest.commands.first(where: { $0.id == target }),
+              model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: target)) == true,
+              input.type != .background || entry.mode != .view else { return }
+        let ordered: [String]
+        if let review = MacOSReviewedRaycastCommand.entry(forCommandID: target) {
+            guard let values = review.orderedArguments(arguments) else { return }
+            ordered = values
+        } else {
+            guard arguments.isEmpty else { return }
+            ordered = []
+        }
+        MacOSExtensionInvocation.$input.withValue(input) {
+            model.runCommand(.init(rawValue: target), origin: .menu, arguments: ordered)
+        }
+    }
+
+    @MainActor private func presentMacOSExtensionEffect(_ presentation: MacOSNoViewCapabilities.Presentation) {
+        switch presentation {
+        case .toast(let toast):
+            let style: ToastStyle
+            switch toast.style {
+            case .success: style = .success
+            case .failure: style = .failure
+            case .animated: style = .neutral
+            }
+            let message = [toast.title, toast.message ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+            showLauncherFeedback(message, style: style)
+        case .closeWindow(let clearSearch, let behavior):
+            guard MacOSNoViewCapabilities.navigationCommitted else { return }
+            hideLauncher(suspendReturn: behavior == .suspended)
+            if behavior == .immediate || (behavior == .default && clearSearch) {
+                model.pageID = .root
+            }
+            if clearSearch, model.pageID == .root { clearExtensionSearch(forceScrollToTop: true) }
+        case .clearSearch(let forceScroll):
+            guard MacOSNoViewCapabilities.navigationCommitted else { return }
+            clearExtensionSearch(forceScrollToTop: forceScroll)
+        case .popToRoot(let clear):
+            guard MacOSNoViewCapabilities.navigationCommitted else { return }
+            model.pageID = .root
+            if clear { clearExtensionSearch(forceScrollToTop: true) }
+        case .diagnostics(let installationID, let generation, let samples):
+            model.extensionStore.recordDiagnostics(installationID: installationID, generation: generation, samples: samples)
+        case .openPreferences(let installationID, let generation, let commandID):
+            guard MacOSNoViewCapabilities.navigationCommitted else { return }
+            model.extensionStore.showPreferences(installationID: installationID, generation: generation, commandID: commandID, model: model)
+        case .commandMetadata(let installationID, let generation, let commandID, let metadata):
+            model.extensionStore.recordMetadata(installationID: installationID, generation: generation, commandID: commandID, metadata: metadata)
+        case .launchCommand(let installationID, let generation, let source, let launch):
+            let target = source.split(separator: "/").dropLast().joined(separator: "/") + "/" + launch.command
+            // Do not dispatch while the source's lease lock is held.
+            Task { @MainActor [weak self] in
+                guard let self, self.model.extensionStore.activeInstallation(commandID: target, id: installationID, generation: generation) != nil,
+                      self.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: target)) == true else { return }
+                if self.model.pageID.rawValue == "extension-view:" + installationID + ":" + source {
+                    self.model.pageID = .root
+                }
+                self.dispatchMacOSExtension(installationID: installationID, generation: generation,
+                                            target: target, input: launch.input, arguments: launch.arguments ?? [:])
+            }
+        case .desktop: break
+        case .copy(let text):
+            if !ExtensionClipboardContent(text: text).write(to: .general) {
+                showLauncherFeedback("无法复制到剪贴板。", style: .failure)
+            }
+        }
+    }
+}
+
+@MainActor private final class InstalledMacOSExtension {
+    let installation: RaycastStoreInstallation
+    let backend: RaycastStoreInstallCoordinator
+    weak var delegate: Delegate?
+    private var running: Task<Void, Never>?
+    private var queued: (String, [String: String], MacOSReviewedCommandLifecycle.Input)?
+    private var runningBackgroundCommand: String?
+    private var refreshTimers: [String: Task<Void, Never>] = [:]
+    private var refreshObservers: Set<AnyCancellable> = []
+    private var sleeping = false
+    private var stopped = false
+
+    init(installation: RaycastStoreInstallation, backend: RaycastStoreInstallCoordinator, delegate: Delegate) {
+        self.installation = installation
+        self.backend = backend
+        self.delegate = delegate
+    }
+
+    func module() async -> LauncherModule? {
+        var commands: [LauncherModule.Command] = []
+        var pages: [LauncherPage] = []
+        var menus: [MacOSExtensionMenuBarCommand] = []
+        for command in installation.manifest.commands where !command.disabledByDefault {
+            guard let readiness = try? await backend.launchReadiness(installationID: installation.id, commandID: command.id),
+                  readiness == .ready || readiness == .preferencesRequired else { continue }
+            let subtitle: () -> String? = { [weak delegate] in
+                delegate?.model.extensionStore.metadataSubtitle(command.id, installation: self.installation)
+            }
+            if command.mode == .menuBar, let delegate {
+                let menu = MacOSExtensionMenuBarCommand(installation: installation, command: command, backend: backend, delegate: delegate)
+                menus.append(menu)
+                commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
+                    detail: installation.manifest.title, symbol: "menubar.rectangle", keywords: command.keywords),
+                    metadataSubtitle: subtitle, execute: { _ in menu.activate(input: MacOSExtensionInvocation.input) }))
+                continue
+            }
+            if command.mode == .view {
+                guard let delegate else { continue }
+                let view = MacOSLauncherExtensionPage(installation: installation, command: command, backend: backend, delegate: delegate,
+                    makeAIRequest: { [weak delegate, installation] broker in
+                        guard let model = delegate?.model else { return nil }
+                        return model.extensionStore.makeAIRequest(installation: installation, command: command,
+                            configuration: model.aiSettings, runtime: model.aiRuntime, broker: broker)
+                    })
+                pages.append(view.page)
+                let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: command.id)
+                let names = reviewed?.argumentNames ?? []
+                commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
+                    detail: command.description ?? installation.manifest.title, symbol: "puzzlepiece.extension",
+                    keywords: command.keywords), metadataSubtitle: subtitle,
+                    acceptsFallbackQuery: true, fallbackExecute: { query in
+                        let input = MacOSReviewedCommandLifecycle.Input(fallbackText: query)
+                        guard input.valid else { return false }
+                        MacOSExtensionInvocation.$input.withValue(input) { view.open(origin: .search) }
+                        return true
+                    }, execute: { origin in view.open(origin: origin) },
+                    arguments: reviewed.flatMap { review in
+                        guard !names.isEmpty else { return nil }
+                        return .init(count: review.argumentCount, execute: { origin, values in
+                            guard let arguments = review.namedArguments(values) else { return }
+                            view.open(origin: origin, arguments: arguments)
+                        })
+                    }))
+                continue
+            }
+            guard command.mode == .noView else { continue }
+            let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: command.id)
+            let inputs = reviewed?.argumentNames ?? []
+            commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
+                detail: command.description ?? installation.manifest.title, symbol: "puzzlepiece.extension",
+                keywords: command.keywords), metadataSubtitle: subtitle,
+                acceptsFallbackQuery: inputs.count <= 1, fallbackExecute: inputs.count > 1 ? nil : { query in
+                    let input = MacOSReviewedCommandLifecycle.Input(fallbackText: query)
+                    guard input.valid, inputs.isEmpty || query.utf8.count <= 256 else { return false }
+                    self.run(command.id, arguments: inputs.first.map { [$0: query] } ?? [:], input: input)
+                    return true
+                }, execute: { _ in self.run(command.id) },
+                arguments: reviewed.flatMap { review in
+                    guard !inputs.isEmpty else { return nil }
+                    return .init(count: review.argumentCount, execute: { _, values in
+                        guard let arguments = review.namedArguments(values) else { return }
+                        self.run(command.id, arguments: arguments)
+                    })
+                }))
+        }
+        guard !commands.isEmpty else { return nil }
+        return LauncherModule(id: .init(rawValue: "store:" + installation.id.uuidString),
+            origin: .installedExtension, title: installation.manifest.title, commands: commands, pages: pages,
+            services: [.init(start: { self.startRefresh(); menus.forEach { $0.restore() } },
+                             stop: { self.stopRefresh(); menus.forEach { $0.stop() } })],
+            searchUpdates: delegate.map { delegate in
+                let id = installation.id
+                return [delegate.model.extensionStore.metadataUpdates.filter { $0 == id }.map { _ in () }.eraseToAnyPublisher()]
+            } ?? [],
+            registration: .init(isPresent: { true }, updates: Empty<Void, Never>().eraseToAnyPublisher(),
+                                generation: { self.installation.generation }))
+    }
+
+    private var periodicCommands: [RaycastExtensionManifest.Command] {
+        installation.manifest.commands.filter {
+            !$0.disabledByDefault && $0.mode == .noView && $0.backgroundIntervalSeconds != nil && $0.arguments.isEmpty
+        }
+    }
+
+    private func backgroundPreference(_ id: String) -> String { "store-background." + id }
+
+    private func startRefresh() {
+        stopped = false
+        guard !periodicCommands.isEmpty else { return }
+        let notifications = NSWorkspace.shared.notificationCenter
+        notifications.publisher(for: NSWorkspace.willSleepNotification).receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.sleeping = true
+                self.reconcileRefresh()
+            }.store(in: &refreshObservers)
+        notifications.publisher(for: NSWorkspace.didWakeNotification).receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.sleeping = false
+                self.reconcileRefresh()
+            }.store(in: &refreshObservers)
+        delegate?.model.launcherModules?.availabilityChanges.sink { [weak self] _ in
+            self?.reconcileRefresh()
+        }.store(in: &refreshObservers)
+        reconcileRefresh()
+    }
+
+    private func stopRefresh() {
+        stopped = true
+        refreshObservers.removeAll()
+        reconcileRefresh()
+        queued = nil
+        running?.cancel()
+    }
+
+    private func reconcileRefresh() {
+        if let command = runningBackgroundCommand,
+           stopped || sleeping || delegate?.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: command)) != true {
+            running?.cancel()
+        }
+        let enabled = stopped || sleeping ? [] : periodicCommands.filter {
+            UserDefaults.standard.bool(forKey: backgroundPreference($0.id)) &&
+                delegate?.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: $0.id)) == true
+        }
+        let wanted = Set(enabled.map(\.id))
+        for id in Array(refreshTimers.keys) where !wanted.contains(id) { refreshTimers.removeValue(forKey: id)?.cancel() }
+        for command in enabled where refreshTimers[command.id] == nil {
+            guard let interval = command.backgroundIntervalSeconds else { continue }
+            let id = command.id
+            refreshTimers[id] = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(max(60, interval)), tolerance: .seconds(10)) }
+                    catch { return }
+                    guard let self, !Task.isCancelled,
+                          self.delegate?.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: id)) == true else { return }
+                    self.run(id, input: .init(type: .background))
+                }
+            }
+        }
+    }
+
+    private func run(_ commandID: String, arguments: [String: String] = [:],
+                     input requested: MacOSReviewedCommandLifecycle.Input? = nil) {
+        let input = requested ?? MacOSExtensionInvocation.input
+        guard !stopped else { return }
+        guard running == nil else {
+            if input.forwarded, queued == nil { queued = (commandID, arguments, input) }
+            return
+        }
+        runningBackgroundCommand = input.type == .background ? commandID : nil
+        running = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.running = nil
+                self.runningBackgroundCommand = nil
+                if let queued = self.queued {
+                    self.queued = nil
+                    self.run(queued.0, arguments: queued.1, input: queued.2)
+                }
+            }
+            do {
+                try await withMacOSExtensionPresentation(self.delegate, title: self.installation.manifest.commands.first(where: { $0.id == commandID })?.title ?? self.installation.manifest.title) {
+                    try await MacOSExtensionInvocation.run(self.backend, installation: self.installation, commandID: commandID, arguments: arguments, input: input)
+                }
+                if input.type == .userInitiated, self.periodicCommands.contains(where: { $0.id == commandID }) {
+                    UserDefaults.standard.set(true, forKey: self.backgroundPreference(commandID))
+                    self.reconcileRefresh()
+                }
+                if input.type == .userInitiated, MacOSReviewedRaycastCommand.entry(forCommandID: commandID) == nil {
+                    self.delegate?.showLauncherFeedback("扩展命令已完成。", style: .success)
+                }
+            }
+            catch is CancellationError {}
+            catch { if input.type == .userInitiated { self.delegate?.showLauncherFeedback("扩展命令未能完成。", style: .failure) } }
+        }
+    }
+}

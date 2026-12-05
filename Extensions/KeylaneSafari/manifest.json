@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Keylane Current Tab",
+  "version": "0.1.0",
+  "description": "Share plain text from the current Safari tab with Keylane only when you choose to.",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "background": { "scripts": ["background.js"], "type": "module" },
+  "action": { "default_title": "Keylane Current Tab", "default_popup": "popup.html" }
+}

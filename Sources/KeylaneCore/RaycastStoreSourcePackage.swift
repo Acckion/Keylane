@@ -45,12 +45,16 @@ public struct RaycastStoreSourcePackage: Sendable {
     public let licensePaths: [String]
 
     public init(snapshot: RaycastStoreSnapshot, files: [String: Data]) throws {
+        try self.init(snapshot: snapshot, files: files, allowsToolOnly: false)
+    }
+
+    package init(snapshot: RaycastStoreSnapshot, files: [String: Data], allowsToolOnly: Bool) throws {
         guard Set(files.keys) == Set(snapshot.files.map(\.path)) else { throw Failure.fileSetMismatch }
         for file in snapshot.files {
             guard let bytes = files[file.path], file.verifies(bytes) else { throw Failure.integrityFailure(file.path) }
         }
         guard let manifest = files["package.json"] else { throw Failure.missingManifest }
-        let metadata = try Self.installableMetadata(manifest)
+        let metadata = try Self.installableMetadata(manifest, allowsToolOnly: allowsToolOnly)
         if [metadata.dependencies, metadata.devDependencies, metadata.optionalDependencies, metadata.peerDependencies].contains(where: { !($0 ?? [:]).isEmpty }) {
             guard let lock = files["package-lock.json"] else { throw Failure.missingDependencyLock }
             guard let metadata = try? JSONDecoder().decode(LockMetadata.self, from: lock),
@@ -70,13 +74,24 @@ public struct RaycastStoreSourcePackage: Sendable {
         }.sorted()
     }
 
-    static func installableMetadata(_ manifest: Data) throws -> Metadata {
-        guard let metadata = try? JSONDecoder().decode(Metadata.self, from: manifest),
+    static func installableMetadata(_ manifest: Data, allowsToolOnly: Bool = false) throws -> Metadata {
+        var decodingBytes = manifest
+        if allowsToolOnly, let value = try? JSONSerialization.jsonObject(with: manifest) as? [String: Any],
+           value["commands"] == nil {
+            var projected = value
+            projected["commands"] = []
+            decodingBytes = try JSONSerialization.data(withJSONObject: projected)
+        }
+        guard let metadata = try? JSONDecoder().decode(Metadata.self, from: decodingBytes),
               RaycastStoreSource.validSlug(metadata.name), !metadata.title.isEmpty,
-              (1...256).contains(metadata.commands.count),
+              metadata.commands.count <= 256,
               Set(metadata.commands.map { $0.name.lowercased() }).count == metadata.commands.count,
               metadata.commands.allSatisfy({ RaycastStoreSource.validSlug($0.name) && !$0.title.isEmpty && !$0.mode.isEmpty }) else {
             throw Failure.invalidManifest
+        }
+        if metadata.commands.isEmpty {
+            guard allowsToolOnly, let tools = try? MacOSReviewedExtensionAITools.Declaration.parse(manifest),
+                  !tools.isEmpty else { throw Failure.invalidManifest }
         }
         guard RaycastPublicCatalog.declaresMacOS(metadata.platforms) else { throw Failure.unsupportedPlatform }
         return metadata
@@ -87,17 +102,21 @@ extension RaycastPublicCatalog {
     /// Download every bounded inventory member and verify it before the builder can
     /// see the package. The aggregate remains capped by RaycastStoreSnapshot.
     public func prepareSource(_ source: RaycastStoreSource) async throws -> RaycastStoreSourcePackage {
+        try await prepareSource(source, allowsToolOnly: false)
+    }
+
+    func prepareSource(_ source: RaycastStoreSource, allowsToolOnly: Bool) async throws -> RaycastStoreSourcePackage {
         let snapshot = try await loadSnapshot(source)
         guard snapshot.files.contains(where: { $0.path == "package.json" }) else {
             throw RaycastStoreSourcePackage.Failure.missingManifest
         }
         let manifest = try await loadSourceFile("package.json", from: snapshot)
-        _ = try RaycastStoreSourcePackage.installableMetadata(manifest)
+        _ = try RaycastStoreSourcePackage.installableMetadata(manifest, allowsToolOnly: allowsToolOnly)
         var files = ["package.json": manifest]
         for file in snapshot.files where file.path != "package.json" {
             try Task.checkCancellation()
             files[file.path] = try await loadSourceFile(file.path, from: snapshot)
         }
-        return try RaycastStoreSourcePackage(snapshot: snapshot, files: files)
+        return try RaycastStoreSourcePackage(snapshot: snapshot, files: files, allowsToolOnly: allowsToolOnly)
     }
 }

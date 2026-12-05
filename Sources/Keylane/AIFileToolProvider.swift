@@ -105,7 +105,8 @@ enum AIFileToolProvider {
             }
             return .init(definition: try! AIToolDefinition(name: name, title: title, description: description, parameters: parameters),
                   requiresConfirmation: true, impact: impact,
-                  prepare: { arguments, recipient in
+                  prepare: { call, recipient in
+                      let arguments = call.arguments
                       guard let recipient, !recipient.destination.isEmpty, toolAvailable() else { throw AIToolContractError.unavailable }
                       try lease.check()
                       try readSession.bind(to: recipient.runID)

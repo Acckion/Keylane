@@ -45,6 +45,7 @@ enum AIModule {
             let tools = (model.launcherModules?.availableAITools ?? []) + AIFileToolProvider.registrations(
                 preferences: model.aiFileAccess, project: quickAI.currentProject,
                 currentProject: { [weak quickAI] in quickAI?.currentProject }, index: model.fileSearch.aiToolIndexSource()) + [AILocalCommandTool.registration, AIPublicWebTool.registration()]
+                + model.extensionStore.aiToolRegistrations(configuration: configuration, runtime: runtime)
             return tools.map { registration in
                 var copy = registration
                 if copy.owner == nil { copy.owner = .init(rawValue: "keylane.ai"); copy.ownerTitle = "AI"; copy.moduleInstructions = toolInstructions }
