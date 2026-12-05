@@ -17,6 +17,13 @@ final class FixtureProtocol: URLProtocol {
         requestLock.unlock()
         return ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["messages"] as? [[String: String]] ?? []
     }
+    static var advertisedTools: [String] {
+        requestLock.lock()
+        let body = recordedBodies.last ?? Data()
+        requestLock.unlock()
+        let request = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        return (request?["tools"] as? [[String: Any]] ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+    }
     static var lastToolResults: [String] {
         requestLock.lock()
         let body = recordedBodies.last ?? Data()
@@ -94,19 +101,21 @@ final class FixtureProtocol: URLProtocol {
                     text = String(data: try! JSONSerialization.data(withJSONObject: ["data": models]), encoding: .utf8)!
                 } else if mode == "catalog-empty" { text = #"{"data":[]}"# }
                 else { text = mode == "bad" ? "{}" : #"{"data":[{"id":"b"},{"id":"a"},{"id":"b"},{"id":" "}]}"# }
-            } else if mode == "web-read-tools" || mode == "mcp-read-tools" {
+            } else if mode == "web-read-tools" || mode.hasPrefix("mcp-read-") {
                 // Deliberately propose another tool after consuming the untrusted text,
                 // regardless of the provider-side tool choice.
                 let messages = (try! JSONSerialization.jsonObject(with: body) as! [String: Any])["messages"] as! [[String: Any]]
                 let results = messages.filter { $0["role"] as? String == "tool" }
                 switch results.count {
                 case 0:
-                    if mode == "mcp-read-tools" {
+                    if mode == "mcp-read-secondary" {
+                        text = #"{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"mcp-1","type":"function","function":{"name":"keylane_read_mcp_resource","arguments":"{\"resource\":\"secondary\"}"}}]}}]}"#
+                    } else if mode.hasPrefix("mcp-read-") {
                         text = #"{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"mcp-1","type":"function","function":{"name":"keylane_read_mcp_resource","arguments":"{}"}}]}}]}"#
                     } else {
                         text = #"{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"web-1","type":"function","function":{"name":"keylane_read_web_page","arguments":"{\"url\":\"https://example.com/article\"}"}}]}}]}"#
                     }
-                case 1 where (results[0]["content"] as? String)?.contains(mode == "mcp-read-tools" ? "untrusted_mcp_text" : "untrusted_web_text") == true:
+                case 1 where (results[0]["content"] as? String)?.contains(mode.hasPrefix("mcp-read-") ? "untrusted_mcp_text" : "untrusted_web_text") == true:
                     text = #"{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"web-2","type":"function","function":{"name":"fixture_web_followup","arguments":"{}"}}]}}]}"#
                 case 2:
                     precondition((results[1]["content"] as? String)?.contains("本轮工具已关闭") == true)
@@ -452,11 +461,13 @@ print("PASS public web reading: Chat and Quick AI share explicit permission, den
 }
 try MainActor.assumeIsolated {
     for fullChat in [false, true] {
-        for decision in ["allow", "deny", "revoke-approval", "revoke-flight", "cancel", "timeout", "invalid"] {
+        for decision in ["allow", "deny", "revoke-approval", "revoke-flight", "cancel", "timeout", "invalid", "other-model", "other-endpoint", "other-connection", "http-endpoint", "select-secondary", "hidden-secondary", "missing-selector"] {
             let fixture = MCPReadFixture()
             let resource = "fixture://shelf/readme"
+            let endpoint = URL(string: "https://mcp.example.com/reference")!
             let reader = AIMCPResourceReader(expectedServer: "fixture-reference", uri: resource,
-                                             timeout: decision == "timeout" ? .seconds(1) : .seconds(5)) { request in
+                                             timeout: decision == "timeout" ? .seconds(1) : .seconds(5),
+                                             endpoint: endpoint) { request in
                 typealias Object = [String: AIToolValue]
                 let body = try JSONDecoder().decode(Object.self, from: request)
                 guard case .string(let method) = body["method"] else { preconditionFailure("Missing MCP method") }
@@ -486,10 +497,37 @@ try MainActor.assumeIsolated {
                 }
                 return try JSONEncoder().encode(["jsonrpc": AIToolValue.string("2.0"), "id": body["id"]!, "result": .object(result)])
             }
-            let profile = AIMCPReadCatalog.Profile(service: "合成 MCP 服务", resourceTitle: "合成文档", reader: reader)
+            var connection = second
+            connection.endpoint = "https://model.example.com/v1"
+            connection.mode = .complete
+            let allowed = connection.toolRecipient!.directHTTPSRoute!
+            let profile = AIMCPReadCatalog.Profile(service: "合成 MCP 服务", resourceTitle: "合成文档", reader: reader,
+                                                   allowedRecipients: [allowed])
             let catalog = AIMCPReadCatalog()
-            precondition(catalog.registrations().isEmpty)
+            precondition(catalog.registrations(for: connection.toolRecipient).isEmpty)
+            catalog.configure(.init(service: profile.service, resourceTitle: profile.resourceTitle, reader: reader, allowedRecipients: []))
+            precondition(catalog.registrations(for: connection.toolRecipient).isEmpty)
             catalog.configure(profile)
+            if ["select-secondary", "hidden-secondary", "missing-selector"].contains(decision) {
+                let otherReader = AIMCPResourceReader(expectedServer: "fixture-reference", uri: "fixture://shelf/primary",
+                                                       endpoint: endpoint) { _ in
+                    preconditionFailure("Primary resource was never selected")
+                }
+                let primary = AIMCPReadCatalog.Entry(id: "primary", profile: .init(
+                    service: profile.service, resourceTitle: "Primary", reader: otherReader, allowedRecipients: [allowed]))
+                let otherRoute = AIToolRecipient.DirectRoute(connectionID: allowed.connectionID,
+                                                              endpoint: allowed.endpoint, model: "different-model")
+                let secondary = AIMCPReadCatalog.Entry(id: "secondary", profile: .init(
+                    service: profile.service, resourceTitle: profile.resourceTitle, reader: reader,
+                    allowedRecipients: decision == "hidden-secondary" ? [otherRoute] : [allowed]))
+                catalog.configure(entries: [primary, primary])
+                precondition(catalog.registrations(for: connection.toolRecipient).isEmpty)
+                catalog.configure(entries: [primary, secondary])
+                let parameters = catalog.registrations(for: connection.toolRecipient)[0].definition.parameters
+                precondition(parameters.first?.kind == (decision == "hidden-secondary" ? nil : .choice(["primary", "secondary"])))
+            }
+            let unverified = AIToolRecipient(destination: allowed.endpoint, model: allowed.model)
+            precondition(unverified.directHTTPSRoute == nil)
             let followup = AIToolRegistration(
                 definition: try .init(name: "fixture_web_followup", title: "Fixture follow-up", description: "Must not run after external text.")) { _ in
                     fixture.followups += 1
@@ -498,8 +536,13 @@ try MainActor.assumeIsolated {
             let mcpPrefs = UserDefaults(suiteName: suite + ".mcp")!
             defer { mcpPrefs.removePersistentDomain(forName: suite + ".mcp") }
             let mcpSettings = AIConfiguration(preferences: mcpPrefs)
-            var connection = second
-            connection.mode = .complete
+            switch decision {
+            case "other-model": connection.model = "other-model"
+            case "other-endpoint": connection.endpoint = "https://model.example.com/other"
+            case "other-connection": connection.id = UUID()
+            case "http-endpoint": connection.endpoint = "http://127.0.0.1/v1"
+            default: break
+            }
             precondition(mcpSettings.save(connection))
             mcpSettings.setEnabled(true)
             let interaction = AIInteractionPreferences(preferences: mcpPrefs)
@@ -509,13 +552,20 @@ try MainActor.assumeIsolated {
             conversation.configureTools(preferences: interaction, mcp: catalog) { [followup] }
             if fullChat { conversation.beginChat(restoreLatest: false) }
             precondition(conversation.isInChat == fullChat)
-            FixtureProtocol.mode = "mcp-read-tools"
+            FixtureProtocol.mode = ["select-secondary", "hidden-secondary"].contains(decision) ? "mcp-read-secondary" : "mcp-read-tools"
             let requestsBefore = FixtureProtocol.requests.count
             precondition(conversation.submit("read configured reference"))
-            wait("MCP approval") { conversation.toolApproval.pending != nil || !conversation.running }
+            wait("MCP approval or recipient refusal") { conversation.toolApproval.pending != nil || !conversation.running }
+            if ["other-model", "other-endpoint", "other-connection", "http-endpoint", "hidden-secondary", "missing-selector"].contains(decision) {
+                precondition(conversation.toolApproval.pending == nil && fixture.methods.isEmpty)
+                precondition(FixtureProtocol.lastToolResults.count == 1 && !FixtureProtocol.lastToolResults[0].contains("untrusted_mcp_text"))
+                if fullChat { conversation.closeChat() }
+                continue
+            }
             precondition(conversation.toolApproval.pending != nil, "MCP request ended before approval: \(conversation.status)")
             let approval = conversation.toolApproval.pending!
             precondition(approval.arguments.contains(resource) && approval.arguments.contains(profile.service) &&
+                         approval.arguments.contains(endpoint.absoluteString) &&
                          approval.arguments.contains(connection.completionURL!.absoluteString) && fixture.methods.isEmpty)
             if decision == "revoke-approval" {
                 catalog.configure(nil)
@@ -534,10 +584,10 @@ try MainActor.assumeIsolated {
             else { precondition(fixture.methods == ["initialize", "notifications/initialized", "resources/read"]) }
             if decision == "timeout" { wait("MCP timed-out transport cancelled") { fixture.transportCancelled } }
             precondition(fixture.followups == 0)
-            if ["allow", "deny", "timeout", "invalid"].contains(decision) {
+            if ["allow", "deny", "timeout", "invalid", "select-secondary"].contains(decision) {
                 precondition(conversation.lastAnswer == "fixture web answer", conversation.status)
                 let results = FixtureProtocol.lastToolResults
-                precondition(results.contains { $0.contains("untrusted_mcp_text") } == (decision == "allow"))
+                precondition(results.contains { $0.contains("untrusted_mcp_text") } == ["allow", "select-secondary"].contains(decision))
                 if decision == "timeout" { precondition(results.contains { $0.contains("MCP 资源读取超时") }) }
             } else {
                 precondition(conversation.lastAnswer != "fixture web answer")
@@ -547,8 +597,110 @@ try MainActor.assumeIsolated {
         }
     }
 }
+let redirectFrom = URL(string: "https://model.example.com/v1/chat/completions")!
+let redirectTo = URL(string: "https://model.example.com/other")!
+let dormantTask = URLSession.shared.dataTask(with: redirectFrom)
+var declinedRedirect = false
+RecipientNoRedirect().urlSession(.shared, task: dormantTask,
+    willPerformHTTPRedirection: HTTPURLResponse(url: redirectFrom, statusCode: 307, httpVersion: "HTTP/1.1", headerFields: nil)!,
+    newRequest: URLRequest(url: redirectTo)) { declinedRedirect = $0 == nil }
+precondition(declinedRedirect)
+dormantTask.cancel()
 FixtureProtocol.mode = "ok"
-print("PASS MCP resource: Quick AI and Chat allow, deny, revoke, cancel, time out, reject stale/invalid resources and suppress follow-up tools")
+print("PASS MCP resource: Quick AI and Chat allow, deny, revoke, cancel, time out, reject mismatched recipients, stale/invalid resources and suppress follow-up tools")
+
+try MainActor.assumeIsolated {
+    for fullChat in [false, true] {
+        let domain = suite + ".agents." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: domain)!
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            preferences.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let settings = AIConfiguration(preferences: preferences)
+        let roleModel = AIConnection(name: "Agent fixture", endpoint: "https://agent-fixture.example/v1",
+                                     model: "agent-fixture-model", mode: .complete)
+        precondition(settings.save(second) && settings.save(roleModel))
+        settings.setEnabled(true)
+        settings.setDefault(second.id, for: .quick)
+        settings.setDefault(second.id, for: .chat)
+        let interaction = AIInteractionPreferences(preferences: preferences)
+        interaction.toolsEnabled = true
+        let repository = AIConversationRepository(url: directory.appendingPathComponent("chat.sqlite"))
+        let library = AIAgentLibrary(preferences: preferences)
+        let chat = AIConversationSession(configuration: settings, runtime: AIRuntime(configuration: configuration),
+                                          history: repository, agentLibrary: library, readKey: { _ in nil })
+        let state = WebFixtureState()
+        let tool = AIPublicWebTool.registration { _ in
+            await MainActor.run { state.reads += 1 }
+            return "synthetic article"
+        }
+        let excluded = AIToolRegistration(
+            definition: try AIToolDefinition(name: "fixture_web_followup", title: "Not selected", description: "Must not execute.")) { _ in
+                state.followups += 1
+                return try AIToolResult(text: "unexpected execution")
+            }
+        chat.configureTools(preferences: interaction) { [tool, excluded] }
+        if fullChat { chat.beginChat() }
+        var profile = AIAgentProfile(name: "  Reviewer  ", instructions: "Fixture role instructions.",
+                                      defaultModel: .init(roleModel), toolNames: [tool.definition.name])
+        try chat.saveAgent(profile)
+        precondition(AIAgentLibrary(preferences: preferences).profiles.first?.name == "Reviewer")
+        chat.composer.offer("Keep this draft")
+        let requests = FixtureProtocol.requests.count
+        precondition(chat.selectAgent(profile.id) && chat.currentConnection?.id == roleModel.id)
+        precondition(!chat.chooseModel(second.id, automatic: true))
+        precondition(chat.composer.text == "Keep this draft" && FixtureProtocol.requests.count == requests)
+        precondition(chat.availableTools.map(\.name) == [tool.definition.name])
+        chat.chatInstructions = "Fixture conversation instructions."
+
+        FixtureProtocol.mode = "web-read-tools"
+        precondition(chat.submit("read article with a role"))
+        wait("Agent tool approval") { chat.toolApproval.pending != nil || !chat.running }
+        let approval = chat.toolApproval.pending!
+        precondition(state.reads == 0 && FixtureProtocol.requests.last?.url?.host == "agent-fixture.example")
+        precondition(FixtureProtocol.advertisedTools == [tool.definition.name])
+        precondition(FixtureProtocol.lastMessages.first?["content"] == "Fixture role instructions.\n\nFixture conversation instructions.")
+        if !fullChat {
+            chat.beginChat(restoreLatest: true)
+            precondition(chat.currentAgentID == profile.id && chat.toolApproval.pending?.id == approval.id)
+            chat.toolApproval.resolve(approval.id, allow: true)
+            wait("Agent approval after handoff") { !chat.running }
+            precondition(state.reads == 1 && state.followups == 0 && chat.lastAnswer == "fixture web answer")
+        } else {
+            profile.toolNames = []
+            try chat.saveAgent(profile)
+            precondition(!chat.running && chat.toolApproval.pending == nil && chat.availableTools.isEmpty)
+            chat.toolApproval.resolve(approval.id, allow: true)
+            precondition(state.reads == 0 && state.followups == 0)
+        }
+
+        let id = chat.chatID!
+        precondition(!chat.selectAgent(nil), "Do not silently change roles in an existing conversation")
+        chat.closeChat()
+        chat.beginChat()
+        chat.openChat(id)
+        wait("Agent history restored") { chat.chatID == id && !chat.loadingChat }
+        precondition(chat.currentAgentID == profile.id && chat.currentConnection?.id == roleModel.id)
+        interaction.toolsEnabled = false
+        let disabledTools = try chat.toolRegistrationsForRequest(supportsTools: true)
+        precondition(disabledTools.isEmpty)
+        try chat.removeAgent(profile.id)
+        precondition(chat.currentConnection == nil && chat.agentIssue != nil)
+        let beforeDeletedSend = FixtureProtocol.requests.count
+        precondition(!chat.submit("do not send") && FixtureProtocol.requests.count == beforeDeletedSend)
+
+        chat.reset()
+        try chat.saveAgent(AIAgentProfile(name: "No tools"))
+        let noTools = chat.agents.first!
+        precondition(chat.selectAgent(noTools.id) && chat.availableTools.isEmpty && chat.currentConnection?.id == second.id)
+        chat.closeChat()
+        FixtureProtocol.mode = "ok"
+    }
+}
+print("PASS Agents: shared role persistence, isolated tool catalog, model and instructions, live approval across handoff, revoked approval and deleted role fail closed")
 
 let quick = AIConversationSession(configuration: settings, runtime: AIRuntime(configuration: configuration), readKey: { _ in nil })
 FixtureProtocol.mode = "stream"

@@ -51,11 +51,13 @@ enum AIToolHTTPTransport {
             let data = try JSONSerialization.data(withJSONObject: body)
             guard data.count <= AIVisualInputPolicy.maximumWireBytes(for: messages) else { throw AIResponseError.requestTooLarge }
             request.httpBody = data
+            let restricted = try await tools.requiresNoRedirect(for: connection.toolRecipient?.directHTTPSRoute)
             try await tools.validateCurrent()
             try AIVisualInputPolicy.validate(messages, connection: connection)
-            let (bytes, response) = try await session.bytes(for: request)
+            let (bytes, response) = try await session.bytes(for: request, delegate: restricted ? RecipientNoRedirect() : nil)
             defer { bytes.task.cancel() }
-            guard let response = response as? HTTPURLResponse else { throw AIResponseError.invalidResponse }
+            guard let response = response as? HTTPURLResponse,
+                  !restricted || response.url?.absoluteString == url.absoluteString else { throw AIResponseError.invalidResponse }
             guard (200..<300).contains(response.statusCode) else { throw AIResponseError.http(response.statusCode) }
             let reply: Reply
             if connection.mode == .streaming {
@@ -315,5 +317,12 @@ enum AIToolHTTPTransport {
             }
             return try decode(["content": content, "stop_reason": stop, "usage": usage ?? [:]], anthropic: true)
         }
+    }
+}
+
+final class RecipientNoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
