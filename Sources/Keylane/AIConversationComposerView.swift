@@ -34,6 +34,7 @@ struct AIConversationComposerView: View {
     @State private var contextRequest: AIConversationDraftContextRequest<AIContextRegistration>?
     @State private var visualRequest: AIConversationDraftContextRequest<AIVisualPickerMode>?
     @State private var toolsPresented = false
+    @State private var agentsPresented = false
     @State private var capability: AIChatCapabilityInfo?
 
     var body: some View {
@@ -53,6 +54,9 @@ struct AIConversationComposerView: View {
                 case .file: addTextFile()
                 case .clipboard: insertClipboard()
                 }
+            }
+            .sheet(isPresented: $agentsPresented, onDismiss: { composer.focusRequested.send() }) {
+                AIAgentSheet(controller: controller, configuration: configuration)
             }
             .sheet(isPresented: $toolsPresented) {
                 AIToolSettingsSheet(controller: controller, interaction: interaction)
@@ -89,6 +93,17 @@ struct AIConversationComposerView: View {
                     Button("移出项目", systemImage: "xmark") { controller.setProject(nil) }.labelStyle(.iconOnly).buttonStyle(.plain)
                 }.font(.system(size: 11)).padding(.horizontal, 9).padding(.vertical, 6)
                     .background(.primary.opacity(0.06), in: Capsule())
+            }
+            if controller.currentAgentID != nil {
+                Button {
+                    agentsPresented = true
+                } label: {
+                    Label(controller.currentAgent?.name ?? "角色不可用", systemImage: "person.crop.circle")
+                        .lineLimit(1)
+                }
+                .font(.caption).buttonStyle(.bordered).controlSize(.small)
+                .help("查看或管理 AI 角色")
+                if let issue = controller.agentIssue { Text(issue).font(.caption).foregroundStyle(.secondary) }
             }
             if !composer.attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -250,6 +265,11 @@ struct AIConversationComposerView: View {
                     Item(id: "skills", section: "基础入口", title: "技能…", symbol: "square.stack.3d.up", detail: "待接入") { capability = .skills }
                 ]
             }
+        }
+        if commands || contextMenuOpen {
+            items.append(Item(id: "agents", section: "角色", title: "AI 角色…", symbol: "person.crop.circle") {
+                agentsPresented = true
+            })
         }
         let query = contextMenuOpen ? menuQuery : token?.query ?? ""
         return items.filter { query.isEmpty || ($0.title + " " + $0.detail + " " + $0.id).localizedCaseInsensitiveContains(query) }

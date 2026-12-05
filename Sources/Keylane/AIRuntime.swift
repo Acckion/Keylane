@@ -93,7 +93,7 @@ struct AIConnection: Codable, Identifiable, Equatable, Sendable {
             return .init(destination: cli + " 本机进程（" + executable + "）；后续网络接收方由 CLI 配置决定，Keylane 无法核实，不能视为完全本地", model: model)
         }
         guard let destination = completionURL?.absoluteString else { return nil }
-        return .init(destination: destination, model: model)
+        return .init(destination: destination, model: model, directConnectionID: id)
     }
 
     var requestIdentity: String {

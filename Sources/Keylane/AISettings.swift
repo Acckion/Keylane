@@ -39,7 +39,7 @@ enum AIModule {
         let historyURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Keylane/AI/history.sqlite")
         let quickAI = AIConversationSession(configuration: configuration, runtime: runtime,
-                                        history: AIConversationRepository(url: historyURL), preferredQuickModel: { interaction.preferredModelID })
+                                        history: AIConversationRepository(url: historyURL), agentLibrary: AIAgentLibrary(), preferredQuickModel: { interaction.preferredModelID })
         quickAI.configureTools(preferences: interaction, discovery: AIFileToolProvider.discovery) { [weak model, weak quickAI] in
             guard let model, let quickAI else { return [] }
             let tools = (model.launcherModules?.availableAITools ?? []) + AIFileToolProvider.registrations(

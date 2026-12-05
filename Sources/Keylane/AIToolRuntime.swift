@@ -5,7 +5,22 @@ import KeylaneCore
 struct AIToolRecipient: Sendable {
     let destination: String
     let model: String
+    var directConnectionID: UUID? = nil
     let runID = UUID()
+
+    struct DirectRoute: Hashable, Sendable {
+        let connectionID: UUID
+        let endpoint: String
+        let model: String
+    }
+
+    var directHTTPSRoute: DirectRoute? {
+        guard let directConnectionID, !model.isEmpty,
+              let url = URLComponents(string: destination), url.scheme == "https",
+              url.host?.isEmpty == false, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil else { return nil }
+        return .init(connectionID: directConnectionID, endpoint: destination, model: model)
+    }
 }
 
 struct AIToolPreparedOperation: Sendable {
@@ -28,6 +43,7 @@ struct AIToolRegistration: Sendable {
     // Once untrusted external text enters a model turn, it cannot lead to tool effects.
     var concludesToolUseOnSuccess = false
     var successProgressMessage: String? = nil
+    var bindsDirectRecipientOnSuccess = false
     var impact: AIActionImpact = .unspecified
     var prepare: (@MainActor @Sendable (AIToolCall, AIToolRecipient?) async throws -> AIToolPreparedOperation)? = nil
     var available: @MainActor @Sendable () -> Bool = { true }
@@ -137,6 +153,7 @@ actor AIToolRun {
     private var sourceGuards: [@MainActor @Sendable () -> Bool] = []
     private var resultGuards: [@Sendable () async -> Bool] = []
     private var toolUseConcluded = false
+    private var directRecipientBound = false
     private var executing = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
@@ -163,7 +180,7 @@ actor AIToolRun {
         advertisementGuards = registrations.compactMap(\.verifyAdvertisement)
         // A reused registration array must not turn an opaque read cursor into a
         // cross-request or cross-model capability.
-        self.recipient = recipient.map { AIToolRecipient(destination: $0.destination, model: $0.model) }
+        self.recipient = recipient.map { AIToolRecipient(destination: $0.destination, model: $0.model, directConnectionID: $0.directConnectionID) }
         self.isCurrent = isCurrent
         self.approve = approveRequest
     }
@@ -194,6 +211,13 @@ actor AIToolRun {
     /// suspension after the asynchronous tool-result authorization lookup.
     @MainActor func publicationScopeIsCurrent() -> Bool {
         !Task.isCancelled && isCurrent()
+    }
+
+    // Checked before sending a transcript containing a recipient-bound result.
+    func requiresNoRedirect(for route: AIToolRecipient.DirectRoute?) throws -> Bool {
+        guard directRecipientBound else { return false }
+        guard let route, route == recipient?.directHTTPSRoute else { throw AIToolContractError.unavailable }
+        return true
     }
 
     func execute(_ call: AIToolCall, scope: String,
@@ -242,6 +266,9 @@ actor AIToolRun {
                     return denied
                 }
             }
+            if tool.bindsDirectRecipientOnSuccess, recipient?.directHTTPSRoute == nil {
+                throw AIToolContractError.unavailable
+            }
             disclosureAllowed = true
             try await validateCurrent()
             guard await tool.available() else { throw AIToolContractError.unavailable }
@@ -261,6 +288,7 @@ actor AIToolRun {
             try await validateCurrent()
             guard await tool.available() else { throw AIToolContractError.unavailable }
             if tool.concludesToolUseOnSuccess, !result.isError { toolUseConcluded = true }
+            if tool.bindsDirectRecipientOnSuccess, !result.isError { directRecipientBound = true }
             if tool.performInRun != nil, !result.isError {
                 // Retain the frozen lease until transport publication, including other
                 // tool approvals in this response and subsequent model rounds.
@@ -282,7 +310,7 @@ actor AIToolRun {
         await progress(.tool(id: ledgerID, name: name, arguments: arguments, state: result.isError ? .failed : .completed))
         // Do not render untrusted external text in the native tool-progress UI.
         let visible = registration?.concludesToolUseOnSuccess == true && !result.isError
-            ? registration?.successProgressMessage ?? "已读取外部内容并交给所选模型。本轮工具已关闭。" : result.text
+            ? registration?.successProgressMessage ?? "已读取外部内容。本轮工具已关闭。" : result.text
         if !resultGuards.isEmpty { try await validateCurrent() }
         await progress(.toolResult(id: ledgerID, text: visible))
         if !resultGuards.isEmpty { try await validateCurrent() }
