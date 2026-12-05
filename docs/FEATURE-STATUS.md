@@ -126,7 +126,7 @@
 | AI-17-e | MCP 公网连接约束 | 待合并 | 批准后解析一次，私有/特殊/本机地址拒绝，固定公网 IPv4、保留 TLS 域名校验；禁止代理、重定向、地址回退 | [PR #275](https://github.com/Acckion/Keylane/pull/275) |
 | AI-17-f | MCP 读取全程超时 | 待合并 | 独立计时覆盖首次授权复核、传输和交付前复核；测试合成权限回调停滞及丢弃正文 | [PR #275](https://github.com/Acckion/Keylane/pull/275) |
 | AI-18 | Skills 发现、加载与执行 | 未实现 | 现有入口说明尚未接入，需实现运行层与权限 | [入口实现](../Sources/Keylane/AIChatCapabilitySection.swift)、[参考](https://manual.raycast.com/ai/skills) |
-| AI-19 | Agents 可复用角色与配置 | 待核对 | 区分项目指令与独立 Agent 配置及切换 | [参考](https://manual.raycast.com/ai/agents) |
+| AI-19 | Agents 可复用角色与配置 | 待合并 | Quick AI 与 AI Chat 共用本机角色配置、默认模型及工具白名单，沿用现行审批；无后台执行，安装版和真实模型待验收 | [基础 Agents](AI-AGENTS.md) |
 | AI-20 | 定时/触发式 AI Automations | 待核对 | 调查持久调度、离线、重启、权限和结果通知 | [参考](https://manual.raycast.com/ai/automations) |
 | AI-21 | 个性化 Profile 与跨会话 Memory | 待核对 | 分开记录用户主动配置、自动记忆及查看/删除入口 | [参考](https://manual.raycast.com/ai/personalization) |
 | AI-22 | 长会话上下文压缩与自动续接 | 待核对 | 单独验证模型上下文边界、摘要和历史一致性 | [参考](https://manual.raycast.com/ai/ai-chat) |
@@ -425,3 +425,5 @@
 维护记录：2026-12-05，EXTRA-01 / `feat/drop-shelf-file-actions`：按顺序补齐复制到、打开方式、系统分享、显示信息和同卷移动到。复制与移动不覆盖同名，私有资产不可移动；已合入 `dev`（#272）。
 
 维护记录：2026-12-05，AI-17-f，PR #275 将 MCP 读取的超时与权限轮询分离。首次检查停滞不会启动传输，正文到达后检查停滞也不会返回正文。生产仍未启用，真实服务与安装版未验收。
+
+维护记录：2026-12-05，AI-19，PR #275：在公共会话接入本机角色、自定义指令、精确模型连接和工具白名单；复用审批并覆盖切换聊天入口、保存恢复及撤权。不涉及 MCP、后台执行、安装或发布。

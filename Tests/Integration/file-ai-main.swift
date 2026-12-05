@@ -17,6 +17,13 @@ final class FixtureProtocol: URLProtocol {
         requestLock.unlock()
         return ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["messages"] as? [[String: String]] ?? []
     }
+    static var advertisedTools: [String] {
+        requestLock.lock()
+        let body = recordedBodies.last ?? Data()
+        requestLock.unlock()
+        let request = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        return (request?["tools"] as? [[String: Any]] ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+    }
     static var lastToolResults: [String] {
         requestLock.lock()
         let body = recordedBodies.last ?? Data()
@@ -601,6 +608,99 @@ precondition(declinedRedirect)
 dormantTask.cancel()
 FixtureProtocol.mode = "ok"
 print("PASS MCP resource: Quick AI and Chat allow, deny, revoke, cancel, time out, reject mismatched recipients, stale/invalid resources and suppress follow-up tools")
+
+try MainActor.assumeIsolated {
+    for fullChat in [false, true] {
+        let domain = suite + ".agents." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: domain)!
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            preferences.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let settings = AIConfiguration(preferences: preferences)
+        let roleModel = AIConnection(name: "Agent fixture", endpoint: "https://agent-fixture.example/v1",
+                                     model: "agent-fixture-model", mode: .complete)
+        precondition(settings.save(second) && settings.save(roleModel))
+        settings.setEnabled(true)
+        settings.setDefault(second.id, for: .quick)
+        settings.setDefault(second.id, for: .chat)
+        let interaction = AIInteractionPreferences(preferences: preferences)
+        interaction.toolsEnabled = true
+        let repository = AIConversationRepository(url: directory.appendingPathComponent("chat.sqlite"))
+        let library = AIAgentLibrary(preferences: preferences)
+        let chat = AIConversationSession(configuration: settings, runtime: AIRuntime(configuration: configuration),
+                                          history: repository, agentLibrary: library, readKey: { _ in nil })
+        let state = WebFixtureState()
+        let tool = AIPublicWebTool.registration { _ in
+            await MainActor.run { state.reads += 1 }
+            return "synthetic article"
+        }
+        let excluded = AIToolRegistration(
+            definition: try AIToolDefinition(name: "fixture_web_followup", title: "Not selected", description: "Must not execute.")) { _ in
+                state.followups += 1
+                return try AIToolResult(text: "unexpected execution")
+            }
+        chat.configureTools(preferences: interaction) { [tool, excluded] }
+        if fullChat { chat.beginChat() }
+        var profile = AIAgentProfile(name: "  Reviewer  ", instructions: "Fixture role instructions.",
+                                      defaultModel: .init(roleModel), toolNames: [tool.definition.name])
+        try chat.saveAgent(profile)
+        precondition(AIAgentLibrary(preferences: preferences).profiles.first?.name == "Reviewer")
+        chat.composer.offer("Keep this draft")
+        let requests = FixtureProtocol.requests.count
+        precondition(chat.selectAgent(profile.id) && chat.currentConnection?.id == roleModel.id)
+        precondition(!chat.chooseModel(second.id, automatic: true))
+        precondition(chat.composer.text == "Keep this draft" && FixtureProtocol.requests.count == requests)
+        precondition(chat.availableTools.map(\.name) == [tool.definition.name])
+        chat.chatInstructions = "Fixture conversation instructions."
+
+        FixtureProtocol.mode = "web-read-tools"
+        precondition(chat.submit("read article with a role"))
+        wait("Agent tool approval") { chat.toolApproval.pending != nil || !chat.running }
+        let approval = chat.toolApproval.pending!
+        precondition(state.reads == 0 && FixtureProtocol.requests.last?.url?.host == "agent-fixture.example")
+        precondition(FixtureProtocol.advertisedTools == [tool.definition.name])
+        precondition(FixtureProtocol.lastMessages.first?["content"] == "Fixture role instructions.\n\nFixture conversation instructions.")
+        if !fullChat {
+            chat.beginChat(restoreLatest: true)
+            precondition(chat.currentAgentID == profile.id && chat.toolApproval.pending?.id == approval.id)
+            chat.toolApproval.resolve(approval.id, allow: true)
+            wait("Agent approval after handoff") { !chat.running }
+            precondition(state.reads == 1 && state.followups == 0 && chat.lastAnswer == "fixture web answer")
+        } else {
+            profile.toolNames = []
+            try chat.saveAgent(profile)
+            precondition(!chat.running && chat.toolApproval.pending == nil && chat.availableTools.isEmpty)
+            chat.toolApproval.resolve(approval.id, allow: true)
+            precondition(state.reads == 0 && state.followups == 0)
+        }
+
+        let id = chat.chatID!
+        precondition(!chat.selectAgent(nil), "Do not silently change roles in an existing conversation")
+        chat.closeChat()
+        chat.beginChat()
+        chat.openChat(id)
+        wait("Agent history restored") { chat.chatID == id && !chat.loadingChat }
+        precondition(chat.currentAgentID == profile.id && chat.currentConnection?.id == roleModel.id)
+        interaction.toolsEnabled = false
+        let disabledTools = try chat.toolRegistrationsForRequest(supportsTools: true)
+        precondition(disabledTools.isEmpty)
+        try chat.removeAgent(profile.id)
+        precondition(chat.currentConnection == nil && chat.agentIssue != nil)
+        let beforeDeletedSend = FixtureProtocol.requests.count
+        precondition(!chat.submit("do not send") && FixtureProtocol.requests.count == beforeDeletedSend)
+
+        chat.reset()
+        try chat.saveAgent(AIAgentProfile(name: "No tools"))
+        let noTools = chat.agents.first!
+        precondition(chat.selectAgent(noTools.id) && chat.availableTools.isEmpty && chat.currentConnection?.id == second.id)
+        chat.closeChat()
+        FixtureProtocol.mode = "ok"
+    }
+}
+print("PASS Agents: shared role persistence, isolated tool catalog, model and instructions, live approval across handoff, revoked approval and deleted role fail closed")
 
 let quick = AIConversationSession(configuration: settings, runtime: AIRuntime(configuration: configuration), readKey: { _ in nil })
 FixtureProtocol.mode = "stream"
