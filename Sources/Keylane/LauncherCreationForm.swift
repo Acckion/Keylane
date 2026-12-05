@@ -1,7 +1,9 @@
 import SwiftUI
+import KeylaneCore
 
 /// Form content for launcher pages. The launcher host supplies the bottom actions.
 struct LauncherCreationForm<Accessory: View, Fields: View>: View {
+    @Environment(\.creationPickerMenuHosted) private var menuHosted
     let back: () -> Void
     var spacing: CGFloat = 22
     @ViewBuilder let accessory: () -> Accessory
@@ -42,30 +44,77 @@ struct LauncherCreationForm<Accessory: View, Fields: View>: View {
             .padding(VisualStyle.launcherEdgeInset)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlayPreferenceValue(CreationPickerMenuPreference.self) { menu in
-            if let menu {
-                GeometryReader { geometry in
-                    let trigger = geometry[menu.anchor]
-                    let below = geometry.size.height - VisualStyle.launcherBottomInset - trigger.maxY - 12
-                    let above = trigger.minY - VisualStyle.launcherTopInset - 12
-                    let opensAbove = below < 230 && above > below
-                    let availableHeight = opensAbove ? above : below
-                    let rows = min(8, max(1, Int((availableHeight - 66) / 43)))
-                    menu.content(trigger.width, rows)
-                        .id(menu.id)
-                        .fixedSize()
-                        .frame(width: trigger.width, height: max(0, availableHeight),
-                               alignment: opensAbove ? .bottom : .top)
-                        .offset(x: trigger.minX, y: opensAbove ? VisualStyle.launcherTopInset + 6 : trigger.maxY + 6)
+        .modifier(CreationPickerMenuHost(enabled: !menuHosted))
+    }
+}
+
+private struct CreationPickerMenuHostedKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var creationPickerMenuHosted: Bool {
+        get { self[CreationPickerMenuHostedKey.self] }
+        set { self[CreationPickerMenuHostedKey.self] = newValue }
+    }
+}
+
+/// Hosted once above the entire launcher, including its footer. Standalone
+/// creation forms provide the same host as a fallback for reusable previews.
+struct CreationPickerMenuHost: ViewModifier {
+    var enabled = true
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled {
+            content.environment(\.creationPickerMenuHosted, true)
+                .overlayPreferenceValue(CreationPickerMenuPreference.self) { menu in
+                    if let menu {
+                        GeometryReader { geometry in
+                            let viewport = CGRect(x: VisualStyle.launcherEdgeInset,
+                                y: VisualStyle.launcherTopInset + 6,
+                                width: max(0, geometry.size.width - VisualStyle.launcherEdgeInset * 2),
+                                height: max(0, geometry.size.height - VisualStyle.launcherTopInset - VisualStyle.launcherBottomInset - 12))
+                            let trigger = geometry[menu.anchor]
+                            let width = min(menu.preferredWidth ?? trigger.width, viewport.width)
+                            let rows = LauncherPickerMenuGeometry.visibleRows(in: viewport)
+                            ZStack(alignment: .topLeading) {
+                                // A real hit target prevents transparent window background
+                                // clicks from reaching the underlying launcher or desktop.
+                                Color.clear.contentShape(Rectangle()).onTapGesture(perform: menu.dismiss)
+                                CreationPickerMenuPlacement(trigger: trigger, viewport: viewport, width: width) {
+                                    menu.content(width, rows)
+                                        .id(menu.id)
+                                        .frame(width: width)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .background {
+                                            MenuOutsideClickDismissal(presented: true, consumesOutsideClick: true, dismiss: menu.dismiss)
+                                        }
+                                }
+                            }
+                        }
+                    }
                 }
-            }
-        }
+        } else { content }
+    }
+}
+
+private struct CreationPickerMenuPlacement: Layout {
+    let trigger: CGRect
+    let viewport: CGRect
+    let width: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let view = subviews.first else { return }
+        let size = view.sizeThatFits(.init(width: width, height: nil))
+        let frame = LauncherPickerMenuGeometry.frame(trigger: trigger, menu: size, viewport: viewport)
+        view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                   anchor: .topLeading, proposal: .init(width: frame.width, height: frame.height))
     }
 }
 
 struct CreationPickerMenu {
     let id: String
     let anchor: Anchor<CGRect>
+    var preferredWidth: CGFloat? = nil
+    let dismiss: () -> Void
     let content: (CGFloat, Int) -> AnyView
 }
 
@@ -171,7 +220,7 @@ struct LauncherCreationPicker<Value: Hashable>: View {
         .accessibilityValue(title(selection))
         .anchorPreference(key: CreationPickerMenuPreference.self, value: .bounds) { anchor in
             guard open else { return nil }
-            return CreationPickerMenu(id: label, anchor: anchor) { width, rows in
+            return CreationPickerMenu(id: label, anchor: anchor, dismiss: dismiss) { width, rows in
                 AnyView(CreationPickerOptions(selection: $selection, values: values, title: title,
                                               width: width, rows: rows, dismiss: dismiss))
             }

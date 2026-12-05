@@ -127,10 +127,10 @@ private struct FocusIconPicker: View {
         }.buttonStyle(.plain).accessibilityLabel("分类图标")
             .anchorPreference(key: CreationPickerMenuPreference.self, value: .bounds) { anchor in
                 guard open else { return nil }
-                return CreationPickerMenu(id: "focus-icon", anchor: anchor) { _, rows in
+                return CreationPickerMenu(id: "focus-icon", anchor: anchor, preferredWidth: 230, dismiss: { open = false }) { width, rows in
                     AnyView(ResultFilterPanel(selection: selection,
                                               options: ResultFilterPanel.matches(icons.map { .init(id: $0.0, title: $0.1, symbol: $0.0) }, query: query),
-                                              query: $query, searchPlaceholder: "搜索图标…", width: 230, maximumVisibleRows: rows,
+                                              query: $query, searchPlaceholder: "搜索图标…", width: width, maximumVisibleRows: rows,
                                               choose: { selection = $0.id; open = false }, dismiss: { open = false })
                         .modifier(LauncherMenuSurface(open: true)))
                 }
@@ -160,7 +160,7 @@ private struct FocusDurationPicker: View {
             }
         }.anchorPreference(key: CreationPickerMenuPreference.self, value: .bounds) { anchor in
             guard open else { return nil }
-            return CreationPickerMenu(id: "focus-duration", anchor: anchor) { width, rows in
+            return CreationPickerMenu(id: "focus-duration", anchor: anchor, dismiss: { open = false }) { width, rows in
                 AnyView(ResultFilterPanel(selection: text, options: options, query: $query,
                                           searchPlaceholder: "输入时长：45 min、1:30、until 6pm", width: width, maximumVisibleRows: rows,
                                           choose: { text = $0.id; open = false }, dismiss: { open = false })
@@ -223,19 +223,11 @@ private struct FocusTargets: View {
             }
         }.anchorPreference(key: CreationPickerMenuPreference.self, value: .bounds) { anchor in
             guard open else { return nil }
-            return CreationPickerMenu(id: "focus-targets", anchor: anchor) { width, rows in
-                AnyView(ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 3) {
-                            ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
-                                LauncherMenuRow(title: option.title, symbol: option.symbol, selected: index == highlighted,
-                                                style: .filter, iconPath: option.iconPath, activate: { choose(option) },
-                                                highlight: { highlighted = index }) { EmptyView() }.id(index)
-                            }
-                            if options.isEmpty { Text("没有匹配项，输入完整域名以添加网站").foregroundStyle(.secondary).padding(12) }
-                        }.padding(8)
-                    }.onChange(of: highlighted) { _, value in proxy.scrollTo(value) }
-                }.frame(width: width, height: CGFloat(min(rows, max(1, options.count))) * 43 + 16)
+            return CreationPickerMenu(id: "focus-targets", anchor: anchor, dismiss: { open = false }) { width, rows in
+                AnyView(ResultFilterPanel(selection: "", options: options, query: $query,
+                                          searchPlaceholder: "搜索应用、网站或分类…", emptyTitle: "没有匹配项，输入完整域名以添加网站",
+                                          width: width, maximumVisibleRows: rows,
+                                          choose: choose, dismiss: { open = false })
                     .modifier(LauncherMenuSurface(open: true)))
             }
         }
@@ -260,7 +252,7 @@ private struct FocusTargets: View {
             applications += category.applications.filter { app in !applications.contains { $0.id == app.id } }
             websites += category.websites.filter { !websites.contains($0) }
         }
-        query = ""; highlighted = 0; inputFocused = true
+        query = ""; highlighted = 0; inputFocused = false
     }
 }
 
