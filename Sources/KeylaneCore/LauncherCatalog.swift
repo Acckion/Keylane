@@ -30,8 +30,9 @@ public enum ApplicationCatalog {
                 iterator.skipDescendants()
                 let canonical = target.resolvingSymlinksInPath().standardizedFileURL
                 guard !excluded.contains(url.path), !excluded.contains(canonical.path), found[canonical.path] == nil,
-                      Bundle(url: canonical)?.bundleIdentifier != nil else { continue }
-                found[canonical.path] = CatalogApplication(url: canonical, identity: ApplicationIdentity(url: canonical, preferredLanguages: languages))
+                      let info = installedInfo(canonical) else { continue }
+                let identity = ApplicationIdentity(url: canonical, preferredLanguages: languages, installedInfo: info)
+                found[canonical.path] = CatalogApplication(url: canonical, identity: identity)
             }
         }
         return found.values.sorted {
@@ -39,6 +40,22 @@ public enum ApplicationCatalog {
             return comparison == .orderedSame ? $0.id < $1.id : comparison == .orderedAscending
         }
     }
+
+    /// An installer can create the .app directory long before publishing Info.plist.
+    /// Do not let a process-cached Bundle stand in for the current installation.
+    private static func installedInfo(_ bundle: URL) -> [String: Any]? {
+        for relative in ["Contents/Info.plist", "Info.plist"] {
+            let infoURL = bundle.appendingPathComponent(relative)
+            guard let values = try? infoURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true, let size = values.fileSize, (1...2_097_152).contains(size),
+                  let data = try? Data(contentsOf: infoURL), data.count <= 2_097_152,
+                  let info = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
+                  let id = info["CFBundleIdentifier"] as? String, !id.isEmpty else { continue }
+            return info
+        }
+        return nil
+    }
+
 }
 public struct Shortcut: Codable, Equatable, Hashable {
     public var key: UInt32
