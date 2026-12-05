@@ -59,11 +59,11 @@ final class LauncherGlassView: NSGlassEffectView {
 /// Overlay content may be clipped, but the material's optical rim must not be
 /// clipped by an enclosing layer. Compact and expanded Launcher share this host.
 final class LauncherGlassHostView: NSView {
-    let glass = LauncherGlassView(frame: .zero)
+    lazy var glass = LauncherGlassView(frame: .zero)
     private let canvasWidth: NSLayoutConstraint?
     private let canvasHeight: NSLayoutConstraint?
 
-    init(content: NSView, canvasSize: NSSize? = nil) {
+    init(content: NSView, canvasSize: NSSize? = nil, includesGlass: Bool = true) {
         canvasWidth = canvasSize.map { content.widthAnchor.constraint(equalToConstant: $0.width) }
         canvasHeight = canvasSize.map { content.heightAnchor.constraint(equalToConstant: $0.height) }
         super.init(frame: .zero)
@@ -73,19 +73,19 @@ final class LauncherGlassHostView: NSView {
         layer?.masksToBounds = false
         let contentClip = NSView()
         contentClip.wantsLayer = true
-        contentClip.layer?.cornerRadius = VisualStyle.launcherCornerRadius
+        contentClip.layer?.cornerRadius = includesGlass ? VisualStyle.launcherCornerRadius : 0
         contentClip.layer?.cornerCurve = .continuous
         contentClip.layer?.masksToBounds = true
-        addSubview(glass)
+        if includesGlass { addSubview(glass) }
         addSubview(contentClip)
         contentClip.addSubview(content)
-        for (child, parent) in [(glass as NSView, self), (contentClip, self)] {
+        for child in subviews {
             child.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                child.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
-                child.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
-                child.topAnchor.constraint(equalTo: parent.topAnchor),
-                child.bottomAnchor.constraint(equalTo: parent.bottomAnchor)
+                child.leadingAnchor.constraint(equalTo: self.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: self.trailingAnchor),
+                child.topAnchor.constraint(equalTo: self.topAnchor),
+                child.bottomAnchor.constraint(equalTo: self.bottomAnchor)
             ])
         }
         // Clip and native glass follow the window. The hosting view stays top-aligned

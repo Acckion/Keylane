@@ -23,15 +23,15 @@ let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 760, height: 61
 window.isReleasedWhenClosed = false
 window.isOpaque = false; window.backgroundColor = .clear
 let hosting = NSHostingView(rootView:
-    CompactLauncherBar(model: model, separation: 1, interactive: true, glassOpacity: 1) {
+    CompactLauncherBar(model: model, separation: 1, interactive: true) {
         TextField("搜索应用、文件和命令…", text: .constant(""))
             .textFieldStyle(.plain).padding(.horizontal, 19).frame(height: 61)
     }
+    .background { LauncherGlassSurface(separation: 1, interactive: true, height: VisualStyle.launcherTopInset) }
     .frame(width: VisualStyle.launcherWidth, height: VisualStyle.launcherExpandedHeight, alignment: .top))
 hosting.sizingOptions = []
 let compactHost = LauncherGlassHostView(content: hosting,
-    canvasSize: NSSize(width: VisualStyle.launcherWidth, height: VisualStyle.launcherExpandedHeight))
-compactHost.glass.alphaValue = 0
+    canvasSize: NSSize(width: VisualStyle.launcherWidth, height: VisualStyle.launcherExpandedHeight), includesGlass: false)
 window.contentView = compactHost
 window.makeKeyAndOrderFront(nil)
 pump(0.2)
@@ -89,7 +89,8 @@ for theme in [ThemeDefinition.builtins[0], ThemeDefinition.builtins[1], ThemeDef
     let scheme: ColorScheme = theme.appearance == .dark ? .dark : .light
     window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
     do {
-        let view = CompactLauncherBar(model: model, separation: 1, interactive: true, glassOpacity: 1) { Color.clear }
+        let view = CompactLauncherBar(model: model, separation: 1, interactive: true) { Color.clear }
+            .background { LauncherGlassSurface(separation: 1, interactive: true, height: 61) }
             .keylaneTheme(store: store, backgroundOpacity: 0)
             .environment(\.colorScheme, scheme)
         let image = bitmap(view, height: 61)
@@ -143,6 +144,17 @@ for theme in [ThemeDefinition.builtins[0], ThemeDefinition.builtins[1], ThemeDef
         }
     }
 }
+// Snapshot the actual shared surface across the handoff and at full height.
+// Check a clear corner and continuous fill down the center of the material.
+for height: CGFloat in [61, 90, 210, 470] {
+    let image = bitmap(LauncherGlassSurface(separation: 0, interactive: false, height: height)
+        .environment(\.keylaneTheme, ThemeDefinition.builtins[2]), height: height)
+    precondition(color(image, 2, 2, height: height).alphaComponent < 0.05)
+    for fraction: CGFloat in [0.25, 0.5, 0.75] {
+        precondition(color(image, 380, height * fraction, height: height).alphaComponent > 0.8,
+                     "Launcher surface lost its fill while growing")
+    }
+}
 window.orderOut(nil)
 print("PASS compact theme backgrounds: default dark/light, harbor/forest, transparent gaps, visible surfaces, clickable shortcuts, reduced transparency, and expanded reveal")
 
@@ -169,7 +181,7 @@ func compareViewport(fixed: Bool, scale: CGFloat) {
     let content = NSHostingView(rootView: ResizeFixture())
     content.sizingOptions = []
     let host = LauncherGlassHostView(content: content,
-        canvasSize: fixed ? NSSize(width: width, height: height) : nil)
+        canvasSize: fixed ? NSSize(width: width, height: height) : nil, includesGlass: !fixed)
     fixtureWindow.contentView = host
     fixtureWindow.orderFront(nil)
     defer { fixtureWindow.orderOut(nil) }
@@ -181,7 +193,8 @@ func compareViewport(fixed: Bool, scale: CGFloat) {
         host.layoutSubtreeIfNeeded()
         let canvas = content.convert(content.bounds, to: host)
         precondition(abs(canvas.maxY - host.bounds.maxY) < 1, "canvas top drifted during resize")
-        precondition(abs(host.glass.frame.height - host.bounds.height) < 1, "native glass did not track window")
+        if !fixed { precondition(abs(host.glass.frame.height - host.bounds.height) < 1, "native glass did not track window") }
+        else { precondition(host.glass.superview == nil, "Launcher unexpectedly mounted a second glass surface") }
         precondition(abs(host.bounds.height - visible) < 1, "window hit bounds did not track resize")
         if fixed {
             precondition(abs(canvas.width - width) < 1 && abs(canvas.height - height) < 1, "list viewport was resized")

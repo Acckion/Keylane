@@ -46,13 +46,10 @@ final class Model: ObservableObject {
     var isCompact: Bool { windowMode == "compact" && pageID == .root && query.isEmpty && !compactExpanded && footerFeedback.current == nil }
     let launcherResize = LauncherResizePresentation(height: VisualStyle.launcherExpandedHeight, compactHeight: VisualStyle.launcherTopInset,
         footerHeight: VisualStyle.launcherTopInset + VisualStyle.launcherBottomInset)
-    let launcherGlassOpacity = CurrentValueSubject<CGFloat, Never>(1)
     var presentedLauncherHeight: CGFloat { launcherResize.height }
     var compactBarMergeProgress: CGFloat { launcherResize.merge }
     func presentLauncherGeometry(height: CGFloat, merge: CGFloat) {
         launcherResize.update(height: height, merge: merge)
-        let opacity = Self.launcherBackdropOpacity(at: height)
-        if opacity != launcherGlassOpacity.value { launcherGlassOpacity.send(opacity) }
     }
     enum LauncherPageSwipe {
         case drag(CGFloat)
@@ -1148,7 +1145,6 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func prepareUIResources() { ResourceCaches.setBackground(memoryConstrained) }
     private var restingLauncherFrame: NSRect?
-    private var launcherGlassSubscription: AnyCancellable?
     private var pageScroll = HorizontalScrollSelection()
     private var pageScrollSample: TimeInterval?
     private var pageScrollVelocity: CGFloat = 0
@@ -1191,10 +1187,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let hosting = NSHostingView(rootView: Launcher(model: model))
         // The panel owns the viewport, including fractional interface scales.
         hosting.sizingOptions = []
-        let backing = LauncherGlassHostView(content: hosting, canvasSize: model.launcherCanvasSize)
-        launcherGlassSubscription = model.launcherGlassOpacity.sink { [weak backing] opacity in
-            backing?.glass.alphaValue = opacity
-        }
+        let backing = LauncherGlassHostView(content: hosting, canvasSize: model.launcherCanvasSize, includesGlass: false)
         window.contentView = backing; window.isReleasedWhenClosed = false; window.center()
         window.delegate = self
         dragGuides = LauncherDragGuides(window: window)

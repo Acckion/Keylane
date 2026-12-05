@@ -46,9 +46,7 @@ struct CompactLauncherBar<Search: View>: View, Animatable {
     let model: Model
     var separation: CGFloat
     let interactive: Bool
-    let glassOpacity: CGFloat
     @ViewBuilder let search: () -> Search
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var animatableData: CGFloat {
         get { separation }
@@ -56,57 +54,14 @@ struct CompactLauncherBar<Search: View>: View, Animatable {
     }
 
     var body: some View {
-        let shortcuts = CompactLauncherShortcut.allCases
-        let progress = range(separation, from: 0, to: 1)
-        let diameter = CompactLauncherButtonGeometry.diameter
-        let pitch = CompactLauncherButtonGeometry.pitch
-        let width = VisualStyle.launcherWidth
-        let searchWidth = width - CGFloat(shortcuts.count) * pitch * progress
-
-        let buttons = shortcuts.enumerated().map { index, shortcut in
-            let delay = CGFloat(index) * 0.12
-            let travel = range(progress, from: 0.12 + delay, to: 0.82 + delay / 2)
-            let target = CompactLauncherButtonGeometry.offset(for: index)
-            let origin = min(width - diameter, searchWidth - diameter * 0.65)
-            return ButtonLayout(
-                id: shortcut.id, title: shortcut.title, symbol: shortcut.symbol,
-                offset: origin + (target - origin) * travel, scale: 0.24 + 0.76 * travel,
-                opacity: interactive
-                    ? range(progress, from: 0.08 + delay, to: 0.25 + delay)
-                    : range(progress, from: 0.39 + delay / 2, to: 0.72 + delay / 2),
-                glyphOpacity: range(progress, from: 0.68 + delay / 2, to: 1)
-            )
-        }
+        let layout = CompactLauncherLayout(separation: separation, interactive: interactive)
+        let diameter = layout.diameter
 
         ZStack(alignment: .topLeading) {
-            // Glass samples the backdrop. Keep the text editor and glyphs out
-            // of its compositing pass so the placeholder and caret stay crisp.
-            // Keep the morph as controls approach, but stop blending before they settle
-            // into their 8-point gaps. Use presentation progress so reversals stay smooth.
-            GlassEffectContainer(spacing: 12 * (1 - range(progress, from: 0.88, to: 1))) {
-                ZStack(alignment: .topLeading) {
-                    if glassOpacity > 0 {
-                        CompactLauncherMaterial(shape: Capsule(), width: searchWidth, height: diameter, reduceTransparency: reduceTransparency)
-                            .opacity(glassOpacity)
-                    }
-                    if progress > 0 {
-                        ForEach(buttons) { button in
-                            CompactLauncherMaterial(shape: Circle(), width: diameter, height: diameter, reduceTransparency: reduceTransparency)
-                                .scaleEffect(button.scale)
-                                .opacity(button.opacity)
-                                .offset(x: button.offset)
-                        }
-                    }
-                }
-                .frame(width: width, height: diameter, alignment: .topLeading)
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            search().frame(width: layout.searchWidth)
 
-            search().frame(width: searchWidth)
-
-            if progress > 0 {
-                ForEach(buttons) { button in
+            if layout.progress > 0 {
+                ForEach(layout.buttons) { button in
                     Button {
                         model.runCommand(button.id, origin: .search, usageKey: button.id.rawValue)
                     } label: {
@@ -134,10 +89,40 @@ struct CompactLauncherBar<Search: View>: View, Animatable {
                 }
             }
         }
-        .frame(width: width, height: diameter, alignment: .topLeading)
+        .frame(width: layout.width, height: diameter, alignment: .topLeading)
+    }
+}
+
+/// Positions material and hit targets from the same compact progress.
+private struct CompactLauncherLayout {
+    let separation: CGFloat
+    let interactive: Bool
+    let diameter = CompactLauncherButtonGeometry.diameter
+    let width = VisualStyle.launcherWidth
+    var progress: CGFloat { range(separation, from: 0, to: 1) }
+    var searchWidth: CGFloat {
+        width - CGFloat(CompactLauncherShortcut.allCases.count) * CompactLauncherButtonGeometry.pitch * progress
+    }
+    var buttons: [ButtonLayout] {
+        let shortcuts = CompactLauncherShortcut.allCases
+
+        return shortcuts.enumerated().map { index, shortcut in
+            let delay = CGFloat(index) * 0.12
+            let travel = range(progress, from: 0.12 + delay, to: 0.82 + delay / 2)
+            let target = CompactLauncherButtonGeometry.offset(for: index)
+            let origin = min(width - diameter, searchWidth - diameter * 0.65)
+            return ButtonLayout(
+                id: shortcut.id, title: shortcut.title, symbol: shortcut.symbol,
+                offset: origin + (target - origin) * travel, scale: 0.24 + 0.76 * travel,
+                opacity: interactive
+                    ? range(progress, from: 0.08 + delay, to: 0.25 + delay)
+                    : range(progress, from: 0.39 + delay / 2, to: 0.72 + delay / 2),
+                glyphOpacity: range(progress, from: 0.68 + delay / 2, to: 1)
+            )
+        }
     }
 
-    private struct ButtonLayout: Identifiable {
+    struct ButtonLayout: Identifiable {
         let id: CommandID
         let title: String
         let symbol: String
@@ -147,8 +132,44 @@ struct CompactLauncherBar<Search: View>: View, Animatable {
         let glyphOpacity: CGFloat
     }
 
-    private func range(_ value: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
+    func range(_ value: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
         min(1, max(0, (value - start) / (end - start)))
+    }
+}
+
+/// The main surface keeps its identity from the compact capsule to the expanded panel.
+/// It lives behind the page canvas so horizontal navigation moves only its contents.
+struct LauncherGlassSurface: View, Animatable {
+    var separation: CGFloat
+    let interactive: Bool
+    let height: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var animatableData: CGFloat {
+        get { separation }
+        set { separation = newValue }
+    }
+
+    var body: some View {
+        let layout = CompactLauncherLayout(separation: separation, interactive: interactive)
+        GlassEffectContainer(spacing: 12 * (1 - layout.range(layout.progress, from: 0.88, to: 1))) {
+            ZStack(alignment: .topLeading) {
+                CompactLauncherMaterial(shape: RoundedRectangle(cornerRadius: layout.diameter / 2),
+                                        width: layout.searchWidth, height: height, reduceTransparency: reduceTransparency)
+                if layout.progress > 0 {
+                    ForEach(layout.buttons) { button in
+                        CompactLauncherMaterial(shape: Circle(), width: layout.diameter, height: layout.diameter,
+                                                reduceTransparency: reduceTransparency)
+                            .scaleEffect(button.scale)
+                            .opacity(button.opacity)
+                            .offset(x: button.offset)
+                    }
+                }
+            }
+            .frame(width: layout.width, height: height, alignment: .topLeading)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
