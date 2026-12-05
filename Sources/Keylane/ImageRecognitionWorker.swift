@@ -1,28 +1,65 @@
 import Darwin
 import Foundation
+import ImageIO
 import KeylaneCore
 import Vision
 
 /// A private, byte-only transport. The child never receives a file path, a
 /// bookmark, a database handle or access to the pasteboard.
-enum ClipboardOCRWorkerEntry {
-    static let argument = "--clipboard-ocr-worker"
+enum ImageRecognitionWorkerEntry {
+    static let argument = "--image-recognition-worker"
     static let maximumImageBytes = 64 * 1024 * 1024
-    fileprivate static let maximumReplyBytes = 1024 * 1024
+    fileprivate static let maximumReplyBytes = 2 * 1024 * 1024
+
+    fileprivate enum Operation: UInt8 {
+        case fastOCR, accurateOCR, qr, fastThumbnailOCR, accurateThumbnailOCR
+
+        init(mode: ImageTextRecognition, accurate: Bool, thumbnail: Bool) {
+            switch (mode, thumbnail, accurate) {
+            case (.qr, _, _): self = .qr
+            case (.ocr, true, true): self = .accurateThumbnailOCR
+            case (.ocr, true, false): self = .fastThumbnailOCR
+            case (.ocr, false, true): self = .accurateOCR
+            case (.ocr, false, false): self = .fastOCR
+            }
+        }
+
+        func recognize(_ data: Data, work: ImageTextRecognitionWork = .init()) throws -> String {
+            let handler: VNImageRequestHandler
+            if self == .fastThumbnailOCR || self == .accurateThumbnailOCR {
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+                    throw OCRWorkerError.invalidImage
+                }
+                handler = try Self.thumbnailHandler(source)
+            } else {
+                handler = VNImageRequestHandler(data: data)
+            }
+            return try (self == .qr ? ImageTextRecognition.qr : .ocr).recognize(
+                in: handler, accurate: self == .accurateOCR || self == .accurateThumbnailOCR, work: work)
+        }
+
+        static func thumbnailHandler(_ source: CGImageSource) throws -> VNImageRequestHandler {
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2560
+            ] as CFDictionary) else { throw OCRWorkerError.invalidImage }
+            return VNImageRequestHandler(cgImage: image)
+        }
+    }
 
     static func run() -> Never {
         let input = FileHandle.standardInput
         let output = FileHandle.standardOutput
         do {
             while let header = try OCRFrame.read(input, count: 1, allowingEOF: true) {
-                guard let mode = header.first, mode <= 1 else { exit(2) }
+                guard let code = header.first, let operation = Operation(rawValue: code) else { exit(2) }
                 try autoreleasepool {
                     let image = try OCRFrame.readPayload(input, limit: maximumImageBytes)
                     let reply: Data
                     do {
-                        let text = try LocalImageTextRecognition.ocr.recognize(
-                            in: VNImageRequestHandler(data: image), accurate: mode == 1)
-                        let encoded = Data(text.prefix(100_000).utf8)
+                        let text = try operation.recognize(image)
+                        let encoded = Data(text.utf8)
                         guard encoded.count < maximumReplyBytes else { throw OCRWorkerError.invalidFrame }
                         reply = Data([0]) + encoded
                     } catch {
@@ -37,7 +74,7 @@ enum ClipboardOCRWorkerEntry {
 }
 
 private enum OCRWorkerError: Error {
-    case invalidFrame, disconnected, unavailable, recognitionFailed
+    case invalidFrame, invalidImage, disconnected, unavailable, recognitionFailed
 }
 
 private enum OCRFrame {
@@ -72,8 +109,10 @@ private enum OCRFrame {
 
 /// Serializes OCR calls and owns one lazily launched child. An interrupted
 /// request retires the channel before another request is allowed to start.
-final class ClipboardOCRWorker: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "org.keylane.clipboard.ocr-process", qos: .utility)
+final class ImageRecognitionWorker: @unchecked Sendable {
+    static let shared = ImageRecognitionWorker()
+    private typealias Operation = ImageRecognitionWorkerEntry.Operation
+    private let queue = DispatchQueue(label: "org.keylane.image-recognition-process", qos: .utility)
     private let executable: URL?
     private let arguments: [String]
     private let idleDelay: TimeInterval
@@ -82,7 +121,7 @@ final class ClipboardOCRWorker: @unchecked Sendable {
     private var idle: DispatchWorkItem?
 
     init(executable: URL? = Bundle.main.executableURL,
-         arguments: [String] = [ClipboardOCRWorkerEntry.argument],
+         arguments: [String] = [ImageRecognitionWorkerEntry.argument],
          idleDelay: TimeInterval = 20, timeout: TimeInterval = 30) {
         self.executable = executable
         self.arguments = arguments
@@ -90,8 +129,45 @@ final class ClipboardOCRWorker: @unchecked Sendable {
         self.timeout = timeout
     }
 
-    func recognize(_ image: Data, accurate: Bool, work: ImageTextRecognitionWork) throws -> String {
-        guard !image.isEmpty, image.count <= ClipboardOCRWorkerEntry.maximumImageBytes else {
+    func recognize(_ image: Data, mode: ImageTextRecognition = .ocr, accurate: Bool,
+                   work: ImageTextRecognitionWork) throws -> String {
+        guard !work.cancelled else { throw CancellationError() }
+        let operation = Operation(mode: mode, accurate: accurate, thumbnail: false)
+        if image.count > ImageRecognitionWorkerEntry.maximumImageBytes {
+            return try operation.recognize(image, work: work)
+        }
+        return try send(image, operation: operation, work: work)
+    }
+
+    /// Authorization, cloud policy and identity checks stay at the call site.
+    /// Pass only image bytes to the worker, not the URL or its access grant.
+    func recognize(file: URL, mode: ImageTextRecognition = .ocr, accurate: Bool, thumbnail: Bool = false,
+                   work: ImageTextRecognitionWork) throws -> String {
+        guard !work.cancelled else { throw CancellationError() }
+        let limit = ImageRecognitionWorkerEntry.maximumImageBytes
+        let operation = Operation(mode: mode, accurate: accurate, thumbnail: thumbnail)
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        if try handle.seekToEnd() <= UInt64(limit) {
+            try handle.seek(toOffset: 0)
+            if let data = try handle.read(upToCount: limit + 1), data.count <= limit {
+                return try send(data, operation: operation, work: work)
+            }
+        }
+        // Keep the existing behavior for files too large for the local IPC budget.
+        guard !work.cancelled else { throw CancellationError() }
+        let handler: VNImageRequestHandler
+        if thumbnail && mode == .ocr {
+            guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { throw OCRWorkerError.invalidImage }
+            handler = try Operation.thumbnailHandler(source)
+        } else {
+            handler = VNImageRequestHandler(url: file)
+        }
+        return try mode.recognize(in: handler, accurate: accurate, work: work)
+    }
+
+    private func send(_ image: Data, operation: Operation, work: ImageTextRecognitionWork) throws -> String {
+        guard !image.isEmpty, image.count <= ImageRecognitionWorkerEntry.maximumImageBytes else {
             throw OCRWorkerError.invalidFrame
         }
         return try queue.sync {
@@ -112,9 +188,9 @@ final class ClipboardOCRWorker: @unchecked Sendable {
                     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timer)
                     let result = Result {
                         try work.withCancellationHandler({ request.interrupt(.cancelled) }) {
-                            try active.channel.write(contentsOf: Data([accurate ? 1 : 0]))
+                            try active.channel.write(contentsOf: Data([operation.rawValue]))
                             try OCRFrame.writePayload(active.channel, data: image)
-                            return try OCRFrame.readPayload(active.channel, limit: ClipboardOCRWorkerEntry.maximumReplyBytes)
+                            return try OCRFrame.readPayload(active.channel, limit: ImageRecognitionWorkerEntry.maximumReplyBytes)
                         }
                     }
                     let interruption = request.finish()

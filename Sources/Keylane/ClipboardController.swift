@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import ImageIO
-import Vision
 import UniformTypeIdentifiers
 import KeylaneCore
 
@@ -122,7 +121,6 @@ final class ClipboardController: ObservableObject {
     private let previewWorker = DispatchQueue(label: "org.keylane.clipboard.preview", qos: .userInitiated)
     private let listPreviewWorker = DispatchQueue(label: "org.keylane.clipboard.list-preview", qos: .utility)
     private let ocrWorker = DispatchQueue(label: "org.keylane.clipboard.ocr", qos: .utility)
-    private let backgroundOCR = ClipboardOCRWorker()
     private var backgroundOCRWork: ImageTextRecognitionWork?
     private let storageDirectory: URL
     private var runtime: ImageTextRecognitionWork?
@@ -1278,58 +1276,24 @@ final class ClipboardController: ObservableObject {
         }
     }
 
-    private static func imageRequest(for detail: ClipDetail, file: URL?) throws -> VNImageRequestHandler {
-        if let file, FileManager.default.fileExists(atPath: file.path) { return VNImageRequestHandler(url: file) }
-        if let representation = imageRepresentation(detail) { return VNImageRequestHandler(data: representation.data) }
-        throw ClipboardError.missingAttachment
-    }
-
     private func recognizedText(from detail: ClipDetail, mode: ImageTextRecognition, accurate: Bool, runtime: ImageTextRecognitionWork) throws -> String {
         let files = files(for: detail)
         return try withExtendedLifetime(files) {
-            let handler = try Self.imageRequest(for: detail, file: files.urls.first)
-            return try mode.recognize(in: handler, accurate: accurate, work: runtime)
+            if let file = files.urls.first, FileManager.default.fileExists(atPath: file.path) {
+                return try ImageRecognitionWorker.shared.recognize(file: file, mode: mode, accurate: accurate, work: runtime)
+            }
+            if let representation = Self.imageRepresentation(detail) {
+                return try ImageRecognitionWorker.shared.recognize(representation.data, mode: mode, accurate: accurate, work: runtime)
+            }
+            throw ClipboardError.missingAttachment
         }
     }
 
     private func stopBackgroundOCR() {
         backgroundOCRWork?.cancel()
         backgroundOCRWork = nil
-        backgroundOCR.stop()
-    }
-
-    private func backgroundRecognizedText(from detail: ClipDetail, accurate: Bool, work: ImageTextRecognitionWork) throws -> String {
-        guard !work.cancelled else { throw CancellationError() }
-        let files = files(for: detail)
-        return try withExtendedLifetime(files) {
-            let limit = ClipboardOCRWorkerEntry.maximumImageBytes
-            let image: Data
-            if let file = files.urls.first, FileManager.default.fileExists(atPath: file.path) {
-                let handle = try FileHandle(forReadingFrom: file)
-                defer { try? handle.close() }
-                let size = try handle.seekToEnd()
-                if size > UInt64(limit) {
-                    return try ImageTextRecognition.ocr.recognize(
-                        in: VNImageRequestHandler(url: file), accurate: accurate, work: work)
-                }
-                try handle.seek(toOffset: 0)
-                guard let data = try handle.read(upToCount: limit + 1), !data.isEmpty else {
-                    throw ClipboardError.missingAttachment
-                }
-                image = data
-            } else if let representation = Self.imageRepresentation(detail) {
-                image = representation.data
-            } else {
-                throw ClipboardError.missingAttachment
-            }
-            // Preserve the old behavior for unusual files too large for IPC.
-            // All normal history images use the isolated path.
-            guard image.count <= limit else {
-                let handler = try Self.imageRequest(for: detail, file: files.urls.first)
-                return try ImageTextRecognition.ocr.recognize(in: handler, accurate: accurate, work: work)
-            }
-            return try backgroundOCR.recognize(image, accurate: accurate, work: work)
-        }
+        // Closing is queued behind any other module's active request.
+        ImageRecognitionWorker.shared.stop()
     }
 
     private func requestOCRScan() {
@@ -1405,9 +1369,7 @@ final class ClipboardController: ObservableObject {
         do {
             guard let detail = try worker.sync(execute: { try store?.detail(id: candidate.id) }),
                   !detail.item.hasOCR, detail.item.copiedAt == candidate.copiedAt else { return false }
-            let text: String
-            if let background { text = try backgroundRecognizedText(from: detail, accurate: accurate, work: background) }
-            else { text = try recognizedText(from: detail, mode: .ocr, accurate: accurate, runtime: runtime) }
+            let text = try recognizedText(from: detail, mode: .ocr, accurate: accurate, runtime: background ?? runtime)
             guard !text.isEmpty else { return false }
             return try worker.sync {
                 guard !runtime.cancelled, background?.cancelled != true else { return false }

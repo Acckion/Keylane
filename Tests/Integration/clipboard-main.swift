@@ -5,7 +5,7 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import KeylaneCore
 
-if CommandLine.arguments.dropFirst() == [ClipboardOCRWorkerEntry.argument] { ClipboardOCRWorkerEntry.run() }
+if CommandLine.arguments.dropFirst() == [ImageRecognitionWorkerEntry.argument] { ImageRecognitionWorkerEntry.run() }
 if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--ocr-worker-fixture" {
     let behavior = CommandLine.arguments[2]
     let marker = URL(fileURLWithPath: CommandLine.arguments[3])
@@ -13,7 +13,7 @@ if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--ocr-worker-f
     try String(getpid()).write(to: marker, atomically: true, encoding: .utf8)
     if behavior == "crash-once", !wasStarted { exit(3) }
     if behavior == "hang" { while true { Thread.sleep(forTimeInterval: 1) } }
-    ClipboardOCRWorkerEntry.run()
+    ImageRecognitionWorkerEntry.run()
 }
 
 
@@ -459,8 +459,8 @@ let searchPNG = searchBitmap.representation(using: .png, properties: [:])!
 func testOCRWorker(_ png: Data) throws {
     func marker(_ name: String) -> URL { root.appendingPathComponent("ocr-worker-" + name) }
     func pid(_ marker: URL) throws -> Int32 { Int32(try String(contentsOf: marker, encoding: .utf8))! }
-    func fixture(_ behavior: String, _ marker: URL, idle: TimeInterval = 2, timeout: TimeInterval = 30) -> ClipboardOCRWorker {
-        ClipboardOCRWorker(arguments: ["--ocr-worker-fixture", behavior, marker.path], idleDelay: idle, timeout: timeout)
+    func fixture(_ behavior: String, _ marker: URL, idle: TimeInterval = 2, timeout: TimeInterval = 30) -> ImageRecognitionWorker {
+        ImageRecognitionWorker(arguments: ["--ocr-worker-fixture", behavior, marker.path], idleDelay: idle, timeout: timeout)
     }
     let recoveryMarker = marker("recover")
     let recovering = fixture("crash-once", recoveryMarker)
