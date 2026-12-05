@@ -5,6 +5,19 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import KeylaneCore
 
+if CommandLine.arguments.dropFirst() == [ClipboardOCRWorkerEntry.argument] { ClipboardOCRWorkerEntry.run() }
+if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--ocr-worker-fixture" {
+    let behavior = CommandLine.arguments[2]
+    let marker = URL(fileURLWithPath: CommandLine.arguments[3])
+    let wasStarted = FileManager.default.fileExists(atPath: marker.path)
+    try String(getpid()).write(to: marker, atomically: true, encoding: .utf8)
+    if behavior == "crash-once", !wasStarted { exit(3) }
+    if behavior == "hang" { while true { Thread.sleep(forTimeInterval: 1) } }
+    ClipboardOCRWorkerEntry.run()
+}
+
+
+
 ResourceCaches.setBackground(false)
 
 final class PreviewFixtureProtocol: URLProtocol {
@@ -442,6 +455,57 @@ NSRect(x: 0, y: 0, width: 900, height: 175).fill()
 ])
 NSGraphicsContext.restoreGraphicsState()
 let searchPNG = searchBitmap.representation(using: .png, properties: [:])!
+// Exercise the actual framed client and worker with only the synthetic image.
+func testOCRWorker(_ png: Data) throws {
+    func marker(_ name: String) -> URL { root.appendingPathComponent("ocr-worker-" + name) }
+    func pid(_ marker: URL) throws -> Int32 { Int32(try String(contentsOf: marker, encoding: .utf8))! }
+    func fixture(_ behavior: String, _ marker: URL, idle: TimeInterval = 2, timeout: TimeInterval = 30) -> ClipboardOCRWorker {
+        ClipboardOCRWorker(arguments: ["--ocr-worker-fixture", behavior, marker.path], idleDelay: idle, timeout: timeout)
+    }
+    let recoveryMarker = marker("recover")
+    let recovering = fixture("crash-once", recoveryMarker)
+    let expected = try recovering.recognize(png, accurate: true, work: .init())
+    precondition(expected.contains("剪贴板文字测试"))
+    let first = try pid(recoveryMarker)
+    let warm = try recovering.recognize(png, accurate: true, work: .init())
+    let second = try pid(recoveryMarker)
+    precondition(warm == expected && first == second)
+    wait("OCR worker exits when idle") { kill(first, 0) != 0 && errno == ESRCH }
+    let again = try recovering.recognize(png, accurate: true, work: .init())
+    let restarted = try pid(recoveryMarker)
+    precondition(again == expected && restarted != first)
+    recovering.stop()
+    wait("OCR worker stops with its owner") { kill(restarted, 0) != 0 && errno == ESRCH }
+
+    let timeoutMarker = marker("timeout")
+    let stalled = fixture("hang", timeoutMarker, timeout: 0.5)
+    do {
+        _ = try stalled.recognize(png, accurate: true, work: .init())
+        preconditionFailure("hanging worker did not time out")
+    } catch LocalImageTextRecognition.Failure.timeLimit {}
+    let timedOut = try pid(timeoutMarker)
+    precondition(kill(timedOut, 0) != 0 && errno == ESRCH)
+
+    let cancelMarker = marker("cancel")
+    let cancellable = fixture("hang", cancelMarker)
+    let token = ImageTextRecognitionWork()
+    let reply = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        defer { reply.signal() }
+        do {
+            _ = try cancellable.recognize(png, accurate: true, work: token)
+            preconditionFailure("cancelled OCR returned a result")
+        } catch is CancellationError {} catch { preconditionFailure("expected cancellation") }
+    }
+    wait("OCR worker started before cancellation") { FileManager.default.fileExists(atPath: cancelMarker.path) }
+    let cancelled = try pid(cancelMarker)
+    token.cancel()
+    precondition(reply.wait(timeout: .now() + 3) == .success)
+    precondition(kill(cancelled, 0) != 0 && errno == ESRCH)
+    print("PASS OCR worker framing, single crash retry, warm reuse, idle expiration, relaunch, stop, timeout and cancellation")
+}
+try testOCRWorker(searchPNG)
+
 let searchImageFile = root.appendingPathComponent("legacy-image.png")
 try searchPNG.write(to: searchImageFile)
 let rawID = try searchStore.capture(.image(searchPNG))

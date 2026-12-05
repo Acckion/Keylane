@@ -46,6 +46,7 @@ public enum LocalImageTextRecognition: Sendable {
 public final class ImageTextRecognitionWork: @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
+    private var cancellationHandlers: [UUID: () -> Void] = [:]
     private var visionRequest: VNRequest?
     public var cancelled: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
 
@@ -55,8 +56,21 @@ public final class ImageTextRecognitionWork: @unchecked Sendable {
         lock.lock()
         stopped = true
         let request = visionRequest
+        let handlers = cancellationHandlers
+        cancellationHandlers.removeAll()
         lock.unlock()
         request?.cancel()
+        for handler in handlers.values { handler() }
+    }
+
+    public func withCancellationHandler<T>(_ handler: @escaping () -> Void, _ body: () throws -> T) throws -> T {
+        let id = UUID()
+        try lock.withLock {
+            guard !stopped else { throw CancellationError() }
+            cancellationHandlers[id] = handler
+        }
+        defer { lock.withLock { _ = cancellationHandlers.removeValue(forKey: id) } }
+        return try body()
     }
 
     public func perform(_ request: VNRequest, in handler: VNImageRequestHandler) throws {
