@@ -1532,16 +1532,20 @@ final class FileSearchController: ObservableObject {
         restoringIndex = false
         indexFailure = nil
         indexing = true; indexStatus = paths == nil ? "正在建立文件索引…" : "正在更新文件索引…"; inaccessible = []
-        // Real shallow notifications still reconcile removed/replaced paths, so
-        // keep the same transactional marks, but never persist the scratch rows.
+        // The shallow predicate still gates cursor retention; broader scans
+        // use the same scratch storage without changing recovery semantics.
         let shallowLiveScan = reason == "file-events" && startupVolumes == nil && !force
             && paths != nil && recursivePaths?.isEmpty == true
             && paths?.isDisjoint(with: config.roots) == true
-        // Mixed startup recovery can enumerate an entire unproved root even
-        // though the scan is reported as incremental. Its markers are scratch.
+        // Seen markers are needed only while this scan is alive. A cancelled
+        // or interrupted reconciliation is recovered by its guarded checkpoint,
+        // never by resuming scratch marks from a previous process.
         let revalidatesStartupBodies = startupVolumes != nil && paths != nil
+        // A real write can preserve size and mtime. Check identity only for
+        // explicit live paths, not every unchanged descendant of a repair.
+        let exactLiveTargets = reason == "file-events" && startupVolumes == nil ? paths ?? [] : []
         let session = FileScanSession(token: token, options: config,
-                                      usesTransientSeen: paths == nil || shallowLiveScan || revalidatesStartupBodies,
+                                      usesTransientSeen: true,
                                       protectsVolumeRecovery: usesNativeVolumeRecoveryForScan,
                                       revalidatesBodies: revalidatesStartupBodies)
         scanSession = session
@@ -1820,9 +1824,10 @@ final class FileSearchController: ObservableObject {
                                 let preparation: [Preparation] = canCertify ? try write { db in
                                     try staged.map { record in
                                         if session.supersedes(record.path) { return (false, nil) }
+                                        let revalidate = revalidatesStartupBodies || exactLiveTargets.contains(record.path)
                                         let needs = try db.needsContentProof(record, root: root, contentSearch: config.contentSearch,
-                                                                             force: force || revalidatesStartupBodies)
-                                        let candidate = needs && revalidatesStartupBodies && !force
+                                                                             force: force || revalidate)
+                                        let candidate = needs && revalidate && !force
                                             ? try db.verifiedBodyProof(path: record.path, root: root) : nil
                                         return (needs, candidate)
                                     }
@@ -1839,7 +1844,7 @@ final class FileSearchController: ObservableObject {
                                             guard !token.cancelled else { throw CancellationError() }
                                             try db.stagePreparedMetadata(record, root: root, epoch: epoch,
                                                                  contentSearch: config.contentSearch, force: force,
-                                                                 revalidateUnchangedBody: revalidatesStartupBodies,
+                                                                 revalidateUnchangedBody: revalidatesStartupBodies || exactLiveTargets.contains(record.path),
                                                                  wakeFromEvent: subtree == record.path, proof: proof,
                                                                  isCancelled: { token.cancelled })
                                             processed += 1
@@ -2117,7 +2122,7 @@ final class FileSearchController: ObservableObject {
                                 if let record = change.record {
                                     try db.stagePreparedMetadata(record, root: change.root, epoch: session.epoch,
                                                                  contentSearch: config.contentSearch,
-                                                                 revalidateUnchangedBody: session.revalidatesBodies,
+                                                                 revalidateUnchangedBody: session.revalidatesBodies || change.wakeFromEvent,
                                                                  wakeFromEvent: change.wakeFromEvent,
                                                                  proof: change.proof, isCancelled: { session.token.cancelled })
                                 } else {
@@ -2178,12 +2183,13 @@ final class FileSearchController: ObservableObject {
                 do {
                     var proof: FileContentReader.Proof?
                     if let record, config.contentSearch, contentRoots.contains(root),
-                       certification.pinScope(root, cancelled: { session.token.cancelled }) {
+                       !record.directory, !record.symlink, FileContentReader.supports(record.path) {
+                        let revalidate = session.revalidatesBodies || request.paths.contains(path)
                         let (needs, candidate) = try self.writer.sync { () -> (Bool, FileContentReader.Proof?) in
                             guard !session.token.cancelled, let db = self.writeDB else { throw CancellationError() }
                             let needs = try db.needsContentProof(record, root: root, contentSearch: config.contentSearch,
-                                                                 force: session.revalidatesBodies)
-                            return (needs, needs && session.revalidatesBodies ? try db.verifiedBodyProof(path: record.path, root: root) : nil)
+                                                                 force: revalidate)
+                            return (needs, needs && revalidate ? try db.verifiedBodyProof(path: record.path, root: root) : nil)
                         }
                         if needs {
                             proof = certification.certify(path: record.path, owner: root, modified: record.modified,
