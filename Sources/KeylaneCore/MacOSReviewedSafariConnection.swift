@@ -49,7 +49,7 @@ package actor MacOSReviewedSafariConnection {
 
     package func revoke() { active.withLock { $0 = nil } }
 
-    package func session(approval: Approval) async -> MacOSReviewedBrowserSession? {
+    package func session(approval: Approval, retainingConnection: Bool = false) async -> MacOSReviewedBrowserSession? {
         guard isConnected(), let document = MacOSReviewedBrowserSession.Document(
             connection: connection, generation: approval.id, url: approval.origin),
               consumed.count < 128, consumed.insert(approval.id).inserted else { return nil }
@@ -63,7 +63,9 @@ package actor MacOSReviewedSafariConnection {
             }
         }
         let exchange = self.exchange
-        let session = MacOSReviewedBrowserSession { expected, includeText in
+        let owner = retainingConnection ? self : nil
+        let session = MacOSReviewedBrowserSession { [owner] expected, includeText in
+            defer { withExtendedLifetime(owner) {} }
             guard expected == document, !Task.isCancelled, current(),
                   let bytes = await exchange(.init(id: approval.id, includeText: includeText)),
                   bytes.count <= 8 * 1024, !Task.isCancelled, current(),

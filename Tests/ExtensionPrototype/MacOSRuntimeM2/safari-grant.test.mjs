@@ -49,33 +49,48 @@ test("explicit approval limits disclosure to one active HTTPS top-level document
   assert.equal(await f.bridge.approve(), null);
 });
 
-test("native handshake and the extension popup gate reads before and after revocation", async () => {
+test("one-shot native relay gates reads and suppresses a reply after revocation", async () => {
   const f = fixture(), posted = [], popup = {url: "safari-web-extension://fixture/popup.html"};
-  let first;
-  const offer = new Promise(resolve => { first = resolve; });
-  const port = {
-    onDisconnect: event(), onMessage: event(),
-    disconnect() { this.onDisconnect.send(); },
-    postMessage(message) { posted.push(message); if (message.kind === "approved") first(message); },
-  };
   const onMessage = event();
-  f.api.runtime = { onMessage, getURL: _ => popup.url, connectNative: _ => port };
+  let finishOffer, finishLate, markOffered, markSampled, markLatePoll;
+  const offer = new Promise(resolve => { markOffered = resolve; });
+  const sampled = new Promise(resolve => { markSampled = resolve; });
+  const latePoll = new Promise(resolve => { markLatePoll = resolve; });
+  let polls = 0, id;
+  f.api.runtime = { onMessage, getURL: _ => popup.url, async sendNativeMessage(_, message) {
+    posted.push(message);
+    switch (message.kind) {
+    case "approved":
+      id = message.id;
+      markOffered(message);
+      return new Promise(resolve => { finishOffer = resolve; });
+    case "poll":
+      if (++polls === 1) return {kind: "sample", id: id.toUpperCase(), sequence: 1, includeText: true};
+      markLatePoll();
+      return new Promise(resolve => { finishLate = resolve; });
+    case "sampleResult":
+      markSampled(message);
+      return {kind: "accepted", id};
+    case "revoked": return {kind: "accepted", id};
+    }
+  }};
   connect(f.api);
   assert.equal(await onMessage.send({kind: "approve"}, {url: "https://fixture.invalid/popup.html"}), undefined);
   assert.equal(f.reads(), 0);
   const approval = onMessage.send({kind: "approve"}, popup);
-  const {id, origin} = await offer;
-  assert.equal(origin, "https://fixture.invalid");
-  const sampleRequest = {kind: "sample", id: id.toUpperCase(), sequence: 1, includeText: true};
-  await port.onMessage.send(sampleRequest);
-  assert.equal(f.reads(), 1); // Metadata fingerprint only.
-  await port.onMessage.send({kind: "ready", id: id.toUpperCase()});
+  const offered = await offer;
+  assert.equal(offered.origin, "https://fixture.invalid");
+  assert.deepEqual(posted.map(frame => frame.kind), ["approved"]);
+  assert.equal(f.reads(), 1); // Document fingerprint only.
+  finishOffer({kind: "ready", id: id.toUpperCase()});
   assert.deepEqual(await approval, {ok: true});
-  await port.onMessage.send(sampleRequest);
-  assert.equal(posted.at(-1).sample.text, "synthetic text");
+  assert.equal((await sampled).sample.text, "synthetic text");
+  await latePoll;
   assert.deepEqual(await onMessage.send({kind: "revoke"}, popup), {ok: true});
-  await port.onMessage.send({...sampleRequest, sequence: 2});
+  finishLate({kind: "sample", id, sequence: 2, includeText: true});
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.reads(), 2);
+  assert.equal(posted.filter(frame => frame.kind === "sampleResult").length, 1);
 });
 
 test("navigation, activation, document fingerprint, expiry and revocation invalidate grants", async () => {

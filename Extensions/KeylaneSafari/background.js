@@ -57,6 +57,7 @@ export function createSafariGrant(api, now = () => performance.now(), randomID =
   });
   return {
     revoke,
+    isLive(id) { return grant?.id === id && live(grant); },
     async approve() {
       revoke();
       const id = randomID();
@@ -90,70 +91,77 @@ export function createSafariGrant(api, now = () => performance.now(), randomID =
   };
 }
 
-export function connect(api) {
+export function connect(api, pause = delay => new Promise(resolve => setTimeout(resolve, delay))) {
   const state = createSafariGrant(api);
-  let port;
+  let activeApproval;
   let epoch = 0;
-  // This listener is internal only. The manifest has no webpage messaging,
-  // site-wide host permissions, content scripts or tab enumeration permission.
+  const native = message => api.runtime.sendNativeMessage("org.keylane.launcher", message);
+  const matches = (reply, id) => typeof reply?.id === "string" && reply.id.toLowerCase() === id;
+
+  async function polling(approval, visit) {
+    const {id} = approval;
+    const deadline = performance.now() + lifetime;
+    let idleDelay = 250, sequence = 0;
+    try {
+      while (epoch === visit && state.isLive(id) && performance.now() < deadline) {
+        const request = await native({kind: "poll", id});
+        if (epoch !== visit || !state.isLive(id) || !matches(request, id)) break;
+        if (request.kind === "idle") {
+          await pause(idleDelay);
+          idleDelay = Math.min(idleDelay * 2, 1000);
+          continue;
+        }
+        if (request.kind !== "sample" || request.sequence !== sequence + 1 || request.sequence > 16 ||
+            typeof request.includeText !== "boolean") break;
+        sequence++;
+        const sample = await state.read(id, request.includeText);
+        if (epoch !== visit || !state.isLive(id)) break;
+        const response = await native({kind: "sampleResult", id, sequence, sample});
+        if (!sample || !matches(response, id) || response.kind !== "accepted") break;
+        idleDelay = 250;
+      }
+    } catch {} finally {
+      if (epoch === visit) {
+        activeApproval = undefined;
+        state.revoke();
+      }
+      // Idempotent on the Swift side and unable to revoke a newer offer.
+      try { await native({kind: "revoked", id}); } catch {}
+    }
+  }
+
   api.runtime.onMessage.addListener(async (message, sender) => {
     if (sender.url !== api.runtime.getURL("popup.html")) return undefined;
-    if (message?.kind !== "approve" && message?.kind !== "revoke") return { ok: false };
+    if (message?.kind !== "approve" && message?.kind !== "revoke") return {ok: false};
     const visit = ++epoch;
-    if (message?.kind === "revoke") {
-      state.revoke();
-      port?.disconnect();
-      port = undefined;
-      return { ok: true };
+    const previous = activeApproval;
+    activeApproval = undefined;
+    state.revoke();
+    if (previous) {
+      try { await native({kind: "revoked", id: previous.id}); } catch {}
     }
-    port?.disconnect();
-    port = undefined;
+    if (message.kind === "revoke") return {ok: true};
+    if (visit !== epoch) return {ok: false};
     try {
       const approval = await state.approve();
-      if (!approval || visit !== epoch) return { ok: false };
-      const candidate = api.runtime.connectNative("org.keylane.launcher");
-      port = candidate;
-      return await new Promise(resolve => {
-        let ready = false;
-        let reading = false;
-        let lastSequence = 0;
-        const expiry = setTimeout(() => {
-          if (port === candidate) candidate.disconnect();
-        }, lifetime);
-        const timeout = setTimeout(() => {
-          if (port === candidate) candidate.disconnect();
-          resolve({ ok: false });
-        }, 5000);
-        candidate.onDisconnect.addListener(() => {
-          clearTimeout(timeout);
-          clearTimeout(expiry);
-          if (port === candidate) { state.revoke(); port = undefined; }
-          resolve({ ok: false });
-        });
-        candidate.onMessage.addListener(async message => {
-          if (port !== candidate || typeof message?.id !== "string" ||
-              message.id.toLowerCase() !== approval.id) return;
-          if (!ready && message.kind === "ready") {
-            ready = true;
-            clearTimeout(timeout);
-            resolve({ ok: true });
-            return;
-          }
-          if (!ready || reading || message.kind !== "sample" || typeof message.includeText !== "boolean" ||
-              !Number.isSafeInteger(message.sequence) || message.sequence !== lastSequence + 1 ||
-              message.sequence > 16) return;
-          lastSequence = message.sequence;
-          reading = true;
-          let sample;
-          try { sample = await state.read(approval.id, message.includeText); } catch { sample = null; }
-          reading = false;
-          if (port === candidate) candidate.postMessage({ kind: "sampleResult", sequence: message.sequence, sample });
-        });
-        candidate.postMessage({ kind: "approved", ...approval });
-      });
+      if (!approval || visit !== epoch) return {ok: false};
+      activeApproval = approval;
+      const ready = await native({kind: "approved", ...approval});
+      if (visit !== epoch || ready?.kind !== "ready" || !matches(ready, approval.id)) {
+        if (visit === epoch) { activeApproval = undefined; state.revoke(); }
+        try { await native({kind: "revoked", id: approval.id}); } catch {}
+        return {ok: false};
+      }
+      void polling(approval, visit);
+      return {ok: true};
     } catch {
-      if (visit === epoch) state.revoke();
-      return { ok: false };
+      if (visit === epoch) {
+        const offered = activeApproval;
+        state.revoke();
+        activeApproval = undefined;
+        if (offered) { try { await native({kind: "revoked", id: offered.id}); } catch {} }
+      }
+      return {ok: false};
     }
   });
 }

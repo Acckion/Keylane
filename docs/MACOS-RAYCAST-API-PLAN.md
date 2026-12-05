@@ -654,3 +654,10 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - **扩展 AI 独立交付。** 仅能给签名收据已审核的命令配置。旧授权保持「只允许不指定模型」；用户也可显式将一个 SDK 模型符号绑定到所选连接。选择显式符号后，省略模型、传其他符号或由来宾指定提供方 ID 都不会回退。每次发送仍须确认具体正文、地址和模型。改符号、改连接、撤权及重新授权使旧修订失效，普通命令和已审核 Tool 的独立路径不受影响。没有新增批准的公开 AI 视图、访问真实凭据或连接真实模型。
 - 34 项定向 Swift 测试与 3 项浏览器替身测试通过。Apple 打包器生成了独立 Safari 验证工程，修齐验证工程的主程序与嵌入扩展标识后，未签名构建通过。该结果仅验证样板资源可以打包，不验证 Safari 原生消息运行或生产签名。
 - 虚拟桌面枚举、任意脚本和 OAuth 保持独立未支持范围；未验收安装版。
+
+### 第 16 批续作：Safari 原生消息与按配置文件隔离
+
+- Safari 样板改用 Apple 的单次原生消息，由真正的 `NSExtensionRequestHandling` 入口读取 Safari 注入的配置文件 UUID，不信任网页消息里的身份。浏览器只在有效授权内拉取工作；轮询等待逐步退避，失效后停止。
+- 宿主内存中转只接收已启动的访问。一次批准绑定一个 Safari 配置文件、一个页面访问和一个文档；一次只处理一条读请求，匹配序号才交付。撤销、超时、取消、错误配置文件和陈旧回复不交付正文。XPC 两端要求精确的 Apple 签名团队与应用标识；不以同一操作系统用户身份替代签名核验，也不经磁盘传正文。 [Apple 原生消息](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension) · [XPC 签名要求](https://developer.apple.com/documentation/foundation/nsxpcconnection/setcodesigningrequirement(_:))
+- 未改变生产安装包、应用签名配置、扩展准入或 AI 功能。剩余环节是以实际签名配置注册 App Group 与 Mach 服务，接入启动器的受审核命令访问，并用真实 Safari 验收配置文件隔离。未注册服务、未启动 Safari 或读取真实浏览器数据。
+- 22 项 Swift 定向测试和 3 项浏览器替身测试通过。包含此次原生处理器的独立 Safari `.appex` 验证包完成未签名构建；签名要求字符串已通过系统解析，未把它当作实际 XPC 对端签名验证。
