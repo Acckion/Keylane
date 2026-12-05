@@ -56,12 +56,14 @@ final class ApplicationDiscovery {
         if !watcher.isWatching { failed?("文件变化监听启动失败，可手动刷新应用列表。") }
     }
 
-    private static func affectsCatalog(_ event: FolderChangeWatcher.Event) -> Bool {
+    static func affectsCatalog(_ event: FolderChangeWatcher.Event) -> Bool {
         let parts = event.path.split(separator: "/")
         if let bundle = parts.firstIndex(where: { $0.lowercased().hasSuffix(".app") }) {
             // Observe staged installs, identifier changes and localization, not code or
             // resources written continuously inside a bundle that is already registered.
             let remainder = parts.dropFirst(bundle + 1)
+            // An atomic move of Contents need not produce individual Info.plist events.
+            if remainder.count == 1, remainder.first == "Contents", event.isReplacement { return true }
             return remainder.isEmpty || remainder.last == "Info.plist" || remainder.last == "InfoPlist.strings"
                 || remainder.last == "InfoPlist.loctable"
         }

@@ -484,6 +484,11 @@ struct ScreenshotLibraryCheck {
             // classify these siblings after every event, even with the browser closed.
             try Data([0]).write(to: clutter.appendingPathComponent("ordinary-\(i).png"))
         }
+        var hiddenFolder = root.appendingPathComponent("Hidden Captures", isDirectory: true)
+        try FileManager.default.createDirectory(at: hiddenFolder, withIntermediateDirectories: false)
+        var hiddenAttributes = URLResourceValues()
+        hiddenAttributes.isHidden = true
+        try hiddenFolder.setResourceValues(hiddenAttributes)
         let library = ScreenshotLibrary(defaults: defaults)
         var received: [URL] = []
         library.addToShelf = { received += $0; return true }
@@ -515,14 +520,34 @@ struct ScreenshotLibraryCheck {
         try await Task.sleep(for: .milliseconds(350))
         try writeImage(renamed)
         try await wait("same-name replacement delivered") { received.count == 3 }
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        var hiddenFile = staging.appendingPathComponent("Screenshot hidden.png")
+        try writeImage(hiddenFile)
+        try hiddenFile.setResourceValues(hiddenAttributes)
+        let movedHidden = root.appendingPathComponent(hiddenFile.lastPathComponent)
+        try FileManager.default.moveItem(at: hiddenFile, to: movedHidden)
+        let hiddenAfterMove = try movedHidden.resourceValues(forKeys: [.isHiddenKey]).isHidden
+        try require(hiddenAfterMove == true, "Fixture must have a non-dot-prefixed hidden file")
+        try writeImage(hiddenFolder.appendingPathComponent("Screenshot hidden parent.png"))
+        let visible = root.appendingPathComponent("Screenshot still visible.png")
+        try writeImage(visible)
+        try await wait("visible capture delivered alongside hidden events") {
+            received.contains { $0.lastPathComponent == visible.lastPathComponent }
+        }
+        try await Task.sleep(for: .seconds(1))
+        try require(received.count == 4 && received.last?.lastPathComponent == visible.lastPathComponent,
+                    "Filesystem-hidden captures and captures inside hidden folders must not open a shelf")
+        print("PASS filesystem-hidden file and parent stay out of the shelf")
         try writeImage(root.appendingPathComponent("ordinary.png"))
         library.refresh()
         try await Task.sleep(for: .seconds(3))
-        try require(received.count == 3, "Ordinary images and duplicate events must not create shelves")
+        try require(received.count == 4, "Ordinary images and duplicate events must not create shelves")
         library.enabled = false
         try writeImage(root.appendingPathComponent("Screenshot disabled.png"))
         try await Task.sleep(for: .seconds(3))
-        try require(received.count == 3, "Disabling screenshots must stop background delivery")
+        try require(received.count == 4, "Disabling screenshots must stop background delivery")
         print("PASS screenshot shelf integration: baseline, shared background watcher, new capture, dedupe, disable")
     }
 

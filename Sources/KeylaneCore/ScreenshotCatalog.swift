@@ -82,7 +82,7 @@ public enum ScreenshotCatalog {
             let physical = folder.resolvingSymlinksInPath().path
             return (logical == "/" ? "/" : logical + "/", physical == "/" ? "/" : physical + "/")
         }
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey,
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .isHiddenKey, .contentModificationDateKey,
             .fileSizeKey, .fileAllocatedSizeKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
         return try paths.compactMap { candidate in
             try Task.checkCancellation()
@@ -97,15 +97,15 @@ public enum ScreenshotCatalog {
             var parent = URL(fileURLWithPath: root.0, isDirectory: true)
             for part in components.dropLast() {
                 parent.appendPathComponent(String(part), isDirectory: true)
-                guard let values = try? parent.resourceValues(forKeys: [.isPackageKey, .isSymbolicLinkKey]),
-                      values.isPackage != true, values.isSymbolicLink != true else { return nil }
+                guard let values = try? parent.resourceValues(forKeys: [.isPackageKey, .isSymbolicLinkKey, .isHiddenKey]),
+                      values.isPackage != true, values.isSymbolicLink != true, values.isHidden != true else { return nil }
             }
             let values: URLResourceValues
             do { values = try url.resourceValues(forKeys: keys) }
             catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
                 return nil
             }
-            guard values.isRegularFile == true, values.isSymbolicLink != true,
+            guard values.isRegularFile == true, values.isSymbolicLink != true, values.isHidden != true,
                   !needsCloudAccess(url, values: values), mediaKind(url) != nil, isSystemCapture(url) else { return nil }
             return .init(url: url, modified: values.contentModificationDate ?? .distantPast,
                          size: Int64(values.fileSize ?? 0))
