@@ -542,8 +542,11 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     private var gridMode = true
     private var sortMode = 0
     private let capsule = NSStackView()
-    private let status = NSTextField(wrappingLabelWithString: "拖入文件、文件夹、图片、链接或文字")
+    private let feedbackLabel = NSTextField(wrappingLabelWithString: "")
+    private var feedbackFailed = false
+    private let loadingView = DropShelfLoadingView(frame: .zero)
     private var batches: [UUID: DropShelfImport] = [:]
+    private var pendingImportFailures: [String] = []
     private var rows: [DropShelfStore.Item] = []
     private var fileTransferInProgress: DropShelfFileTransfer.Operation?
     var presentFileActions: ([URL], String, AnyObject, FilePresentationOwner) -> Void = { urls, page, access, owner in
@@ -711,13 +714,17 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         gridTable.shortcut = { [weak self] in self?.key($0) ?? false }
         gridTable.setAccessibilityLabel("暂存内容网格")
         scroll.documentView = gridTable
-        status.font = .systemFont(ofSize: 11); status.textColor = .secondaryLabelColor
+        feedbackLabel.font = .systemFont(ofSize: 11)
+        feedbackLabel.textColor = .systemRed
+        feedbackLabel.alignment = .center
+        feedbackLabel.maximumNumberOfLines = 2
+        feedbackLabel.lineBreakMode = .byTruncatingTail
         details.orientation = .vertical; details.alignment = .leading; details.spacing = 10
         details.addArrangedSubview(scroll)
         details.isHidden = true
         for view in [NSView(), filename, NSView()] { capsule.addArrangedSubview(view) }; capsule.distribution = .equalCentering
         let stack = shelfChrome
-        for view in [top, preview, capsule, details, status] { stack.addArrangedSubview(view) }
+        for view in [top, preview, capsule, details, feedbackLabel] { stack.addArrangedSubview(view) }
         stack.isHidden = dragEntry
         stack.wantsLayer = true
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
@@ -733,13 +740,21 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         entryPrompt.lineBreakMode = .byTruncatingTail
         surface.addSubview(entryPrompt)
         entryPrompt.translatesAutoresizingMaskIntoConstraints = false
+        surface.addSubview(loadingView)
+        loadingView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            loadingView.centerXAnchor.constraint(equalTo: surface.centerXAnchor),
+            loadingView.centerYAnchor.constraint(equalTo: surface.centerYAnchor),
+            loadingView.widthAnchor.constraint(equalToConstant: 88),
+            loadingView.heightAnchor.constraint(equalToConstant: 88)
+        ])
         NSLayoutConstraint.activate([
             entryPrompt.centerXAnchor.constraint(equalTo: surface.centerXAnchor),
             entryPrompt.centerYAnchor.constraint(equalTo: surface.centerYAnchor),
             entryPrompt.widthAnchor.constraint(lessThanOrEqualTo: surface.widthAnchor, constant: -24)
         ])
         NSLayoutConstraint.activate([grabber.centerXAnchor.constraint(equalTo: surface.centerXAnchor), grabber.topAnchor.constraint(equalTo: surface.topAnchor, constant: 5), grabber.widthAnchor.constraint(equalToConstant: 36), grabber.heightAnchor.constraint(equalToConstant: 4)])
-        for view in [top, preview, capsule, status] {
+        for view in [top, preview, capsule, feedbackLabel] {
             view.translatesAutoresizingMaskIntoConstraints = false
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
@@ -749,7 +764,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
             view.translatesAutoresizingMaskIntoConstraints = false
             view.widthAnchor.constraint(equalTo: details.widthAnchor).isActive = true
         }
-        status.isHidden = true
+        feedbackLabel.isHidden = true
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 7),
             stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -7),
@@ -779,13 +794,15 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         updateCompactPreview()
         expandedTitle.stringValue = contentTitle
         finishDragEntryIfReady()
+        updateReceivingAppearance()
     }
 
     private func finishDragEntryIfReady() {
-        guard showsDragEntry, !rows.isEmpty, !dropOverlay.waitsForNativeLanding else { return }
+        guard showsDragEntry, !rows.isEmpty || !batches.isEmpty, !dropOverlay.waitsForNativeLanding else { return }
         showsDragEntry = false
         dropOverlay.setEntryHighlight(false)
         shelfChrome.isHidden = false
+        updateReceivingAppearance()
         guard isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             entryPrompt.isHidden = true
             return
@@ -871,7 +888,8 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     @objc func toggleDetails() {
         guard !showsDragEntry else { return }
         expanded.toggle(); details.isHidden = !expanded; detailWidth?.isActive = expanded
-        preview.isHidden = expanded; capsule.isHidden = expanded
+        preview.isHidden = expanded
+        updateReceivingAppearance()
         expandedTitle.isHidden = !expanded; sortChrome.isHidden = !expanded; viewControl.isHidden = !expanded
         closeControl.image = NSImage(systemSymbolName: expanded ? "chevron.backward" : "xmark", accessibilityDescription: nil)
         closeControl.setAccessibilityLabel(expanded ? "返回收起的暂存架" : "关闭暂存架")
@@ -902,7 +920,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     }
     private func resizeCard(animated: Bool = false) {
         resizeTimer?.invalidate(); resizeTimer = nil
-        let size = expanded ? NSSize(width: 420, height: 320) : NSSize(width: status.isHidden ? 210 : 246, height: status.isHidden ? 210 : 246)
+        let size = expanded ? NSSize(width: 420, height: 320) : Self.compactSize
         let start = frame
         let center = NSPoint(x: start.midX, y: start.midY)
         var target = NSRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
@@ -937,7 +955,6 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         filename.image = rows.isEmpty ? nil : NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
         filename.imagePosition = .imageTrailing
         filename.toolTip = rows.map(\.title).joined(separator: "\n")
-        preview.placeholder.isHidden = !rows.isEmpty
         compactThumbnails.update(items: rows, store: store, scale: backingScaleFactor, imagesChanged: { [weak self] in
             self?.preview.setImages($0)
         }, failed: { [weak self] in self?.message($0.localizedDescription, failed: true) })
@@ -1545,7 +1562,9 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
             } catch { failures.append(error.localizedDescription) }
         }
         refresh()
-        message((promiseAccepted ? "正在接收文件；已加入 \(accepted) 项" : "已加入 \(accepted) 项") + (duplicates > 0 ? "，\(duplicates) 项已存在" : "") + (failures.isEmpty ? "" : "；" + failures.joined(separator: "；")), failed: !failures.isEmpty)
+        if !promiseAccepted || accepted + duplicates > 0 || !failures.isEmpty {
+            message("已加入 \(accepted) 项" + (duplicates > 0 ? "，\(duplicates) 项已存在" : "") + (failures.isEmpty ? "" : "；" + failures.joined(separator: "；")), failed: !failures.isEmpty)
+        }
         let received = accepted + duplicates > 0 || promiseAccepted
         if isDrag && received { receivedDrop = true }
         return received
@@ -1557,7 +1576,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
             let count = estimates.reduce(0, +)
             guard count + rows.count <= 1000 else { throw DropShelfStore.Failure.limit }
             let batch = try DropShelfImport(root: store.directory, count: count)
-            batches[batch.id] = batch; refresh(); message("正在接收文件…")
+            batches[batch.id] = batch; refresh()
             // Register every request before the native accepting callback returns, always
             // using one destination. Freeze each result inside its coordinated reader,
             // before returning control to another writer of the same pathname.
@@ -1597,7 +1616,12 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
                             }
                         }
                         _ = receiver
-                        self.message("已接收 \(accepted) 项" + (failures.isEmpty ? "" : "；" + failures.joined(separator: "；")), failed: !failures.isEmpty)
+                        self.pendingImportFailures.append(contentsOf: failures)
+                        // The current batch is still registered until the defer runs.
+                        // Save errors until the loading badge can give way to feedback.
+                        if self.batches.count == 1 {
+                            self.showImportResult("已接收 \(accepted) 项")
+                        }
                     }
                 }
                 // Legacy sources may advertise one file type but several names. AppKit
@@ -1609,7 +1633,12 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     }
     @objc func cancelImports() {
         for batch in batches.values { batch.valid = false }
-        batches.removeAll(); refresh(); message("已取消加载；源文件保持原样")
+        batches.removeAll(); showImportResult("已取消加载；源文件保持原样"); refresh()
+    }
+    private func showImportResult(_ summary: String) {
+        let failures = pendingImportFailures
+        pendingImportFailures.removeAll()
+        message(summary + (failures.isEmpty ? "" : "；" + failures.joined(separator: "；")), failed: !failures.isEmpty)
     }
     @objc private func clearContents() {
         cancelImports()
@@ -1757,16 +1786,27 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
             catch { message(error.localizedDescription, failed: true) }
         }
     }
-    var feedbackText: String { status.stringValue }
+    var feedbackText: String { feedbackLabel.stringValue }
+    private func updateReceivingAppearance() {
+        let loading = !batches.isEmpty
+        loadingView.setLoading(loading && !showsDragEntry)
+        preview.placeholder.isHidden = !rows.isEmpty || loading
+        let showsFailure = feedbackFailed && !loading && !showsDragEntry
+        // Errors use the compact capsule's space rather than changing the window size.
+        capsule.isHidden = expanded || showsFailure || (loading && rows.isEmpty)
+        feedbackLabel.isHidden = !showsFailure
+    }
     private func message(_ text: String, failed: Bool = false) {
+        feedbackLabel.stringValue = text
+        feedbackLabel.toolTip = failed ? text : nil
+        feedbackLabel.setAccessibilityValue(text)
+        feedbackFailed = failed
         if showsDragEntry {
-            entryPrompt.stringValue = failed ? text : batches.isEmpty ? "放置你的内容项" : "正在接收文件…"
-            return
+            entryPrompt.stringValue = failed ? text : "放置你的内容项"
+        } else {
+            filename.toolTip = text
         }
-        status.stringValue = text; status.textColor = failed ? .systemRed : .secondaryLabelColor; status.setAccessibilityValue(text)
-        let show = failed || !batches.isEmpty
-        if status.isHidden == show { status.isHidden = !show; resizeCard() }
-        filename.toolTip = text
+        updateReceivingAppearance()
     }
     func windowWillClose(_ notification: Notification) {
         visibility.cancel()
