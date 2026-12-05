@@ -141,10 +141,16 @@ extension Delegate {
               let entry = installation.manifest.commands.first(where: { $0.id == target }),
               model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: target)) == true,
               input.type != .background || entry.mode != .view else { return }
-        let argumentsInOrder = MacOSReviewedRaycastCommand.entry(forCommandID: target)?.argumentNames ?? []
-        guard arguments.isEmpty || Set(arguments.keys) == Set(argumentsInOrder) else { return }
+        let ordered: [String]
+        if let review = MacOSReviewedRaycastCommand.entry(forCommandID: target) {
+            guard let values = review.orderedArguments(arguments) else { return }
+            ordered = values
+        } else {
+            guard arguments.isEmpty else { return }
+            ordered = []
+        }
         MacOSExtensionInvocation.$input.withValue(input) {
-            model.runCommand(.init(rawValue: target), origin: .menu, arguments: argumentsInOrder.compactMap { arguments[$0] })
+            model.runCommand(.init(rawValue: target), origin: .menu, arguments: ordered)
         }
     }
 
@@ -257,11 +263,13 @@ extension Delegate {
                         MacOSExtensionInvocation.$input.withValue(input) { view.open(origin: .search) }
                         return true
                     }, execute: { origin in view.open(origin: origin) },
-                    arguments: names.isEmpty ? nil : .init(
-                        count: (reviewed?.argumentIsOptional == true ? 0 : names.count)...names.count,
-                        execute: { origin, values in
-                            view.open(origin: origin, arguments: Dictionary(uniqueKeysWithValues: zip(names, values)))
-                        })))
+                    arguments: reviewed.flatMap { review in
+                        guard !names.isEmpty else { return nil }
+                        return .init(count: review.argumentCount, execute: { origin, values in
+                            guard let arguments = review.namedArguments(values) else { return }
+                            view.open(origin: origin, arguments: arguments)
+                        })
+                    }))
                 continue
             }
             guard command.mode == .noView else { continue }
@@ -276,11 +284,13 @@ extension Delegate {
                     self.run(command.id, arguments: inputs.first.map { [$0: query] } ?? [:], input: input)
                     return true
                 }, execute: { _ in self.run(command.id) },
-                arguments: inputs.isEmpty ? nil : .init(
-                    count: (reviewed?.argumentIsOptional == true ? 0 : inputs.count)...inputs.count,
-                    execute: { _, arguments in
-                        self.run(command.id, arguments: Dictionary(uniqueKeysWithValues: zip(inputs, arguments)))
-                    })))
+                arguments: reviewed.flatMap { review in
+                    guard !inputs.isEmpty else { return nil }
+                    return .init(count: review.argumentCount, execute: { _, values in
+                        guard let arguments = review.namedArguments(values) else { return }
+                        self.run(command.id, arguments: arguments)
+                    })
+                }))
         }
         guard !commands.isEmpty else { return nil }
         return LauncherModule(id: .init(rawValue: "store:" + installation.id.uuidString),

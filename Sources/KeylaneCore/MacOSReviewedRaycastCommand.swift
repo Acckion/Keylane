@@ -15,7 +15,15 @@ package enum MacOSReviewedRaycastCommand {
         // Reviewed source only. A manifest or guest cannot supply destinations.
         var networkHosts: Set<String> = []
         package var argumentNames: [String] { argument.map { [$0] + additionalArguments } ?? [] }
-        package var argumentIsOptional: Bool { (slug == "lorem-ipsum" || slug == "chmod-lookup") && argument != nil }
+        var optionalTrailingArgumentCount: Int? = nil
+        var argumentContract: MacOSReviewedCommandArguments {
+            let optionalCount = optionalTrailingArgumentCount ?? (slug == "lorem-ipsum" || slug == "chmod-lookup" ? argumentNames.count : 0)
+            return .init(names: argumentNames, requiredCount: argumentNames.count - optionalCount)
+        }
+        package var argumentCount: ClosedRange<Int> { argumentContract.count }
+        package var argumentIsOptional: Bool { argumentCount.lowerBound == 0 && !argumentNames.isEmpty }
+        package func orderedArguments(_ values: [String: String]) -> [String]? { argumentContract.ordered(values) }
+        package func namedArguments(_ values: [String]) -> [String: String]? { argumentContract.named(values) }
         package var argumentLabel: String? {
             guard let argument else { return nil }
             switch argument {

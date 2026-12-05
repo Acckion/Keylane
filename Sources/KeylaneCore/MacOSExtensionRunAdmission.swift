@@ -125,12 +125,7 @@ package final class MacOSExtensionRunAdmission: Sendable {
         let valuesToSend = arguments ?? [:]
         if let arguments {
             if let entry = MacOSReviewedRaycastCommand.entry(forCommandID: commandID), !entry.argumentNames.isEmpty {
-                let validValues = Set(arguments.keys) == Set(entry.argumentNames) && arguments.values.allSatisfy {
-                    !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.utf8.count <= 256
-                }
-                guard (entry.argumentIsOptional && arguments.isEmpty) || validValues else {
-                    throw Failure.unsupportedCommand
-                }
+                guard entry.orderedArguments(arguments) != nil else { throw Failure.unsupportedCommand }
             } else if !arguments.isEmpty {
                 throw Failure.unsupportedCommand
             }

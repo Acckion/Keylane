@@ -1,0 +1,88 @@
+import JavaScriptCore
+import XCTest
+@testable import KeylaneCore
+
+final class MacOSIdentifierGenerationFoundationTests: XCTestCase {
+    func testRequiredPrefixAndOptionalTrailingCountShareOneContract() {
+        let mixed = MacOSReviewedCommandArguments(names: ["prefix", "count"], requiredCount: 1)
+        XCTAssertEqual(mixed.count, 1...2)
+        XCTAssertEqual(mixed.named(["demo"]), ["prefix": "demo"])
+        XCTAssertEqual(mixed.ordered(["count": "2", "prefix": "demo"]), ["demo", "2"])
+        for rejected in [["count": "2"], ["prefix": "demo", "unreviewed": "2"], ["prefix": " "], ["prefix": "a\0b"]] {
+            XCTAssertNil(mixed.ordered(rejected))
+        }
+        XCTAssertNil(mixed.named([]))
+        XCTAssertNil(mixed.named(["demo", "2", "3"]))
+        let optional = MacOSReviewedCommandArguments(names: ["count"], requiredCount: 0)
+        XCTAssertEqual(optional.ordered([:]), [])
+        let old = MacOSReviewedRaycastCommand.entry(forSlug: "uuid-generator")!
+        XCTAssertNil(old.orderedArguments([:]))
+        XCTAssertEqual(old.namedArguments(["fixture"]), ["uuid": "fixture"])
+    }
+
+    func testStrictCountAndActualMaximumClipboardOutput() {
+        typealias Policy = MacOSReviewedIdentifierGeneration
+        XCTAssertEqual(Policy.count(nil, output: .uuid), 1)
+        XCTAssertEqual(Policy.count("50", output: .base32), 50)
+        XCTAssertNil(Policy.count("51", output: .uuid))
+        for invalid in ["", "0", "-1", "1.", "1a", "１", "1e2", "10000"] {
+            XCTAssertNil(Policy.count(invalid, output: .uuid), invalid)
+        }
+        let longPrefix = String(repeating: "a", count: 63)
+        XCTAssertEqual(Policy.count("44", output: .typeID(prefix: longPrefix)), 44)
+        XCTAssertNil(Policy.count("45", output: .typeID(prefix: longPrefix)))
+        XCTAssertNil(Policy.count("1", output: .typeID(prefix: "_bad")))
+    }
+
+    func testPinnedCommandsNormalizeOnlyTheirOwnOptionalCount() {
+        typealias Command = MacOSReviewedIdentifierGeneration.Command
+        XCTAssertEqual(Command.generate.normalized([:]), ["numberOfUUIDsToGenerate": "1"])
+        XCTAssertEqual(Command.generateV5.normalized(["name": "示例"]), ["name": "示例", "numberOfUUIDsToGenerate": "1"])
+        XCTAssertEqual(Command.generateTypeID.normalized(["prefix": "demo"]), ["prefix": "demo", "numberOfUUIDsToGenerate": "1"])
+        XCTAssertEqual(Command.generateUlid.normalized([:]), ["numberOfULIDsToGenerate": "1"])
+        XCTAssertNil(Command.generateUlid.normalized(["numberOfUUIDsToGenerate": "1"]))
+        XCTAssertNil(Command.generateV5.normalized(["numberOfUUIDsToGenerate": "1"]))
+    }
+
+    func testHistoryCountsEncodedBytesAndDoesNotIgnoreOtherKeys() throws {
+        typealias Policy = MacOSReviewedIdentifierGeneration
+        let item = #"{"uuid":"00000000-0000-4000-8000-000000000000","timestamp":"2026-01-01T00:00:00.000Z","type":"uuidV4"}"#
+        func history(_ count: Int) -> String {
+            "[" + Array(repeating: item, count: count).joined(separator: ",") + "]"
+        }
+        XCTAssertTrue(Policy.historyFits(snapshot: Data("[]".utf8), replacingWith: history(79)))
+        XCTAssertFalse(Policy.historyFits(snapshot: Data("[]".utf8), replacingWith: history(80)))
+        let occupied = try JSONEncoder().encode([["0061", "s" + String(repeating: "0061", count: 6_000)]])
+        XCTAssertFalse(Policy.historyFits(snapshot: occupied, replacingWith: history(50)))
+        XCTAssertFalse(Policy.historyFits(snapshot: Data("[[]]".utf8), replacingWith: history(1)))
+        XCTAssertFalse(Policy.historyFits(snapshot: Data("[]".utf8), replacingWith: "{}"))
+    }
+
+    func testRandomBridgeRoundTripsNativeEncodingAndFailsClosed() throws {
+        let context = try XCTUnwrap(JSContext())
+        _ = context.evaluateScript("const factory = " + MacOSReviewedIdentifierGeneration.randomFactory)
+        XCTAssertEqual(context.evaluateScript("""
+            const calls = [];
+            const random = factory(n => { calls.push(n); return "__79".repeat(n / 4); });
+            const a = new Uint8Array(2);
+            const b = new Uint8Array(3);
+            const c = new Uint8Array(4);
+            if (random.getRandomValues(a) !== a) throw Error("identity");
+            random.getRandomValues(b); random.getRandomValues(c); random.getRandomValues(new Uint8Array(0));
+            JSON.stringify([calls, [...a], [...b], [...c]]);
+            """).toString(), "[[4,4,8],[255,254],[255,254,253],[255,254,253,255]]")
+        XCTAssertTrue(context.evaluateScript("""
+            (() => {
+              const blocked = f => { try { f(); return false; } catch { return true; } };
+              const capped = factory(n => "A".repeat(n));
+              for (let i = 0; i < 4; i++) capped.getRandomValues(new Uint8Array(1024));
+              return blocked(() => capped.getRandomValues(new Uint8Array(1))) &&
+                blocked(() => random.getRandomValues(new Float32Array(1))) &&
+                blocked(() => random.getRandomValues(new Uint8Array(1025))) &&
+                blocked(() => factory(() => null).getRandomValues(new Uint8Array(1))) &&
+                blocked(() => factory(() => "A?AA").getRandomValues(new Uint8Array(1))) &&
+                typeof globalThis.crypto === "undefined";
+            })()
+            """).toBool())
+    }
+}
