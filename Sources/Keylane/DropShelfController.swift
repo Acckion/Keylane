@@ -547,6 +547,10 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     private let loadingView = DropShelfLoadingView(frame: .zero)
     private var batches: [UUID: DropShelfImport] = [:]
     private var rows: [DropShelfStore.Item] = []
+    private var fileTransferInProgress: DropShelfFileTransfer.Operation?
+    var presentFileActions: ([URL], String, AnyObject, FilePresentationOwner) -> Void = { urls, page, access, owner in
+        FileActionsWindow.shared.show(urls, page: page, retaining: access, owner: owner)
+    }
     var openFileURL: (URL, @escaping (Error?) -> Void) -> Void = { url, completion in
         NSWorkspace.shared.open(url, configuration: .init()) { _, error in completion(error) }
     }
@@ -664,6 +668,20 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
                 let expand = NSMenuItem(title: "展开暂存内容", action: #selector(toggleDetails), keyEquivalent: "")
                 expand.target = self
                 menu.addItem(expand)
+                let hasSelection = !self.table.selectedRowIndexes.isEmpty
+                let targets = self.selectedItems
+                if self.allFileBacked(targets) {
+                    let actions = NSMenu()
+                    actions.title = hasSelection ? "所选文件操作" : "整架文件操作"
+                    self.addFileUtilityActions(to: actions, items: targets)
+                    self.addFileShareAction(to: actions, items: targets)
+                    actions.addItem(.separator())
+                    self.addFileTransferActions(to: actions, items: targets)
+                    menu.addItem(.separator())
+                    let entry = NSMenuItem(title: actions.title, action: nil, keyEquivalent: "")
+                    menu.addItem(entry)
+                    menu.setSubmenu(actions, for: entry)
+                }
                 return menu
             }
             return self.rows.first.map { self.fileContextMenu(for: $0) }
@@ -896,7 +914,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         }) { outsideMonitors.append(monitor) }
     }
     func collapseIfOutside(at point: NSPoint) {
-        guard expanded, isVisible, !frame.contains(point) else { return }
+        guard expanded, isVisible, attachedSheet == nil, !frame.contains(point) else { return }
         toggleDetails()
     }
     private func resizeCard(animated: Bool = false) {
@@ -978,8 +996,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
             icon.doubleClicked = { [weak self] in self?.openFileItem(item.id) }
             icon.itemContextMenu = { [weak self] in
                 guard let self, let index = self.rows.firstIndex(where: { $0.id == item.id }) else { return nil }
-                self.table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-                return self.fileContextMenu(for: self.rows[index])
+                return self.fileContextMenu(forRow: index)
             }
             icon.receive = { [weak self] in self?.receive($0, isDrag: true) ?? false }
             icon.dragActivity = { [weak self] in self?.receivingDrag = $0 }
@@ -1181,11 +1198,17 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         guard target === table else { return nil }
         let index = table.row(at: table.convert(point, from: nil))
         guard rows.indices.contains(index) else { return nil }
-        table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-        return fileContextMenu(for: rows[index])
+        return fileContextMenu(forRow: index)
     }
 
-    private func fileContextMenu(for item: DropShelfStore.Item) -> NSMenu {
+    private func fileContextMenu(forRow index: Int) -> NSMenu {
+        if !table.selectedRowIndexes.contains(index) {
+            table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        }
+        return fileContextMenu(for: rows[index], fileSelection: selectedItems)
+    }
+
+    private func fileContextMenu(for item: DropShelfStore.Item, fileSelection: [DropShelfStore.Item]? = nil) -> NSMenu {
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector) {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -1193,16 +1216,208 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
             entry.representedObject = item.id
             menu.addItem(entry)
         }
+        let selection = fileSelection ?? [item]
         if item.kind == .file || item.asset != nil {
             add("打开", #selector(openContextItem(_:)))
+            addFileUtilityActions(to: menu, items: selection)
             add("快速查看", #selector(previewContextItem(_:)))
             add("在 Finder 中显示", #selector(revealContextItem(_:)))
+            add("显示信息", #selector(showContextFileInfo(_:)))
             menu.addItem(.separator())
         }
         add("复制", #selector(copyContextItem(_:)))
+        if allFileBacked(selection) { addFileShareAction(to: menu, items: selection) }
+        addFileTransferActions(to: menu, items: selection)
         menu.addItem(.separator())
         add("从暂存架移除", #selector(removeContextItem(_:)))
         return menu
+    }
+
+    private func allFileBacked(_ items: [DropShelfStore.Item]) -> Bool {
+        !items.isEmpty && items.allSatisfy { $0.kind == .file || $0.asset != nil }
+    }
+
+    private func addFileSelectionAction(_ title: String, _ action: Selector, items: [DropShelfStore.Item], to menu: NSMenu) {
+        let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        entry.target = self
+        entry.representedObject = items.map(\.id)
+        menu.addItem(entry)
+    }
+
+    private func addFileUtilityActions(to menu: NSMenu, items: [DropShelfStore.Item]) {
+        guard allFileBacked(items) else { return }
+        addFileSelectionAction("打开方式…", #selector(openContextFilesWith(_:)), items: items, to: menu)
+    }
+
+    private func showSystemFileActions(_ sender: NSMenuItem, page: String) {
+        guard let ids = sender.representedObject as? [UUID] else { return }
+        do {
+            let urls = try resolveSelection(ids).map { item -> URL in
+                guard let url = try store.resolve(item), url.isFileURL else { throw DropShelfStore.Failure.unavailable }
+                return url
+            }
+            let access = DropShelfPreviewAccess(urls)
+            guard urls.allSatisfy({ FileManager.default.isReadableFile(atPath: $0.path) }) else {
+                throw DropShelfStore.Failure.unavailable
+            }
+            presentFileActions(urls, page, access, .dropShelf(shelfID))
+        } catch { message(error.localizedDescription, failed: true) }
+    }
+
+    @objc private func openContextFilesWith(_ sender: NSMenuItem) {
+        showSystemFileActions(sender, page: "open")
+    }
+
+    private func addFileShareAction(to menu: NSMenu, items: [DropShelfStore.Item]) {
+        addFileSelectionAction("分享…", #selector(shareContextFiles(_:)), items: items, to: menu)
+    }
+
+    @objc private func shareContextFiles(_ sender: NSMenuItem) {
+        showSystemFileActions(sender, page: "share")
+    }
+
+    private func addFileTransferActions(to menu: NSMenu, items: [DropShelfStore.Item]) {
+        guard allFileBacked(items) else { return }
+        addFileSelectionAction("复制到…", #selector(copyContextFilesToFolder(_:)), items: items, to: menu)
+        if items.allSatisfy({ $0.kind == .file && $0.asset == nil }) {
+            addFileSelectionAction("移动到…", #selector(moveContextFilesToFolder(_:)), items: items, to: menu)
+        }
+    }
+
+    private func resolveSelection(_ ids: [UUID]) throws -> [DropShelfStore.Item] {
+        guard let shelf = store.shelf(shelfID), !ids.isEmpty else { throw DropShelfStore.Failure.unavailable }
+        let byID = Dictionary(uniqueKeysWithValues: shelf.items.map { ($0.id, $0) })
+        let items = ids.compactMap { byID[$0] }
+        guard items.count == ids.count, allFileBacked(items) else { throw DropShelfStore.Failure.unavailable }
+        return items
+    }
+
+    private func chooseTransferFolder(for ids: [UUID], operation: DropShelfFileTransfer.Operation) {
+        guard attachedSheet == nil, fileTransferInProgress == nil else { return }
+        let picker = NSOpenPanel()
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        picker.canCreateDirectories = true
+        picker.allowsMultipleSelection = false
+        let moving = operation == .move
+        picker.prompt = moving ? "移动到这里" : "复制到这里"
+        picker.message = moving ? "原文件将移到所选文件夹。仅支持同一磁盘卷；同名文件不会覆盖。"
+                                 : "选取目标文件夹；同名文件不会覆盖。"
+        picker.beginSheetModal(for: self) { [weak self] response in
+            guard response == .OK, let folder = picker.url else { return }
+            self?.runTransfer(ids, to: folder, operation: operation)
+        }
+    }
+
+    func runTransfer(_ ids: [UUID], to folder: URL, operation: DropShelfFileTransfer.Operation) {
+        guard fileTransferInProgress == nil else { return }
+        do {
+            let items = try resolveSelection(ids)
+            let destination = DropShelfFileAccess(folder)
+            let storage = store.directory.resolvingSymlinksInPath().standardizedFileURL.path
+            let target = folder.resolvingSymlinksInPath().standardizedFileURL.path
+            guard target != storage, !target.hasPrefix(storage + "/") else { throw DropShelfStore.Failure.invalidAsset }
+            var prepared: [(DropShelfFileTransfer.Item, DropShelfFileAccess)] = []
+            var preparationFailures: [String] = []
+            for item in items {
+                do {
+                    guard let source = try store.resolve(item), source.isFileURL else { throw DropShelfStore.Failure.unavailable }
+                    let access = DropShelfFileAccess(source)
+                    if operation == .move {
+                        let path = source.resolvingSymlinksInPath().standardizedFileURL.path
+                        guard item.kind == .file, item.asset == nil, path != storage,
+                              !path.hasPrefix(storage + "/"), !storage.hasPrefix(path == "/" ? "/" : path + "/") else {
+                            throw DropShelfStore.Failure.invalidAsset
+                        }
+                    }
+                    prepared.append((.init(id: item.id, source: source, name: item.asset == nil ? source.lastPathComponent : item.title), access))
+                } catch { preparationFailures.append(item.title + "：" + error.localizedDescription) }
+            }
+            let sources = prepared
+            let priorFailures = preparationFailures
+            fileTransferInProgress = operation
+            DispatchQueue.global(qos: .userInitiated).async {
+                let input = sources.map(\.0)
+                let results = operation == .move ? DropShelfFileTransfer.move(input, to: folder)
+                                                 : DropShelfFileTransfer.copy(input, to: folder)
+                DispatchQueue.main.async {
+                    withExtendedLifetime((sources, destination)) {
+                        self.finishTransfer(results, priorFailures: priorFailures, operation: operation)
+                    }
+                }
+            }
+        } catch { message(error.localizedDescription, failed: true) }
+    }
+
+    private func finishTransfer(_ results: [DropShelfFileTransfer.Outcome], priorFailures: [String],
+                                operation: DropShelfFileTransfer.Operation) {
+        defer { fileTransferInProgress = nil }
+        var failures = priorFailures
+        var trackingFailures: [String] = []
+        var completed = 0
+        for outcome in results {
+            switch outcome.result {
+            case .failure(let error):
+                failures.append(outcome.item.name + "：" + error.localizedDescription)
+            case .success(let url):
+                completed += 1
+                if operation == .move, controller?.store === store,
+                   let item = store.shelf(shelfID)?.items.first(where: { $0.id == outcome.item.id }) {
+                    do { try store.refreshReference(item, in: shelfID, resolved: url) }
+                    catch { trackingFailures.append(outcome.item.name + "：文件已移动，但暂存架未能更新引用。" + error.localizedDescription) }
+                }
+            }
+        }
+        guard isVisible else { return }
+        if operation == .move { refresh() }
+        var summary = (operation == .move ? "已移动 " : "已复制 ") + "\(completed) 项"
+        if !failures.isEmpty { summary += "，\(failures.count) 项未完成" }
+        if !trackingFailures.isEmpty { summary += "，\(trackingFailures.count) 项引用未更新" }
+        let issues = failures + trackingFailures
+        message(summary, failed: !issues.isEmpty)
+        guard !issues.isEmpty, attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = summary
+        alert.informativeText = (Array(issues.prefix(10)) + (issues.count > 10 ? ["另有 \(issues.count - 10) 项。"] : [])).joined(separator: "\n")
+        alert.addButton(withTitle: "好")
+        alert.beginSheetModal(for: self)
+    }
+
+    @objc private func copyContextFilesToFolder(_ sender: NSMenuItem) {
+        if let ids = sender.representedObject as? [UUID] { chooseTransferFolder(for: ids, operation: .copy) }
+    }
+    @objc private func moveContextFilesToFolder(_ sender: NSMenuItem) {
+        if let ids = sender.representedObject as? [UUID] { chooseTransferFolder(for: ids, operation: .move) }
+    }
+
+    @objc private func showContextFileInfo(_ sender: NSMenuItem) {
+        guard attachedSheet == nil, let item = contextItem(sender) else { return }
+        do {
+            guard let url = try store.resolve(item), url.isFileURL else { throw DropShelfStore.Failure.unavailable }
+            let access = DropShelfFileAccess(url)
+            guard FileManager.default.isReadableFile(atPath: url.path) else { throw DropShelfStore.Failure.unavailable }
+            let values = try url.resourceValues(forKeys: [.localizedNameKey, .contentTypeKey, .isDirectoryKey,
+                                                        .fileSizeKey, .contentModificationDateKey])
+            let folder = values.isDirectory == true
+            let type = values.contentType?.localizedDescription ?? (folder ? "文件夹" : "文件")
+            let size = folder ? nil : values.fileSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
+            let location = item.asset == nil ? url.deletingLastPathComponent().path : "暂存架内部存储"
+            let details: [(String, String?)] = [
+                ("种类", type), ("大小", size), ("位置", location),
+                ("修改时间", values.contentModificationDate?.formatted(date: .abbreviated, time: .shortened))
+            ]
+            let alert = NSAlert()
+            alert.messageText = item.asset == nil ? values.localizedName ?? item.title : item.title
+            alert.informativeText = details.compactMap { label, value in value.map { label + "：" + $0 } }.joined(separator: "\n")
+            alert.icon = NSWorkspace.shared.icon(forFile: url.path)
+            alert.addButton(withTitle: "好")
+            if item.asset == nil { alert.addButton(withTitle: "在 Finder 中显示") }
+            alert.beginSheetModal(for: self) { response in
+                withExtendedLifetime(access) {
+                    if response == .alertSecondButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                }
+            }
+        } catch { message("无法读取文件信息：" + error.localizedDescription, failed: true) }
     }
 
     private func contextItem(_ sender: NSMenuItem) -> DropShelfStore.Item? {
@@ -1521,7 +1736,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         return false
     }
     func refreshFiles() {
-        guard !refreshInProgress, dragItems.isEmpty else { return }
+        guard !refreshInProgress, dragItems.isEmpty, fileTransferInProgress != .move else { return }
         refreshInProgress = true; defer { refreshInProgress = false }
         // Resolve bookmarks again rather than retaining a stale path after a Finder move/rename.
         var missing = Set<UUID>()
@@ -1588,7 +1803,10 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
         resizeTimer?.invalidate(); resizeTimer = nil
         outsideMonitors.forEach(NSEvent.removeMonitor); outsideMonitors.removeAll()
         compactThumbnails.cancel()
-        cancelImports(); releaseAccess(); FilePreview.shared.dismiss(owner: .dropShelf(shelfID)); controller?.closed(self)
+        cancelImports(); releaseAccess()
+        FilePreview.shared.dismiss(owner: .dropShelf(shelfID))
+        FileActionsWindow.shared.dismiss(owner: .dropShelf(shelfID))
+        controller?.closed(self)
     }
 }
 
