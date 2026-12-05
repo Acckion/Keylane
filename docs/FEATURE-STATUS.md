@@ -118,10 +118,10 @@
 | AI-14 | 片段/备忘录 AI、Emoji 语义推荐 | 待合并 | PR #214 待合并；同步已合入 #212 的 dev，片段模板/成功结果校验、备忘录附加授权与 Emoji 导入关键词已保留；383 项核心与 5 项提供方测试、合成 AI/Emoji/注册表及签名原生窗口回归通过，真实服务未验收 | [PR #214](https://github.com/Acckion/Keylane/pull/214) |
 | AI-15 | AI 上下文与命令发现、剪贴板/截图动作 | 待合并 | PR #212 与现有上下文功能合并后逐项更新 | [PR #212](https://github.com/Acckion/Keylane/pull/212) |
 | AI-16 | 第三方 AI Extensions 与自动选择工具 | 待核对 | 内置模块适配不等于第三方扩展协议兼容 | [扩展边界](RAYCAST-COMPATIBILITY.md)、[参考](https://manual.raycast.com/ai/ai-extensions) |
-| AI-17-c | MCP 正文接收方许可 | 待合并 | 精确匹配 HTTPS 模型连接、端点与模型标识，提交正文时禁止重定向；生产仍未启用 | [接收方边界](AI-MCP-RECIPIENTS.md) |
 | AI-17 | MCP 客户端及 Keylane MCP 服务端 | 待核对 | 两个方向分别调查传输、发现、授权及宿主动作 | [参考](https://manual.raycast.com/ai/model-context-protocol) |
-| AI-17-a | AI MCP 只读资源基础 | 待合并 | Chat / Quick AI 共用逐次确认和撤销；静态单一文本资源，合成传输；生产默认不启用，真实服务范围待定 | [MCP 只读资源](AI-MCP-READ.md) |
-| AI-17-b | MCP 匿名 HTTPS 适配器 | 待合并 | 2025-11-25 无状态只读；JSON／单次 POST SSE；默认未装配。真实端点、资源、接收模型与网络验收待定 | [MCP 传输边界](AI-MCP-READ.md) |
+| AI-17-a | AI MCP 只读资源基础 | 已实现 | 已合入 #268；Chat / Quick AI 共用逐次确认和撤销；静态单一文本资源，合成传输；生产默认不启用，真实服务范围待定 | [MCP 只读资源](AI-MCP-READ.md) |
+| AI-17-b | MCP 匿名 HTTPS 适配器 | 待合并 | 2025-11-25 无状态只读；JSON／单次 POST SSE；默认未装配。真实端点、资源、接收模型与网络验收待定 | [PR #275](https://github.com/Acckion/Keylane/pull/275)、[MCP 传输边界](AI-MCP-READ.md) |
+| AI-17-c | MCP 正文接收方许可 | 待合并 | 精确匹配 HTTPS 模型连接、端点与模型标识，提交正文时禁止重定向；生产仍未启用 | [PR #275](https://github.com/Acckion/Keylane/pull/275)、[接收方边界](AI-MCP-RECIPIENTS.md) |
 | AI-18 | Skills 发现、加载与执行 | 未实现 | 现有入口说明尚未接入，需实现运行层与权限 | [入口实现](../Sources/Keylane/AIChatCapabilitySection.swift)、[参考](https://manual.raycast.com/ai/skills) |
 | AI-19 | Agents 可复用角色与配置 | 待核对 | 区分项目指令与独立 Agent 配置及切换 | [参考](https://manual.raycast.com/ai/agents) |
 | AI-20 | 定时/触发式 AI Automations | 待核对 | 调查持久调度、离线、重启、权限和结果通知 | [参考](https://manual.raycast.com/ai/automations) |
