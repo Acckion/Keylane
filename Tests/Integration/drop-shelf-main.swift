@@ -28,6 +28,23 @@ final class ShelfTestPromise: DropShelfReceiving {
         }
     }
 }
+private final class ShelfTestHeldPromise: DropShelfReceiving {
+    let names = ["offscreen-success.txt"]
+    let expectedCount = 1
+    private var deliver: (() throws -> Void)?
+    func receive(at destination: URL, queue: OperationQueue, reader: @escaping (URL, Error?) -> Void) {
+        deliver = { [name = names[0]] in
+            let url = destination.appendingPathComponent(name)
+            try Data("synthetic success".utf8).write(to: url, options: .withoutOverwriting)
+            reader(url, nil)
+        }
+    }
+    func complete() throws {
+        let callback = deliver!
+        deliver = nil
+        try callback()
+    }
+}
 final class ShelfTestMultiPromise: DropShelfReceiving {
     let producerQueue = OperationQueue()
     private var registered = false
@@ -126,6 +143,23 @@ if CommandLine.arguments.contains("--offscreen-interactions") {
     panel.cancelImports()
     RunLoop.main.run(until: Date().addingTimeInterval(0.5))
     precondition(badge.isHidden && panel.frame == originalFrame && store.shelf(id)?.items.isEmpty == true)
+    let first = ShelfTestPromise("offscreen-overlap-failure.txt", fail: true)
+    let second = ShelfTestHeldPromise()
+    precondition(panel.receivePromises([first]) && panel.receivePromises([second]))
+    let firstPath = first.destination!.path
+    let failureDeadline = Date().addingTimeInterval(3)
+    while FileManager.default.fileExists(atPath: firstPath) && Date() < failureDeadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    precondition(!FileManager.default.fileExists(atPath: firstPath), "the failing batch must finish before the successful one")
+    precondition(!badge.isHidden && panel.frame == originalFrame && store.shelf(id)?.items.isEmpty == true)
+    try second.complete()
+    let successDeadline = Date().addingTimeInterval(3)
+    while !badge.isHidden && Date() < successDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    precondition(badge.isHidden && panel.frame == originalFrame)
+    precondition(store.shelf(id)?.items.map(\.title) == second.names)
+    precondition(hasVisibleFeedback("synthetic promise failure"), "a later successful batch must not erase an undisplayed error")
+    print("PASS offscreen overlapping imports preserve the first error without resizing")
     precondition(!panel.isVisible && !NSApp.isActive)
     prefs.removePersistentDomain(forName: suite)
     print("PASS offscreen file progress, error feedback, cancellation and unchanged frame")

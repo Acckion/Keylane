@@ -546,6 +546,7 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     private var feedbackFailed = false
     private let loadingView = DropShelfLoadingView(frame: .zero)
     private var batches: [UUID: DropShelfImport] = [:]
+    private var pendingImportFailures: [String] = []
     private var rows: [DropShelfStore.Item] = []
     private var fileTransferInProgress: DropShelfFileTransfer.Operation?
     var presentFileActions: ([URL], String, AnyObject, FilePresentationOwner) -> Void = { urls, page, access, owner in
@@ -1615,7 +1616,12 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
                             }
                         }
                         _ = receiver
-                        self.message("已接收 \(accepted) 项" + (failures.isEmpty ? "" : "；" + failures.joined(separator: "；")), failed: !failures.isEmpty)
+                        self.pendingImportFailures.append(contentsOf: failures)
+                        // The current batch is still registered until the defer runs.
+                        // Save errors until the loading badge can give way to feedback.
+                        if self.batches.count == 1 {
+                            self.showImportResult("已接收 \(accepted) 项")
+                        }
                     }
                 }
                 // Legacy sources may advertise one file type but several names. AppKit
@@ -1627,7 +1633,12 @@ final class DropShelfWindow: NSPanel, NSWindowDelegate, NSTableViewDataSource, N
     }
     @objc func cancelImports() {
         for batch in batches.values { batch.valid = false }
-        batches.removeAll(); message("已取消加载；源文件保持原样"); refresh()
+        batches.removeAll(); showImportResult("已取消加载；源文件保持原样"); refresh()
+    }
+    private func showImportResult(_ summary: String) {
+        let failures = pendingImportFailures
+        pendingImportFailures.removeAll()
+        message(summary + (failures.isEmpty ? "" : "；" + failures.joined(separator: "；")), failed: !failures.isEmpty)
     }
     @objc private func clearContents() {
         cancelImports()
