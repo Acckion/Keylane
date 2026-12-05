@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import ImageIO
-import Vision
 import UniformTypeIdentifiers
 import KeylaneCore
 
@@ -61,12 +60,14 @@ final class ClipboardController: ObservableObject {
     @Published var automaticOCR: Bool {
         didSet {
             preferences.set(automaticOCR, forKey: "clipboardAutomaticOCR")
+            if !automaticOCR { stopBackgroundOCR() }
             continueOCR()
         }
     }
     @Published var accurateOCR: Bool {
         didSet {
             preferences.set(accurateOCR, forKey: "clipboardAccurateOCR")
+            stopBackgroundOCR()
             ocrAttempts.removeAll()
             requestOCRScan()
         }
@@ -120,6 +121,7 @@ final class ClipboardController: ObservableObject {
     private let previewWorker = DispatchQueue(label: "org.keylane.clipboard.preview", qos: .userInitiated)
     private let listPreviewWorker = DispatchQueue(label: "org.keylane.clipboard.list-preview", qos: .utility)
     private let ocrWorker = DispatchQueue(label: "org.keylane.clipboard.ocr", qos: .utility)
+    private var backgroundOCRWork: ImageTextRecognitionWork?
     private let storageDirectory: URL
     private var runtime: ImageTextRecognitionWork?
     private var store: ClipboardStore?
@@ -233,6 +235,7 @@ final class ClipboardController: ObservableObject {
         aiAccessRevision = UUID()
         guard let runtime else { return }
         runtime.cancel()
+        stopBackgroundOCR()
         self.runtime = nil
         resetPasteSequence()
         stopMonitoring()
@@ -1273,18 +1276,24 @@ final class ClipboardController: ObservableObject {
         }
     }
 
-    private static func imageRequest(for detail: ClipDetail, file: URL?) throws -> VNImageRequestHandler {
-        if let file, FileManager.default.fileExists(atPath: file.path) { return VNImageRequestHandler(url: file) }
-        if let representation = imageRepresentation(detail) { return VNImageRequestHandler(data: representation.data) }
-        throw ClipboardError.missingAttachment
-    }
-
     private func recognizedText(from detail: ClipDetail, mode: ImageTextRecognition, accurate: Bool, runtime: ImageTextRecognitionWork) throws -> String {
         let files = files(for: detail)
         return try withExtendedLifetime(files) {
-            let handler = try Self.imageRequest(for: detail, file: files.urls.first)
-            return try mode.recognize(in: handler, accurate: accurate, work: runtime)
+            if let file = files.urls.first, FileManager.default.fileExists(atPath: file.path) {
+                return try ImageRecognitionWorker.shared.recognize(file: file, mode: mode, accurate: accurate, work: runtime)
+            }
+            if let representation = Self.imageRepresentation(detail) {
+                return try ImageRecognitionWorker.shared.recognize(representation.data, mode: mode, accurate: accurate, work: runtime)
+            }
+            throw ClipboardError.missingAttachment
         }
+    }
+
+    private func stopBackgroundOCR() {
+        backgroundOCRWork?.cancel()
+        backgroundOCRWork = nil
+        // Closing is queued behind any other module's active request.
+        ImageRecognitionWorker.shared.stop()
     }
 
     private func requestOCRScan() {
@@ -1329,17 +1338,23 @@ final class ClipboardController: ObservableObject {
             let batch = Array(ocrPending.prefix(3))
             ocrPending = ocrPending.dropFirst(batch.count)
             let accurate = accurateOCR
+            let background = searchingImages ? nil : ImageTextRecognitionWork()
+            backgroundOCRWork = background
             ocrWorker.async { [weak self] in
                 guard let self, !runtime.cancelled else { return }
                 var updated = false
-                for candidate in batch where !runtime.cancelled {
-                    let indexed = autoreleasepool { self.indexImageText(candidate, accurate: accurate, runtime: runtime) }
+                for candidate in batch where !runtime.cancelled && background?.cancelled != true {
+                    let indexed = autoreleasepool {
+                        self.indexImageText(candidate, accurate: accurate, runtime: runtime, background: background)
+                    }
                     updated = updated || indexed
                 }
                 let needsReload = updated
                 DispatchQueue.main.async {
                     guard !runtime.cancelled else { return }
-                    for candidate in batch { self.ocrAttempts[candidate.id] = candidate.copiedAt }
+                    self.backgroundOCRWork = nil
+                    if background?.cancelled == true { self.ocrNeedsScan = true }
+                    else { for candidate in batch { self.ocrAttempts[candidate.id] = candidate.copiedAt } }
                     self.ocrRunning = false
                     if needsReload && self.presentationActive { self.reload() }
                     else { self.continueOCR() }
@@ -1349,14 +1364,15 @@ final class ClipboardController: ObservableObject {
     }
 
     /// Vision stays off the storage queue. Only the bounded read and write run on that queue.
-    private func indexImageText(_ candidate: ClipboardOCRCandidate, accurate: Bool, runtime: ImageTextRecognitionWork) -> Bool {
+    private func indexImageText(_ candidate: ClipboardOCRCandidate, accurate: Bool, runtime: ImageTextRecognitionWork,
+                                background: ImageTextRecognitionWork?) -> Bool {
         do {
             guard let detail = try worker.sync(execute: { try store?.detail(id: candidate.id) }),
                   !detail.item.hasOCR, detail.item.copiedAt == candidate.copiedAt else { return false }
-            let text = try recognizedText(from: detail, mode: .ocr, accurate: accurate, runtime: runtime)
+            let text = try recognizedText(from: detail, mode: .ocr, accurate: accurate, runtime: background ?? runtime)
             guard !text.isEmpty else { return false }
             return try worker.sync {
-                guard !runtime.cancelled else { return false }
+                guard !runtime.cancelled, background?.cancelled != true else { return false }
                 return try store?.setOCR(id: candidate.id, text: text, fileCopiedAt: candidate.copiedAt) ?? false
             }
         } catch { return false }
