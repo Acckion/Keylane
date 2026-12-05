@@ -28,6 +28,23 @@ final class ShelfTestPromise: DropShelfReceiving {
         }
     }
 }
+private final class ShelfTestHeldPromise: DropShelfReceiving {
+    let names = ["offscreen-success.txt"]
+    let expectedCount = 1
+    private var deliver: (() throws -> Void)?
+    func receive(at destination: URL, queue: OperationQueue, reader: @escaping (URL, Error?) -> Void) {
+        deliver = { [name = names[0]] in
+            let url = destination.appendingPathComponent(name)
+            try Data("synthetic success".utf8).write(to: url, options: .withoutOverwriting)
+            reader(url, nil)
+        }
+    }
+    func complete() throws {
+        let callback = deliver!
+        deliver = nil
+        try callback()
+    }
+}
 final class ShelfTestMultiPromise: DropShelfReceiving {
     let producerQueue = OperationQueue()
     private var registered = false
@@ -74,7 +91,162 @@ final class ShelfTestDragInfo: NSObject, NSDraggingInfo {
         }
     }
 }
+private func allFixtureViews(_ view: NSView) -> [NSView] {
+    [view] + view.subviews.flatMap(allFixtureViews)
+}
+private func verifyReorderFeedback(on reorderShelf: DropShelfWindow, store: DropShelfStore) throws {
+    try store.addText("first", to: reorderShelf.shelfID)
+    try store.addText("second", to: reorderShelf.shelfID)
+    reorderShelf.refresh()
+    let originalIDs = store.shelf(reorderShelf.shelfID)!.items.map(\.id)
+    let reorderBoard = NSPasteboard(name: .init("org.keylane.test.shelf-reorder." + UUID().uuidString))
+    let reorderItem = NSPasteboardItem()
+    reorderItem.setString(originalIDs[0].uuidString, forType: DropShelfController.marker)
+    reorderBoard.writeObjects([reorderItem])
+    let info = ShelfTestDragInfo(window: reorderShelf, board: reorderBoard)
+    info.draggingSource = reorderShelf.table
+    let dragPreview = allFixtureViews(reorderShelf.contentView!).compactMap { $0 as? DropShelfPreview }.first!
+    let archive = store.directory.appendingPathComponent("shelves.json")
+    let backup = store.directory.appendingPathComponent("shelves-before-reorder-test.json")
+    try FileManager.default.moveItem(at: archive, to: backup)
+    let rejected: Bool
+    let feedbackBeforeFinishing: String
+    let feedbackAfterFinishing: String
+    do {
+        defer {
+            try! FileManager.default.removeItem(at: archive)
+            try! FileManager.default.moveItem(at: backup, to: archive)
+        }
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: false)
+        rejected = !reorderShelf.tableView(reorderShelf.table, acceptDrop: info, row: originalIDs.count, dropOperation: .above)
+        feedbackBeforeFinishing = reorderShelf.feedbackText
+        dragPreview.ended?([])
+        feedbackAfterFinishing = reorderShelf.feedbackText
+    }
+    precondition(rejected && store.shelf(reorderShelf.shelfID)!.items.map(\.id) == originalIDs,
+           "a failed internal reorder is rejected and rolls back its provisional order")
+    precondition(!feedbackBeforeFinishing.isEmpty && feedbackAfterFinishing == feedbackBeforeFinishing &&
+           !feedbackAfterFinishing.contains("已调整暂存顺序"), "drag completion preserves reorder failure feedback")
+    precondition(reorderShelf.tableView(reorderShelf.table, acceptDrop: info, row: originalIDs.count, dropOperation: .above),
+           "internal reorder can succeed after restoring storage")
+    dragPreview.ended?(.move)
+    precondition(reorderShelf.feedbackText == "已调整暂存顺序" && store.shelf(reorderShelf.shelfID)!.items.map(\.id) == Array(originalIDs.reversed()),
+           "only persisted internal reorder reports success")
+    print("PASS shelf reorder write failure and recovery feedback")
+}
 let _ = NSApplication.shared
+if CommandLine.arguments.contains("--offscreen-interactions") {
+    precondition(NSApp.setActivationPolicy(.prohibited))
+    let path = ProcessInfo.processInfo.environment["KEYLANE_SHELF_FIXTURE"] ?? ""
+    precondition(path.hasPrefix("/private/tmp/KeylaneDropShelf."))
+    precondition(Bundle.main.bundleIdentifier?.hasPrefix("org.keylane.test.drop-shelf.") == true)
+    let root = URL(fileURLWithPath: path, isDirectory: true)
+    let suite = "org.keylane.test.offscreen-interactions." + UUID().uuidString
+    let prefs = UserDefaults(suiteName: suite)!
+    let controller = DropShelfController(directory: root, preferences: prefs)
+    let store = try DropShelfStore(directory: root.appendingPathComponent("OffscreenStorage", isDirectory: true))
+    let id = try store.create()
+    let panel = DropShelfWindow(id: id, store: store, controller: controller, dragEntry: true)
+    let originalFrame = panel.frame
+    let preview = DropShelfPreview(frame: .zero)
+    var opened = 0
+    var dragAttempts = 0
+    preview.doubleClicked = { opened += 1 }
+    preview.begin = { _ in dragAttempts += 1; return [] }
+    func pointer(_ type: NSEvent.EventType, _ x: CGFloat) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: .init(x: x, y: 0), modifierFlags: [],
+                           timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 2, pressure: 1)!
+    }
+    preview.mouseDown(with: pointer(.leftMouseDown, 0))
+    preview.mouseDragged(with: pointer(.leftMouseDragged, 4))
+    preview.mouseUp(with: pointer(.leftMouseUp, 4))
+    precondition(opened == 1 && dragAttempts == 0)
+    preview.mouseDown(with: pointer(.leftMouseDown, 0))
+    preview.mouseDragged(with: pointer(.leftMouseDragged, 6))
+    preview.mouseDragged(with: pointer(.leftMouseDragged, 8))
+    preview.mouseUp(with: pointer(.leftMouseUp, 0))
+    precondition(opened == 1 && dragAttempts == 1)
+    print("PASS offscreen shelf pointer jitter and file drag threshold")
+
+    func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+    let badge = views(panel.contentView!).compactMap { $0 as? DropShelfLoadingView }.first!
+    func hasVisibleFeedback(_ phrase: String) -> Bool {
+        views(panel.contentView!).compactMap { $0 as? NSTextField }.contains {
+            !$0.isHiddenOrHasHiddenAncestor && $0.stringValue.contains(phrase)
+        }
+    }
+    precondition(panel.receivePromises([ShelfTestPromise("offscreen-failure.txt", fail: true, delay: 0.1)]))
+    precondition(!badge.isHidden && !panel.showsDragEntry && panel.frame == originalFrame)
+    precondition(!hasVisibleFeedback("正在接收") && !panel.feedbackText.contains("正在接收"))
+    let deadline = Date().addingTimeInterval(3)
+    while !badge.isHidden && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    precondition(badge.isHidden && hasVisibleFeedback("synthetic promise failure") && panel.frame == originalFrame)
+    precondition(panel.receivePromises([ShelfTestPromise("offscreen-cancel.txt", delay: 0.3)]))
+    precondition(!badge.isHidden && !hasVisibleFeedback("synthetic promise failure"))
+    panel.cancelImports()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    precondition(badge.isHidden && panel.frame == originalFrame && store.shelf(id)?.items.isEmpty == true)
+    let first = ShelfTestPromise("offscreen-overlap-failure.txt", fail: true)
+    let second = ShelfTestHeldPromise()
+    precondition(panel.receivePromises([first]) && panel.receivePromises([second]))
+    let firstPath = first.destination!.path
+    let failureDeadline = Date().addingTimeInterval(3)
+    while FileManager.default.fileExists(atPath: firstPath) && Date() < failureDeadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    precondition(!FileManager.default.fileExists(atPath: firstPath), "the failing batch must finish before the successful one")
+    precondition(!badge.isHidden && panel.frame == originalFrame && store.shelf(id)?.items.isEmpty == true)
+    try second.complete()
+    let successDeadline = Date().addingTimeInterval(3)
+    while !badge.isHidden && Date() < successDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    precondition(badge.isHidden && panel.frame == originalFrame)
+    precondition(store.shelf(id)?.items.map(\.title) == second.names)
+    precondition(hasVisibleFeedback("synthetic promise failure"), "a later successful batch must not erase an undisplayed error")
+    print("PASS offscreen overlapping imports preserve the first error without resizing")
+    let reorder = DropShelfWindow(id: try store.create(), store: store, controller: controller)
+    try verifyReorderFeedback(on: reorder, store: store)
+    ResourceCaches.setBackground(true)
+    let imageShelfID = try store.create()
+    let imagePath = root.appendingPathComponent("OffscreenThumbnail.png")
+    func writeImage(width: Int, height: Int) throws {
+        let image = NSImage(size: .init(width: width, height: height), flipped: false) { rect in
+            NSColor.systemTeal.setFill(); rect.fill(); return true
+        }
+        try NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(using: .png, properties: [:])!.write(to: imagePath)
+    }
+    try writeImage(width: 160, height: 100)
+    try store.addFile(imagePath, to: imageShelfID)
+    let imageShelf = DropShelfWindow(id: imageShelfID, store: store, controller: controller)
+    imageShelf.toggleDetails()
+    imageShelf.contentView!.layoutSubtreeIfNeeded()
+    let grid = allFixtureViews(imageShelf.contentView!).compactMap { $0 as? DropShelfTable }.first!
+    func firstPreview() -> DropShelfPreview {
+        let row = grid.view(atColumn: 0, row: 0, makeIfNecessary: true) as! NSStackView
+        return (row.arrangedSubviews[0] as! DropShelfTile).preview!
+    }
+    func waitForImage(_ item: DropShelfPreview, aspectRatio: CGFloat) {
+        let deadline = Date().addingTimeInterval(3)
+        func matches() -> Bool {
+            guard let size = item.imageView.image?.size, size.height > 0 else { return false }
+            return abs(size.width / size.height - aspectRatio) < 0.03
+        }
+        while !matches() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        precondition(matches(), "the rendered file preview must match the source aspect ratio")
+    }
+    let thumbnail = firstPreview()
+    waitForImage(thumbnail, aspectRatio: 1.6)
+    imageShelf.refreshFiles()
+    precondition(firstPreview() === thumbnail, "unchanged polling must not replace the rendered tile")
+    try writeImage(width: 80, height: 160)
+    try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: imagePath.path)
+    imageShelf.refreshFiles()
+    waitForImage(firstPreview(), aspectRatio: 0.5)
+    print("PASS offscreen thumbnail keeps unchanged tile and refreshes edited image")
+    precondition(!panel.isVisible && !reorder.isVisible && !imageShelf.isVisible && !NSApp.isActive)
+    prefs.removePersistentDomain(forName: suite)
+    print("PASS offscreen file progress, error feedback, cancellation and unchanged frame")
+    exit(0)
+}
 NSApp.setActivationPolicy(.regular)
 NSApp.finishLaunching()
 setbuf(stdout, nil)
@@ -98,6 +270,13 @@ let preferences = UserDefaults.standard
 let registry = MenuBarRegistry(preferences: preferences)
 let shelves = DropShelfController(directory: root.appendingPathComponent("Storage"), preferences: preferences)
 shelves.start(registry: registry)
+if CommandLine.arguments.contains("--watch-only") {
+    try verifyWatcherHandoff()
+    shelves.stop()
+    registry.shutdown()
+    print("PASS isolated watcher-to-visible-shelf integration")
+    exit(0)
+}
 guard let window = shelves.create() else { fatalError("Shelf startup failed: " + shelves.error) }
 window.setFrameOrigin(NSPoint(x: 150, y: 240))
 window.title = "Keylane Shelf — Isolated Fixtures"
@@ -143,9 +322,42 @@ expect(shelves.store!.shelf(window.shelfID)!.items.first!.title == "renamed.txt"
 try FileManager.default.moveItem(at: moved, to: source)
 window.refreshFiles()
 func drain(_ duration: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(duration)) }
+func loadingBadge(in shelf: DropShelfWindow) -> DropShelfLoadingView {
+    descendantViews(shelf.contentView!).compactMap { $0 as? DropShelfLoadingView }.first!
+}
+func hasVisibleReceivingText(in shelf: DropShelfWindow) -> Bool {
+    descendantViews(shelf.contentView!).compactMap { $0 as? NSTextField }.contains {
+        !$0.isHiddenOrHasHiddenAncestor && $0.stringValue.contains("正在接收")
+    }
+}
+let emptyLoadingShelf = shelves.create(activate: false, dragEntry: true)!
+let emptyLoadingFrame = emptyLoadingShelf.frame
+expect(emptyLoadingShelf.receivePromises([ShelfTestPromise("loading-empty.txt", delay: 0.7)]),
+       "empty drag shelf can enter file promise loading")
+emptyLoadingShelf.contentView!.layoutSubtreeIfNeeded()
+let emptyBadge = loadingBadge(in: emptyLoadingShelf)
+let emptyCenter = emptyBadge.convert(NSPoint(x: emptyBadge.bounds.midX, y: emptyBadge.bounds.midY), to: nil)
+expect(!emptyLoadingShelf.showsDragEntry && !emptyBadge.isHiddenOrHasHiddenAncestor &&
+       descendantViews(emptyBadge).contains { $0 is NSProgressIndicator },
+       "accepted empty drag uses a document progress badge instead of the entry prompt")
+expect(emptyLoadingShelf.frame == emptyLoadingFrame && !hasVisibleReceivingText(in: emptyLoadingShelf)
+       && abs(emptyCenter.x - emptyLoadingFrame.width / 2) < 1 && abs(emptyCenter.y - emptyLoadingFrame.height / 2) < 1,
+       "empty loading badge is centered without a text footer or window resize")
+emptyLoadingShelf.cancelImports()
+expect(emptyBadge.isHidden && emptyLoadingShelf.frame == emptyLoadingFrame, "cancellation hides the badge without resizing")
+emptyLoadingShelf.close()
 let promiseDelegates = [ShelfTestPromise("promise-one.txt", delay: 0.4), ShelfTestPromise("promise-two.txt", delay: 0.1)]
+let populatedLoadingFrame = window.frame
+let priorFileCount = shelves.store!.shelf(window.shelfID)!.items.count
 expect(window.receivePromises(promiseDelegates), "controlled asynchronous imports begin loading")
+let populatedBadge = loadingBadge(in: window)
+let populatedPreview = descendantViews(window.contentView!).compactMap { $0 as? DropShelfPreview }.first!
+expect(!populatedBadge.isHidden && !populatedPreview.isHidden && populatedPreview.imageView.image != nil
+       && !hasVisibleReceivingText(in: window) && window.frame == populatedLoadingFrame
+       && shelves.store!.shelf(window.shelfID)!.items.count == priorFileCount,
+       "loading overlays populated shelf content without replacing its preview or changing its frame")
 for _ in 0..<100 where shelves.store!.shelf(window.shelfID)!.items.count < 6 { drain(0.05) }
+expect(populatedBadge.isHidden && window.frame == populatedLoadingFrame, "successful completion restores normal preview without resizing")
 expect(Array(shelves.store!.shelf(window.shelfID)!.items.suffix(2)).map(\.title) == ["promise-one.txt", "promise-two.txt"], "out-of-order promises preserve source order")
 for (index, name) in ["promise-one.txt", "promise-two.txt"].enumerated() {
     let writer = window.tableView(NSTableView(), pasteboardWriterForRow: 4 + index) as! NSPasteboardItem
@@ -155,7 +367,11 @@ for (index, name) in ["promise-one.txt", "promise-two.txt"].enumerated() {
 let failing = ShelfTestPromise("failed.txt", fail: true)
 expect(window.receivePromises([failing]), "failed import accepted asynchronously")
 for _ in 0..<100 where !window.feedbackText.contains("synthetic promise failure") { drain(0.05) }
-expect(window.feedbackText.contains("synthetic promise failure"), "provider failure is visible")
+expect(window.feedbackText.contains("synthetic promise failure") && populatedBadge.isHidden && window.frame == populatedLoadingFrame,
+       "provider failure replaces the spinner with an error without resizing")
+expect(descendantViews(window.contentView!).compactMap { $0 as? NSTextField }.contains {
+    !$0.isHiddenOrHasHiddenAncestor && $0.stringValue.contains("synthetic promise failure")
+}, "provider failure feedback is still visibly displayed")
 expect(shelves.store!.shelf(window.shelfID)!.items.count == 6, "failure adds no false file")
 let slow = ShelfTestPromise("cancelled.txt", delay: 0.4)
 expect(window.receivePromises([slow]), "cancelled import starts")
@@ -295,44 +511,7 @@ expect(manualEmptyShelf.isVisible, "manually opened empty shelf is not auto-clos
 populatedDragShelf.close(); manualEmptyShelf.close()
 do {
     let reorderShelf = shelves.create()!
-    let store = shelves.store!
-    try store.addText("first", to: reorderShelf.shelfID)
-    try store.addText("second", to: reorderShelf.shelfID)
-    reorderShelf.refresh()
-    let originalIDs = store.shelf(reorderShelf.shelfID)!.items.map(\.id)
-    let reorderBoard = NSPasteboard(name: .init("org.keylane.test.shelf-reorder." + UUID().uuidString))
-    let reorderItem = NSPasteboardItem()
-    reorderItem.setString(originalIDs[0].uuidString, forType: DropShelfController.marker)
-    reorderBoard.writeObjects([reorderItem])
-    let info = ShelfTestDragInfo(window: reorderShelf, board: reorderBoard)
-    info.draggingSource = reorderShelf.table
-    let dragPreview = descendantViews(reorderShelf.contentView!).compactMap { $0 as? DropShelfPreview }.first!
-    let archive = store.directory.appendingPathComponent("shelves.json")
-    let backup = store.directory.appendingPathComponent("shelves-before-reorder-test.json")
-    try FileManager.default.moveItem(at: archive, to: backup)
-    let rejected: Bool
-    let feedbackBeforeFinishing: String
-    let feedbackAfterFinishing: String
-    do {
-        defer {
-            try! FileManager.default.removeItem(at: archive)
-            try! FileManager.default.moveItem(at: backup, to: archive)
-        }
-        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: false)
-        rejected = !reorderShelf.tableView(reorderShelf.table, acceptDrop: info, row: originalIDs.count, dropOperation: .above)
-        feedbackBeforeFinishing = reorderShelf.feedbackText
-        dragPreview.ended?([])
-        feedbackAfterFinishing = reorderShelf.feedbackText
-    }
-    expect(rejected && store.shelf(reorderShelf.shelfID)!.items.map(\.id) == originalIDs,
-           "a failed internal reorder is rejected and rolls back its provisional order")
-    expect(!feedbackBeforeFinishing.isEmpty && feedbackAfterFinishing == feedbackBeforeFinishing &&
-           !feedbackAfterFinishing.contains("已调整暂存顺序"), "drag completion preserves reorder failure feedback")
-    expect(reorderShelf.tableView(reorderShelf.table, acceptDrop: info, row: originalIDs.count, dropOperation: .above),
-           "internal reorder can succeed after restoring storage")
-    dragPreview.ended?(.move)
-    expect(reorderShelf.feedbackText == "已调整暂存顺序" && store.shelf(reorderShelf.shelfID)!.items.map(\.id) == Array(originalIDs.reversed()),
-           "only persisted internal reorder reports success")
+    try verifyReorderFeedback(on: reorderShelf, store: shelves.store!)
     reorderShelf.close()
 }
 let glassButtons = descendantViews(window.contentView!).compactMap { $0 as? NSButton }.filter { $0.action == NSSelectorFromString("closeShelf") || $0.action == NSSelectorFromString("disclosureAction") }
@@ -379,7 +558,90 @@ func contextMenu(at point: NSPoint, on shelf: DropShelfWindow) -> NSMenu? {
 func contextTitles(_ menu: NSMenu?) -> [String] {
     menu?.items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
 }
-let expectedFileOptions = ["打开", "快速查看", "在 Finder 中显示", "复制", "从暂存架移除"]
+func verifyCollapsedContextScope() throws {
+    let batchShelf = shelves.create()!
+    let sampleDir = fixtures.appendingPathComponent("ContextScope", isDirectory: true)
+    let copyDir = sampleDir.appendingPathComponent("Copies", isDirectory: true)
+    let moveDir = sampleDir.appendingPathComponent("Moved", isDirectory: true)
+    for dir in [copyDir, moveDir] {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    let samples = ["first.txt", "unrelated.txt", "last.txt"].map { sampleDir.appendingPathComponent($0) }
+    for url in samples {
+        try Data(url.lastPathComponent.utf8).write(to: url)
+        try shelves.store!.addFile(url, to: batchShelf.shelfID)
+    }
+    batchShelf.refresh()
+    let original = shelves.store!.shelf(batchShelf.shelfID)!.items
+    let chosen = [original[0].id, original[2].id]
+    let names = Set([samples[0].lastPathComponent, samples[2].lastPathComponent])
+    let batchPreview = descendantViews(batchShelf.contentView!).compactMap { $0 as? DropShelfPreview }.first!
+    func compactBatchMenu() -> NSMenu {
+        batchShelf.contentView!.layoutSubtreeIfNeeded()
+        return contextMenu(at: midpointInWindow(batchPreview.imageView), on: batchShelf)!
+    }
+    batchShelf.toggleDetails(); drain(0.25)
+    batchShelf.table.selectRowIndexes(IndexSet([0, 2]), byExtendingSelection: false)
+    batchShelf.toggleDetails(); drain(0.25)
+    let selectedMenu = compactBatchMenu()
+    expect(contextTitles(selectedMenu) == ["展开暂存内容", "所选文件操作"], "a collapsed partial selection does not offer whole-shelf actions")
+    let chosenMenu = selectedMenu.items.first { $0.title == "所选文件操作" }!.submenu!
+    func ids(_ title: String, in menu: NSMenu) -> [UUID] {
+        (menu.items.first { $0.title == title }?.representedObject as? [UUID]) ?? []
+    }
+    for title in ["复制到…", "移动到…", "分享…"] {
+        expect(ids(title, in: chosenMenu) == chosen, "collapsed batch action keeps the captured selection: " + title)
+    }
+
+    // Clearing the selection makes the intentionally named whole-shelf entry
+    // available, but must not change an earlier menu's captured scope.
+    batchShelf.toggleDetails(); drain(0.25)
+    expect(batchShelf.table.selectedRowIndexes == IndexSet([0, 2]), "selection survives reopening")
+    batchShelf.table.deselectAll(nil)
+    batchShelf.toggleDetails(); drain(0.25)
+    let entire = compactBatchMenu()
+    expect(contextTitles(entire) == ["展开暂存内容", "整架文件操作"], "only an empty selection offers explicitly labeled whole-shelf actions")
+    let entireMenu = entire.items.first { $0.title == "整架文件操作" }!.submenu!
+    expect(ids("移动到…", in: entireMenu) == original.map(\.id), "explicit whole-shelf action includes all items")
+
+    var shared: [URL] = []
+    batchShelf.presentFileActions = { urls, page, _, _ in
+        expect(page == "share", "share routes through the system presentation seam")
+        shared = urls
+    }
+    chosenMenu.performActionForItem(at: chosenMenu.items.firstIndex { $0.title == "分享…" }!)
+    expect(Set(shared.map(\.lastPathComponent)) == names, "sharing the saved menu sends only selected URLs to the test double")
+    batchShelf.runTransfer(ids("复制到…", in: chosenMenu), to: copyDir, operation: .copy)
+    for _ in 0..<80 where batchShelf.feedbackText != "已复制 2 项" { drain(0.05) }
+    expect(batchShelf.feedbackText == "已复制 2 项" &&
+           (try? Set(FileManager.default.contentsOfDirectory(atPath: copyDir.path))) == names,
+           "copy of the saved menu has no unselected side effects")
+    expect(samples.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, "copy preserves all sources")
+
+    batchShelf.runTransfer(ids("移动到…", in: chosenMenu), to: moveDir, operation: .move)
+    for _ in 0..<80 where batchShelf.feedbackText != "已移动 2 项" { drain(0.05) }
+    let persisted = try DropShelfStore(directory: shelves.store!.directory)
+    let updated = persisted.shelf(batchShelf.shelfID)!.items
+    expect(batchShelf.feedbackText == "已移动 2 项" &&
+           (try? Set(FileManager.default.contentsOfDirectory(atPath: moveDir.path))) == names &&
+           !FileManager.default.fileExists(atPath: samples[0].path) &&
+           !FileManager.default.fileExists(atPath: samples[2].path),
+           "move touches only the selected sources")
+    let unrelated = try Data(contentsOf: samples[1])
+    expect(unrelated == Data(samples[1].lastPathComponent.utf8) && updated[1] == original[1],
+           "unselected file content and shelf reference remain unchanged")
+    expect(updated[0].url?.deletingLastPathComponent().path == moveDir.path &&
+           updated[2].url?.deletingLastPathComponent().path == moveDir.path,
+           "only moved files have updated references persisted")
+    batchShelf.close()
+}
+try verifyCollapsedContextScope()
+if CommandLine.arguments.contains("--context-scope-only") {
+    print("PASS focused collapsed context scope integration")
+    exit(0)
+}
+let expectedFileOptions = ["打开", "打开方式…", "快速查看", "在 Finder 中显示", "显示信息",
+                           "复制", "分享…", "复制到…", "移动到…", "从暂存架移除"]
 var listOpened: [URL] = []
 window.openFileURL = { url, complete in listOpened.append(url); complete(nil) }
 window.table.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
@@ -688,6 +950,7 @@ expect(gridWindow.table.selectedRowIndexes == IndexSet(integer: 1), "filename in
 nativeGrid.keyDown(with: deleteKey)
 expect(shelves.store!.shelf(gridWindow.shelfID)!.items.map(\.id) == [gridIDs[0], gridIDs[2]], "Delete removes only the filename-selected tile")
 gridWindow.close()
+ResourceCaches.setBackground(true)
 let screenshotShelf = shelves.create()!
 for index in 1...4 {
     let url = fixtures.appendingPathComponent("Screenshot-\(index).png")
@@ -734,8 +997,24 @@ clickFile(at: screenshotLabel, on: screenshotShelf)
 expect(gridOpened.map(\.lastPathComponent) == ["Screenshot-1.png"], "grid filename double-click opens only its own file")
 clickFile(at: screenshotPoint, on: screenshotShelf)
 expect(gridOpened.count == 2, "the grid thumbnail is also an open target")
+let shiftedLabel = NSPoint(x: screenshotLabel.x + 3, y: screenshotLabel.y + 2)
+screenshotShelf.dropOverlay.mouseDown(with: fileClick(.leftMouseDown, at: screenshotLabel, on: screenshotShelf))
+screenshotShelf.dropOverlay.mouseDragged(with: fileClick(.leftMouseDragged, at: shiftedLabel, on: screenshotShelf))
+screenshotShelf.dropOverlay.mouseUp(with: fileClick(.leftMouseUp, at: shiftedLabel, on: screenshotShelf))
+expect(gridOpened.count == 3, "grid filename double-click survives small pointer movement")
+
 expect(contextTitles(contextMenu(at: screenshotLabel, on: screenshotShelf)) == expectedFileOptions,
        "grid file name routes to the item context menu")
+screenshotShelf.table.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
+let multiFileMenu = contextMenu(at: screenshotLabel, on: screenshotShelf)!
+let expectedFileIDs = Array(shelves.store!.shelf(screenshotShelf.shelfID)!.items.prefix(2)).map(\.id)
+let multiFileActions = ["打开方式…", "分享…", "复制到…", "移动到…"]
+for title in multiFileActions {
+    expect(multiFileMenu.items.first(where: { $0.title == title })?.representedObject as? [UUID] == expectedFileIDs,
+           "multi-file action binds the exact chosen IDs: " + title)
+}
+expect(screenshotShelf.table.selectedRowIndexes == IndexSet([0, 1]), "right-click on a selected file preserves the batch selection")
+
 
 let compactOpenShelf = shelves.create()!
 try shelves.store!.addFile(source, to: compactOpenShelf.shelfID)
@@ -750,23 +1029,48 @@ expect(compactOpened.map(\.lastPathComponent) == [source.lastPathComponent], "co
 expect(contextTitles(contextMenu(at: compactOpenPoint, on: compactOpenShelf)) == expectedFileOptions,
        "compact single file has a context menu")
 let originalBegin = compactFilePreview.begin
-compactFilePreview.begin = { _ in [] }
-compactOpenShelf.dropOverlay.mouseDown(with: fileClick(.leftMouseDown, at: compactOpenPoint, on: compactOpenShelf))
-compactOpenShelf.dropOverlay.mouseDragged(with: fileClick(.leftMouseDragged, at: compactOpenPoint, on: compactOpenShelf))
-compactOpenShelf.dropOverlay.mouseUp(with: fileClick(.leftMouseUp, at: compactOpenPoint, on: compactOpenShelf))
-expect(compactOpened.count == 1, "a second click that becomes a drag never opens the file")
+var compactDragAttempts = 0
+compactFilePreview.begin = { _ in compactDragAttempts += 1; return [] }
+func moveDuringCompactClick(count: Int, offsets: [NSPoint], release: NSPoint) {
+    func pointForOffset(_ offset: NSPoint) -> NSPoint {
+        NSPoint(x: compactOpenPoint.x + offset.x, y: compactOpenPoint.y + offset.y)
+    }
+    compactOpenShelf.dropOverlay.mouseDown(with: fileClick(.leftMouseDown, at: compactOpenPoint, on: compactOpenShelf, count: count))
+    for offset in offsets {
+        compactOpenShelf.dropOverlay.mouseDragged(with: fileClick(.leftMouseDragged, at: pointForOffset(offset), on: compactOpenShelf, count: count))
+    }
+    compactOpenShelf.dropOverlay.mouseUp(with: fileClick(.leftMouseUp, at: pointForOffset(release), on: compactOpenShelf, count: count))
+}
+moveDuringCompactClick(count: 1, offsets: [.init(x: 2, y: 1)], release: .zero)
+expect(compactOpened.count == 1 && compactDragAttempts == 0, "first-click jitter neither opens nor begins dragging")
+moveDuringCompactClick(count: 2, offsets: [.init(x: 2, y: 1), .init(x: 4, y: 2)], release: .init(x: 4, y: 2))
+expect(compactOpened.count == 2 && compactDragAttempts == 0, "double-click survives multiple subthreshold drag events")
+moveDuringCompactClick(count: 2, offsets: [.init(x: 3, y: 0), .init(x: 6, y: 0), .init(x: 8, y: 0)], release: .zero)
+expect(compactOpened.count == 2 && compactDragAttempts == 1, "crossing the drag threshold begins once and returning cannot reopen the file")
+moveDuringCompactClick(count: 1, offsets: [.init(x: 9, y: 0)], release: .zero)
+expect(compactDragAttempts == 2 && compactOpened.count == 2, "an intentional drag still works from the first press")
 compactFilePreview.begin = originalBegin
 try shelves.store!.addFile(imageURL, to: compactOpenShelf.shelfID)
 compactOpenShelf.refresh()
 compactOpenShelf.contentView!.layoutSubtreeIfNeeded()
 let compactStackPoint = midpointInWindow(compactFilePreview.imageView)
-expect(contextTitles(contextMenu(at: compactStackPoint, on: compactOpenShelf)) == ["展开暂存内容"],
-       "stack context menu expands rather than targeting an ambiguous item")
+expect(contextTitles(contextMenu(at: compactStackPoint, on: compactOpenShelf)) == ["展开暂存内容", "整架文件操作"],
+       "unselected file stack puts all-file actions in a clearly labeled submenu")
 clickFile(at: compactStackPoint, on: compactOpenShelf)
 drain(0.25)
-expect(compactOpenShelf.frame.width > DropShelfWindow.compactSize.width && compactOpened.count == 1,
+expect(compactOpenShelf.frame.width > DropShelfWindow.compactSize.width && compactOpened.count == 2,
        "double-clicking a compact stack opens details rather than launching multiple files")
 compactOpenShelf.close()
+
+let assetActionShelf = shelves.create()!
+try shelves.store!.addAsset(Data(contentsOf: imageURL), name: "fixture.png", kind: .image, to: assetActionShelf.shelfID)
+assetActionShelf.refresh()
+assetActionShelf.contentView!.layoutSubtreeIfNeeded()
+let assetActionPreview = descendantViews(assetActionShelf.contentView!).compactMap { $0 as? DropShelfPreview }.first!
+let assetActions = contextTitles(contextMenu(at: midpointInWindow(assetActionPreview.imageView), on: assetActionShelf))
+expect(assetActions.contains("复制到…") && assetActions.contains("分享…") && !assetActions.contains("移动到…"),
+       "private shelf assets can be copied or shared but cannot be moved out of storage")
+assetActionShelf.close()
 let screenshotTile = screenshotRow.arrangedSubviews[0]
 let gridPadding = screenshotTile.convert(NSPoint(x: screenshotTile.bounds.minX + 2, y: screenshotTile.bounds.midY), to: nil)
 expect(screenshotShelf.dropOverlay.primaryMouseTarget(at: gridPadding) == nil,
@@ -820,6 +1124,7 @@ expect(shelves.store!.shelf(screenshotShelf.shelfID)!.items.count == 3
        && FileManager.default.fileExists(atPath: fixtures.appendingPathComponent("Screenshot-1.png").path),
        "context removal affects only the clicked shelf record and leaves the source file")
 screenshotShelf.close()
+ResourceCaches.setBackground(true)
 let collisionWindow = shelves.create()!
 let collisionProviders = [
     ShelfTestPromise("invoice.pdf", delay: 0.3, contents: "first"),
@@ -1094,7 +1399,7 @@ if CommandLine.arguments.contains("--manager-preview") {
     previewWindow.close(); previewModel.dropShelf.stop(); previewModel.menuBar.shutdown(); NSApp.delegate = nil
 }
 // Exercise the actual handoff into an AppKit shelf from production folder watchers.
-do {
+func verifyWatcherHandoff() throws {
     let watch = fixtures.appendingPathComponent("WatchLatency", isDirectory: true)
     let shots = watch.appendingPathComponent("Shots", isDirectory: true)
     let downloads = watch.appendingPathComponent("Downloads", isDirectory: true)
@@ -1159,6 +1464,7 @@ do {
     try Data([1]).write(to: temporary)
     try measure(completed) { try FileManager.default.moveItem(at: temporary, to: completed) }
 }
+try verifyWatcherHandoff()
 if CommandLine.arguments.contains("--image-preview") {
     try shelves.store!.remove(window.shelfID)
     try shelves.store!.addFile(imageURL, to: window.shelfID)

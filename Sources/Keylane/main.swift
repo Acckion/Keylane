@@ -46,13 +46,10 @@ final class Model: ObservableObject {
     var isCompact: Bool { windowMode == "compact" && pageID == .root && query.isEmpty && !compactExpanded && footerFeedback.current == nil }
     let launcherResize = LauncherResizePresentation(height: VisualStyle.launcherExpandedHeight, compactHeight: VisualStyle.launcherTopInset,
         footerHeight: VisualStyle.launcherTopInset + VisualStyle.launcherBottomInset)
-    let launcherGlassOpacity = CurrentValueSubject<CGFloat, Never>(1)
     var presentedLauncherHeight: CGFloat { launcherResize.height }
     var compactBarMergeProgress: CGFloat { launcherResize.merge }
     func presentLauncherGeometry(height: CGFloat, merge: CGFloat) {
         launcherResize.update(height: height, merge: merge)
-        let opacity = Self.launcherBackdropOpacity(at: height)
-        if opacity != launcherGlassOpacity.value { launcherGlassOpacity.send(opacity) }
     }
     enum LauncherPageSwipe {
         case drag(CGFloat)
@@ -1148,7 +1145,6 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func prepareUIResources() { ResourceCaches.setBackground(memoryConstrained) }
     private var restingLauncherFrame: NSRect?
-    private var launcherGlassSubscription: AnyCancellable?
     private var pageScroll = HorizontalScrollSelection()
     private var pageScrollSample: TimeInterval?
     private var pageScrollVelocity: CGFloat = 0
@@ -1185,16 +1181,16 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         installApplicationMenu(settingsTarget: self, settingsAction: #selector(openLauncherSettings))
         window = LauncherPanel(contentRect: NSRect(x: 0, y: 0, width: VisualStyle.launcherWidth, height: 470), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.title = "Keylane · Developer Preview"; window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
-        window.isOpaque = false; window.backgroundColor = .clear; window.hasShadow = true
+        window.isOpaque = false; window.backgroundColor = .clear
+        // The SwiftUI glass draws the contour. A second window shadow can
+        // trace the host's bounds instead of the visible glass at the corners.
+        window.hasShadow = false
         window.level = FloatingWindowVisibility.panelLevel; window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isMovableByWindowBackground = true
         let hosting = NSHostingView(rootView: Launcher(model: model))
         // The panel owns the viewport, including fractional interface scales.
         hosting.sizingOptions = []
-        let backing = LauncherGlassHostView(content: hosting, canvasSize: model.launcherCanvasSize)
-        launcherGlassSubscription = model.launcherGlassOpacity.sink { [weak backing] opacity in
-            backing?.glass.alphaValue = opacity
-        }
+        let backing = LauncherGlassHostView(content: hosting, canvasSize: model.launcherCanvasSize, includesGlass: false)
         window.contentView = backing; window.isReleasedWhenClosed = false; window.center()
         window.delegate = self
         dragGuides = LauncherDragGuides(window: window)
@@ -1591,8 +1587,9 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard animated, window.isVisible, window.occlusionState.contains(.visible),
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               abs(start.height - target.height) > 1, sameInterfaceWidth else {
-            model.presentLauncherGeometry(height: logicalHeight, merge: intent.compact ? 0 : 1)
             window.setFrame(target, display: true)
+            guard model.launcherResizeIntent == intent else { return }
+            model.presentLauncherGeometry(height: logicalHeight, merge: intent.compact ? 0 : 1)
             return
         }
         resizeTarget = target
@@ -1617,9 +1614,6 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let top = start.maxY + (target.maxY - start.maxY) * eased
             let x = start.minX + (target.minX - start.minX) * eased
             let width = start.width + (target.width - start.width) * eased
-            self.model.presentLauncherGeometry(height: frame.complete ? logicalHeight : height / scale, merge: frame.merge)
-            // A synchronous observer could request a new target during publication.
-            guard self.shouldContinueLauncherResize(link, intent: intent) else { return }
             let resizeStart = timingID.map { _ in CACurrentMediaTime() }
             self.window.setFrame(NSRect(x: x, y: top - height, width: width, height: height), display: false)
             if let timingID {
@@ -1630,12 +1624,16 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // AppKit may synchronously process work while applying the native frame.
             // Do not clear a replacement link or finish an obsolete target on return.
             guard self.shouldContinueLauncherResize(link, intent: intent) else { return }
+            // Publish the displayed geometry only after AppKit applies it. Otherwise
+            // SwiftUI can draw a shorter surface inside the previous native frame.
+            let visibleHeight = frame.complete ? logicalHeight : self.window.frame.height / scale
+            self.model.presentLauncherGeometry(height: visibleHeight, merge: frame.merge)
+            guard self.shouldContinueLauncherResize(link, intent: intent) else { return }
             if frame.complete {
                 if let timingID { self.frameTiming?.finish(completed: true, id: timingID) }
                 link.invalidate()
                 self.resizeLink = nil
                 self.resizeTarget = nil
-                self.window.invalidateShadow()
             }
         }
         let link = window.displayLink(target: driver, selector: #selector(LauncherResizeDisplayTarget.tick(_:)))
@@ -1706,7 +1704,6 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.setFrame(frame, display: false)
         }
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-        window.invalidateShadow()
         prepareUIResources()
         NotificationCenter.default.post(name: .launcherShown, object: nil)
         windowDiagnostics.record("shown", launcher: window, settings: settingsWindow, hotkeyStatus: hotkeyStatus)

@@ -40,6 +40,15 @@ private extension View {
         }
     }
 
+    func launcherResultsFade(_ resize: LauncherResizePresentation) -> some View {
+        launcherFrameLayer(resize) { content, geometry in
+            // Keep results visible until the native window is nearly folded.
+            let remaining = geometry.height - VisualStyle.launcherTopInset
+            let opacity = min(1, max(0, remaining / VisualStyle.launcherBottomInset))
+            return content.opacity(opacity)
+        }
+    }
+
     func launcherViewportBottom(_ resize: LauncherResizePresentation) -> some View {
         launcherFrameLayer(resize) { content, geometry in
             content.offset(y: geometry.height - VisualStyle.launcherExpandedHeight)
@@ -192,6 +201,7 @@ struct Launcher: View {
         let compactSurface = resize.isCompactSurface
         let compactMode = model.windowMode == "compact"
         let scale = model.interfaceScale
+        let split = compactSurface && model.isCompact
         return ZStack(alignment: .top) {
             Group {
                 if let target = argumentTarget { argumentEditor(target) }
@@ -245,7 +255,7 @@ struct Launcher: View {
                     }
                 }
             }
-            .launcherFrameFade(resize)
+            .launcherResultsFade(resize)
             if !compactSurface && page?.fullBleed != true { VStack(spacing: 0) {
                 if showsSearchBar {
                     ChromeBlur().frame(height: VisualStyle.launcherTopInset)
@@ -328,11 +338,17 @@ struct Launcher: View {
                 .launcherViewportBottom(resize)
             }
         }
+        .launcherFrameLayer(resize) { content, geometry in
+            content.background(alignment: .top) {
+                LauncherGlassSurface(separation: split ? 1 : 1 - geometry.merge,
+                                     interactive: split, height: geometry.height)
+                    .animation(compactBarSpring(split: split), value: split)
+            }
+        }
         .scaleEffect(scale)
         .frame(width: VisualStyle.launcherWidth * scale, height: VisualStyle.launcherExpandedHeight * scale)
         .scrollIndicators(.visible, axes: .vertical)
 
-        .background { if reduceTransparency && !compactSurface { Color(nsColor: .windowBackgroundColor) } }
         .animation(reduceMotion ? nil : .smooth(duration: 0.20), value: actions)
         .animation(reduceMotion ? nil : .smooth(duration: 0.20), value: appMenu)
         .background {
@@ -370,10 +386,7 @@ struct Launcher: View {
                 selection.id = firstSelectable(results)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: VisualStyle.launcherCornerRadius, style: .continuous))
-        .launcherFrameLayer(resize) { content, geometry in
-            content.keylaneTheme(backgroundOpacity: Model.launcherBackdropOpacity(at: geometry.height))
-        }
+        .keylaneTheme(backgroundOpacity: 0)
         .preferredColorScheme(model.colorScheme)
     }
 
@@ -773,16 +786,16 @@ struct Launcher: View {
 
     private func launcherSearchBar(compactSurface: Bool) -> some View {
         let split = compactSurface && model.isCompact
-        let compactMode = model.windowMode == "compact"
-        let reduceMotion = reduceMotion
         return searchBar.launcherFrameLayer(model.launcherResize) { content, geometry in
-            let glass = compactMode ? 1 - Model.launcherBackdropOpacity(at: geometry.height) : 0
             let separation = split ? 1 : 1 - geometry.merge
             return CompactLauncherBar(model: model, separation: separation,
-                                      interactive: split, glassOpacity: glass) { content }
-                .animation(reduceMotion ? nil : .spring(duration: split ? 0.46 : 0.24, bounce: split ? 0.18 : 0),
-                           value: split)
+                                      interactive: split) { content }
+                .animation(compactBarSpring(split: split), value: split)
         }
+    }
+
+    private func compactBarSpring(split: Bool) -> Animation? {
+        reduceMotion ? nil : .spring(duration: split ? 0.46 : 0.24, bounce: split ? 0.18 : 0)
     }
 
     private var searchBar: some View {

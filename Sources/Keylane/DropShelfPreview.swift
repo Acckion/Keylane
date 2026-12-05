@@ -1,6 +1,7 @@
 import AppKit
 import KeylaneCore
 import QuickLookThumbnailing
+import UniformTypeIdentifiers
 
 /// Match the drawn image or text instead of the full layout rectangle around it.
 private enum DropShelfContentHit {
@@ -487,6 +488,50 @@ final class DropShelfThumbnails {
     }
 }
 
+/// A non-interactive file promise progress badge, drawn over the existing preview.
+final class DropShelfLoadingView: NSView {
+    private let spinner = NSProgressIndicator()
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        let document = NSImageView(image: NSWorkspace.shared.icon(for: .data))
+        document.imageScaling = .scaleProportionallyUpOrDown
+        let badge = NSView()
+        badge.wantsLayer = true
+        badge.layer?.cornerRadius = 14
+        badge.layer?.backgroundColor = NSColor(calibratedWhite: 0.28, alpha: 0.58).cgColor
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isIndeterminate = true
+        spinner.setAccessibilityLabel("正在接收文件")
+        for view in [document, badge] {
+            addSubview(view)
+            view.translatesAutoresizingMaskIntoConstraints = false
+        }
+        badge.addSubview(spinner)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            document.leadingAnchor.constraint(equalTo: leadingAnchor),
+            document.trailingAnchor.constraint(equalTo: trailingAnchor),
+            document.topAnchor.constraint(equalTo: topAnchor),
+            document.bottomAnchor.constraint(equalTo: bottomAnchor),
+            badge.widthAnchor.constraint(equalToConstant: 28),
+            badge.heightAnchor.constraint(equalTo: badge.widthAnchor),
+            badge.centerXAnchor.constraint(equalTo: centerXAnchor),
+            badge.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -3),
+            spinner.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
+        ])
+        isHidden = true
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    func setLoading(_ loading: Bool) {
+        guard isHidden == loading else { return }
+        isHidden = !loading
+        if loading { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+    }
+}
+
 /// The preview constraints size these layers. Quick Look's image dimensions must not size the window.
 private final class DropShelfPreviewImageView: NSImageView {
     override var intrinsicContentSize: NSSize {
@@ -512,7 +557,10 @@ final class DropShelfPreview: NSView, NSDraggingSource {
     var selected: ((NSEvent) -> Void)?
     var doubleClicked: (() -> Void)?
     var itemContextMenu: (() -> NSMenu?)?
-    private var pendingDoubleClick: NSPoint?
+    // A drag event alone can be ordinary hand jitter. Measure cumulative motion
+    // from mouse-down before handing the gesture to AppKit's drag session.
+    private static let fileDragThreshold: CGFloat = 6
+    private var press: (point: NSPoint, opensOnRelease: Bool)?
     var begin: ((NSEvent) -> [NSDraggingItem])?
     var ended: ((NSDragOperation) -> Void)?
     var operations: () -> NSDragOperation = { [.copy, .move] }
@@ -553,18 +601,25 @@ final class DropShelfPreview: NSView, NSDraggingSource {
         let windowPoint = superview?.convert(point, to: nil) ?? point
         return containsImage(at: windowPoint) ? self : nil
     }
+    private func reachedDragThreshold(from start: NSPoint, to point: NSPoint) -> Bool {
+        hypot(start.x - point.x, start.y - point.y) >= Self.fileDragThreshold
+    }
     override func mouseDown(with event: NSEvent) {
-        pendingDoubleClick = event.clickCount == 2 ? event.locationInWindow : nil
+        press = (event.locationInWindow, opensOnRelease: event.clickCount == 2)
         window?.makeFirstResponder(self); selected?(event)
     }
     override func mouseUp(with event: NSEvent) {
-        defer { pendingDoubleClick = nil }
-        guard let start = pendingDoubleClick,
-              hypot(start.x - event.locationInWindow.x, start.y - event.locationInWindow.y) < 4 else { return }
+        let completed = press
+        press = nil
+        guard let completed, completed.opensOnRelease,
+              !reachedDragThreshold(from: completed.point, to: event.locationInWindow) else { return }
         doubleClicked?()
     }
     override func mouseDragged(with event: NSEvent) {
-        pendingDoubleClick = nil
+        guard let press, reachedDragThreshold(from: press.point, to: event.locationInWindow) else { return }
+        // Once committed to dragging, returning to the starting point must not
+        // reopen the file or start another drag on the same mouse press.
+        self.press = nil
         guard let items = begin?(event), !items.isEmpty else { return }
         let session = beginDraggingSession(with: items, event: event, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = true
