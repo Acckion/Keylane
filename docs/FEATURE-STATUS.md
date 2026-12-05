@@ -129,7 +129,7 @@
 | AI-19 | Agents 可复用角色与配置 | 待合并 | Quick AI 与 AI Chat 共用本机角色配置、默认模型及工具白名单，沿用现行审批；无后台执行，安装版和真实模型待验收 | [基础 Agents](AI-AGENTS.md) |
 | AI-20 | 定时/触发式 AI Automations | 待核对 | 调查持久调度、离线、重启、权限和结果通知 | [参考](https://manual.raycast.com/ai/automations) |
 | AI-21 | 个性化 Profile 与跨会话 Memory | 待核对 | 分开记录用户主动配置、自动记忆及查看/删除入口 | [参考](https://manual.raycast.com/ai/personalization) |
-| AI-22 | 长会话上下文压缩与自动续接 | 待核对 | 单独验证模型上下文边界、摘要和历史一致性 | [参考](https://manual.raycast.com/ai/ai-chat) |
+| AI-22 | 长会话上下文压缩与自动续接 | 部分实现 | 已有 32 KB 提交上限与 64 KB UTF-8 正文窗口，只发送最近可容纳的完整轮次，不裁剪本地历史；双入口合成夹具覆盖边界、草稿与附件。未实现摘要、按模型 token 预算装配及自动续接，真实提供方待验收 | [共享会话架构](AI-CONVERSATION-ARCHITECTURE.md) |
 | AI-23 | 双向实时语音对话 | 待核对 | 语音听写已接入；实时语音会话能力另行核对 | [聊天清单](AI-CHAT-REFERENCE-CHECKLIST.md)、[听写](DICTATION.md) |
 | AI-24 | 扩展提供的模型与模型能力声明 | 待核对 | 独立核对扩展模型登记、任务能力与宿主路由 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/extension-models) |
 | AI-25 | AI 数据、凭据及隐私控制 | 部分实现 | 已有本机凭据与账户范围控制，逐项核对内容保留、删除和云服务政策展示 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/raycast-ai-privacy-security) |
@@ -427,3 +427,5 @@
 维护记录：2026-12-05，AI-17-f，PR #275 将 MCP 读取的超时与权限轮询分离。首次检查停滞不会启动传输，正文到达后检查停滞也不会返回正文。生产仍未启用，真实服务与安装版未验收。
 
 维护记录：2026-12-05，AI-19，PR #275：在公共会话接入本机角色、自定义指令、精确模型连接和工具白名单；复用审批并覆盖切换聊天入口、保存恢复及撤权。不涉及 MCP、后台执行、安装或发布。
+
+维护记录：2026-12-05，AI-22，`test/ai-long-context-regression` 补充 Quick AI / AI Chat 长对话合成回归。覆盖 UTF-8 预算、附件超限不发送且保留草稿、旧轮次不外发且可从历史完整重开。仅改测试与总表，不变更运行时行为或历史格式。
