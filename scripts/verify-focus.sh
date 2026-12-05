@@ -21,7 +21,8 @@ task_binary_directory="$(swift build --scratch-path "$task_build_directory" --sh
 python3 - "$task_directory/fixture.swift" <<'PYTHON'
 import pathlib, sys
 import os
-name = 'focus-safety-main.swift' if os.environ.get('KEYLANE_FOCUS_SAFETY_ONLY') == '1' else 'focus-main.swift'
+name = ('focus-picker-main.swift' if os.environ.get('KEYLANE_FOCUS_UI_ONLY') == '1' else
+        'focus-safety-main.swift' if os.environ.get('KEYLANE_FOCUS_SAFETY_ONLY') == '1' else 'focus-main.swift')
 fixture = (pathlib.Path('Tests/Integration') / name).read_text()
 header = "import AppKit\nimport SwiftUI\nimport Darwin\nimport KeylaneCore\n@testable import Keylane\n\n"
 entry = '@_cdecl("keylane_focus_fixture_main")\n@MainActor public func focusFixtureMain() -> Int32 {\n    do {\n'

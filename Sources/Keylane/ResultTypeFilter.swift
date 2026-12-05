@@ -135,7 +135,7 @@ struct ResultFilterPanel: View {
             VStack(spacing: 0) {
                 SearchField(text: $query, placeholder: searchPlaceholder, focusToken: 0, compact: true,
                             navigation: navigation, submit: {
-                                if options.indices.contains(highlighted) { choose(options[highlighted]) }
+                                if options.indices.contains(highlighted) { activate(options[highlighted]) }
                             }, move: { delta in
                                 highlighted = NavigationBounds.move(highlighted, by: delta, count: options.count)
                                 if options.indices.contains(highlighted) { proxy.scrollTo(options[highlighted].id) }
@@ -151,7 +151,7 @@ struct ResultFilterPanel: View {
                         ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
                             LauncherMenuRow(title: option.title, symbol: option.symbol, selected: highlighted == index,
                                             style: .filter, destructive: option.destructive, artwork: option.artwork, iconPath: option.iconPath,
-                                            activate: { choose(option) }, highlight: { highlighted = index }) {
+                                            activate: { activate(option) }, highlight: { highlighted = index }) {
                                 if let help = option.help {
                                     Image(systemName: "info.circle").help(help).accessibilityLabel(help)
                                 } else if let subtitle = option.subtitle {
@@ -171,9 +171,19 @@ struct ResultFilterPanel: View {
                         }
                     }
             }.frame(width: width, alignment: .top)
+                .onChange(of: options.map(\.id)) { _, _ in
+                    highlighted = min(highlighted, max(0, options.count - 1))
+                }
         }
     }
 
+    private func activate(_ option: ResultFilterOption) {
+        // Multi-select callers keep the panel mounted and may remove this row.
+        // Reset the index actually used by its keyboard navigation, even when
+        // the empty query remains unchanged after a selection.
+        highlighted = 0
+        choose(option)
+    }
 }
 
 enum FileResultTypeFilter {
