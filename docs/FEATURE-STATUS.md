@@ -27,7 +27,7 @@
 | 编号 | 能力 | 实现状态 | 剩余差异与下一步 | 验收与证据 |
 | --- | --- | --- | --- | --- |
 | BASE-01 | 主搜索、应用/文件/命令统一检索 | 部分实现 | 持续核对排序、收藏、备用命令、中文输入与性能；查询合并及名称准备复用待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[细项](TODO.md) |
-| BASE-02 | 紧凑模式、展开/收起、横向页面切换 | 已实现 | 实际键盘、减少动态效果、多显示器回归 | 静止时玻璃间隙的窗口截图回归通过，修复待合并、安装版待验收；[交互](LAUNCHER-COMPACT-NAVIGATION.md) |
+| BASE-02 | 紧凑模式、展开/收起、横向页面切换 | 已实现 | 实际键盘、减少动态效果、多显示器回归 | 静止时玻璃间隙的窗口截图回归通过。前台动画节拍、固定展开视口与纵向滚动修复待合并，新版帧时间待验收；[交互](LAUNCHER-COMPACT-NAVIGATION.md) |
 | BASE-03 | 标准操作面板、菜单搜索与键盘导航 | 部分实现 | 所有内置及第三方入口逐项接入公共组件；默认主题与返回按钮的中性玻璃修复待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md) |
 | BASE-04 | 命令别名、热键、启用状态 | 部分实现 | 确认左右修饰键、fn、冲突、IME 与实体键盘支持边界 | [实现](../Sources/Keylane/ShortcutSettingsPreferences.swift)、[细项](TODO.md) |
 | BASE-05 | Hyper Key、双击与导航绑定 | 部分实现 | 对照物理键映射、短按及 Secure Input 行为 | 实机待验收；[历史清单](archive/FEATURES.csv) |
@@ -36,7 +36,7 @@
 | BASE-08 | 主题与自定义主题导入/共享 | 待合并 | Theme Studio 三栏编辑、滚动交互预览、深浅色分配、JSON/链接导入共享已在功能分支实现；使用 Keylane 自有主题格式，完整安装版验收仍待完成 | [实现与验证](features/THEME-STUDIO.md)、[issue #196](https://github.com/Acckion/Keylane/issues/196)、[PR #220](https://github.com/Acckion/Keylane/pull/220)；已通过隔离交互、341 项 Swift 与 27 项脚本测试，本机安装与签名已核对；审查增加紧凑栏主题透明间隙与独立表面回归 |
 | BASE-09 | 通用动态占位符及修饰符 | 部分实现 | 片段、快捷链接分别支持部分语法，核对共用解析与完整修饰符 | [片段](SNIPPETS.md)、[快捷链接](QUICKLINKS.md)、[参考](https://manual.raycast.com/dynamic-placeholders) |
 | BASE-10 | 首次引导、权限、辅助使用与本地化 | 部分实现 | 持续核对默认状态、拒绝/撤销、VoiceOver、对比度和中文输入 | [协作规范](../AGENTS.md)、[架构](LAUNCHER-ARCHITECTURE.md) |
-| BASE-11 | 启动/查询性能、内存与后台生命周期 | 部分实现 | 使用可重复工作负载，分别记录耗时、内存与功能回归；有界查询调度、动态元数据与公共缓存预算待合并，长期能耗与平均内存仍待验收 | [历史验证证据](evidence/)、[查询调度](SEARCH-WORK-COALESCING.md)、[细项](TODO.md) |
+| BASE-11 | 启动/查询性能、内存与后台生命周期 | 部分实现 | 使用可重复工作负载，分别记录耗时、内存与功能回归；有界查询调度、动态元数据与公共缓存预算待合并；启动器滚动热路径与动画节拍已修复、待合并与实机验收；长期能耗与平均内存仍待验收 | [历史验证证据](evidence/)、[查询调度](SEARCH-WORK-COALESCING.md)、[细项](TODO.md) |
 
 ## 应用、文件与个人资料
 
@@ -47,7 +47,7 @@
 | APP-01 | 应用发现、拼音搜索、收藏及刷新 | 部分实现 | 外置/网络卷、扫描深度和失效路径继续验收 | [应用生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/applications) |
 | APP-02 | 应用正常退出、卸载与残留预览 | 部分实现 | 应用差异、拒绝权限及残留范围逐项验收 | [卸载](UNINSTALL-PREVIEW.md) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
-| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；动态元数据调度待合并，按卷启动恢复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[Raycast](https://manual.raycast.com/file-search) |
+| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；按卷启动恢复已合入 #247，动态元数据调度待合并；浅层增量写入去重、回放压缩、空历史扩窗和检查点归属修复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[增量写入](INDEX-INCREMENTAL-WRITES.md)、[启动恢复](FILE-INDEX-RESTART.md)、[Raycast](https://manual.raycast.com/file-search) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 无待退出应用时不再定时唤醒（待合并，AppKit 夹具）；各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
 | FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复和正文队列拆分已合入，查询调度待合并，安装版长期能耗待复验 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/file-search) |
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
@@ -114,10 +114,12 @@
 | AI-13-b | Office、显式本机 OCR 与 Grep 正则 | 已实现 | DOCX/XLSX/PPTX 共用读取层；授权根 PDF 可显式 OCR；正则可选，旧 Office 格式及安装版待验收 | [PR #228](https://github.com/Acckion/Keylane/pull/228)、[实现与验证边界](AI-FILE-READ-ENHANCEMENTS.md) |
 | AI-13-c | 文件编辑、移动、废纸篓与恢复 | 待合并 | 普通文件、授权根一级、逐次审批与持久恢复；审查修复原始备份选择、满额恢复记账及移动后撤权恢复身份；外部竞态不宣称版本原子比较；真实废纸篓、外部卷及安装版待验收 | [PR #236](https://github.com/Acckion/Keylane/pull/236)、[架构与边界](AI-FILE-MUTATIONS.md) |
 | AI-13-d | AI 本地命令首批 | 待合并 | Chat 与 Quick AI 共用审批、过程展示；固定只读命令，逐次确认、超时／取消、退出码与输出上限；安装版及真实提供方待验收 | [本地命令](AI-LOCAL-COMMANDS.md) |
+| AI-13-e | AI 读取公开网页 | 待合并 | Chat / Quick AI 共用逐次确认；匿名 HTTPS、固定公网地址、无跳转、超时和体积上限；正文不可触发本轮后续工具，真实网站/提供方待验收 | [公开网页读取](AI-PUBLIC-WEB-READ.md) |
 | AI-14 | 片段/备忘录 AI、Emoji 语义推荐 | 待合并 | PR #214 待合并；同步已合入 #212 的 dev，片段模板/成功结果校验、备忘录附加授权与 Emoji 导入关键词已保留；383 项核心与 5 项提供方测试、合成 AI/Emoji/注册表及签名原生窗口回归通过，真实服务未验收 | [PR #214](https://github.com/Acckion/Keylane/pull/214) |
 | AI-15 | AI 上下文与命令发现、剪贴板/截图动作 | 待合并 | PR #212 与现有上下文功能合并后逐项更新 | [PR #212](https://github.com/Acckion/Keylane/pull/212) |
 | AI-16 | 第三方 AI Extensions 与自动选择工具 | 待核对 | 内置模块适配不等于第三方扩展协议兼容 | [扩展边界](RAYCAST-COMPATIBILITY.md)、[参考](https://manual.raycast.com/ai/ai-extensions) |
 | AI-17 | MCP 客户端及 Keylane MCP 服务端 | 待核对 | 两个方向分别调查传输、发现、授权及宿主动作 | [参考](https://manual.raycast.com/ai/model-context-protocol) |
+| AI-17-a | AI MCP 只读资源基础 | 待合并 | Chat / Quick AI 共用逐次确认和撤销；静态单一文本资源，合成传输；生产默认不启用，真实服务范围待定 | [MCP 只读资源](AI-MCP-READ.md) |
 | AI-18 | Skills 发现、加载与执行 | 未实现 | 现有入口说明尚未接入，需实现运行层与权限 | [入口实现](../Sources/Keylane/AIChatCapabilitySection.swift)、[参考](https://manual.raycast.com/ai/skills) |
 | AI-19 | Agents 可复用角色与配置 | 待核对 | 区分项目指令与独立 Agent 配置及切换 | [参考](https://manual.raycast.com/ai/agents) |
 | AI-20 | 定时/触发式 AI Automations | 待核对 | 调查持久调度、离线、重启、权限和结果通知 | [参考](https://manual.raycast.com/ai/automations) |
@@ -365,5 +367,29 @@
 
 维护记录：2026-12-02，CLIP-01：剪贴板历史每次进入页面或隐藏后重新唤起 Launcher 时，默认选择当前过滤列表第一条，并重新加载对应预览；普通后台刷新保留浏览中的选择。`fix/clipboard-reopen-selection` 待合并，安装版重开及滚动定位待验收。
 验证记录：该分支完整 Debug 编译、605 项 Swift 测试及专用测试剪贴板集成回归通过；覆盖取消在途预览后重开、Launcher 重显的选择重置入口和普通刷新保留选择。尚未安装或进行前台 UI 验收。
+
+维护记录：2026-12-02，FILE-01 / BASE-11，`fix/index-incremental-redundant-writes`（基线 dev `bbee4c88`）：浅层文件事件使用临时标记，按卷恢复不重写完全相同的历史检查点。功能分支待合并，日用安装版未更换，实机峰值与能耗仍待复验。见 [实现与验收](INDEX-INCREMENTAL-WRITES.md)。
+
+维护记录：2026-12-03，FILE-01 / BASE-11，`fix/bounded-volume-index-replay`：启动恢复按索引归属过滤普通历史通知、压缩同路径同标记的重复事件，并对空历史窗口有界扩窗。保留真实锚点、丢事件回退和正文授权保护。待合并，日用版未更换。见 [按卷恢复](FILE-INDEX-RESTART.md)。
+
+维护记录：2026-12-03，FILE-01 / BASE-11，`fix/index-cold-start-integration` 将浅层增量写入去重与启动历史压缩合到 dev `49c97bd4` 基线。独立进程复验两根有效时不遍历目录、单根失效时只补扫该根，浅层通知后重启仍可恢复。日用版未替换，家目录与 iCloud 仍缺检查点，长时能耗待验收。
+
+维护记录：2026-12-03，FILE-01 / BASE-11，修正跨范围实时补丁及自动排除变化导致的按卷检查点丢失。保留真实事件、授权及安全回退检查，功能分支待合并，日用版未替换。见 [按卷恢复](FILE-INDEX-RESTART.md)。
+
+维护记录：2026-12-04，FILE-01 / BASE-11，按卷启动探测增加稀疏锚点的受限扩窗，保留窄窗口已核实结果和失效回退。实机只读探测三范围各 8 个锚点，未安装，长期锚点保鲜仍待验收。见 [按卷恢复](FILE-INDEX-RESTART.md)。
+
+维护记录：2026-12-04，FILE-01 / BASE-11，混合启动补扫分离正文重认证与元数据强制写入，同时使用临时标记。合成入队阶段 WAL 写入约降 58.2%；真实 9 GB 场景尚未用修复版复测。见 [增量写入](INDEX-INCREMENTAL-WRITES.md)。
+
+维护记录：2026-12-04，BASE-02 / BASE-11，`fix/launcher-foreground-frame-pacing` 在日用索引候选 `09f7c98a` 上独立处理启动器前台热路径。655 项 Swift、80 项发布脚本测试及紧凑模式原生夹具通过。待合并，未替换安装，真实触控板与帧时间未验收。见 [前台流畅度记录](LAUNCHER-COMPACT-NAVIGATION.md#前台流畅度)。
+
+维护记录：2026-12-04，BASE-02 / BASE-11，`fix/launcher-foreground-frame-pacing` 后续批次：已安装的 `668eee30` 经实际重复展开/收起，采样定位同步窗口布局与启动器根视图刷新。新变更把每帧状态与列表挂载/底栏门槛分离；保留真实窗口尺寸、时长及交互。待合并、待安装对照，见 [窗口展开实机采样](LAUNCHER-COMPACT-NAVIGATION.md#窗口展开实机采样)。
+
+维护记录：2026-12-04，BASE-02 / BASE-11：将 Launcher 的实际窗口边界和 SwiftUI 画布分离。原生窗口夹具在 90% / 100% / 110% 三个比例下逐步改变窗口高度，旧结构向 SwiftUI 传递 31 个尺寸，新结构始终为 1 个。656 项 Swift 测试及紧凑模式点击和主题回归通过；待合并，正式实机长帧仍待对照。
+
+维护记录：2026-12-04，BASE-02 / BASE-11：高频采样会扰动展开体验，新增默认关闭的轻量动画计时。只储存有界回调间隔及同步调整耗时，静置后后台汇总。实机必须分开无采样体感和轻量计时数据；详见 [实机对照](LAUNCHER-COMPACT-NAVIGATION.md#低开销实机对照)。
+
+维护记录：2026-12-05，BASE-02 / BASE-11：轻量复测观察到未完成展开中的约 100 毫秒原生调整尖峰；独立玻璃、反向与视觉裁剪夹具未复现。诊断版加动画代次、请求时刻与慢调用起止区间，待用实机确认先后；不改变动画参数或后台策略。
+
+维护记录：2026-12-05，BASE-02 / BASE-11：实机 4 次近百毫秒调整前均已收到清空反向请求。启动器在原生调整前检查目标，返回后校验回调归属，避免旧帧误调整或结束新动画。不改视觉与动画时长；同动作的安装版长帧对照待复验。
 
 维护记录：2026-12-02，EXTRA-01 / `fix/drop-shelf-runtime-cleanup`：移除缩略图的遗留拖入回调，保留整架、窗口兜底、列表排序和刘海投放；参考未变时不重建列表/网格，排序仅在写盘成功后显示成功，待合并。

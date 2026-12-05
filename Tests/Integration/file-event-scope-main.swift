@@ -1,6 +1,7 @@
 import AppKit
 import CoreServices
 import KeylaneCore
+import SQLite3
 setbuf(stdout, nil)
 let base = URL(fileURLWithPath: ProcessInfo.processInfo.environment["KEYLANE_FILE_TEST_ROOT"]!)
 let a = base.appendingPathComponent("scope-a"), b = base.appendingPathComponent("scope-b")
@@ -26,11 +27,14 @@ try Data("must stay outside index".utf8).write(to: ungranted.appendingPathCompon
 var suggested = options
 suggested.roots.append(ungranted.path)
 prefs.set(try JSONEncoder().encode(suggested), forKey: "fileSearchOptions")
-let controller = FileSearchController(directory: base.appendingPathComponent("index"), preferences: prefs, startImmediately: false)
+let index = base.appendingPathComponent("index")
+let controller = FileSearchController(directory: index, preferences: prefs, startImmediately: false)
 // This fixture injects flags explicitly; actual delivery is covered
 // separately by file-search-live-diagnostic and file-index-live-main.
 controller.testQuietIndexEventID = 42
 var scans: [(Bool, Int)] = []
+var rows: [SpotlightFile] = []
+controller.updated = { value, _ in rows = value }
 controller.testScanCompleted = { scans.append(($0, $1)) }
 func wait(_ label: String, _ condition: () -> Bool) {
     let end = Date().addingTimeInterval(30)
@@ -43,6 +47,17 @@ controller.startRuntime()
 controller.search("item-")
 wait("baseline") { !scans.isEmpty && controller.testEventsIdle }
 let before = controller.stats.entries
+func durableMarks() -> Int32 {
+    var connection: OpaquePointer?
+    precondition(sqlite3_open_v2(index.appendingPathComponent("index.sqlite").path, &connection, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
+    defer { sqlite3_close(connection) }
+    var statement: OpaquePointer?
+    precondition(sqlite3_prepare_v2(connection, "SELECT count(*) FROM file_seen", -1, &statement, nil) == SQLITE_OK)
+    defer { sqlite3_finalize(statement) }
+    precondition(sqlite3_step(statement) == SQLITE_ROW)
+    return sqlite3_column_int(statement, 0)
+}
+let initialMarks = durableMarks()
 precondition(before == 104, "An ungranted suggested root must not be scanned")
 let dirFlag = FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemModified)
 let fileFlag = FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified)
@@ -72,6 +87,28 @@ wait("parent and child") { !scans.isEmpty && controller.testEventsIdle }
 precondition(scans.count == 1 && scans[0].1 == 2 && !scans[0].0, "Shallow parent must not swallow child; duplicate child must coalesce")
 precondition(controller.testLastScanRuleReads == 2, "Sibling targets must reuse ancestor rule snapshots")
 print("PASS shallow parent retains explicit child update and duplicate events coalesce")
+precondition(durableMarks() == initialMarks, "Unchanged shallow events must not persist reconciliation marks")
+print("PASS ordinary shallow events leave no durable markers")
+
+// The shallow session also handles true mutations, not just unchanged rows.
+scans.removeAll()
+let renamed = folder.appendingPathComponent("renamedfixture.txt")
+try FileManager.default.moveItem(at: child, to: renamed)
+// Use shallow flags for a changed snapshot, then real structural flags
+// below. Both paths must reconcile the filesystem rather than trust the hint.
+controller.testIndexEvents(paths: [child.path, renamed.path], flags: [fileFlag, fileFlag])
+wait("shallow file replacement") { !scans.isEmpty && controller.testEventsIdle }
+controller.search("child")
+wait("old filename removed") { !controller.isSearching && rows.isEmpty }
+controller.search("renamedfixture")
+wait("new filename searchable") { !controller.isSearching && rows.map(\.id) == [renamed.path] }
+precondition(controller.stats.entries == before && durableMarks() == initialMarks)
+try FileManager.default.moveItem(at: renamed, to: child)
+scans.removeAll()
+let renameFileFlag = FSEventStreamEventFlags(kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemIsFile)
+controller.testIndexEvents(paths: [renamed.path, child.path], flags: [renameFileFlag, renameFileFlag])
+wait("restore shallow rename fixture") { !scans.isEmpty && controller.testEventsIdle }
+print("PASS shallow file rename removes the old name and keeps the new name without a durable marker")
 scans.removeAll()
 controller.testIndexEvents(paths: [folder.appendingPathComponent(".rayignore").path], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemIsFile)])
 wait("ignore-rule removal") { !scans.isEmpty && controller.testEventsIdle }

@@ -25,4 +25,16 @@ final class HorizontalScrollSelectionTests: XCTestCase {
         XCTAssertEqual(gesture.drag(horizontal: 1, vertical: 0), 1)
         XCTAssertEqual(gesture.finish(threshold: 1), -1)
     }
+    func testVerticalWheelBypassesPageRoutingButTrackedTerminalEventIsDelivered() {
+        let verticalEvents = (0..<600).filter { index in
+            HorizontalScrollSelection.shouldRoute(horizontal: 0, vertical: index.isMultiple(of: 2) ? 15 : -15,
+                                                  hasTrackedSwipe: false, isTerminal: false)
+        }
+        XCTAssertTrue(verticalEvents.isEmpty)
+        XCTAssertFalse(HorizontalScrollSelection.shouldRoute(horizontal: 0, vertical: 0, hasTrackedSwipe: false, isTerminal: true))
+        XCTAssertTrue(HorizontalScrollSelection.shouldRoute(horizontal: 0, vertical: 0, hasTrackedSwipe: true, isTerminal: true))
+        XCTAssertFalse(HorizontalScrollSelection.shouldRoute(horizontal: 1, vertical: 4, hasTrackedSwipe: true, isTerminal: false))
+        XCTAssertTrue(HorizontalScrollSelection.shouldRoute(horizontal: -10, vertical: 4, hasTrackedSwipe: false, isTerminal: false))
+    }
+
 }

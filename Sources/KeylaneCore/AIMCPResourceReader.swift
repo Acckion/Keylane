@@ -1,0 +1,104 @@
+import Foundation
+
+/// One connection, bound by the host to a trusted configuration. An adapter must
+/// limit inbound bytes before buffering and must not dispatch server requests.
+package struct AIMCPResourceReader: Sendable {
+    package typealias Exchange = @Sendable (Data) async throws -> Data?
+    package static let version = "2025-11-25"
+    package static let maximumReplyBytes = 32_768
+    package enum Failure: Error, Equatable { case timeout, invalidResponse }
+
+    package let expectedServer: String
+    package let uri: String
+    private let exchange: Exchange
+    private let timeout: Duration
+
+    package init(expectedServer: String, uri: String, timeout: Duration = .seconds(5),
+                 exchange: @escaping Exchange) {
+        self.expectedServer = expectedServer
+        self.uri = uri
+        self.timeout = timeout
+        self.exchange = exchange
+    }
+
+    package func read(isAllowed: @escaping @Sendable () async -> Bool) async throws -> String {
+        try Task.checkCancellation()
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        let (stream, output) = AsyncThrowingStream<String, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let worker = Task {
+            do {
+                let text = try await perform {
+                    try Task.checkCancellation()
+                    guard clock.now < deadline else { throw Failure.timeout }
+                    guard await isAllowed() else { throw CancellationError() }
+                    guard clock.now < deadline else { throw Failure.timeout }
+                    try Task.checkCancellation()
+                }
+                output.yield(text)
+                output.finish()
+            } catch { output.finish(throwing: error) }
+        }
+        let watchdog = Task {
+            do {
+                while clock.now < deadline {
+                    guard await isAllowed() else { throw CancellationError() }
+                    try await clock.sleep(until: min(deadline, clock.now + .milliseconds(20)))
+                }
+                throw Failure.timeout
+            } catch { output.finish(throwing: error) }
+        }
+        defer { worker.cancel(); watchdog.cancel() }
+        var iterator = stream.makeAsyncIterator()
+        let text = try await iterator.next()
+        try Task.checkCancellation()
+        guard clock.now < deadline else { throw Failure.timeout }
+        guard await isAllowed(), let text else { throw CancellationError() }
+        try Task.checkCancellation()
+        guard clock.now < deadline else { throw Failure.timeout }
+        return text
+    }
+
+    private func perform(check: @Sendable () async throws -> Void) async throws -> String {
+        typealias Object = [String: AIToolValue]
+        func send(_ method: String, id: Int? = nil, params: Object = [:]) async throws -> Object {
+            var envelope: Object = ["jsonrpc": .string("2.0"), "method": .string(method)]
+            if let id { envelope["id"] = .number(Double(id)) }
+            if !params.isEmpty { envelope["params"] = .object(params) }
+            let request = try JSONEncoder().encode(envelope)
+            try await check()
+            let response = try await exchange(request)
+            try await check()
+            guard let id else {
+                guard response == nil else { throw Failure.invalidResponse }
+                return [:]
+            }
+            guard let response, response.count <= Self.maximumReplyBytes,
+                  let message = try? JSONDecoder().decode(Object.self, from: response),
+                  Set(message.keys) == ["jsonrpc", "id", "result"],
+                  message["jsonrpc"] == .string("2.0"), message["id"] == .number(Double(id)),
+                  case .object(let result) = message["result"] else { throw Failure.invalidResponse }
+            return result
+        }
+
+        let initialized = try await send("initialize", id: 1, params: [
+            "protocolVersion": .string(Self.version), "capabilities": .object([:]),
+            "clientInfo": .object(["name": .string("Keylane"), "version": .string("1")])
+        ])
+        guard initialized["protocolVersion"] == .string(Self.version),
+              case .object(let server) = initialized["serverInfo"],
+              server["name"] == .string(expectedServer),
+              case .string(let version) = server["version"], !version.isEmpty,
+              case .object(let capabilities) = initialized["capabilities"],
+              case .object = capabilities["resources"] else { throw Failure.invalidResponse }
+        _ = try await send("notifications/initialized")
+        let result = try await send("resources/read", id: 2, params: ["uri": .string(uri)])
+        guard case .array(let contents) = result["contents"], contents.count == 1,
+              case .object(let item) = contents[0], item["uri"] == .string(uri),
+              item["mimeType"] == .string("text/plain"), item["blob"] == nil,
+              case .string(let text) = item["text"], !text.isEmpty, text.utf8.count <= 4_096 else {
+            throw Failure.invalidResponse
+        }
+        return text
+    }
+}

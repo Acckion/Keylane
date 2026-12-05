@@ -53,8 +53,9 @@ final class AIConversationSession: ObservableObject {
     @MainActor var availableTools: [AIToolDefinition] { selectedTools().map(\.definition) }
 
     func configureTools(preferences: AIInteractionPreferences,
+                        mcp: AIMCPReadCatalog? = nil,
                         discovery: (@MainActor ([AIToolRegistration]) -> AIToolRegistration)? = nil, source: @escaping @MainActor () -> [AIToolRegistration]) {
-        toolSource = source
+        toolSource = { source() + (mcp?.registrations() ?? []) }
         toolDiscovery = discovery
         toolEnabled = { [weak preferences] in preferences?.toolsEnabled == true }
         toolChanges = preferences.$toolsEnabled.dropFirst().sink { [weak self] enabled in
