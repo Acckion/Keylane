@@ -28,16 +28,6 @@ private struct LauncherFrameLayer<Content: View, Output: View>: View {
     var body: some View { transform(content, resize) }
 }
 
-/// Clip the fixed-size page canvas to the growing surface without resizing the list.
-private struct LauncherViewportShape: Shape {
-    let height: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        RoundedRectangle(cornerRadius: VisualStyle.launcherTopInset / 2)
-            .path(in: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: min(height, rect.height)))
-    }
-}
-
 private extension View {
     func launcherFrameLayer<Output: View>(_ resize: LauncherResizePresentation,
         transform: @escaping (Self, LauncherResizePresentation) -> Output) -> some View {
@@ -47,6 +37,15 @@ private extension View {
     func launcherFrameFade(_ resize: LauncherResizePresentation) -> some View {
         launcherFrameLayer(resize) { content, geometry in
             content.opacity(Model.launcherBackdropOpacity(at: geometry.height))
+        }
+    }
+
+    func launcherResultsFade(_ resize: LauncherResizePresentation) -> some View {
+        launcherFrameLayer(resize) { content, geometry in
+            // Keep results visible until the native window is nearly folded.
+            let remaining = geometry.height - VisualStyle.launcherTopInset
+            let opacity = min(1, max(0, remaining / VisualStyle.launcherBottomInset))
+            return content.opacity(opacity)
         }
     }
 
@@ -256,7 +255,7 @@ struct Launcher: View {
                     }
                 }
             }
-            .launcherFrameFade(resize)
+            .launcherResultsFade(resize)
             if !compactSurface && page?.fullBleed != true { VStack(spacing: 0) {
                 if showsSearchBar {
                     ChromeBlur().frame(height: VisualStyle.launcherTopInset)
@@ -340,8 +339,7 @@ struct Launcher: View {
             }
         }
         .launcherFrameLayer(resize) { content, geometry in
-            content.clipShape(LauncherViewportShape(height: geometry.height))
-            .background(alignment: .top) {
+            content.background(alignment: .top) {
                 LauncherGlassSurface(separation: split ? 1 : 1 - geometry.merge,
                                      interactive: split, height: geometry.height)
                     .animation(compactBarSpring(split: split), value: split)

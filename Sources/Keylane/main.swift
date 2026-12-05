@@ -1584,8 +1584,9 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard animated, window.isVisible, window.occlusionState.contains(.visible),
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               abs(start.height - target.height) > 1, sameInterfaceWidth else {
-            model.presentLauncherGeometry(height: logicalHeight, merge: intent.compact ? 0 : 1)
             window.setFrame(target, display: true)
+            guard model.launcherResizeIntent == intent else { return }
+            model.presentLauncherGeometry(height: logicalHeight, merge: intent.compact ? 0 : 1)
             return
         }
         resizeTarget = target
@@ -1610,9 +1611,6 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let top = start.maxY + (target.maxY - start.maxY) * eased
             let x = start.minX + (target.minX - start.minX) * eased
             let width = start.width + (target.width - start.width) * eased
-            self.model.presentLauncherGeometry(height: frame.complete ? logicalHeight : height / scale, merge: frame.merge)
-            // A synchronous observer could request a new target during publication.
-            guard self.shouldContinueLauncherResize(link, intent: intent) else { return }
             let resizeStart = timingID.map { _ in CACurrentMediaTime() }
             self.window.setFrame(NSRect(x: x, y: top - height, width: width, height: height), display: false)
             if let timingID {
@@ -1622,6 +1620,11 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             // AppKit may synchronously process work while applying the native frame.
             // Do not clear a replacement link or finish an obsolete target on return.
+            guard self.shouldContinueLauncherResize(link, intent: intent) else { return }
+            // Publish the displayed geometry only after AppKit applies it. Otherwise
+            // SwiftUI can draw a shorter surface inside the previous native frame.
+            let visibleHeight = frame.complete ? logicalHeight : self.window.frame.height / scale
+            self.model.presentLauncherGeometry(height: visibleHeight, merge: frame.merge)
             guard self.shouldContinueLauncherResize(link, intent: intent) else { return }
             if frame.complete {
                 if let timingID { self.frameTiming?.finish(completed: true, id: timingID) }

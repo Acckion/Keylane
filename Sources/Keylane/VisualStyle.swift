@@ -60,20 +60,22 @@ final class LauncherGlassView: NSGlassEffectView {
 /// clipped by an enclosing layer. Compact and expanded Launcher share this host.
 final class LauncherGlassHostView: NSView {
     lazy var glass = LauncherGlassView(frame: .zero)
+    private let contentClip = NSView()
+    private let includesGlass: Bool
     private let canvasWidth: NSLayoutConstraint?
     private let canvasHeight: NSLayoutConstraint?
 
     init(content: NSView, canvasSize: NSSize? = nil, includesGlass: Bool = true) {
+        self.includesGlass = includesGlass
         canvasWidth = canvasSize.map { content.widthAnchor.constraint(equalToConstant: $0.width) }
         canvasHeight = canvasSize.map { content.heightAnchor.constraint(equalToConstant: $0.height) }
         super.init(frame: .zero)
-        // The glass owns its rounded shape; an additional rounded parent mask
-        // cuts off the system's edge highlight at the same boundary.
+        // Keep any separate native backdrop out of the foreground clip.
+        // The clip tracks native bounds while the fixed-size canvas stays top-aligned.
         wantsLayer = true
         layer?.masksToBounds = false
-        let contentClip = NSView()
         contentClip.wantsLayer = true
-        contentClip.layer?.cornerRadius = includesGlass ? VisualStyle.launcherCornerRadius : 0
+        contentClip.layer?.cornerRadius = cornerRadius(canvasWidth: canvasSize?.width)
         contentClip.layer?.cornerCurve = .continuous
         contentClip.layer?.masksToBounds = true
         if includesGlass { addSubview(glass) }
@@ -107,7 +109,16 @@ final class LauncherGlassHostView: NSView {
         }
     }
 
+    private func cornerRadius(canvasWidth: CGFloat?) -> CGFloat {
+        if includesGlass { return VisualStyle.launcherCornerRadius }
+        let scale = (canvasWidth ?? VisualStyle.launcherWidth) / VisualStyle.launcherWidth
+        return VisualStyle.launcherTopInset / 2 * scale
+    }
+
     func setCanvasSize(_ size: NSSize) {
+        if canvasWidth?.constant != size.width {
+            contentClip.layer?.cornerRadius = cornerRadius(canvasWidth: size.width)
+        }
         if let canvasWidth, canvasWidth.constant != size.width { canvasWidth.constant = size.width }
         if let canvasHeight, canvasHeight.constant != size.height { canvasHeight.constant = size.height }
     }

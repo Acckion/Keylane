@@ -197,6 +197,11 @@ func compareViewport(fixed: Bool, scale: CGFloat) {
         else { precondition(host.glass.superview == nil, "Launcher unexpectedly mounted a second glass surface") }
         precondition(abs(host.bounds.height - visible) < 1, "window hit bounds did not track resize")
         if fixed {
+            let clip = content.superview!
+            precondition(clip.layer?.masksToBounds == true && abs(clip.bounds.height - visible) < 1,
+                         "The clip must track the native window throughout shrink and reveal")
+            precondition(abs((clip.layer?.cornerRadius ?? 0) - VisualStyle.launcherTopInset / 2 * scale) < 0.01,
+                         "Clip radius must match the scaled glass")
             precondition(abs(canvas.width - width) < 1 && abs(canvas.height - height) < 1, "list viewport was resized")
         }
         proposals.insert(canvas.height)
