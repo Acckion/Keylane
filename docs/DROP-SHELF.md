@@ -20,7 +20,7 @@
 
 ## 与下载、截图管理联动
 
-下载扩展和截图管理现在共用 `DropShelfController.addFiles` 入口，可从各自 Launcher 操作菜单手动加入，也可单独开启新文件自动加入。保留暂存架既有的新建/复用规则，不替换系统剪贴板，不自动启用已关闭的暂存架。截图侧复用现有截图管理监听，下载侧由下载扩展管理获授权目录；具体范围、文件稳定性限制和验证见 [下载与暂存架联动](DOWNLOADS-SHELF.md)。
+下载扩展和截图管理从各自 Launcher 操作菜单手动加入时共用 `addFiles`，沿用手动新建或复用窗口的规则。不替换系统剪贴板，不自动启用已关闭的暂存架。开启自动入架后，新文件通过 `addAutomaticFiles` 按截图和下载各自的时间窗口分组，新窗口避让现有暂存架。截图侧复用现有截图管理监听，下载侧由下载扩展管理获授权目录；具体范围、文件稳定性限制和验证见 [下载与暂存架联动](DOWNLOADS-SHELF.md)。
 
 ## Launcher 内管理
 
@@ -40,11 +40,11 @@
 - 外部引用永远不进入清理器；清理只扫描 Keylane 所有的 Assets/Incoming。已经拖出到外部位置的文件不会被清理器删除。复制到剪贴板后保留授权至架关闭；Quick Look 单独持有预览期间授权并随架关闭释放。
 - 文字、图像、文件承诺和记录均只存本机。生成内容单项 64 MiB、每架 1000 项、记录总文件 32 MiB 上限，持久化失败回滚内存记录。目录 0700、记录和生成数据 0600。临时导出文件在后续进程启动时回收，避免拖出期间被提前清理。
 
-不包含产品自行上传、付费服务、云链接生成、自建分享扩展、脚本、编号选择器或架颜色。系统分享由用户选择服务并由 macOS 处理。没有第三方私有代码、品牌或用户参考图素材。
+不包含产品自行上传、付费服务、云链接生成、任意通用目录监听、自建分享扩展、脚本、编号选择器或架颜色。系统分享由用户选择服务并由 macOS 处理。没有第三方私有代码、品牌或用户参考图素材。
 
 ## 架构
 
-`DropShelfStore` 在 KeylaneCore 管理可恢复记录、外部引用、私有资产和事务回滚。`DropShelfController` 管理模块服务、菜单栏、窗口、摇晃及偏好。`DropShelfWindow` 承接原生面板、列表与输入输出；`DropShelfPreview` 承接紧凑面板的原生拖放。`DropShelfReceiving` 分离批次事务与 AppKit 接收器，允许可控异步测试；生产适配器仍使用 NSFilePromiseReceiver。
+`DropShelfStore` 在 KeylaneCore 管理可恢复记录、外部引用、私有资产和事务回滚。`DropShelfController` 管理模块服务、菜单栏、窗口、摇晃及偏好。`DropShelfWindow` 承接原生面板、列表与输入输出；`DropShelfPreview` 负责渲染缩略图、点击与拖出；整架覆盖层负责外部拖入，窗口级兜底及列表排序保留。`DropShelfReceiving` 分离批次事务与 AppKit 接收器，允许可控异步测试；生产适配器仍使用 NSFilePromiseReceiver。
 
 模块经 LauncherModuleRegistry 注册命令、设置和服务，管理页复用 Launcher 的滚动与筛选组件，并与浮动架共享缩略图加载和预览；菜单栏经现有 MenuBarRegistry 管理；新增拖入覆盖层只属于相应状态项，在隐藏/停用时移除。Quick Look 沿用 FilePreview，使用独立的 shelf owner，不抢用其他模块的预览生命周期。
 
@@ -126,9 +126,9 @@ bash scripts/verify-drop-shelf.sh --prepare
 
 管理页可用 `--manager-preview --manager-interactive` 在独立 Launcher 宿主中验收；`--folder-preview` 将浮动架替换成三份合成目录，便于对照收起/展开参考图。组件缓存截图不能完整包含液态玻璃与系统 Quick Look 图层，不能代替实际窗口目视检查。
 
-### 自动显示与窗口层级（2026-11-28，待合并）
+### 自动显示与窗口层级（2026-11-28，#255 已合入）
 
-截图/下载通过 `addFiles` 入架时只显示窗口，不激活应用或设置 key window；创建新架和复用已有架都沿用这一策略。手动暂存剪贴板和显式打开暂存架保留激活行为。Launcher 与暂存架共用临时弹出窗口层级，显示排序与焦点激活独立。没有增加循环置顶或激活监听。Keylane 主动打开 Quick Look 时，预览临时显示在 Launcher 和暂存架之上；关闭或取消后恢复预览原层级。
+截图和下载经 `addAutomaticFiles` 自动入架时只显示窗口，不激活应用或设置 key window；创建新架和复用已有架都沿用这一策略。手动暂存剪贴板和显式打开暂存架保留激活行为。Launcher 与暂存架共用临时弹出窗口层级，显示排序与焦点激活独立。没有增加循环置顶或激活监听。Keylane 主动打开 Quick Look 时，预览临时显示在 Launcher 和暂存架之上；关闭或取消后恢复预览原层级。
 
 真实 Raycast、登录弹窗、全屏和多 Space 的层级交互仍待实机验收；系统安全界面不承诺覆盖。真实 Quick Look 重叠、关闭与焦点恢复同样待验收；此次未操作用户前台。
 
