@@ -8,9 +8,13 @@ public struct ApplicationIdentity {
     public let displayName: String
     public let aliases: [String]
     public init(url: URL, preferredLanguages: [String] = Locale.preferredLanguages) {
+        self.init(url: url, preferredLanguages: preferredLanguages, installedInfo: nil)
+    }
+
+    init(url: URL, preferredLanguages: [String], installedInfo: [String: Any]?) {
         let filename = url.deletingPathExtension().lastPathComponent
         let bundle = Bundle(url: url)
-        let info = bundle?.infoDictionary ?? [:]
+        let info = installedInfo ?? bundle?.infoDictionary ?? [:]
         bundleIdentifier = info["CFBundleIdentifier"] as? String
         let missing = "__KEYLANE_MISSING_LOCALIZED_BUNDLE_NAME__"
         let cf = CFBundleCreate(nil, url as CFURL)

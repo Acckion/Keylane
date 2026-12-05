@@ -51,6 +51,30 @@ final class ScreenshotCatalogTests: XCTestCase {
         XCTAssertEqual(confirmed.first?.size, 3)
     }
 
+    func testIncomingProbeMatchesFullScanForFilesystemHiddenFilesAndParents() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        var hiddenParent = root.appendingPathComponent("Hidden Folder", isDirectory: true)
+        try fm.createDirectory(at: hiddenParent, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        var hiddenFile = root.appendingPathComponent("Screenshot hidden.png")
+        let nested = hiddenParent.appendingPathComponent("Screenshot nested.png")
+        let visible = root.appendingPathComponent("Screenshot visible.png")
+        for url in [hiddenFile, nested, visible] { try Data([1]).write(to: url) }
+        var attributes = URLResourceValues()
+        attributes.isHidden = true
+        try hiddenFile.setResourceValues(attributes)
+        try hiddenParent.setResourceValues(attributes)
+        for item in [hiddenFile, hiddenParent] {
+            let fresh = URL(fileURLWithPath: item.path)
+            XCTAssertEqual(try fresh.resourceValues(forKeys: [.isHiddenKey]).isHidden, true)
+        }
+        XCTAssertEqual(ScreenshotCatalog.scan(folders: [root], includeAllMedia: false).items.map(\.name),
+                       [visible.lastPathComponent])
+        let eligible = try ScreenshotCatalog.probeIncoming(paths: [hiddenFile.path, nested.path, visible.path], in: [root])
+        XCTAssertEqual(eligible.map { $0.url.lastPathComponent }, [visible.lastPathComponent])
+    }
+
     func testRelativeDatesUseLocalCalendarWithExclusiveEnd() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.firstWeekday = 2

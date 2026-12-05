@@ -67,6 +67,9 @@ final class ScriptCommandsController: ObservableObject {
         watcher.ignoresDirectory = ScriptCommand.ignoresDiscoveryDirectory(named:)
         return watcher
     }()
+    #if KEYLANE_SCRIPT_TESTING
+    var testFolderWatchStarts: Int { folderWatcher.testStreamStarts }
+    #endif
     private var pendingFolderRefresh: DispatchWorkItem?
     private var rebuildWatch = false
     private var rescanRequested = false
@@ -115,7 +118,7 @@ final class ScriptCommandsController: ObservableObject {
             self.pendingFolderRefresh = nil
             if self.rebuildWatch {
                 self.rebuildWatch = false
-                self.folderWatcher.start(roots: self.folders)
+                self.folderWatcher.start(roots: self.folders, force: true)
             }
             if self.scanToken != nil { self.rescanRequested = true }
             else { self.refresh(force: true) }
