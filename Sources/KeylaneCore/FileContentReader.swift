@@ -46,10 +46,26 @@ public enum FileContentReader {
         try Session().read(job, cancelled: cancelled)
     }
 
+    public enum ReadResult: Sendable {
+        case verified(String), skipped
+        public var body: String { if case .verified(let value) = self { return value }; return "" }
+    }
+
     public struct Proof: Codable, Equatable, Sendable {
         let root: Identity
         let file: Identity
         let bytes, modifiedSeconds, modifiedNanos, changedSeconds, changedNanos: Int64
+
+        // Evidence from this scan only. Never restore it from a database row.
+        var accessibleForReuse = false
+        private enum CodingKeys: String, CodingKey {
+            case root, file, bytes, modifiedSeconds, modifiedNanos, changedSeconds, changedNanos
+        }
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.root == rhs.root && lhs.file == rhs.file && lhs.bytes == rhs.bytes
+              && lhs.modifiedSeconds == rhs.modifiedSeconds && lhs.modifiedNanos == rhs.modifiedNanos
+              && lhs.changedSeconds == rhs.changedSeconds && lhs.changedNanos == rhs.changedNanos
+        }
 
         init(root: Identity, file: stat) {
             self.root = root
@@ -161,11 +177,28 @@ public enum FileContentReader {
             return try visit(root, fd, leaf, path, info)
         }
 
-        public func certify(path: String, owner: String, modified: Double, cancelled: () -> Bool) -> Proof? {
-            try? withEntry(path: path, owner: owner, cancelled: cancelled) { root, _, _, _, info in
-                let proof = Proof(root: root.identity, file: info)
+        public func certify(path: String, owner: String, modified: Double, reuseCandidate: Proof? = nil,
+                            externalVolumes: Bool = true, cancelled: () -> Bool) -> Proof? {
+            try? withEntry(path: path, owner: owner, cancelled: cancelled) { root, parent, leaf, resolvedPath, info in
+                var proof = Proof(root: root.identity, file: info)
                 guard proof.file.isKnown, abs(Double(proof.modifiedSeconds) + Double(proof.modifiedNanos) / 1e9 - modified) < 0.001
                     else { throw Failure.changed }
+                if reuseCandidate == proof, !cancelled(),
+                   (try? Self.canReadLocalBody(path: resolvedPath, entry: info, externalVolumes: externalVolumes)) == true {
+                    // Check actual access through the same descriptor policy as
+                    // extraction, without reading content or opening a cloud item.
+                    let fd = openat(parent, leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                    if fd >= 0 {
+                        defer { close(fd) }
+                        var openInfo = stat(), namedInfo = stat()
+                        proof.accessibleForReuse = fstat(fd, &openInfo) == 0 && openInfo.st_mode & S_IFMT == S_IFREG
+                            && openInfo.st_flags & UInt32(SF_DATALESS) == 0
+                            && fstatat(parent, leaf, &namedInfo, AT_SYMLINK_NOFOLLOW) == 0
+                            && Proof(root: root.identity, file: openInfo) == proof
+                            && Proof(root: root.identity, file: namedInfo) == proof
+                            && Self.matchesPath(fd, resolvedPath) && Self.matchesPath(root.fd, root.path) && !cancelled()
+                    }
+                }
                 return proof
             }
         }
@@ -175,6 +208,12 @@ public enum FileContentReader {
         public func read(_ job: FileSearchIndex.ContentJob, cancelled: () -> Bool = { false },
                          allows: () -> Bool = { true }, externalVolumes: Bool = true,
                          extraction: (() throws -> String)? = nil) throws -> String {
+            try readResult(job, cancelled: cancelled, allows: allows, externalVolumes: externalVolumes, extraction: extraction).body
+        }
+
+        public func readResult(_ job: FileSearchIndex.ContentJob, cancelled: () -> Bool = { false },
+                               allows: () -> Bool = { true }, externalVolumes: Bool = true,
+                               extraction: (() throws -> String)? = nil) throws -> ReadResult {
             func check() throws { if cancelled() { throw Failure.cancelled } }
             let proof = job.proof
             guard let proof, proof.file.isKnown, proof.root.isKnown else { throw Failure.unproved }
@@ -183,24 +222,8 @@ public enum FileContentReader {
                 try check()
                 guard allows() else { throw Failure.unproved }
                 try check()
-                // For ordinary local files Foundation may omit the iCloud
-                // key. Require positively known local regular-file metadata
-                // and no provider signal; a failed/unknown classification
-                // never falls back to opening the file.
-                if entry.st_flags & UInt32(SF_DATALESS) != 0 || entry.st_size > 2_097_152 { return "" }
-                let url = URL(fileURLWithPath: path, isDirectory: false)
-                var keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .volumeIsLocalKey, .isRegularFileKey]
-                if !externalVolumes { keys.formUnion([.volumeIsInternalKey, .volumeIsRemovableKey]) }
-                guard let values = try? url.resourceValues(forKeys: keys),
-                      values.volumeIsLocal == true, values.isRegularFile == true,
-                      externalVolumes || (values.volumeIsInternal == true && values.volumeIsRemovable == false)
-                    else { throw Failure.unproved }
-                let components = url.pathComponents
-                let managedPath = zip(components, components.dropFirst()).contains {
-                    $0 == "Library" && ($1 == "Mobile Documents" || $1 == "CloudStorage")
-                }
-                if values.isUbiquitousItem == true || values.ubiquitousItemDownloadingStatus != nil ||
-                    managedPath || FileManager.default.isUbiquitousItem(at: url) { return "" }
+                guard try Self.canReadLocalBody(path: path, entry: entry, externalVolumes: externalVolumes)
+                    else { return .skipped }
                 var current = stat()
                 guard fstatat(parent, leaf, &current, AT_SYMLINK_NOFOLLOW) == 0,
                       current.st_flags & UInt32(SF_DATALESS) == 0, Proof(root: root.identity, file: current) == proof,
@@ -225,8 +248,30 @@ public enum FileContentReader {
                       fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) == 0,
                       Proof(root: root.identity, file: after) == proof, Proof(root: root.identity, file: named) == proof,
                       Self.matchesPath(fd, path), Self.matchesPath(root.fd, root.path) else { throw Failure.changed }
-                return text
+                return .verified(text)
             }
+        }
+
+        private static func canReadLocalBody(path: String, entry: stat, externalVolumes: Bool) throws -> Bool {
+            // For ordinary local files Foundation may omit the iCloud
+            // key. Require positively known local regular-file metadata
+            // and no provider signal; a failed/unknown classification
+            // never falls back to opening the file.
+            if entry.st_flags & UInt32(SF_DATALESS) != 0 || entry.st_size > 2_097_152 { return false }
+            let url = URL(fileURLWithPath: path, isDirectory: false)
+            var keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .volumeIsLocalKey, .isRegularFileKey]
+            if !externalVolumes { keys.formUnion([.volumeIsInternalKey, .volumeIsRemovableKey]) }
+            guard let values = try? url.resourceValues(forKeys: keys),
+                  values.volumeIsLocal == true, values.isRegularFile == true,
+                  externalVolumes || (values.volumeIsInternal == true && values.volumeIsRemovable == false)
+                else { throw Failure.unproved }
+            let components = url.pathComponents
+            let managedPath = zip(components, components.dropFirst()).contains {
+                $0 == "Library" && ($1 == "Mobile Documents" || $1 == "CloudStorage")
+            }
+            if values.isUbiquitousItem == true || values.ubiquitousItemDownloadingStatus != nil ||
+                managedPath || FileManager.default.isUbiquitousItem(at: url) { return false }
+            return true
         }
 
         private static func body(fd: Int32, path: String, check: () throws -> Void) throws -> String {

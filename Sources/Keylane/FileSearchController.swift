@@ -1107,6 +1107,7 @@ final class FileSearchController: ObservableObject {
             return
         }
         contentBusy = true
+        let startedAt = ProcessInfo.processInfo.systemUptime
         let config = eventConfiguration
         let contentRoots = contentAuthorizedRoots
         #if KEYLANE_FILE_EVENT_TESTING
@@ -1147,23 +1148,22 @@ final class FileSearchController: ObservableObject {
                 }
                 self.contentQueue.async {
                     let session = FileContentReader.Session()
-                    var locations = FileSearchLocation(options: config.options, automaticExclusions: config.exclusions.map(\.path), restored: config.restored)
                     var updates: [FileSearchIndex.ContentUpdate] = []
                     for job in jobs {
                         if token.cancelled { break }
                         do {
-                            let body = try autoreleasepool { () throws -> String in
+                            let outcome = try autoreleasepool { () throws -> FileContentReader.ReadResult in
                                 guard !token.cancelled else { throw CancellationError() }
                                 guard contentRoots.contains(job.root),
                                       FileSearchLocation.contains(job.path, in: job.root),
                                       job.path != job.root else { throw FileContentReader.Failure.unproved }
                                 let custom = self.contentExtractor.map { extractor in { try extractor(job, { token.cancelled }) } }
-                                return try session.read(job, cancelled: { token.cancelled }, allows: {
+                                return try session.readResult(job, cancelled: { token.cancelled }, allows: {
                                     var locations = FileSearchLocation(options: config.options, automaticExclusions: config.exclusions.map(\.path), restored: config.restored)
                                     return locations.includesDeferredContent(at: job.path, ownedBy: job.root)
                                 }, externalVolumes: config.options.externalVolumes, extraction: custom)
                             }
-                            updates.append(.init(job: job, body: body))
+                            updates.append(.init(job: job, result: outcome))
                         } catch {
                             let failure = FileContentReader.classify(error)
                             if token.cancelled { break }
@@ -1177,7 +1177,7 @@ final class FileSearchController: ObservableObject {
                     self.writer.async {
                         if self.activeContentBatch === batch { self.activeContentBatch = nil }
                         var applied = false
-                        var retryDelay = 0.025
+                        var failed = false
                         if !token.cancelled, let db = self.writeDB {
                             do {
                                 // The row is still eligible. Ignore only its
@@ -1192,16 +1192,23 @@ final class FileSearchController: ObservableObject {
                                 }
                                 db.releaseCachedPages()
                             } catch {
-                                retryDelay = 60
+                                failed = true
                                 DispatchQueue.main.async { if !token.cancelled { self.reportContentFailure(error) } }
                             }
                         }
                         let changed = applied
-                        let delay = retryDelay
+                        let writeFailed = failed
                         DispatchQueue.main.async {
                             self.contentBusy = false
-                            if !token.cancelled, changed { self.scheduleContentRefresh() }
-                            self.drainContent(after: delay)
+                            guard !token.cancelled else { self.drainContent(); return }
+                            if changed { self.scheduleContentRefresh() }
+                            let visible = NSApp?.isActive == true && NSApp.windows.contains {
+                                $0.isVisible && !$0.isMiniaturized && $0.canBecomeKey && $0.occlusionState.contains(.visible)
+                            }
+                            let delay = FileContentPacing.delay(
+                                batchSeconds: ProcessInfo.processInfo.systemUptime - startedAt,
+                                foreground: visible, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+                            self.drainContent(after: writeFailed ? max(60, delay) : delay)
                         }
                     }
                 }
@@ -1766,16 +1773,22 @@ final class FileSearchController: ObservableObject {
                                 #endif
                                 // Snapshot metadata needs on the serial writer, but
                                 // certify directory/file identities on this scan queue.
-                                let needsProof: [Bool] = canCertify ? try write { db in
+                                typealias Preparation = (needsProof: Bool, reuseCandidate: FileContentReader.Proof?)
+                                let preparation: [Preparation] = canCertify ? try write { db in
                                     try staged.map { record in
-                                        if session.supersedes(record.path) { return false }
-                                        return try db.needsContentProof(record, root: root, contentSearch: config.contentSearch,
-                                                                        force: force || revalidatesStartupBodies)
+                                        if session.supersedes(record.path) { return (false, nil) }
+                                        let needs = try db.needsContentProof(record, root: root, contentSearch: config.contentSearch,
+                                                                             force: force || revalidatesStartupBodies)
+                                        let candidate = needs && revalidatesStartupBodies && !force
+                                            ? try db.verifiedBodyProof(path: record.path, root: root) : nil
+                                        return (needs, candidate)
                                     }
-                                } : Array(repeating: false, count: staged.count)
-                                let prepared = zip(staged, needsProof).map { record, needs in
-                                    (record, needs ? certification.certify(path: record.path, owner: root, modified: record.modified,
-                                                                              cancelled: { token.cancelled }) : nil)
+                                } : Array(repeating: (false, nil), count: staged.count)
+                                let prepared = zip(staged, preparation).map { record, preparation in
+                                    (record, preparation.needsProof ? certification.certify(
+                                        path: record.path, owner: root, modified: record.modified,
+                                        reuseCandidate: preparation.reuseCandidate, externalVolumes: config.externalVolumes,
+                                        cancelled: { token.cancelled }) : nil)
                                 }
                                 try write { db in
                                     try db.transaction {
@@ -2120,16 +2133,21 @@ final class FileSearchController: ObservableObject {
                 if config.enforceDiskSpace,
                    self.availableCapacity(self.databaseURL.deletingLastPathComponent()) <= 128 * 1024 * 1024 + 102_400 { continue }
                 do {
-                    let proof: FileContentReader.Proof?
+                    var proof: FileContentReader.Proof?
                     if let record, config.contentSearch, contentRoots.contains(root),
-                       certification.pinScope(root, cancelled: { session.token.cancelled }),
-                       try self.writer.sync(execute: {
-                           guard !session.token.cancelled, let db = self.writeDB else { throw CancellationError() }
-                           return try db.needsContentProof(record, root: root, contentSearch: config.contentSearch,
-                                                           force: session.revalidatesBodies)
-                       }) {
-                        proof = certification.certify(path: record.path, owner: root, modified: record.modified, cancelled: { session.token.cancelled })
-                    } else { proof = nil }
+                       certification.pinScope(root, cancelled: { session.token.cancelled }) {
+                        let (needs, candidate) = try self.writer.sync { () -> (Bool, FileContentReader.Proof?) in
+                            guard !session.token.cancelled, let db = self.writeDB else { throw CancellationError() }
+                            let needs = try db.needsContentProof(record, root: root, contentSearch: config.contentSearch,
+                                                                 force: session.revalidatesBodies)
+                            return (needs, needs && session.revalidatesBodies ? try db.verifiedBodyProof(path: record.path, root: root) : nil)
+                        }
+                        if needs {
+                            proof = certification.certify(path: record.path, owner: root, modified: record.modified,
+                                                          reuseCandidate: candidate, externalVolumes: config.externalVolumes,
+                                                          cancelled: { session.token.cancelled })
+                        }
+                    }
                     batch.append(.init(path: path, root: root, record: record, proof: proof,
                                        wakeFromEvent: request.paths.contains(path)))
                     if !sentFirst || batch.count == 32 {
