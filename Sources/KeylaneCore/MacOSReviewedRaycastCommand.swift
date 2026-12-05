@@ -40,6 +40,11 @@ package enum MacOSReviewedRaycastCommand {
             mode == .view && argumentIsOptional && argumentNames.count == 1 &&
                 fields.map(\.name) == argumentNames && fields.allSatisfy { $0.type == "text" && $0.required == false }
         }
+        package func permitsSafari(source: RaycastStoreSource, capability: String) -> Bool {
+            mode == .view && source.slug == slug && source.revision == revision &&
+                [MacOSReviewedBrowserSession.tabsCapability, MacOSReviewedBrowserSession.contentCapability].contains(capability) &&
+                capabilities.contains(capability)
+        }
     }
 
     package static let entries: [Entry] = [

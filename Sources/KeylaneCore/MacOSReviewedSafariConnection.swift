@@ -5,7 +5,7 @@ import os
 /// Neither guest code nor an incoming URL can create this channel. The app
 /// must bind the approval to exactly one command visit before making a session.
 package actor MacOSReviewedSafariConnection {
-    package struct Approval: Decodable, Sendable {
+    package struct Approval: Codable, Sendable {
         package let id: UUID
         let origin: URL
 

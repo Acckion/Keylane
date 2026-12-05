@@ -12,6 +12,13 @@ package actor MacOSReviewedSafariRelay {
         let sample: Sample?
     }
 
+    private struct HostFrame: Decodable {
+        let kind: String
+        let visit: UUID
+        let id: UUID?
+        let includeText: Bool?
+    }
+
     private struct Sample: Codable {
         let id: UUID
         let origin: URL
@@ -48,10 +55,17 @@ package actor MacOSReviewedSafariRelay {
     private var expiry: Task<Void, Never>?
     private let requestTimeout: Duration
     private var consumed: [UUID: ContinuousClock.Instant] = [:]
+    private var retiredVisits: [UUID: ContinuousClock.Instant] = [:]
 
     package init(requestTimeout: Duration = .seconds(3)) { self.requestTimeout = requestTimeout }
 
-    package func arm(visit id: UUID) {
+    @discardableResult package func arm(visit id: UUID) -> Bool {
+        let now = ContinuousClock.now
+        retiredVisits = retiredVisits.filter { now < $0.value }
+        // Each signed-host request uses a new UUID. A delayed arm must not
+        // reopen a visit which has already sent its cancellation.
+        guard retiredVisits[id] == nil, retiredVisits.count < 128 else { return false }
+        if visit?.id == id { return true }
         stop()
         let state = Visit(id: id, deadline: .now + .seconds(60))
         visit = state
@@ -60,10 +74,14 @@ package actor MacOSReviewedSafariRelay {
             do { try await Task.sleep(for: .seconds(60)) } catch { return }
             await self?.expire(nonce: nonce)
         }
+        return true
     }
 
     package func revoke(visit id: UUID) {
         if visit?.id == id { stop() }
+        let now = ContinuousClock.now
+        retiredVisits = retiredVisits.filter { now < $0.value }
+        if retiredVisits.count < 128 { retiredVisits[id] = now + .seconds(120) }
     }
 
     private func stop() {
@@ -71,6 +89,9 @@ package actor MacOSReviewedSafariRelay {
         visit = nil
         expiry?.cancel()
         expiry = nil
+        if let previous, retiredVisits.count < 128 {
+            retiredVisits[previous.id] = .now + .seconds(120)
+        }
         previous?.live.withLock { $0 = false }
         previous?.pending?.continuation.resume(returning: nil)
     }
@@ -123,20 +144,46 @@ package actor MacOSReviewedSafariRelay {
     }
 
     package func session(visit id: UUID) async -> MacOSReviewedBrowserSession? {
+        guard let (approval, fence) = claim(visit: id) else { return nil }
+        let connection = MacOSReviewedSafariConnection(isConnected: { fence.withLock { $0 } }) { [weak self] request in
+            await self?.sample(visit: id, request: request)
+        }
+        return await connection.session(approval: approval, retainingConnection: true)
+    }
+
+    /// Only the separate, app-signed XPC endpoint may call this method.
+    package func receiveHost(_ data: Data) async -> Data? {
+        guard data.count <= 1024, !Task.isCancelled,
+              let frame = try? JSONDecoder().decode(HostFrame.self, from: data),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let fields = Set(object.keys)
+        switch frame.kind {
+        case "arm" where fields == ["kind", "visit"]:
+            guard arm(visit: frame.visit) else { return nil }
+            return encode(Response(kind: "armed"))
+        case "revoke" where fields == ["kind", "visit"]:
+            revoke(visit: frame.visit)
+            return encode(Response(kind: "revoked"))
+        case "claim" where fields == ["kind", "visit"]:
+            guard let (approval, _) = claim(visit: frame.visit) else { return nil }
+            return encode(approval)
+        case "sample" where fields == ["kind", "visit", "id", "includeText"]:
+            guard let id = frame.id, let include = frame.includeText else { return nil }
+            return await sample(visit: frame.visit, request: .init(id: id, includeText: include))
+        default: return nil
+        }
+    }
+
+    private func claim(visit id: UUID) -> (MacOSReviewedSafariConnection.Approval, OSAllocatedUnfairLock<Bool>)? {
         guard var state = visit, state.id == id, .now < state.deadline, !state.attached,
               let approval = state.approval else { return nil }
         state.attached = true
         visit = state
-        let fence = state.live
-        let connection = MacOSReviewedSafariConnection(isConnected: { fence.withLock { $0 } }) { [weak self] request in
-            await self?.sample(visit: id, request: request)
-        }
-        // The source retains its owner for the duration of that command.
-        return await connection.session(approval: approval, retainingConnection: true)
+        return (approval, state.live)
     }
 
     private func sample(visit id: UUID, request: MacOSReviewedSafariConnection.Request) async -> Data? {
-        guard var state = visit, state.id == id, state.approval?.id == request.id, .now < state.deadline,
+        guard var state = visit, state.id == id, state.attached, state.approval?.id == request.id, .now < state.deadline,
               state.pending == nil, state.sequence < 16, !Task.isCancelled else { return nil }
         state.sequence += 1
         let number = state.sequence

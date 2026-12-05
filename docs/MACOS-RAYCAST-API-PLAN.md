@@ -661,3 +661,10 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 - 宿主内存中转只接收已启动的访问。一次批准绑定一个 Safari 配置文件、一个页面访问和一个文档；一次只处理一条读请求，匹配序号才交付。撤销、超时、取消、错误配置文件和陈旧回复不交付正文。XPC 两端要求精确的 Apple 签名团队与应用标识；不以同一操作系统用户身份替代签名核验，也不经磁盘传正文。 [Apple 原生消息](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension) · [XPC 签名要求](https://developer.apple.com/documentation/foundation/nsxpcconnection/setcodesigningrequirement(_:))
 - 未改变生产安装包、应用签名配置、扩展准入或 AI 功能。剩余环节是以实际签名配置注册 App Group 与 Mach 服务，接入启动器的受审核命令访问，并用真实 Safari 验收配置文件隔离。未注册服务、未启动 Safari 或读取真实浏览器数据。
 - 22 项 Swift 定向测试和 3 项浏览器替身测试通过。包含此次原生处理器的独立 Safari `.appex` 验证包完成未签名构建；签名要求字符串已通过系统解析，未把它当作实际 XPC 对端签名验证。
+
+### 第 16 批续作：签名 Safari 预览包与启动器入口
+
+- 使用显式开启的开发预览打包 Safari `.appex` 和按需 LaunchAgent。主应用、Safari 组件与中转进程共享同一 macOS 团队前缀 App Group；浏览器与主应用分别走不同 Mach 服务和签名要求。默认包与发行包不启用。 [Apple 团队前缀 App Group](https://developer.apple.com/documentation/xcode/accessing-app-group-containers) · [Apple 服务注册](https://developer.apple.com/documentation/servicemanagement/smappservice)
+- 启动器只接受固定修订、固定命令 ID、已审核视图的明确浏览器授权。用户点击后先在 Keylane 确认，再在 Safari 扩展批准。随后由实际调用的签名运行票据和同一启动器访问共同限制读取和结果交付。切页、取消、撤销或回执失败时清理该次访问。没有新增公开扩展的 Safari 准入。
+- 离线验收校验临时 Apple Development 签名预览包的文件、架构、签名和 App Group，并用合成浏览器与内存中转验证启动器申请、撤销和迟到回执。没有调用真实服务注册，没有打开 Safari、读取标签页或替换安装。系统批准窗口、已签名进程间的实际握手与已审核公开样本的安装版验收留到后续。
+- 25 项定向 Swift、3 项浏览器替身、84 项发布脚本测试通过。Apple Development 签名的 ARM64 临时 DMG 已只读挂载校验并卸载。

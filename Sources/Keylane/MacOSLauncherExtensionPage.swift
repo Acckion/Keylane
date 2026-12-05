@@ -22,6 +22,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private var submitID: String?
     private var externalSelection = MacOSReviewedFileSelection()
     private var reviewedBrowser = MacOSReviewedBrowserSession()
+    private var safariConsent: MacOSLauncherSafariConsent?
+    private var safariReady = false
     private var reviewedWindows = SystemNavigation.ReviewedWindowScope()
     private var windowQueryTarget: NSRunningApplication?
     private var fileSelection = MacOSReviewedFileSelection()
@@ -612,9 +614,50 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private func retireReviewedBrowser() {
+        safariConsent?.retire()
+        safariConsent = nil
+        safariReady = false
         let previous = reviewedBrowser
         reviewedBrowser = .init()
         Task { await previous.revoke() }
+    }
+
+    private func prepareReviewedSafari(_ capability: String, in window: NSWindow,
+                                       current: () -> Bool) async -> Bool {
+        guard let review = MacOSReviewedRaycastCommand.entry(forCommandID: command.id),
+              review.permitsSafari(source: installation.source, capability: capability), current() else { return false }
+        if safariConsent != nil { return safariReady && safariConsent?.active == true }
+        guard let consent = MacOSLauncherSafariConsent() else { return false }
+        let intro = NSAlert()
+        intro.messageText = "连接 Safari 当前标签页？"
+        intro.informativeText = "Keylane 会启动本机连接服务。你还需要在 Safari 扩展中批准当前标签页。此命令只可读取你批准页面的纯文本，离开命令后授权撤销。"
+        intro.addButton(withTitle: "连接")
+        intro.addButton(withTitle: "取消")
+        guard await confirmDesktop(intro, in: window), current() else { return false }
+        safariConsent = consent
+        guard await consent.start(), current() else {
+            consent.retire()
+            if safariConsent === consent { safariConsent = nil }
+            if current() { delegate?.showLauncherFeedback("Safari 连接未启动，请检查系统的登录项与后台项目。", style: .failure) }
+            return false
+        }
+        let sheet = NSAlert()
+        sheet.messageText = "请在 Safari 中批准当前标签页"
+        sheet.informativeText = "点按 Safari 工具栏中的 Keylane 扩展，选择「允许读取当前标签页」。"
+        sheet.addButton(withTitle: "取消")
+        let presenter = Task { @MainActor in
+            _ = await confirmDesktop(sheet, in: window)
+            if !Task.isCancelled { consent.retire() }
+        }
+        defer { presenter.cancel() }
+        guard let session = await consent.waitForApproval(), current(), consent.active, safariConsent === consent else {
+            consent.retire()
+            if safariConsent === consent { safariConsent = nil }
+            return false
+        }
+        reviewedBrowser = session
+        safariReady = true
+        return true
     }
 
     private func performDesktopInteraction(_ action: MacOSReviewedDesktopAction.Interaction,
@@ -662,7 +705,13 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             return await delegate.extensionDesktopWindows(query, target: windowQueryTarget, scope: reviewedWindows, current: active)
         case .query: return nil
         case .browserTabs, .browserText:
-            return await delegate.extensionDesktopBrowser(action, session: reviewedBrowser, lease: current, current: active)
+            let capability: String
+            if case .browserTabs = action { capability = MacOSReviewedBrowserSession.tabsCapability }
+            else { capability = MacOSReviewedBrowserSession.contentCapability }
+            guard await prepareReviewedSafari(capability, in: window, current: active) else { return nil }
+            let result = await delegate.extensionDesktopBrowser(action, session: reviewedBrowser, lease: current, current: active)
+            if result == nil, active() { retireReviewedBrowser() }
+            return result
         case .setWindowBounds(let change):
             return await delegate.extensionDesktopWindowChange(change, target: windowQueryTarget, scope: reviewedWindows,
                                                                lease: current, current: active)

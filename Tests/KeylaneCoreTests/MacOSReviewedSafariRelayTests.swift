@@ -117,10 +117,85 @@ final class MacOSReviewedSafariRelayTests: XCTestCase {
         XCTAssertEqual(identity.service, "ABCDEF1234.org.keylane.safari.relay")
         XCTAssertTrue(identity.hostRequirement.contains("identifier \"org.keylane.launcher\""))
         XCTAssertTrue(identity.extensionRequirement.contains("identifier \"org.keylane.launcher.safari\""))
-        for requirement in [identity.hostRequirement, identity.extensionRequirement] {
+        XCTAssertEqual(identity.controlService, "ABCDEF1234.org.keylane.safari.control")
+        for requirement in [identity.hostRequirement, identity.extensionRequirement, identity.relayRequirement] {
             var parsed: SecRequirement?
             XCTAssertEqual(SecRequirementCreateWithString(requirement as CFString, [], &parsed), errSecSuccess)
             XCTAssertNotNil(parsed)
         }
+    }
+
+    func testHostProtocolClaimsOnceAndRevokesOutOfOrderLaunches() async throws {
+        let relay = MacOSReviewedSafariRelay()
+        func host(_ kind: String, _ fields: [String: Any] = [:]) async throws -> Data? {
+            var frame = fields
+            frame["kind"] = kind
+            frame["visit"] = visit.uuidString
+            return await relay.receiveHost(try JSONSerialization.data(withJSONObject: frame))
+        }
+        let wrongSide = try await send(relay, kind: "arm", fields: ["visit": visit.uuidString])
+        XCTAssertNil(wrongSide)
+        let arm = try await host("arm")
+        XCTAssertNotNil(arm)
+        _ = try await send(relay, kind: "approved", fields: ["origin": origin])
+        let work = ["id": id.uuidString, "includeText": false] as [String: Any]
+        let notClaimed = try await host("sample", work)
+        XCTAssertNil(notClaimed)
+        let claim = try await host("claim")
+        XCTAssertEqual(try JSONDecoder().decode(MacOSReviewedSafariConnection.Approval.self, from: XCTUnwrap(claim)).id, id)
+        let duplicate = try await host("claim")
+        XCTAssertNil(duplicate)
+        let reading = Task { try await host("sample", work) }
+        let request = try await nextWork(relay)
+        XCTAssertEqual(request["includeText"] as? Bool, false)
+        _ = try await host("revoke")
+        let late = try await reading.value
+        XCTAssertNil(late)
+        let reopened = try await host("arm")
+        XCTAssertNil(reopened)
+        let unpaired = try await send(relay, kind: "poll")
+        XCTAssertNil(unpaired)
+    }
+
+    func testSafariLauncherGateRequiresPinnedViewAndExplicitCapability() throws {
+        let catalog = RaycastPublicCatalog.Index(revision: String(repeating: "a", count: 40), slugs: ["fixture"])
+        let source = try RaycastStoreSource(slug: "fixture", catalog: catalog)
+        let cap = MacOSReviewedBrowserSession.contentCapability
+        var review = MacOSReviewedRaycastCommand.Entry(mode: .view, slug: source.slug, revision: source.revision,
+            apiVersion: "1.0.0", commandID: "fixture", argument: nil, capabilities: ["view.render", cap])
+        XCTAssertTrue(review.permitsSafari(source: source, capability: cap))
+        XCTAssertFalse(review.permitsSafari(source: source, capability: MacOSReviewedBrowserSession.tabsCapability))
+        XCTAssertFalse(review.permitsSafari(source: source, capability: "view.render"))
+        let moved = try RaycastStoreSource(slug: "fixture", catalog: .init(revision: String(repeating: "b", count: 40), slugs: ["fixture"]))
+        XCTAssertFalse(review.permitsSafari(source: moved, capability: cap))
+        review.mode = .menuBar
+        XCTAssertFalse(review.permitsSafari(source: source, capability: cap))
+    }
+
+    func testLauncherControlThroughBothEndpointsDoesNotDeliverAfterRetirement() async throws {
+        let relay = MacOSReviewedSafariRelay()
+        let control = MacOSReviewedSafariControl { await relay.receiveHost($0) }
+        let armed = await control.arm()
+        XCTAssertTrue(armed)
+        let beforeApproval = await control.claim()
+        XCTAssertNil(beforeApproval)
+        _ = try await send(relay, kind: "approved", fields: ["origin": origin])
+        let claimed = await control.claim()
+        let session = try XCTUnwrap(claimed)
+        let query = Task { await session.tabs { true } }
+        _ = try await nextWork(relay)
+        _ = try await send(relay, kind: "sampleResult",
+                           fields: ["sequence": 1, "sample": ["id": id.uuidString, "origin": origin]])
+        let tabs = await query.value
+        XCTAssertNotNil(tabs)
+        let pending = Task { await session.tabs { true } }
+        _ = try await nextWork(relay)
+        control.retire()
+        _ = try await send(relay, kind: "sampleResult",
+                           fields: ["sequence": 2, "sample": ["id": id.uuidString, "origin": origin]])
+        let leaked = await pending.value
+        XCTAssertNil(leaked)
+        let reopened = await control.arm()
+        XCTAssertFalse(reopened)
     }
 }
