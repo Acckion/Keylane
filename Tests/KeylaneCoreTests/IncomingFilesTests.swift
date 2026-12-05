@@ -63,6 +63,26 @@ final class IncomingFilesTests: XCTestCase {
         XCTAssertEqual(tracker.pendingFiles, [new])
     }
 
+    func testPathUpdatePreservesOtherPendingCapturesWithoutEmittingThemUnchecked() {
+        let now = Date(timeIntervalSince1970: 100)
+        func file(_ name: String) -> IncomingFile {
+            .init(url: URL(fileURLWithPath: "/tmp/").appendingPathComponent(name), modified: now, size: 1)
+        }
+        let a = file("a.png"), b = file("b.png"), old = file("old.png")
+        let settle: (IncomingFile) -> TimeInterval = { _ in 0.35 }
+        var tracker = IncomingFileTracker()
+        XCTAssertTrue(tracker.observeChanges([a], paths: [a.id], now: now, settleFor: settle).isEmpty)
+        _ = tracker.update([old], now: now, settleFor: settle)
+        _ = tracker.observeChanges([a], paths: [a.id], now: now, settleFor: settle)
+        let later = now.addingTimeInterval(0.5)
+        XCTAssertTrue(tracker.observeChanges([b], paths: [b.id], now: later, settleFor: settle).isEmpty)
+        XCTAssertEqual(Set(tracker.pendingFiles.map(\.id)), [a.id, b.id])
+        XCTAssertEqual(tracker.observeChanges([a, old], paths: [a.id, old.id], now: later, settleFor: settle), [a])
+        XCTAssertTrue(tracker.observeChanges([], paths: [a.id], now: later, settleFor: settle).isEmpty)
+        XCTAssertTrue(tracker.observeChanges([a], paths: [a.id], now: later, settleFor: settle).isEmpty)
+        XCTAssertEqual(Set(tracker.pendingFiles.map(\.id)), [a.id, b.id])
+    }
+
     func testCatalogExcludesTemporaryAndSymbolicLinks() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

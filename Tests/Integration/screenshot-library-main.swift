@@ -477,6 +477,13 @@ struct ScreenshotLibraryCheck {
         defer { defaults.removePersistentDomain(forName: identifier) }
         defaults.set(try JSONEncoder().encode([ScreenshotScope(path: root.path, bookmark: nil)]), forKey: "screenshotScopes")
         try writeImage(root.appendingPathComponent("Screenshot old.png"))
+        let clutter = root.appendingPathComponent("Large screenshot library", isDirectory: true)
+        try FileManager.default.createDirectory(at: clutter, withIntermediateDirectories: true)
+        for i in 0..<2_400 {
+            // Valid media names that are not screenshots. The baseline scanner must
+            // classify these siblings after every event, even with the browser closed.
+            try Data([0]).write(to: clutter.appendingPathComponent("ordinary-\(i).png"))
+        }
         let library = ScreenshotLibrary(defaults: defaults)
         var received: [URL] = []
         library.addToShelf = { received += $0; return true }
@@ -484,19 +491,38 @@ struct ScreenshotLibraryCheck {
         try await wait("screenshot baseline") { !library.scanning && library.results.count == 1 }
         try require(received.isEmpty, "Existing captures must not auto-open shelves")
         library.stop() // Closing the page retains the SAME library watcher for opted-in delivery.
+        #if KEYLANE_SCREENSHOT_TESTING
+        let scansBeforeCapture = library.testCatalogScans
+        #endif
         let captureStarted = ProcessInfo.processInfo.systemUptime
         try writeImage(root.appendingPathComponent("Screenshot new.png"))
         try await wait("background capture delivered") { received.count == 1 }
         print(String(format: "MEASURE screenshot write to shelf handoff: %.3f s", ProcessInfo.processInfo.systemUptime - captureStarted))
         try require(received[0].lastPathComponent == "Screenshot new.png", "Only the new capture should be delivered")
+        #if KEYLANE_SCREENSHOT_TESTING
+        try require(library.testCatalogScans == scansBeforeCapture && library.testEventPathProbes > 0,
+                    "An ordinary capture event must not enumerate the background library")
+        print("PASS ordinary screenshot path delivery performs no full library scan")
+        #endif
+        // A prepared screenshot moved atomically into the same authorized scope.
+        let temporary = root.appendingPathComponent(".in-progress.png")
+        let renamed = root.appendingPathComponent("Screenshot renamed.png")
+        try writeImage(temporary)
+        try FileManager.default.moveItem(at: temporary, to: renamed)
+        try await wait("atomic capture rename delivered") { received.count == 2 }
+        try require(received.last?.lastPathComponent == renamed.lastPathComponent, "The final path must be delivered, not the staging file")
+        try FileManager.default.removeItem(at: renamed)
+        try await Task.sleep(for: .milliseconds(350))
+        try writeImage(renamed)
+        try await wait("same-name replacement delivered") { received.count == 3 }
         try writeImage(root.appendingPathComponent("ordinary.png"))
         library.refresh()
         try await Task.sleep(for: .seconds(3))
-        try require(received.count == 1, "Ordinary images and duplicate events must not create shelves")
+        try require(received.count == 3, "Ordinary images and duplicate events must not create shelves")
         library.enabled = false
         try writeImage(root.appendingPathComponent("Screenshot disabled.png"))
         try await Task.sleep(for: .seconds(3))
-        try require(received.count == 1, "Disabling screenshots must stop background delivery")
+        try require(received.count == 3, "Disabling screenshots must stop background delivery")
         print("PASS screenshot shelf integration: baseline, shared background watcher, new capture, dedupe, disable")
     }
 

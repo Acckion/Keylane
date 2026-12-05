@@ -72,33 +72,49 @@ public enum ScreenshotCatalog {
         }, inaccessibleFolders: unreadable.count)
     }
 
-    /// Fresh metadata for a known pending capture, without re-enumerating its library.
-    public static func recheckIncoming(_ candidates: [IncomingFile], in folders: [URL]) throws -> [IncomingFile] {
+    /// Metadata-only admission on a bounded set of changed paths. It never enumerates
+    /// siblings or follows a nested symlink to another location.
+    public static func probeIncoming(paths: [String], in folders: [URL]) throws -> [IncomingFile] {
         let access = folders.filter { $0.startAccessingSecurityScopedResource() }
         defer { access.forEach { $0.stopAccessingSecurityScopedResource() } }
-        let rootPrefixes = folders.map { folder in
-            let path = folder.resolvingSymlinksInPath().path
-            return path == "/" ? "/" : path + "/"
+        let roots = folders.map { folder in
+            let logical = folder.standardizedFileURL.path
+            let physical = folder.resolvingSymlinksInPath().path
+            return (logical == "/" ? "/" : logical + "/", physical == "/" ? "/" : physical + "/")
         }
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey,
             .fileSizeKey, .fileAllocatedSizeKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
-        return try candidates.compactMap { file in
+        return try paths.compactMap { candidate in
             try Task.checkCancellation()
-            // Reconstruct the URL so Foundation cannot use resource values cached by enumeration.
-            let url = URL(fileURLWithPath: file.url.path)
-            // A nested folder may have been replaced by a symlink since discovery.
-            let path = url.resolvingSymlinksInPath().path
-            guard rootPrefixes.contains(where: { path.hasPrefix($0) }) else { return nil }
+            // Reconstruct the URL rather than reusing resource values cached by a scan.
+            let url = URL(fileURLWithPath: candidate).standardizedFileURL
+            guard let root = roots.filter({ url.path.hasPrefix($0.0) }).max(by: { $0.0.count < $1.0.count }) else { return nil }
+            let relative = url.path.dropFirst(root.0.count)
+            let components = relative.split(separator: "/")
+            guard !components.isEmpty, !components.contains(where: { $0.hasPrefix(".") }),
+                  IncomingFiles.isCompleteName(url), url.resolvingSymlinksInPath().path == root.1 + relative else { return nil }
+            // Match the full scanner's package and hidden-directory boundary.
+            var parent = URL(fileURLWithPath: root.0, isDirectory: true)
+            for part in components.dropLast() {
+                parent.appendPathComponent(String(part), isDirectory: true)
+                guard let values = try? parent.resourceValues(forKeys: [.isPackageKey, .isSymbolicLinkKey]),
+                      values.isPackage != true, values.isSymbolicLink != true else { return nil }
+            }
             let values: URLResourceValues
             do { values = try url.resourceValues(forKeys: keys) }
             catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
                 return nil
             }
             guard values.isRegularFile == true, values.isSymbolicLink != true,
-                  !needsCloudAccess(url, values: values), isSystemCapture(url) else { return nil }
+                  !needsCloudAccess(url, values: values), mediaKind(url) != nil, isSystemCapture(url) else { return nil }
             return .init(url: url, modified: values.contentModificationDate ?? .distantPast,
                          size: Int64(values.fileSize ?? 0))
         }
+    }
+
+    /// Fresh metadata for already pending captures, without re-enumerating their library.
+    public static func recheckIncoming(_ candidates: [IncomingFile], in folders: [URL]) throws -> [IncomingFile] {
+        try probeIncoming(paths: candidates.map(\.id), in: folders)
     }
 
     public static func needsCloudAccess(_ url: URL, values: URLResourceValues) -> Bool {

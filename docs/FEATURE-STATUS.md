@@ -44,7 +44,7 @@
 
 | 编号 | 能力 | 实现状态 | 剩余差异与下一步 | 验收与证据 |
 | --- | --- | --- | --- | --- |
-| APP-01 | 应用发现、拼音搜索、收藏及刷新 | 部分实现 | 外置/网络卷、扫描深度和失效路径继续验收 | [应用生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/applications) |
+| APP-01 | 应用发现、拼音搜索、收藏及刷新 | 部分实现 | 新安装更新及共享实时监听修复待合并；外置/网络卷、扫描深度和失效路径继续验收 | [应用生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/applications) |
 | APP-02 | 应用正常退出、卸载与残留预览 | 部分实现 | 应用差异、拒绝权限及残留范围逐项验收 | [卸载](UNINSTALL-PREVIEW.md) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
 | FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；按卷启动恢复已合入 #247，动态元数据调度待合并；浅层增量写入去重、回放压缩、空历史扩窗和检查点归属修复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[增量写入](INDEX-INCREMENTAL-WRITES.md)、[启动恢复](FILE-INDEX-RESTART.md)、[Raycast](https://manual.raycast.com/file-search) |
@@ -53,7 +53,7 @@
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
 | FILE-02-a | 文件列表拖出复制（文件搜索、剪贴板、下载） | 已实现，待合并 | 原生手势和临时文件隔离验证；安装版拖到 Finder 待验收 | [实现与验证](LIST-FILE-DRAG.md) |
 | CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | 真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
-| SHOT-01 | 截图/录屏管理、OCR、搜索与文件动作 | 部分实现 | 跨应用分享、粘贴、云盘和权限验收 | [截图](SCREENSHOTS.md)、[Raycast](https://manual.raycast.com/screenshots) |
+| SHOT-01 | 截图/录屏管理、OCR、搜索与文件动作 | 部分实现 | 局部事件入架修复待合并；跨应用分享、粘贴、云盘和权限验收 | [截图](SCREENSHOTS.md)、[Raycast](https://manual.raycast.com/screenshots) |
 | SHOT-02 | 截图捕获入口 | 已实现 | 核对不同捕获方式、快捷键及输出选择 | [截图](SCREENSHOTS.md) |
 | SHOT-03 | 截图标注与图片编辑 | 待核对 | 原长期计划保留，先确认编辑器现状和工具清单 | [原计划](archive/FEATURES.csv) |
 | CAL-01 | 日程浏览、筛选、菜单栏与入会 | 部分实现 | 会议客户端、实际邀请状态、自动入会及唤醒验收 | [日历](MENU-BAR-CALENDAR.md)、[差异](TODO.md)、[Raycast](https://manual.raycast.com/calendar) |
@@ -391,3 +391,5 @@
 维护记录：2026-12-05，BASE-02 / BASE-11：轻量复测观察到未完成展开中的约 100 毫秒原生调整尖峰；独立玻璃、反向与视觉裁剪夹具未复现。诊断版加动画代次、请求时刻与慢调用起止区间，待用实机确认先后；不改变动画参数或后台策略。
 
 维护记录：2026-12-05，BASE-02 / BASE-11：实机 4 次近百毫秒调整前均已收到清空反向请求。启动器在原生调整前检查目标，返回后校验回调归属，避免旧帧误调整或结束新动画。不改视觉与动画时长；同动作的安装版长帧对照待复验。
+
+维护记录：2026-12-05，APP-01 / SHOT-01 / BASE-11，`fix/file-event-consumers` 合并实时监听传输，应用目录不再被连续事件饿死，读取当前安装清单，截图快路径不用全库遍历。文件索引持久恢复保持独立。待合并、待安装版日用检查，见 [监听架构](FILE-EVENT-CONSUMERS.md)。

@@ -156,6 +156,11 @@ final class ScreenshotLibrary: ObservableObject {
     private let watcher = FolderChangeWatcher(latency: 0.1)
     private var pageActive = false
     private var needsRefresh = false
+    private var pendingCapturePaths = Set<String>()
+    #if KEYLANE_SCREENSHOT_TESTING
+    private(set) var testCatalogScans = 0
+    private(set) var testEventPathProbes = 0
+    #endif
     private var scopeAccess: [URL] = []
     private var aiContextWork: [UUID: ImageTextRecognitionWork] = [:]
     private var items: [ScreenshotMedia] = []
@@ -403,6 +408,10 @@ final class ScreenshotLibrary: ObservableObject {
         guard autoShelf, enabled, complete else { return }
         let ready = pendingOnly ? incomingTracker.recheckPending(candidates, settleFor: Self.settleTime)
             : incomingTracker.update(candidates, settleFor: Self.settleTime)
+        deliverAndSchedule(ready)
+    }
+
+    private func deliverAndSchedule(_ ready: [IncomingFile]) {
         if !ready.isEmpty {
             let access = scopes.compactMap(\.accessibleURL).filter { $0.startAccessingSecurityScopedResource() }
             defer { access.forEach { $0.stopAccessingSecurityScopedResource() } }
@@ -415,6 +424,69 @@ final class ScreenshotLibrary: ObservableObject {
                 guard let self, self.enabled, self.autoShelf else { return }
                 self.incomingTimer = nil
                 self.recheckPendingCaptures()
+            }
+        }
+    }
+
+    private func folderChanged(_ batch: FolderChangeWatcher.Batch) {
+        if batch.rebuildWatch || !incomingTracker.isSeeded || !autoShelf || !unavailableScopePaths.isEmpty {
+            if batch.rebuildWatch {
+                // Replace the stream only after it has returned from this callback.
+                Task { @MainActor [weak self] in
+                    guard let self, self.enabled, self.pageActive || self.autoShelf else { return }
+                    self.refresh()
+                }
+            } else { scanAfterFolderChange() }
+            return
+        }
+        // Structural changes can contain captures that have no individual event.
+        if batch.events.contains(where: { $0.isDirectory && $0.isReplacement }) {
+            scanAfterFolderChange()
+            return
+        }
+        let paths = batch.events.filter { !$0.isDirectory }.map(\.path)
+        guard !paths.isEmpty else { return }
+        pendingCapturePaths.formUnion(paths)
+        if pendingCapturePaths.count >= 512 {
+            pendingCapturePaths.removeAll()
+            scanAfterFolderChange()
+            return
+        }
+        if pageActive { needsRefresh = true }
+        advanceWatcherWork()
+    }
+
+    private func advanceWatcherWork() {
+        guard scanTask == nil else { return }
+        let folders = scopes.compactMap(\.accessibleURL)
+        guard !pendingCapturePaths.isEmpty, folders.count == scopes.count,
+              autoShelf, enabled, incomingTracker.isSeeded else {
+            pendingCapturePaths.removeAll()
+            if needsRefresh {
+                needsRefresh = false
+                scan(folders, showingProgress: false)
+            }
+            return
+        }
+        let paths = pendingCapturePaths
+        pendingCapturePaths.removeAll()
+        #if KEYLANE_SCREENSHOT_TESTING
+        testEventPathProbes += paths.count
+        #endif
+        scanTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let outcome = Result { try ScreenshotCatalog.probeIncoming(paths: paths.sorted(), in: folders) }
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                self.scanTask = nil
+                self.checkFolders()
+                if case .success(let changed) = outcome, self.unavailableScopePaths.isEmpty {
+                    let ready = self.incomingTracker.observeChanges(changed, paths: paths, settleFor: Self.settleTime)
+                    self.deliverAndSchedule(ready)
+                } else {
+                    self.needsRefresh = true
+                }
+                self.advanceWatcherWork()
             }
         }
     }
@@ -437,11 +509,8 @@ final class ScreenshotLibrary: ObservableObject {
                 guard self.unavailableScopePaths.isEmpty else { return }
                 if case .success(let snapshot) = result {
                     self.receiveNewCaptures(snapshot, complete: true, pendingOnly: true)
-                    if !self.needsRefresh { return }
-                }
-                // Root/read errors or intervening events require normal reconciliation.
-                self.needsRefresh = false
-                self.scanAfterFolderChange()
+                } else { self.needsRefresh = true }
+                self.advanceWatcherWork()
             }
         }
     }
@@ -456,13 +525,13 @@ final class ScreenshotLibrary: ObservableObject {
         scanTask?.cancel()
         scanTask = nil
         needsRefresh = false
+        pendingCapturePaths.removeAll()
         checkFolders()
         let folders = scopes.compactMap(\.accessibleURL)
         if pageActive || autoShelf {
-            watcher.changed = { [weak self] rebuild in
+            watcher.batchChanged = { [weak self] batch in
                 guard let self, self.enabled, self.pageActive || self.autoShelf else { return }
-                if rebuild { self.refresh() }
-                else { self.scanAfterFolderChange() }
+                self.folderChanged(batch)
             }
             watcher.stop()
             releaseScopeAccess()
@@ -496,6 +565,9 @@ final class ScreenshotLibrary: ObservableObject {
             inaccessibleFolders = 0
             return
         }
+        #if KEYLANE_SCREENSHOT_TESTING
+        testCatalogScans += 1
+        #endif
         if showingProgress && (pageActive || !autoShelf) { scanning = true }
         let includeAll = includeAll
         let watchForShelf = autoShelf
@@ -526,10 +598,7 @@ final class ScreenshotLibrary: ObservableObject {
                 } else if (self.pageActive || !self.autoShelf) && self.results.isEmpty && self.searchingText == false {
                     self.applySearch(self.query, preservingResults: true)
                 }
-                if self.needsRefresh {
-                    self.needsRefresh = false
-                    self.scan(self.scopes.compactMap(\.accessibleURL), showingProgress: false)
-                }
+                self.advanceWatcherWork()
             }
         }
     }
@@ -554,6 +623,7 @@ final class ScreenshotLibrary: ObservableObject {
         searchingText = false; scanning = false; skippedOCR = 0
         guard !enabled || !autoShelf else { return }
         incomingTimer?.cancel(); incomingTimer = nil; incomingTracker.reset()
+        pendingCapturePaths.removeAll()
         watcher.stop()
         releaseScopeAccess()
         needsRefresh = false

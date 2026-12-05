@@ -91,6 +91,38 @@ wait("recreated scope becomes active") { has([recovered]) }
 let afterRecovery = try writeApp(actual, "After Recovery")
 wait("new writes after root recovery") { has([recovered, afterRecovery]) }
 
+
+// Typical installer sequence: a directory is visible before its metadata is complete.
+let staged = actual.appendingPathComponent("Staged.app", isDirectory: true)
+try files.createDirectory(at: staged.appendingPathComponent("Contents", isDirectory: true), withIntermediateDirectories: true)
+let beforeStage = snapshots.count
+wait("unfinished install gets a catalog scan") { snapshots.count > beforeStage }
+precondition(!snapshots.last!.contains(where: { $0.id == staged.path }), "partial bundle became searchable")
+let installed = try writeApp(actual, "Staged")
+wait("Info.plist arriving later makes the app searchable") { has([recovered, afterRecovery, installed]) }
+let replacementID = "org.keylane.discovery.reinstall"
+let metadata = installed.appendingPathComponent("Contents/Info.plist")
+try PropertyListSerialization.data(fromPropertyList: [
+    "CFBundleIdentifier": replacementID, "CFBundleName": "Updated staged install", "CFBundlePackageType": "APPL"
+], format: .xml, options: 0).write(to: metadata, options: .atomic)
+wait("updated metadata at the same app path") {
+    snapshots.last?.contains { $0.id == installed.path && $0.identity.bundleIdentifier == replacementID } == true
+}
+try files.removeItem(at: installed)
+wait("removed staged bundle") { has([recovered, afterRecovery]) }
+
+let beforeBurst = snapshots.count
+let burstApp = try writeApp(actual, "Burst Visible")
+let burstUntil = ProcessInfo.processInfo.systemUptime + 1.35
+while ProcessInfo.processInfo.systemUptime < burstUntil {
+    discovery.refresh() // Deterministic equivalent of rapid relevant directory events.
+    advance(0.025)
+}
+precondition(snapshots.count > beforeBurst && has([recovered, afterRecovery, burstApp]),
+             "continuous notifications starved the catalog publisher")
+try files.removeItem(at: burstApp)
+wait("removed burst bundle") { has([recovered, afterRecovery]) }
+
 var count = snapshots.count
 discovery.configure(roots: [actual.path], excluded: [])
 discovery.configure(roots: [replacement.path], excluded: [])

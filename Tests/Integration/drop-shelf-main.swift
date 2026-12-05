@@ -98,6 +98,13 @@ let preferences = UserDefaults.standard
 let registry = MenuBarRegistry(preferences: preferences)
 let shelves = DropShelfController(directory: root.appendingPathComponent("Storage"), preferences: preferences)
 shelves.start(registry: registry)
+if CommandLine.arguments.contains("--watch-only") {
+    try verifyWatcherHandoff()
+    shelves.stop()
+    registry.shutdown()
+    print("PASS isolated watcher-to-visible-shelf integration")
+    exit(0)
+}
 guard let window = shelves.create() else { fatalError("Shelf startup failed: " + shelves.error) }
 window.setFrameOrigin(NSPoint(x: 150, y: 240))
 window.title = "Keylane Shelf — Isolated Fixtures"
@@ -1032,7 +1039,7 @@ if CommandLine.arguments.contains("--manager-preview") {
     previewWindow.close(); previewModel.dropShelf.stop(); previewModel.menuBar.shutdown(); NSApp.delegate = nil
 }
 // Exercise the actual handoff into an AppKit shelf from production folder watchers.
-do {
+func verifyWatcherHandoff() throws {
     let watch = fixtures.appendingPathComponent("WatchLatency", isDirectory: true)
     let shots = watch.appendingPathComponent("Shots", isDirectory: true)
     let downloads = watch.appendingPathComponent("Downloads", isDirectory: true)
@@ -1097,6 +1104,7 @@ do {
     try Data([1]).write(to: temporary)
     try measure(completed) { try FileManager.default.moveItem(at: temporary, to: completed) }
 }
+try verifyWatcherHandoff()
 if CommandLine.arguments.contains("--image-preview") {
     try shelves.store!.remove(window.shelfID)
     try shelves.store!.addFile(imageURL, to: window.shelfID)
