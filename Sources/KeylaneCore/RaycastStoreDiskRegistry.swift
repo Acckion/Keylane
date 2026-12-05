@@ -316,7 +316,8 @@ public actor RaycastStoreDiskRegistry {
         }
         if let grants = record.aiRequestAuthorizations, !grants.isEmpty {
             guard record.phase == .active, record.enabled,
-                  Set(grants.keys).isSubset(of: description.reviewedAICommands) else { throw Failure.capability }
+                  Set(grants.keys).isSubset(of: description.reviewedAICommands),
+                  grants.values.allSatisfy({ $0.modelSelector.map(MacOSReviewedAIModels.recognizes) ?? true }) else { throw Failure.capability }
         }
         _ = try preferenceValues(record, manifest: description.manifest)
         return description
@@ -339,8 +340,11 @@ public actor RaycastStoreDiskRegistry {
     }
 
     func setAIRequestAuthorization(installation: RaycastStoreInstallation, commandID: String,
-                                   connectionID: UUID?) throws -> RaycastStoreInstallation {
+                                   connectionID: UUID?, modelSelector: String? = nil) throws -> RaycastStoreInstallation {
         guard anchor != nil else { throw Failure.anchor }
+        if let modelSelector {
+            guard connectionID != nil, MacOSReviewedAIModels.recognizes(modelSelector) else { throw Failure.capability }
+        }
         let fd = try lock(); defer { unlock(fd) }
         var state = try read()
         let index = try preferenceIndex(state, installationID: installation.id, generation: installation.generation)
@@ -350,8 +354,8 @@ public actor RaycastStoreDiskRegistry {
         guard trusted.reviewedAICommands.contains(commandID) else { throw Failure.capability }
         var grants = record.aiRequestAuthorizations ?? [:]
         guard grants[commandID] == installation.aiRequestAuthorizations[commandID] else { throw Failure.stale }
-        if grants[commandID]?.connectionID != connectionID {
-            grants[commandID] = connectionID.map { .init(connectionID: $0, revision: UUID()) }
+        if grants[commandID]?.connectionID != connectionID || grants[commandID]?.modelSelector != modelSelector {
+            grants[commandID] = connectionID.map { .init(connectionID: $0, revision: UUID(), modelSelector: modelSelector) }
             record.aiRequestAuthorizations = grants.isEmpty ? nil : grants
             state.records[index] = record
             try write(state)

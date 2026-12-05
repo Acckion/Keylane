@@ -141,6 +141,10 @@ Task { @MainActor in
         let config = AIConfiguration.State(enabled: true, connections: [primary, mapped], selectedID: mapped.id)
         let changes = CurrentValueSubject<AIConfiguration.State, Never>(config)
         let selection = AIReviewedExtensionRequest.Selection(defaultID: primary.id, aliases: [alias: mapped.id])
+        let mappedOnly = AIReviewedExtensionRequest.Selection.authorized(connectionID: mapped.id, modelSelector: alias)
+        precondition(mappedOnly.defaultID == nil && mappedOnly.aliases == [alias: mapped.id])
+        let defaultOnly = AIReviewedExtensionRequest.Selection.authorized(connectionID: primary.id, modelSelector: nil)
+        precondition(defaultOnly.defaultID == primary.id && defaultOnly.aliases.isEmpty)
         let broker = AIToolApprovalBroker()
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [ReviewedAITransportFixture.self]
@@ -192,6 +196,16 @@ Task { @MainActor in
         let received = try await approved.value
         precondition(received == "synthetic answer")
         precondition(keyReads.withLock { $0 } == [mapped.id] && ReviewedAITransportFixture.observed.withLock { $0.map(\.url) } == [mapped.completionURL])
+
+        let restricted = AIReviewedExtensionRequest(state: config, changes: changes.eraseToAnyPublisher(), selection: mappedOnly,
+            extensionTitle: "Fixture", commandTitle: "Explicit Model", broker: AIToolApprovalBroker(), runtime: runtime, readKey: read)!
+        do {
+            _ = try await restricted.bridge.ask("must not send", commandID: "fixture", installation: installation,
+                isCurrent: { true }, isVisible: { true })
+            preconditionFailure("Explicit model permission fell back on implicit default")
+        } catch MacOSReviewedAIAsk.Failure.unavailable {}
+        restricted.retire()
+        precondition(keyReads.withLock { $0 } == [mapped.id] && ReviewedAITransportFixture.observed.withLock { $0.count } == 1)
 
         let stale = ask()
         let stalePrompt = try await pending()

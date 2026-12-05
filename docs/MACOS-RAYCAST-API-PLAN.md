@@ -646,3 +646,11 @@ Mac 构建、586 项核心测试、66 项签名运行检查和 81 项发布脚�
 | --- | --- |
 | [Base64](https://github.com/raycast/extensions/tree/e38232e713cc42a58cac81b8d3af9261fd1624e5/extensions/base64) | 锁定 SDK 1.104.25、utils 2.2.2 与 js-base64 3.7.8。优先复验 `encode`／`decode`，两者主动读剪贴板并覆盖写回，需测只读文本、受控覆盖、空值、错误和撤权。视图 `index` 在打开时自动读取，不符合当前视图只在有效交互事件内访问桌面的约定；`usePromise`、粘贴和浏览器动作另审。未核准该包 Tool。 |
 | [JSON Format](https://github.com/raycast/extensions/tree/e38232e713cc42a58cac81b8d3af9261fd1624e5/extensions/json-format) | 锁定 SDK 1.81.2、utils 1.19.1 与 js-beautify 1.15.4。优先核对 `formatToJsonValue`（本地存储 hook 与复制）及 `index`／`formatJsonLines`（表单、详情、复制与可选粘贴）。`formatClipboard` 读剪贴板，`formatSelection`／`formatSelectionAndShow` 读所选文本，后者还在视图启动时读取。需分别核对权限与回执，并审查旧 SDK、锁定的 React 18 与渲染器 React 19 的差异，以及 js-beautify 的依赖图。 |
+
+## 第 16 批首段：Safari 单标签与扩展 AI 模型授权
+
+- **Safari 优先。** 新增 Safari Web Extension 样板和宿主连接适配。只在扩展弹出界面点击批准后处理当前 HTTPS 标签页，不授予全站、后台自动读取或网页发消息权限。授权最多 60 秒，正文最多 3 KiB，来源只保留 origin。切换、导航、撤销、超时、连接失效、错误的文档或过期回执都不交付正文。宿主一次消费一个授权，重放不能开启新会话。
+- **未接日用浏览器。** 样板的握手和受限读取以离线替身验证，Keylane 安装包仍未嵌入原生 Safari 扩展处理器，生产会话仍不接真实标签。下一步将 Apple 的原生消息与独立 Safari 配置文件身份绑定，完成正式签名、应用内启动连接和撤权生命周期，再复验实际浏览器。不使用普通网页请求代替，也不把网页内容写入共享文件或剪贴板。 [Apple 原生消息文档](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension)
+- **扩展 AI 独立交付。** 仅能给签名收据已审核的命令配置。旧授权保持「只允许不指定模型」；用户也可显式将一个 SDK 模型符号绑定到所选连接。选择显式符号后，省略模型、传其他符号或由来宾指定提供方 ID 都不会回退。每次发送仍须确认具体正文、地址和模型。改符号、改连接、撤权及重新授权使旧修订失效，普通命令和已审核 Tool 的独立路径不受影响。没有新增批准的公开 AI 视图、访问真实凭据或连接真实模型。
+- 34 项定向 Swift 测试与 3 项浏览器替身测试通过。Apple 打包器生成了独立 Safari 验证工程，修齐验证工程的主程序与嵌入扩展标识后，未签名构建通过。该结果仅验证样板资源可以打包，不验证 Safari 原生消息运行或生产签名。
+- 虚拟桌面枚举、任意脚本和 OAuth 保持独立未支持范围；未验收安装版。

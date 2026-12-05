@@ -57,6 +57,14 @@ public struct RaycastStoreInstallation: Sendable {
     package struct AIRequestAuthorization: Codable, Equatable, Sendable {
         package let connectionID: UUID
         let revision: UUID
+        // Absent in existing receipts. Never infer an alias from provider IDs.
+        package let modelSelector: String?
+
+        init(connectionID: UUID, revision: UUID, modelSelector: String? = nil) {
+            self.connectionID = connectionID
+            self.revision = revision
+            self.modelSelector = modelSelector
+        }
     }
     public let id: UUID
     public let source: RaycastStoreSource

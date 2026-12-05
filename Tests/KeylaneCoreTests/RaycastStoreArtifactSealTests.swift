@@ -141,19 +141,42 @@ final class RaycastStoreArtifactSealTests: XCTestCase {
         let granted = try await registry.setAIRequestAuthorization(installation: initial, commandID: view, connectionID: connection)
         let authorization = try XCTUnwrap(granted.aiRequestAuthorizations[view])
         XCTAssertEqual(authorization.connectionID, connection)
+        XCTAssertNil(authorization.modelSelector)
         let reopened = try RaycastStoreDiskRegistry(root: root, trust: FixtureSealTrust(seal: seal), anchor: anchor)
         try await reopened.validateAIRequestAuthorization(installation: granted, commandID: view, authorization: authorization)
         do {
             _ = try await reopened.setAIRequestAuthorization(installation: initial, commandID: view, connectionID: UUID())
             XCTFail("Stale settings may not replace a newer grant")
         } catch RaycastStoreDiskRegistry.Failure.stale {}
-        let revoked = try await reopened.setAIRequestAuthorization(installation: granted, commandID: view, connectionID: nil)
+        let selector = "raycast-sdk:OpenAI_GPT-4.1_mini"
+        do {
+            _ = try await reopened.setAIRequestAuthorization(installation: granted, commandID: view,
+                connectionID: connection, modelSelector: "untrusted-provider-id")
+            XCTFail("Provider IDs must not be accepted as SDK selectors")
+        } catch RaycastStoreDiskRegistry.Failure.capability {}
+        let mapped = try await reopened.setAIRequestAuthorization(installation: granted, commandID: view,
+            connectionID: connection, modelSelector: selector)
+        let mappedAuthorization = try XCTUnwrap(mapped.aiRequestAuthorizations[view])
+        XCTAssertNotEqual(mappedAuthorization, authorization)
+        XCTAssertEqual(mappedAuthorization.modelSelector, selector)
+        XCTAssertEqual(mappedAuthorization.connectionID, connection)
+        let reopenedMapped = try RaycastStoreDiskRegistry(root: root, trust: FixtureSealTrust(seal: seal), anchor: anchor)
+        try await reopenedMapped.validateAIRequestAuthorization(installation: mapped, commandID: view, authorization: mappedAuthorization)
+        do {
+            try await reopenedMapped.validateAIRequestAuthorization(installation: granted, commandID: view, authorization: authorization)
+            XCTFail("Changing only the model selector must retire the old grant")
+        } catch RaycastStoreDiskRegistry.Failure.capability {}
+        let revoked = try await reopenedMapped.setAIRequestAuthorization(installation: mapped, commandID: view, connectionID: nil)
         XCTAssertTrue(revoked.aiRequestAuthorizations.isEmpty)
         let restored = try await reopened.setAIRequestAuthorization(installation: revoked, commandID: view, connectionID: connection)
         XCTAssertNotEqual(authorization, restored.aiRequestAuthorizations[view])
         do {
             try await reopened.validateAIRequestAuthorization(installation: granted, commandID: view, authorization: authorization)
             XCTFail("Regrant must not restore old authorization")
+        } catch RaycastStoreDiskRegistry.Failure.capability {}
+        do {
+            try await reopened.validateAIRequestAuthorization(installation: mapped, commandID: view, authorization: mappedAuthorization)
+            XCTFail("Regrant did not include the old selector")
         } catch RaycastStoreDiskRegistry.Failure.capability {}
         let disabled = try await reopened.setEnabled(installationID: id, expectedGeneration: restored.generation, enabled: false)
         let reenabled = try await reopened.setEnabled(installationID: id, expectedGeneration: disabled.generation, enabled: true)

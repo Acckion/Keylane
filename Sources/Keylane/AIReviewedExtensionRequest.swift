@@ -10,6 +10,19 @@ final class AIReviewedExtensionRequest {
     struct Selection: Sendable {
         var defaultID: UUID?
         var aliases: [String: UUID] = [:]
+
+        static func authorized(_ grant: RaycastStoreInstallation.AIRequestAuthorization) -> Self {
+            authorized(connectionID: grant.connectionID, modelSelector: grant.modelSelector)
+        }
+
+        static func authorized(connectionID: UUID, modelSelector: String?) -> Self {
+            if let selector = modelSelector {
+                // Selecting an explicit SDK symbol authorizes that symbol
+                // only, never a different alias or the global/default model.
+                return .init(aliases: [selector: connectionID])
+            }
+            return .init(defaultID: connectionID)
+        }
     }
 
     private struct Routes: Equatable {
@@ -79,9 +92,10 @@ final class AIReviewedExtensionRequest {
             isAuthorized: { live.withLock { $0 } }, approve: { request in
                 guard let target = routes.target(request.modelSelector), target.recipient == request.recipient,
                       live.withLock({ $0 }), await verifyAuthorization(), live.withLock({ $0 }) else { return false }
-                let fields = ["扩展": extensionTitle, "命令": commandTitle, "连接": target.connection.displayName,
+                var fields = ["扩展": extensionTitle, "命令": commandTitle, "连接": target.connection.displayName,
                               "接收地址": target.recipient.endpoint.absoluteString, "模型": target.recipient.model,
                               "发送内容": request.prompt]
+                fields["请求模型符号"] = request.modelSelector
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
                 guard let data = try? encoder.encode(fields) else { return false }

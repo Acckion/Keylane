@@ -189,7 +189,8 @@ package enum MacOSReviewedAIModels {
     xAI_Grok_Code_Fast_1
     """#.split(separator: "\n").map(String.init)
 
-    private static let known = Set(symbols.map { prefix + $0 })
+    package static let selectors = symbols.map { prefix + $0 }
+    private static let known = Set(selectors)
     package static func recognizes(_ selector: String) -> Bool { known.contains(selector) }
     static let javascript: String = {
         // The source is a fixed repository list of simple ASCII symbol names.

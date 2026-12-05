@@ -229,7 +229,7 @@ final class ExtensionStoreController: ObservableObject {
                       latest.reviewedAICommands.contains(command.id) else { return false }
                 return latest.aiRequestAuthorizations[command.id] == authorization
             }.removeDuplicates().eraseToAnyPublisher()
-        return AIReviewedExtensionRequest(configuration: configuration, selection: .init(defaultID: authorization.connectionID),
+        return AIReviewedExtensionRequest(configuration: configuration, selection: .authorized(authorization),
             extensionTitle: current.manifest.title, commandTitle: command.title, broker: broker, runtime: runtime,
             authorization: changes, verifyAuthorization: {
                 await backend.isAIRequestCurrent(current, commandID: command.id, authorization: authorization)
@@ -240,7 +240,7 @@ final class ExtensionStoreController: ObservableObject {
         guard let installation = installed[slug], let backend, installation.enabled, inventoryStatus == nil,
               !installation.reviewedAICommands.isEmpty else { return nil }
         return AnyView(ExtensionAIRequestSettings(configuration: configuration, installation: installation,
-            disabled: savingAIRequestAuthorization != nil || pendingInstallations.contains(slug), error: aiRequestAuthorizationError) { command, modelID in
+            disabled: savingAIRequestAuthorization != nil || pendingInstallations.contains(slug), error: aiRequestAuthorizationError) { command, modelID, selector in
                 guard self.savingAIRequestAuthorization == nil, !self.pendingInstallations.contains(slug) else { return }
                 if let modelID {
                     guard configuration.state.enabled, configuration.state.connections.contains(where: {
@@ -252,7 +252,8 @@ final class ExtensionStoreController: ObservableObject {
                 Task { @MainActor in
                     defer { self.savingAIRequestAuthorization = nil }
                     do {
-                        let receipt = try await backend.setAIRequestAuthorization(installation, commandID: command, connectionID: modelID)
+                        let receipt = try await backend.setAIRequestAuthorization(installation, commandID: command,
+                                                                                  connectionID: modelID, modelSelector: selector)
                         if self.backend === backend, self.installed[slug]?.id == receipt.id,
                            self.installed[slug]?.generation == receipt.generation { self.installed[slug] = receipt }
                     } catch {
@@ -714,7 +715,7 @@ private struct ExtensionAIRequestSettings: View {
     let installation: RaycastStoreInstallation
     let disabled: Bool
     let error: String?
-    let select: (String, UUID?) -> Void
+    let select: (String, UUID?, String?) -> Void
 
     var body: some View {
         DisclosureGroup("扩展 AI 请求") {
@@ -724,8 +725,11 @@ private struct ExtensionAIRequestSettings: View {
                 AIReviewedExtensionRequest.isSelectable($0)
             } : []
             ForEach(installation.manifest.commands.filter { installation.reviewedAICommands.contains($0.id) }, id: \.id) { command in
-                let selected = installation.aiRequestAuthorizations[command.id]?.connectionID
-                Picker(command.title, selection: Binding(get: { selected }, set: { select(command.id, $0) })) {
+                let grant = installation.aiRequestAuthorizations[command.id]
+                let selected = grant?.connectionID
+                Picker(command.title, selection: Binding(get: { selected }, set: {
+                    if $0 != selected { select(command.id, $0, nil) }
+                })) {
                     Text("不允许").tag(nil as UUID?)
                     if let selected, !eligible.contains(where: { $0.id == selected }) {
                         Text("当前连接不可用").tag(Optional(selected))
@@ -734,6 +738,17 @@ private struct ExtensionAIRequestSettings: View {
                         Text(connection.displayName + " · " + connection.destinationLabel).tag(Optional(connection.id))
                     }
                 }.disabled(disabled)
+                if let selected, eligible.contains(where: { $0.id == selected }) {
+                    Picker("模型请求", selection: Binding(get: { grant?.modelSelector }, set: {
+                        select(command.id, selected, $0)
+                    })) {
+                        Text("仅允许不指定模型的请求").tag(nil as String?)
+                        ForEach(MacOSReviewedAIModels.selectors, id: \.self) { selector in
+                            Text(selector.dropFirst("raycast-sdk:".count).replacingOccurrences(of: "_", with: " "))
+                                .tag(Optional(selector))
+                        }
+                    }.disabled(disabled)
+                }
             }
             if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
         }

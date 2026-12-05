@@ -77,4 +77,53 @@ final class MacOSReviewedBrowserTests: XCTestCase {
         XCTAssertThrowsError(try read(#"{"tabId":0}"#))
         XCTAssertThrowsError(try read(#"{"tabId":-1}"#))
     }
+
+    func testSafariApprovalCannotBeReboundAndRepliesStayInScope() async throws {
+        let id = UUID(), otherID = UUID()
+        func makeApproval(_ id: UUID, url: String = "https://fixture.example") throws -> MacOSReviewedSafariConnection.Approval {
+            let bytes = try JSONSerialization.data(withJSONObject: ["id": id.uuidString, "origin": url])
+            return try JSONDecoder().decode(MacOSReviewedSafariConnection.Approval.self, from: bytes)
+        }
+        XCTAssertThrowsError(try makeApproval(id, url: "https://fixture.example/private"))
+        let mode = OSAllocatedUnfairLock(initialState: 0)
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let live = OSAllocatedUnfairLock(initialState: true)
+        let connection = MacOSReviewedSafariConnection(isConnected: { live.withLock { $0 } }) { request in
+            calls.withLock { $0 += 1 }
+            var reply = ["id": request.id.uuidString, "origin": "https://fixture.example"]
+            if request.includeText {
+                reply["text"] = "Synthetic Safari page"
+                switch mode.withLock({ $0 }) {
+                case 1: reply["id"] = otherID.uuidString
+                case 2: reply["origin"] = "https://wrong.fixture.example"
+                case 3: reply["text"] = String(repeating: "x", count: 3073)
+                case 4: live.withLock { $0 = false }
+                default: break
+                }
+            }
+            return try? JSONSerialization.data(withJSONObject: reply)
+        }
+        let approval = try makeApproval(id)
+        let bound = await connection.session(approval: approval)
+        let first = try XCTUnwrap(bound)
+        let replay = await connection.session(approval: approval)
+        XCTAssertNil(replay)
+        let text = await first.text(try read()) { true }
+        XCTAssertEqual(try JSONDecoder().decode(String.self, from: XCTUnwrap(text)), "Synthetic Safari page")
+        for failure in 1...4 {
+            mode.withLock { $0 = failure }
+            let refused = await first.text(try read()) { true }
+            XCTAssertNil(refused)
+        }
+        live.withLock { $0 = true }
+        let next = await connection.session(approval: try makeApproval(otherID))
+        XCTAssertNotNil(next)
+        let count = calls.withLock { $0 }
+        let old = await first.tabs { true }
+        XCTAssertNil(old)
+        await connection.revoke()
+        let revoked = await next?.tabs { true }
+        XCTAssertNil(revoked)
+        XCTAssertEqual(calls.withLock { $0 }, count)
+    }
 }
