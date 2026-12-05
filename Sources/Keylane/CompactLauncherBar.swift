@@ -152,9 +152,11 @@ struct LauncherGlassSurface: View, Animatable {
 
     var body: some View {
         let layout = CompactLauncherLayout(separation: separation, interactive: interactive)
+        let outline = RoundedRectangle(cornerRadius: layout.diameter / 2)
+        let rimReveal = layout.range(height, from: layout.diameter, to: layout.diameter + 100)
         GlassEffectContainer(spacing: 12 * (1 - layout.range(layout.progress, from: 0.88, to: 1))) {
             ZStack(alignment: .topLeading) {
-                CompactLauncherMaterial(shape: RoundedRectangle(cornerRadius: layout.diameter / 2),
+                CompactLauncherMaterial(shape: outline,
                                         width: layout.searchWidth, height: height, reduceTransparency: reduceTransparency)
                 if layout.progress > 0 {
                     ForEach(layout.buttons) { button in
@@ -167,6 +169,18 @@ struct LauncherGlassSurface: View, Animatable {
                 }
             }
             .frame(width: layout.width, height: height, alignment: .topLeading)
+        }
+        // Intensify the existing rim from inside the glass, never beyond the window mask.
+        .overlay(alignment: .topLeading) {
+            if !reduceTransparency && rimReveal > 0 {
+                outline.strokeBorder(
+                    LinearGradient(colors: [.white.opacity(0.24), .white.opacity(0.13), .white.opacity(0.08)],
+                                   startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1
+                )
+                .frame(width: layout.searchWidth, height: height)
+                .opacity(rimReveal)
+            }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
