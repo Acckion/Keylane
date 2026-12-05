@@ -1181,7 +1181,10 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         installApplicationMenu(settingsTarget: self, settingsAction: #selector(openLauncherSettings))
         window = LauncherPanel(contentRect: NSRect(x: 0, y: 0, width: VisualStyle.launcherWidth, height: 470), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.title = "Keylane · Developer Preview"; window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
-        window.isOpaque = false; window.backgroundColor = .clear; window.hasShadow = true
+        window.isOpaque = false; window.backgroundColor = .clear
+        // The SwiftUI glass draws the contour. A second window shadow can
+        // trace the host's bounds instead of the visible glass at the corners.
+        window.hasShadow = false
         window.level = FloatingWindowVisibility.panelLevel; window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isMovableByWindowBackground = true
         let hosting = NSHostingView(rootView: Launcher(model: model))
@@ -1631,7 +1634,6 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 link.invalidate()
                 self.resizeLink = nil
                 self.resizeTarget = nil
-                self.window.invalidateShadow()
             }
         }
         let link = window.displayLink(target: driver, selector: #selector(LauncherResizeDisplayTarget.tick(_:)))
@@ -1702,7 +1704,6 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.setFrame(frame, display: false)
         }
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-        window.invalidateShadow()
         prepareUIResources()
         NotificationCenter.default.post(name: .launcherShown, object: nil)
         windowDiagnostics.record("shown", launcher: window, settings: settingsWindow, hotkeyStatus: hotkeyStatus)
