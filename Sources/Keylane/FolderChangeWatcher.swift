@@ -9,6 +9,14 @@ final class FolderChangeWatcher {
         let path: String
         let flags: FSEventStreamEventFlags
         var isDirectory: Bool { flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir) != 0 }
+        var hasDirectoryMetadataChange: Bool {
+            isDirectory && flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemFinderInfoMod |
+                                                          kFSEventStreamEventFlagItemInodeMetaMod) != 0
+        }
+        var isRemovalOrRename: Bool {
+            flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemRemoved |
+                                            kFSEventStreamEventFlagItemRenamed) != 0
+        }
         var isReplacement: Bool {
             flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemCreated |
                 kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed) != 0

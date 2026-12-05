@@ -489,15 +489,23 @@ struct ScreenshotLibraryCheck {
         var hiddenAttributes = URLResourceValues()
         hiddenAttributes.isHidden = true
         try hiddenFolder.setResourceValues(hiddenAttributes)
+        var toggleDirectory = root.appendingPathComponent("Toggle Visibility", isDirectory: true)
+        try FileManager.default.createDirectory(at: toggleDirectory, withIntermediateDirectories: false)
+        let toggleCapture = toggleDirectory.appendingPathComponent("Screenshot historical nested.png")
+        try writeImage(toggleCapture)
         let library = ScreenshotLibrary(defaults: defaults)
         var received: [URL] = []
         library.addToShelf = { received += $0; return true }
         // Never open the screenshot page: AI candidate lookup must share the
         // opt-in background catalog without depending on a browser refresh.
         library.autoShelf = true; library.enabled = true
-        try await wait("background screenshot baseline") { library.aiContextItems.map(\.name) == ["Screenshot old.png"] }
+        try await wait("background screenshot baseline") {
+            Set(library.aiContextItems.map(\.name)) == ["Screenshot old.png", toggleCapture.lastPathComponent]
+        }
         try require(received.isEmpty && library.results.isEmpty, "Background baseline must not open shelves or the screenshot page")
         #if KEYLANE_SCREENSHOT_TESTING
+        try require(library.testHiddenCatalogDirectories.contains(hiddenFolder.standardizedFileURL.path),
+                    "A non-dot hidden folder must seed directory visibility")
         let scansBeforeCapture = library.testCatalogScans
         #endif
         let captureStarted = ProcessInfo.processInfo.systemUptime
@@ -554,6 +562,36 @@ struct ScreenshotLibraryCheck {
         #if KEYLANE_SCREENSHOT_TESTING
         try require(library.testCatalogScans == scansBeforeCapture, "AI updates unexpectedly scanned the full library")
         #endif
+        // Hidden-directory changes arrive with the same flags as this ordinary mtime edit.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -200)],
+                                              ofItemAtPath: toggleDirectory.path)
+        try await Task.sleep(for: .milliseconds(350))
+        try require(library.aiContextItems.contains { $0.name == toggleCapture.lastPathComponent },
+                    "Ordinary directory metadata must not clear the catalog")
+        try toggleDirectory.setResourceValues(hiddenAttributes)
+        try await wait("hidden directory removes descendants from background AI choices") {
+            !library.aiContextItems.contains { $0.name == toggleCapture.lastPathComponent }
+        }
+        var visibleAttributes = URLResourceValues()
+        visibleAttributes.isHidden = false
+        try toggleDirectory.setResourceValues(visibleAttributes)
+        try await wait("unhidden directory restores descendants to background AI choices") {
+            library.aiContextItems.contains { $0.name == toggleCapture.lastPathComponent }
+        }
+        // Also unhide a directory that was hidden when the first baseline was built.
+        try hiddenFolder.setResourceValues(visibleAttributes)
+        let initialHiddenState = try URL(fileURLWithPath: hiddenFolder.path).resourceValues(forKeys: [.isHiddenKey]).isHidden
+        try require(initialHiddenState == false, "Fixture system metadata did not unhide the initially hidden directory")
+        try await wait("originally hidden directory is reconciled on unhide") {
+            library.aiContextItems.contains { $0.name == "Screenshot hidden parent.png" }
+        }
+        try await Task.sleep(for: .milliseconds(650))
+        try require(received.count == 4 && library.results.isEmpty,
+                    "Revealing existing captures must neither open shelves nor publish a closed screenshot page")
+        #if KEYLANE_SCREENSHOT_TESTING
+        try require(library.testCatalogScans == scansBeforeCapture, "Directory visibility or mtime triggered a full scan")
+        #endif
+        print("PASS directory hide/unhide refreshes only its subtree and never emits historical captures")
         print("PASS background AI catalog adds, removes and filters paths without opening the screenshot page")
         print("PASS filesystem-hidden file and parent stay out of the shelf")
         try writeImage(root.appendingPathComponent("ordinary.png"))

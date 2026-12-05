@@ -66,6 +66,16 @@ public struct IncomingFileTracker {
         return advance(files.filter { !old.contains($0.id) }, now: now, settleFor: settleFor)
     }
 
+    /// Visibility changes are catalog maintenance, not newly captured files.
+    public mutating func establishHistoricalPaths(_ paths: Set<String>) {
+        known?.formUnion(paths)
+        for path in paths { pending.removeValue(forKey: path) }
+    }
+
+    public mutating func dismissPending(where contains: (String) -> Bool) {
+        pending = pending.filter { !contains($0.key) }
+    }
+
     /// Apply a bounded path update without replacing the rest of the directory baseline.
     public mutating func observeChanges(_ files: [IncomingFile], paths: Set<String>, now: Date = Date(),
                                         settleFor: (IncomingFile) -> TimeInterval) -> [IncomingFile] {

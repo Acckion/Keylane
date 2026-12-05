@@ -83,6 +83,21 @@ final class IncomingFilesTests: XCTestCase {
         XCTAssertEqual(Set(tracker.pendingFiles.map(\.id)), [a.id, b.id])
     }
 
+    func testRevealingHistoricalPathsDoesNotEmitOrResetUnrelatedPendingFiles() {
+        let now = Date(timeIntervalSince1970: 100)
+        let revealed = IncomingFile(url: URL(fileURLWithPath: "/tmp/revealed.png"), modified: now, size: 1)
+        let pending = IncomingFile(url: URL(fileURLWithPath: "/tmp/pending.png"), modified: now, size: 2)
+        let settle: (IncomingFile) -> TimeInterval = { _ in 0.35 }
+        var tracker = IncomingFileTracker()
+        _ = tracker.update([], now: now, settleFor: settle)
+        _ = tracker.observeChanges([pending], paths: [pending.id], now: now, settleFor: settle)
+        tracker.establishHistoricalPaths([revealed.id])
+        XCTAssertTrue(tracker.observeChanges([revealed], paths: [revealed.id],
+                                             now: now.addingTimeInterval(1), settleFor: settle).isEmpty)
+        XCTAssertEqual(tracker.pendingFiles, [pending])
+        XCTAssertEqual(tracker.recheckPending([pending], now: now.addingTimeInterval(1), settleFor: settle), [pending])
+    }
+
     func testCatalogExcludesTemporaryAndSymbolicLinks() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -84,6 +84,8 @@ final class ScreenshotLibrary: ObservableObject {
                 latestTask = nil
                 ocrCache = ScreenshotTextCache()
                 items = []
+                hiddenCatalogDirectories.removeAll()
+                visitedCatalogDirectories.removeAll()
                 query = ""
                 skippedOCR = 0
                 inaccessibleFolders = 0
@@ -157,14 +159,18 @@ final class ScreenshotLibrary: ObservableObject {
     private var pageActive = false
     private var needsRefresh = false
     private var pendingCapturePaths = Set<String>()
+    private var pendingDirectoryPaths = Set<String>()
+    private var hiddenCatalogDirectories = Set<String>()
+    private var visitedCatalogDirectories = Set<String>()
     #if KEYLANE_SCREENSHOT_TESTING
     private(set) var testCatalogScans = 0
     private(set) var testEventPathProbes = 0
+    var testHiddenCatalogDirectories: Set<String> { hiddenCatalogDirectories }
     #endif
     private var scopeAccess: [URL] = []
     private var aiContextWork: [UUID: ImageTextRecognitionWork] = [:]
     private var items: [ScreenshotMedia] = [] {
-        didSet { catalogPaths = Set(items.map(\.id)) }
+        didSet { catalogPaths = Set(items.map { $0.url.standardizedFileURL.path }) }
     }
     private var catalogPaths = Set<String>()
     private var query = ""
@@ -443,15 +449,24 @@ final class ScreenshotLibrary: ObservableObject {
             return
         }
         // Structural changes can contain captures that have no individual event.
-        if batch.events.contains(where: { $0.isDirectory && $0.isReplacement }) {
+        if batch.events.contains(where: { event in
+            guard event.isDirectory, event.isReplacement else { return false }
+            // FSEvents may replay ItemCreated alongside current metadata for a
+            // directory we have already scanned. Real removal/rename still reconciles.
+            return event.isRemovalOrRename || !event.hasDirectoryMetadataChange
+                || !visitedCatalogDirectories.contains(event.path)
+        }) {
             scanAfterFolderChange()
             return
         }
         let paths = batch.events.filter { !$0.isDirectory }.map(\.path)
-        guard !paths.isEmpty else { return }
+        let directories = batch.events.filter(\.hasDirectoryMetadataChange).map(\.path)
+        guard !paths.isEmpty || !directories.isEmpty else { return }
         pendingCapturePaths.formUnion(paths)
-        if pendingCapturePaths.count >= 512 {
+        pendingDirectoryPaths.formUnion(directories)
+        if pendingCapturePaths.count + pendingDirectoryPaths.count >= 512 {
             pendingCapturePaths.removeAll()
+            pendingDirectoryPaths.removeAll()
             scanAfterFolderChange()
             return
         }
@@ -461,9 +476,10 @@ final class ScreenshotLibrary: ObservableObject {
     private func advanceWatcherWork() {
         guard scanTask == nil else { return }
         let folders = scopes.compactMap(\.accessibleURL)
-        guard !pendingCapturePaths.isEmpty, folders.count == scopes.count,
-              autoShelf, enabled, incomingTracker.isSeeded else {
+        guard !pendingCapturePaths.isEmpty || !pendingDirectoryPaths.isEmpty,
+              folders.count == scopes.count, autoShelf, enabled, incomingTracker.isSeeded else {
             pendingCapturePaths.removeAll()
+            pendingDirectoryPaths.removeAll()
             if needsRefresh {
                 needsRefresh = false
                 scan(folders, showingProgress: false)
@@ -471,19 +487,26 @@ final class ScreenshotLibrary: ObservableObject {
             return
         }
         let paths = pendingCapturePaths
+        let directories = pendingDirectoryPaths
+        let hidden = hiddenCatalogDirectories
         pendingCapturePaths.removeAll()
+        pendingDirectoryPaths.removeAll()
         #if KEYLANE_SCREENSHOT_TESTING
         testEventPathProbes += paths.count
         #endif
         let includeAll = includeAll
         scanTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let outcome = Result { try ScreenshotCatalog.probeChanges(paths: paths.sorted(), in: folders, includeAllMedia: includeAll) }
+            let outcome = Result {
+                try ScreenshotCatalog.probeChanges(paths: paths.sorted(), in: folders, includeAllMedia: includeAll,
+                                                   directories: directories, previouslyHidden: hidden)
+            }
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled else { return }
                 self.scanTask = nil
                 self.checkFolders()
                 if case .success(let changed) = outcome, self.unavailableScopePaths.isEmpty {
+                    for visibility in changed.visibility { self.applyDirectoryVisibility(visibility) }
                     let ready = self.incomingTracker.observeChanges(changed.incoming, paths: paths, settleFor: Self.settleTime)
                     self.deliverAndSchedule(ready)
                     self.applyCatalogChanges(changed.items, paths: paths)
@@ -495,9 +518,40 @@ final class ScreenshotLibrary: ObservableObject {
         }
     }
 
+    private func isInSubtree(_ path: String, of directory: String) -> Bool {
+        path.hasPrefix(directory == "/" ? "/" : directory + "/")
+    }
+
+    private func applyDirectoryVisibility(_ visibility: ScreenshotCatalog.DirectoryVisibility) {
+        let directory = visibility.path
+        // An explicitly selected descendant remains visible in its own scope.
+        let nestedScopes = scopes.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path }
+            .filter { isInSubtree($0, of: directory) }
+        let affected: (String) -> Bool = { path in
+            self.isInSubtree(path, of: directory) && !nestedScopes.contains(where: { self.isInSubtree(path, of: $0) })
+        }
+        let oldPaths = Set(catalogPaths.filter(affected))
+        if let revealed = visibility.revealed {
+            hiddenCatalogDirectories.remove(directory)
+            hiddenCatalogDirectories = hiddenCatalogDirectories.filter { !affected($0) }
+            hiddenCatalogDirectories.formUnion(revealed.hiddenDirectories.filter(affected))
+            visitedCatalogDirectories = visitedCatalogDirectories.filter { !affected($0) }
+            visitedCatalogDirectories.formUnion(revealed.visitedDirectories.filter(affected))
+            let items = revealed.items.filter { affected($0.url.standardizedFileURL.path) }
+            let paths = Set(items.map { $0.url.standardizedFileURL.path })
+            incomingTracker.establishHistoricalPaths(paths)
+            applyCatalogChanges(items, paths: oldPaths.union(paths))
+        } else {
+            hiddenCatalogDirectories.insert(directory)
+            incomingTracker.dismissPending(where: affected)
+            applyCatalogChanges([], paths: oldPaths)
+        }
+    }
+
     private func applyCatalogChanges(_ changed: [ScreenshotMedia], paths: Set<String>) {
         guard !changed.isEmpty || !catalogPaths.isDisjoint(with: paths) else { return }
-        let kept = items.filter { !paths.contains($0.id) }
+        // Enumeration and FSEvents can spell the same /var path differently.
+        let kept = items.filter { !paths.contains($0.url.standardizedFileURL.path) }
         let sorted = changed.sorted { $0.precedes($1) }
         var updated: [ScreenshotMedia] = []
         updated.reserveCapacity(kept.count + sorted.count)
@@ -552,6 +606,7 @@ final class ScreenshotLibrary: ObservableObject {
         scanTask = nil
         needsRefresh = false
         pendingCapturePaths.removeAll()
+        pendingDirectoryPaths.removeAll()
         checkFolders()
         let folders = scopes.compactMap(\.accessibleURL)
         if pageActive || autoShelf {
@@ -616,6 +671,15 @@ final class ScreenshotLibrary: ObservableObject {
                 self.inaccessibleFolders = snapshot.inaccessibleFolders
                 self.checkFolders()
                 self.reconcilePins(in: snapshot.items)
+                // A recovery scan can see an unhide without its live metadata event.
+                // Those preexisting files are a baseline, not a burst of new captures.
+                let revealed = self.hiddenCatalogDirectories.subtracting(snapshot.hiddenDirectories)
+                if !revealed.isEmpty {
+                    let historical = incoming.filter { item in revealed.contains { self.isInSubtree(item.id, of: $0) } }
+                    self.incomingTracker.establishHistoricalPaths(Set(historical.map(\.id)))
+                }
+                self.hiddenCatalogDirectories = snapshot.hiddenDirectories
+                self.visitedCatalogDirectories = snapshot.visitedDirectories
                 self.receiveNewCaptures(incoming, complete: scansEveryScope && snapshot.inaccessibleFolders == 0 && self.unavailableScopePaths.isEmpty)
                 if self.items != snapshot.items || showingProgress {
                     let preferred = self.selectionAfterRename(in: snapshot.items)
@@ -650,6 +714,7 @@ final class ScreenshotLibrary: ObservableObject {
         guard !enabled || !autoShelf else { return }
         incomingTimer?.cancel(); incomingTimer = nil; incomingTracker.reset()
         pendingCapturePaths.removeAll()
+        pendingDirectoryPaths.removeAll()
         watcher.stop()
         releaseScopeAccess()
         needsRefresh = false
