@@ -1551,13 +1551,15 @@ final class FileSearchController: ObservableObject {
         scanSession = session
         scanWork.submit { [weak self] _ in
             guard let self else { return }
+            var endBulkWrite: (() -> Void)?
             defer {
-                if session.usesTransientSeen {
-                    self.writer.sync {
+                self.writer.sync {
+                    if session.usesTransientSeen {
                         session.transientSeenFinished = true
                         try? self.writeDB?.discardTransientSeen(epoch: session.epoch)
-                        self.writeDB?.releaseCachedPages()
                     }
+                    endBulkWrite?()
+                    if session.usesTransientSeen { self.writeDB?.releaseCachedPages() }
                 }
             }
             guard !token.cancelled else { return }
@@ -1565,6 +1567,12 @@ final class FileSearchController: ObservableObject {
                 try self.writer.sync {
                     guard !token.cancelled, let db = self.writeDB else { throw CancellationError() }
                     return try body(db)
+                }
+            }
+            if paths == nil, !config.contentSearch {
+                endBulkWrite = try? write { db -> (() -> Void)? in
+                    guard let old = db.beginFilenameBulkWrite() else { return nil }
+                    return { [weak db] in db?.endFilenameBulkWrite(restoring: old) }
                 }
             }
             // Coalesce startup targets only after routing them to their owner.

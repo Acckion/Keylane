@@ -144,6 +144,27 @@ public final class FileSearchIndex {
     }
     deinit { contentStatements.values.forEach { sqlite3_finalize($0) }; sqlite3_close(db) }
     public func releaseCachedPages() { sqlite3_db_release_memory(db) }
+    /// Only the writer temporarily coalesces checkpoints during a full
+    /// filename rebuild. Durability and ordinary incremental commits stay
+    /// unchanged; the threshold is soft when a reader holds an old snapshot.
+    public func beginFilenameBulkWrite() -> Int32? {
+        guard let query = try? statement("PRAGMA wal_autocheckpoint") else { return nil }
+        defer { sqlite3_finalize(query) }
+        guard sqlite3_step(query) == SQLITE_ROW else { return nil }
+        let previous = sqlite3_column_int(query, 0)
+        let bulkPages: Int32 = 4096
+        guard previous > 0, previous < bulkPages,
+              sqlite3_wal_autocheckpoint(db, bulkPages) == SQLITE_OK else { return nil }
+        return previous
+    }
+
+    public func endFilenameBulkWrite(restoring pages: Int32) {
+        guard sqlite3_wal_autocheckpoint(db, pages) == SQLITE_OK else { return }
+        // Reclaim what can be checkpointed now without waiting for readers.
+        // Any remaining pages go through the restored automatic policy.
+        sqlite3_wal_checkpoint_v2(db, "main", SQLITE_CHECKPOINT_PASSIVE, nil, nil)
+    }
+
     private func exec(_ sql: String) throws { guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw FileIndexError.database } }
     private func statement(_ sql: String, _ values: [String] = []) throws -> OpaquePointer {
         var s: OpaquePointer?
