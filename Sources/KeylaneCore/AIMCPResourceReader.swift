@@ -10,15 +10,22 @@ package struct AIMCPResourceReader: Sendable {
 
     package let expectedServer: String
     package let uri: String
-    private let exchange: Exchange
+    package let endpoint: URL?
+    private let makeExchange: @Sendable () async throws -> Exchange
     private let timeout: Duration
 
-    package init(expectedServer: String, uri: String, timeout: Duration = .seconds(5),
+    package init(expectedServer: String, uri: String, timeout: Duration = .seconds(5), endpoint: URL? = nil,
                  exchange: @escaping Exchange) {
+        self.init(expectedServer: expectedServer, uri: uri, timeout: timeout, endpoint: endpoint, makeExchange: { exchange })
+    }
+
+    init(expectedServer: String, uri: String, timeout: Duration, endpoint: URL?,
+         makeExchange: @escaping @Sendable () async throws -> Exchange) {
         self.expectedServer = expectedServer
         self.uri = uri
+        self.endpoint = endpoint
         self.timeout = timeout
-        self.exchange = exchange
+        self.makeExchange = makeExchange
     }
 
     package func read(isAllowed: @escaping @Sendable () async -> Bool) async throws -> String {
@@ -26,40 +33,51 @@ package struct AIMCPResourceReader: Sendable {
         let clock = ContinuousClock()
         let deadline = clock.now + timeout
         let (stream, output) = AsyncThrowingStream<String, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let check: @Sendable () async throws -> Void = {
+            try Task.checkCancellation()
+            guard clock.now < deadline else { throw Failure.timeout }
+            guard await isAllowed() else { throw CancellationError() }
+            try Task.checkCancellation()
+            guard clock.now < deadline else { throw Failure.timeout }
+        }
         let worker = Task {
             do {
-                let text = try await perform {
-                    try Task.checkCancellation()
-                    guard clock.now < deadline else { throw Failure.timeout }
-                    guard await isAllowed() else { throw CancellationError() }
-                    guard clock.now < deadline else { throw Failure.timeout }
-                    try Task.checkCancellation()
-                }
+                let text = try await perform(check: check)
+                // Keep the final permission check inside the deadline race too.
+                try await check()
                 output.yield(text)
                 output.finish()
             } catch { output.finish(throwing: error) }
         }
-        let watchdog = Task {
+        let permissionWatch = Task {
             do {
-                while clock.now < deadline {
-                    guard await isAllowed() else { throw CancellationError() }
+                while true {
+                    try await check()
                     try await clock.sleep(until: min(deadline, clock.now + .milliseconds(20)))
                 }
-                throw Failure.timeout
             } catch { output.finish(throwing: error) }
         }
-        defer { worker.cancel(); watchdog.cancel() }
+        // A suspended permission check cannot hold the caller past the deadline.
+        let deadlineWatch = Task {
+            do {
+                try await clock.sleep(until: deadline)
+                output.finish(throwing: Failure.timeout)
+            } catch is CancellationError {
+                // The operation already ended.
+            } catch { output.finish(throwing: error) }
+        }
+        defer { worker.cancel(); permissionWatch.cancel(); deadlineWatch.cancel() }
         var iterator = stream.makeAsyncIterator()
         let text = try await iterator.next()
         try Task.checkCancellation()
         guard clock.now < deadline else { throw Failure.timeout }
-        guard await isAllowed(), let text else { throw CancellationError() }
-        try Task.checkCancellation()
-        guard clock.now < deadline else { throw Failure.timeout }
+        guard let text else { throw CancellationError() }
         return text
     }
 
     private func perform(check: @Sendable () async throws -> Void) async throws -> String {
+        try await check()
+        let exchange = try await makeExchange()
         typealias Object = [String: AIToolValue]
         func send(_ method: String, id: Int? = nil, params: Object = [:]) async throws -> Object {
             var envelope: Object = ["jsonrpc": .string("2.0"), "method": .string(method)]
