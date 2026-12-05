@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import Foundation
 import KeylaneCore
 
@@ -90,6 +91,68 @@ let recovered = try writeApp(actual, "Recovered")
 wait("recreated scope becomes active") { has([recovered]) }
 let afterRecovery = try writeApp(actual, "After Recovery")
 wait("new writes after root recovery") { has([recovered, afterRecovery]) }
+
+
+// Typical installer sequence: a directory is visible before its metadata is complete.
+let staged = actual.appendingPathComponent("Staged.app", isDirectory: true)
+try files.createDirectory(at: staged.appendingPathComponent("Contents", isDirectory: true), withIntermediateDirectories: true)
+let beforeStage = snapshots.count
+wait("unfinished install gets a catalog scan") { snapshots.count > beforeStage }
+precondition(!snapshots.last!.contains(where: { $0.id == staged.path }), "partial bundle became searchable")
+let installed = try writeApp(actual, "Staged")
+wait("Info.plist arriving later makes the app searchable") { has([recovered, afterRecovery, installed]) }
+let replacementID = "org.keylane.discovery.reinstall"
+let metadata = installed.appendingPathComponent("Contents/Info.plist")
+try PropertyListSerialization.data(fromPropertyList: [
+    "CFBundleIdentifier": replacementID, "CFBundleName": "Updated staged install", "CFBundlePackageType": "APPL"
+], format: .xml, options: 0).write(to: metadata, options: .atomic)
+wait("updated metadata at the same app path") {
+    snapshots.last?.contains { $0.id == installed.path && $0.identity.bundleIdentifier == replacementID } == true
+}
+try files.removeItem(at: installed)
+wait("removed staged bundle") { has([recovered, afterRecovery]) }
+
+// Some installers stage the entire Contents tree outside the watched scope.
+let shell = actual.appendingPathComponent("Atomic Contents.app", isDirectory: true)
+let shellContents = shell.appendingPathComponent("Contents", isDirectory: true)
+let beforeShell = snapshots.count
+try files.createDirectory(at: shell, withIntermediateDirectories: false)
+wait("empty app shell has been scanned") { snapshots.count > beforeShell }
+precondition(has([recovered, afterRecovery]))
+func stageContents(_ name: String) throws -> URL {
+    try writeApp(base, name).appendingPathComponent("Contents", isDirectory: true)
+}
+try files.moveItem(at: stageContents("Prepared One"), to: shellContents)
+wait("atomically moved-in Contents is discovered") { has([recovered, afterRecovery, shell]) }
+let installedID = snapshots.last!.first(where: { $0.id == shell.path })!.identity.bundleIdentifier
+let oldContents = base.appendingPathComponent("Retired Contents", isDirectory: true)
+try files.moveItem(at: shellContents, to: oldContents)
+wait("removing Contents drops the app") { has([recovered, afterRecovery]) }
+try files.moveItem(at: stageContents("Prepared Two"), to: shellContents)
+wait("replacement Contents yields fresh metadata") {
+    has([recovered, afterRecovery, shell])
+        && snapshots.last?.first(where: { $0.id == shell.path })?.identity.bundleIdentifier != installedID
+}
+let rename = FSEventStreamEventFlags(kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemIsDir)
+let contentsMetadata = FSEventStreamEventFlags(kFSEventStreamEventFlagItemInodeMetaMod | kFSEventStreamEventFlagItemIsDir)
+precondition(ApplicationDiscovery.affectsCatalog(.init(path: shellContents.path, flags: rename)))
+precondition(!ApplicationDiscovery.affectsCatalog(.init(path: shellContents.path, flags: contentsMetadata)))
+precondition(!ApplicationDiscovery.affectsCatalog(.init(path: shellContents.appendingPathComponent("Resources").path, flags: rename)))
+try files.removeItem(at: shell)
+wait("removed installer fixture") { has([recovered, afterRecovery]) }
+print("PASS staged atomic Contents insertion, removal and replacement without reacting to Resources noise")
+
+let beforeBurst = snapshots.count
+let burstApp = try writeApp(actual, "Burst Visible")
+let burstUntil = ProcessInfo.processInfo.systemUptime + 1.35
+while ProcessInfo.processInfo.systemUptime < burstUntil {
+    discovery.refresh() // Deterministic equivalent of rapid relevant directory events.
+    advance(0.025)
+}
+precondition(snapshots.count > beforeBurst && has([recovered, afterRecovery, burstApp]),
+             "continuous notifications starved the catalog publisher")
+try files.removeItem(at: burstApp)
+wait("removed burst bundle") { has([recovered, afterRecovery]) }
 
 var count = snapshots.count
 discovery.configure(roots: [actual.path], excluded: [])

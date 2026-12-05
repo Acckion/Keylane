@@ -44,10 +44,16 @@ codesign --force --sign - "$provider_app"
 printf 'Promise source: %s\n' "$provider_app"
 printf 'Fixture: %s\nRoot: %s\n' "$app" "$task_directory"
 if [[ "${1:-}" != "--prepare" ]]; then
+    launch_args=()
+    pass_pattern='^PASS production shelf integration'
+    if [[ "${1:-}" == "--watch-only" ]]; then
+        launch_args=(--args --watch-only)
+        pass_pattern='^PASS isolated watcher-to-visible-shelf integration'
+    fi
     /usr/bin/open -n -W --env "CFFIXED_USER_HOME=$task_directory/home" --env "KEYLANE_SHELF_FIXTURE=$task_directory" \
-        --stdout "$task_directory/results.log" --stderr "$task_directory/errors.log" "$app"
+        --stdout "$task_directory/results.log" --stderr "$task_directory/errors.log" "$app" "${launch_args[@]}"
     cat "$task_directory/results.log"
-    if ! rg -q '^PASS production shelf integration' "$task_directory/results.log"; then
+    if ! rg -q "$pass_pattern" "$task_directory/results.log"; then
         cat "$task_directory/errors.log"
         exit 1
     fi
