@@ -391,7 +391,7 @@ final class ExtensionStoreController: ObservableObject {
                 .init(id: "store-refresh-uuid", title: "更新此版本的命令", icon: "arrow.trianglehead.clockwise", enabled: available) {
                     let alert = NSAlert()
                     alert.messageText = "更新 UUID Generator 的命令？"
-                    alert.informativeText = "新增 UUID v4、v5、v7、ULID 和 TypeID 生成。新命令可写入此扩展自己的历史和剪贴板。原命令和设置保留。"
+                    alert.informativeText = "加入当前版本新增审核的命令。历史页可读取、复制、删除或清空此扩展自己的历史。原命令、设置和历史保留。"
                     alert.addButton(withTitle: "更新")
                     alert.addButton(withTitle: "取消")
                     guard alert.runModal() == .alertFirstButtonReturn else { return }

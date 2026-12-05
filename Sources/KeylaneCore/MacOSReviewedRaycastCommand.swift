@@ -124,7 +124,12 @@ package enum MacOSReviewedRaycastCommand {
               capabilities: ["preferences.read", "feedback.toast", "clipboard.write", "storage.request"],
               additionalArguments: Array(command.arguments.names.dropFirst()),
               optionalTrailingArgumentCount: 1)
-    }
+    } + [
+        .init(mode: .view, slug: MacOSReviewedIdentifierGeneration.slug,
+              revision: MacOSReviewedIdentifierGeneration.revision,
+              apiVersion: "1.93.2", commandID: MacOSReviewedIdentifierHistory.commandID,
+              argument: nil, capabilities: ["view.render", "clipboard.write", "storage.request"])
+    ]
 
     package static let slug = entries[0].slug
     package static let revision = entries[0].revision

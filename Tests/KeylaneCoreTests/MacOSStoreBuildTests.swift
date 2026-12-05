@@ -57,14 +57,17 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
     let key = P256.Signing.PrivateKey()
     func testReviewedCommandCohortsBindRevisionVersionModeAndGrants() throws {
         let all = MacOSReviewedRaycastCommand.entries
-        XCTAssertEqual(all.count, 17)
+        XCTAssertEqual(all.count, 18)
         XCTAssertEqual(Set(all.map(\.commandID)).count, all.count)
-        for (slug, count) in [("uuid-generator", 8), ("silent-mention", 2), ("lorem-ipsum", 5)] {
+        for (slug, count) in [("uuid-generator", 9), ("silent-mention", 2), ("lorem-ipsum", 5)] {
             let entry = try XCTUnwrap(all.first { $0.slug == slug })
             let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: entry.revision, slugs: [slug]))
             let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: entry.apiVersion)
             XCTAssertEqual(reviewed.count, count)
             XCTAssertTrue(reviewed.allSatisfy {
+                if $0.commandID == MacOSReviewedIdentifierHistory.commandID {
+                    return $0.mode == .view && $0.capabilities == ["view.render", "clipboard.write", "storage.request"]
+                }
                 let generation = MacOSReviewedIdentifierGeneration.command($0.commandID) != nil
                 return $0.mode == .noView && $0.capabilities == (generation ? entry.capabilities.union(["storage.request"]) : entry.capabilities)
             })
@@ -82,13 +85,13 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         let reviewed = MacOSReviewedRaycastCommand.entries.filter { $0.slug == source.slug }
         let manifest = try MacOSReviewedRaycastCommand.manifest(data: data, files: Set(project.files.map(\.path)),
             source: source, apiVersion: project.runtimeAPIVersion)
-        XCTAssertEqual(manifest.commands.count, 8)
+        XCTAssertEqual(manifest.commands.count, 9)
         let build = try MacOSExtensionBuild.Recipe(compilerSHA256: String(repeating: "1", count: 64),
                                                   helperSHA256: String(repeating: "2", count: 64))
         let runtime = String(repeating: "3", count: 64)
         let seal = try RaycastStoreArtifactSeal(publicKey: key.publicKey, recipe: .init(identifier: "refresh-fixture",
             runtimeDigest: runtime, qualifiedAPIVersions: ["1.93.2"], buildRecipe: build))
-        for originalCount in [1, 3] {
+        for originalCount in [1, 3, 8] {
             let id = UUID()
             let oldIDs = Set(reviewed.prefix(originalCount).map(\.commandID))
             func issue(ids: Set<String>) throws -> RaycastStoreInstallCoordinator.BuiltArtifact {
@@ -125,6 +128,24 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
                                                       grantedCapabilities: old.capabilities, installationID: id)
             let installed = try await registry.activate(initial)
             XCTAssertEqual(installed.manifest.commands.count, originalCount)
+            func storageTicket(_ generation: UInt64, _ commandID: String) -> StoreGuestRunTicket {
+                let installation = StoreRuntimeBridge.Installation(id: id.uuidString, generation: generation)
+                return .init(id: UUID(), profileID: id, installation: installation,
+                    receipt: .init(provenance: .init(installation: installation, entry: "fixture.js",
+                        projectDigest: "", runtimeDigest: ""), artifactDigest: ""),
+                    commandID: commandID, capabilities: ["storage.request"], launchContext: .init(),
+                    macOSLease: .init(initialState: true), liveLease: { true })
+            }
+            let storageRoot = root.appendingPathComponent("storage-fixture", isDirectory: true)
+            try FileManager.default.createDirectory(at: storageRoot, withIntermediateDirectories: false)
+            let generator = try XCTUnwrap(reviewed.first { MacOSReviewedIdentifierGeneration.command($0.commandID) != nil })
+            let history = #"[{"uuid":"2ed6657d-e927-568b-95e1-2665a8aea6a2","timestamp":"2026-12-05T00:00:00.000Z","type":"uuidV5"}]"#
+            func hex(_ value: String) -> String { value.utf16.map { String(format: "%04x", $0) }.joined() }
+            let snapshot = try JSONEncoder().encode([[hex(MacOSReviewedIdentifierGeneration.historyKey), "s" + hex(history)]])
+            if originalCount == 8 {
+                let storage = MacOSReviewedRaycastStorage(root: storageRoot)
+                try storage.write(cache: nil, localStorage: snapshot, for: storageTicket(installed.generation, generator.commandID))
+            }
             let pref = RaycastStorePreferenceKey(scope: .extensionWide, name: "upperCaseLetters")
             var preferences = RaycastStorePreferenceChanges()
             preferences.values[pref] = .set(.bool(true))
@@ -144,13 +165,17 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
             XCTAssertEqual(updated.id, id)
             XCTAssertEqual(updated.source, source)
             XCTAssertEqual(updated.generation, installed.generation + 1)
-            XCTAssertEqual(updated.manifest.commands.count, 8)
+            XCTAssertEqual(updated.manifest.commands.count, 9)
             let stored = try await registry.load(installationID: id, generation: updated.generation)
             XCTAssertEqual(stored.values[pref], .bool(true))
             let readAgain = try RaycastStoreDiskRegistry(root: root, trust: service, anchor: anchor)
             let reopened = try await readAgain.installations()
             XCTAssertEqual(reopened.first?.id, id)
             XCTAssertEqual(reopened.first?.generation, updated.generation)
+            let historyTicket = storageTicket(updated.generation, MacOSReviewedIdentifierHistory.commandID)
+            let reopenedStorage = MacOSReviewedRaycastStorage(root: storageRoot)
+            let persisted = try reopenedStorage.read(for: historyTicket, cache: false, localStorage: true).localStorage
+            XCTAssertEqual(persisted, originalCount == 8 ? String(decoding: snapshot, as: UTF8.self) : "[]")
             let trusted = try seal.verify(bytes: replacement.bytes, source: source, installationID: id)
             let typeID = try XCTUnwrap(updated.manifest.commands.first { $0.name == "generateTypeID" })
             let inputs = try MacOSExtensionRunAdmission.launchContext(commandID: typeID.id, trusted: trusted, snapshot: stored,

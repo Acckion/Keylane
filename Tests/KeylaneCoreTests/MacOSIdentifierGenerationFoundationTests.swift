@@ -73,8 +73,15 @@ final class MacOSIdentifierGenerationFoundationTests: XCTestCase {
         let package = try RaycastStoreSourcePackage(snapshot: snapshot, files: files)
         let versions = MacOSBuildProfile.qualifiedRuntimeSDKVersions
         let selection = try RaycastStoreBuildDependencies(source: package, supportedRuntimeAPIVersions: versions, target: .macOSArm64)
-        let archives = try Dictionary(uniqueKeysWithValues: selection.packages.map { entry in
-            (entry.path, try Data(contentsOf: root.appendingPathComponent("archives/" + entry.path.dropFirst("node_modules/".count) + "/archive.tgz")))
+        let staging = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source, target: .macOSArm64, selection: selection)
+        guard let react = ProcessInfo.processInfo.environment["KEYLANE_REACT_FIXTURE_ROOT"] else {
+            throw XCTSkip("Set the offline React fixture root")
+        }
+        let archives = try Dictionary(uniqueKeysWithValues: staging.archives.map { entry in
+            let path = MacOSReviewedRaycastViewAdapter.dependencies.contains(where: { $0.path == entry.path })
+                ? URL(fileURLWithPath: react, isDirectory: true).appendingPathComponent(entry.name + ".tgz")
+                : root.appendingPathComponent("archives/" + entry.path.dropFirst("node_modules/".count) + "/archive.tgz")
+            return (entry.path, try Data(contentsOf: path))
         })
         let project = try RaycastStoreBuildProject(source: package, supportedRuntimeAPIVersions: versions, tarballs: archives, target: .macOSArm64)
         return (root, project, try XCTUnwrap(files["package.json"]))
@@ -97,6 +104,28 @@ final class MacOSIdentifierGenerationFoundationTests: XCTestCase {
             }
         }
         XCTAssertEqual(Set(plan.entries), Set(entries))
+    }
+
+    func testPinnedHistoryBuildWrapsOnlyReviewedView() throws {
+        let (_, project, manifestBytes) = try Self.fixtureProject()
+        let manifest = try MacOSReviewedRaycastCommand.manifest(data: manifestBytes, files: Set(project.files.map(\.path)),
+            source: project.source, apiVersion: project.runtimeAPIVersion)
+        let reviews = MacOSReviewedRaycastCommand.entries.filter { $0.slug == project.source.slug }
+        let grants = Dictionary(uniqueKeysWithValues: reviews.map { ($0.commandID, $0.capabilities) })
+        let command = try XCTUnwrap(manifest.commands.first { $0.id == MacOSReviewedIdentifierHistory.commandID })
+        XCTAssertTrue(MacOSExtensionRunAdmission.supports(command: command, manifest: manifest, capabilities: grants[command.id] ?? []))
+        let plan = try MacOSReviewedRaycastViewAdapter.installationPlan(project: project, manifest: manifest, commandGrants: grants)
+        XCTAssertEqual(plan.viewEntries, [MacOSReviewedIdentifierHistory.path])
+        XCTAssertEqual(plan.files.first { $0.path == "src/__keylane-view-viewHistory.tsx" }?.body, MacOSReviewedIdentifierHistory.source)
+        if let dest = ProcessInfo.processInfo.environment["KEYLANE_UUID_HISTORY_OFFLINE_STAGE"] {
+            let directory = URL(fileURLWithPath: dest, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            for file in plan.files {
+                let url = directory.appendingPathComponent(file.path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try file.body.write(to: url, options: .withoutOverwriting)
+            }
+        }
     }
 
     func testRandomBridgeRoundTripsNativeEncodingAndFailsClosed() throws {

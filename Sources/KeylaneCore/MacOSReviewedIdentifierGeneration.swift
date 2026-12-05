@@ -51,6 +51,7 @@ package enum MacOSReviewedIdentifierGeneration {
 
     static let revision = "886cbd73fe377ad1d8f0c17083e6cd4c96748a33"
     static let slug = "uuid-generator"
+    static let historyKey = "uuidHistory"
 
     static func command(_ id: String) -> Command? {
         let prefix = "extension:raycast:jmaeso/uuid-generator/"
@@ -74,10 +75,17 @@ package enum MacOSReviewedIdentifierGeneration {
 
     static func buildFiles(_ files: [MacOSExtensionBuild.File], entries: [String],
                            source: RaycastStoreSource) throws -> [MacOSExtensionBuild.File] {
+        guard source.slug == slug, source.revision == revision else { return files }
+        let history = MacOSReviewedIdentifierHistory.path
+        let projected: [MacOSExtensionBuild.File]
+        if entries.contains(history) {
+            guard files.contains(where: { $0.path == history }) else { throw RaycastStoreArtifactSeal.Failure.integrity }
+            projected = files.map { $0.path == history ? .init(path: history, body: MacOSReviewedIdentifierHistory.source) : $0 }
+        } else { projected = files }
         let replacements = Dictionary(uniqueKeysWithValues: Command.allCases.map {
             ("src/" + $0.rawValue + ($0 == .generateTypeID ? ".ts" : ".tsx"), $0)
         })
-        guard source.slug == slug, source.revision == revision, entries.contains(where: { replacements[$0] != nil }) else { return files }
+        guard entries.contains(where: { replacements[$0] != nil }) else { return projected }
         let entropyPath = "node_modules/@keylane/id-entropy/"
         guard !files.contains(where: { $0.path.lowercased().hasPrefix(entropyPath) }) else {
             throw RaycastStoreArtifactSeal.Failure.integrity
@@ -86,7 +94,7 @@ package enum MacOSReviewedIdentifierGeneration {
             ["rng.js", "native.js"].map { root + "/dist/esm-browser/" + $0 }
         })
         guard patched.isSubset(of: Set(files.map(\.path))) else { throw RaycastStoreArtifactSeal.Failure.integrity }
-        return files.map { file in
+        return projected.map { file in
             if let command = replacements[file.path], entries.contains(file.path) {
                 return .init(path: file.path, body: sourceForCommand(command))
             }
@@ -137,14 +145,14 @@ package enum MacOSReviewedIdentifierGeneration {
           });
           const copy = identifiers.join("\\r\\n");
           if (copy.length > \(maximumClipboardBytes)) throw new Error('Identifier output exceeds clipboard limit');
-          const stored = await LocalStorage.getItem('uuidHistory');
+          const stored = await LocalStorage.getItem('\(historyKey)');
           const history = stored === undefined ? [] : JSON.parse(stored);
           if (!Array.isArray(history)) throw new Error('Invalid history');
           const timestamp = new Date().toISOString();
           for (const uuid of identifiers) history.push({ uuid, timestamp, type: '\(kind)' });
           // The runner discards all effects on rejection. A full history
           // must not queue copy/HUD, and the host persists before dispatch.
-          await LocalStorage.setItem('uuidHistory', JSON.stringify(history));
+          await LocalStorage.setItem('\(historyKey)', JSON.stringify(history));
           await Clipboard.copy(copy);
           await showHUD('已复制 ' + identifiers.length + ' 个标识符');
         };
@@ -175,7 +183,7 @@ package enum MacOSReviewedIdentifierGeneration {
         func hex(_ text: String) -> String {
             text.utf16.map { String(format: "%04x", $0) }.joined()
         }
-        let key = hex("uuidHistory")
+        let key = hex(historyKey)
         let entry = [key, "s" + hex(json)]
         if let index = entries.firstIndex(where: { $0[0] == key }) { entries[index] = entry }
         else { entries.append(entry) }

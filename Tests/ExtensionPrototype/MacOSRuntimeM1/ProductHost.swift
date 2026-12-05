@@ -434,7 +434,7 @@ import KeylaneCore
         guard installed.source == source, installed.enabled,
               let command = installed.manifest.commands.first(where: { $0.name == "formatUuid" }),
               Set(installed.manifest.commands.map(\.name)) == ["formatUuid", "packTypeID", "parseTypeID",
-                    "generate", "generateV5", "generateV7", "generateUlid", "generateTypeID"] else { exit(70) }
+                    "generate", "generateV5", "generateV7", "generateUlid", "generateTypeID", "viewHistory"] else { exit(70) }
         var missingArgumentRejected = false
         do {
             try await backend.launch(installed, commandID: command.id, arguments: [:])
