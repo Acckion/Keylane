@@ -122,6 +122,7 @@
 | AI-17-a | AI MCP 只读资源基础 | 已实现 | 已合入 #268；Chat / Quick AI 共用逐次确认和撤销；静态单一文本资源，合成传输；生产默认不启用，真实服务范围待定 | [MCP 只读资源](AI-MCP-READ.md) |
 | AI-17-b | MCP 匿名 HTTPS 适配器 | 待合并 | 2025-11-25 无状态只读；JSON／单次 POST SSE；默认未装配。真实端点、资源、接收模型与网络验收待定 | [PR #275](https://github.com/Acckion/Keylane/pull/275)、[MCP 传输边界](AI-MCP-READ.md) |
 | AI-17-c | MCP 正文接收方许可 | 待合并 | 精确匹配 HTTPS 模型连接、端点与模型标识，提交正文时禁止重定向；生产仍未启用 | [PR #275](https://github.com/Acckion/Keylane/pull/275)、[接收方边界](AI-MCP-RECIPIENTS.md) |
+| AI-17-d | MCP 多资源静态白名单 | 待合并 | 同一服务最多 16 项、逐项绑定接收方；每轮只公布当前模型获准项；不发现、不启用真实服务 | [PR #275](https://github.com/Acckion/Keylane/pull/275)、[MCP 只读资源](AI-MCP-READ.md) |
 | AI-18 | Skills 发现、加载与执行 | 未实现 | 现有入口说明尚未接入，需实现运行层与权限 | [入口实现](../Sources/Keylane/AIChatCapabilitySection.swift)、[参考](https://manual.raycast.com/ai/skills) |
 | AI-19 | Agents 可复用角色与配置 | 待核对 | 区分项目指令与独立 Agent 配置及切换 | [参考](https://manual.raycast.com/ai/agents) |
 | AI-20 | 定时/触发式 AI Automations | 待核对 | 调查持久调度、离线、重启、权限和结果通知 | [参考](https://manual.raycast.com/ai/automations) |

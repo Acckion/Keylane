@@ -94,19 +94,21 @@ final class FixtureProtocol: URLProtocol {
                     text = String(data: try! JSONSerialization.data(withJSONObject: ["data": models]), encoding: .utf8)!
                 } else if mode == "catalog-empty" { text = #"{"data":[]}"# }
                 else { text = mode == "bad" ? "{}" : #"{"data":[{"id":"b"},{"id":"a"},{"id":"b"},{"id":" "}]}"# }
-            } else if mode == "web-read-tools" || mode == "mcp-read-tools" {
+            } else if mode == "web-read-tools" || mode.hasPrefix("mcp-read-") {
                 // Deliberately propose another tool after consuming the untrusted text,
                 // regardless of the provider-side tool choice.
                 let messages = (try! JSONSerialization.jsonObject(with: body) as! [String: Any])["messages"] as! [[String: Any]]
                 let results = messages.filter { $0["role"] as? String == "tool" }
                 switch results.count {
                 case 0:
-                    if mode == "mcp-read-tools" {
+                    if mode == "mcp-read-secondary" {
+                        text = #"{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"mcp-1","type":"function","function":{"name":"keylane_read_mcp_resource","arguments":"{\"resource\":\"secondary\"}"}}]}}]}"#
+                    } else if mode.hasPrefix("mcp-read-") {
                         text = #"{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"mcp-1","type":"function","function":{"name":"keylane_read_mcp_resource","arguments":"{}"}}]}}]}"#
                     } else {
                         text = #"{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"web-1","type":"function","function":{"name":"keylane_read_web_page","arguments":"{\"url\":\"https://example.com/article\"}"}}]}}]}"#
                     }
-                case 1 where (results[0]["content"] as? String)?.contains(mode == "mcp-read-tools" ? "untrusted_mcp_text" : "untrusted_web_text") == true:
+                case 1 where (results[0]["content"] as? String)?.contains(mode.hasPrefix("mcp-read-") ? "untrusted_mcp_text" : "untrusted_web_text") == true:
                     text = #"{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"web-2","type":"function","function":{"name":"fixture_web_followup","arguments":"{}"}}]}}]}"#
                 case 2:
                     precondition((results[1]["content"] as? String)?.contains("本轮工具已关闭") == true)
@@ -452,7 +454,7 @@ print("PASS public web reading: Chat and Quick AI share explicit permission, den
 }
 try MainActor.assumeIsolated {
     for fullChat in [false, true] {
-        for decision in ["allow", "deny", "revoke-approval", "revoke-flight", "cancel", "timeout", "invalid", "other-model", "other-endpoint", "other-connection", "http-endpoint"] {
+        for decision in ["allow", "deny", "revoke-approval", "revoke-flight", "cancel", "timeout", "invalid", "other-model", "other-endpoint", "other-connection", "http-endpoint", "select-secondary", "hidden-secondary", "missing-selector"] {
             let fixture = MCPReadFixture()
             let resource = "fixture://shelf/readme"
             let endpoint = URL(string: "https://mcp.example.com/reference")!
@@ -495,10 +497,28 @@ try MainActor.assumeIsolated {
             let profile = AIMCPReadCatalog.Profile(service: "合成 MCP 服务", resourceTitle: "合成文档", reader: reader,
                                                    allowedRecipients: [allowed])
             let catalog = AIMCPReadCatalog()
-            precondition(catalog.registrations().isEmpty)
+            precondition(catalog.registrations(for: connection.toolRecipient).isEmpty)
             catalog.configure(.init(service: profile.service, resourceTitle: profile.resourceTitle, reader: reader, allowedRecipients: []))
-            precondition(catalog.registrations().isEmpty)
+            precondition(catalog.registrations(for: connection.toolRecipient).isEmpty)
             catalog.configure(profile)
+            if ["select-secondary", "hidden-secondary", "missing-selector"].contains(decision) {
+                let otherReader = AIMCPResourceReader(expectedServer: "fixture-reference", uri: "fixture://shelf/primary",
+                                                       endpoint: endpoint) { _ in
+                    preconditionFailure("Primary resource was never selected")
+                }
+                let primary = AIMCPReadCatalog.Entry(id: "primary", profile: .init(
+                    service: profile.service, resourceTitle: "Primary", reader: otherReader, allowedRecipients: [allowed]))
+                let otherRoute = AIToolRecipient.DirectRoute(connectionID: allowed.connectionID,
+                                                              endpoint: allowed.endpoint, model: "different-model")
+                let secondary = AIMCPReadCatalog.Entry(id: "secondary", profile: .init(
+                    service: profile.service, resourceTitle: profile.resourceTitle, reader: reader,
+                    allowedRecipients: decision == "hidden-secondary" ? [otherRoute] : [allowed]))
+                catalog.configure(entries: [primary, primary])
+                precondition(catalog.registrations(for: connection.toolRecipient).isEmpty)
+                catalog.configure(entries: [primary, secondary])
+                let parameters = catalog.registrations(for: connection.toolRecipient)[0].definition.parameters
+                precondition(parameters.first?.kind == (decision == "hidden-secondary" ? nil : .choice(["primary", "secondary"])))
+            }
             let unverified = AIToolRecipient(destination: allowed.endpoint, model: allowed.model)
             precondition(unverified.directHTTPSRoute == nil)
             let followup = AIToolRegistration(
@@ -525,13 +545,13 @@ try MainActor.assumeIsolated {
             conversation.configureTools(preferences: interaction, mcp: catalog) { [followup] }
             if fullChat { conversation.beginChat(restoreLatest: false) }
             precondition(conversation.isInChat == fullChat)
-            FixtureProtocol.mode = "mcp-read-tools"
+            FixtureProtocol.mode = ["select-secondary", "hidden-secondary"].contains(decision) ? "mcp-read-secondary" : "mcp-read-tools"
             let requestsBefore = FixtureProtocol.requests.count
             precondition(conversation.submit("read configured reference"))
             wait("MCP approval or recipient refusal") { conversation.toolApproval.pending != nil || !conversation.running }
-            if ["other-model", "other-endpoint", "other-connection", "http-endpoint"].contains(decision) {
+            if ["other-model", "other-endpoint", "other-connection", "http-endpoint", "hidden-secondary", "missing-selector"].contains(decision) {
                 precondition(conversation.toolApproval.pending == nil && fixture.methods.isEmpty)
-                precondition(FixtureProtocol.lastToolResults == [AIToolPreparedOperation.unapprovedResult])
+                precondition(FixtureProtocol.lastToolResults.count == 1 && !FixtureProtocol.lastToolResults[0].contains("untrusted_mcp_text"))
                 if fullChat { conversation.closeChat() }
                 continue
             }
@@ -557,10 +577,10 @@ try MainActor.assumeIsolated {
             else { precondition(fixture.methods == ["initialize", "notifications/initialized", "resources/read"]) }
             if decision == "timeout" { wait("MCP timed-out transport cancelled") { fixture.transportCancelled } }
             precondition(fixture.followups == 0)
-            if ["allow", "deny", "timeout", "invalid"].contains(decision) {
+            if ["allow", "deny", "timeout", "invalid", "select-secondary"].contains(decision) {
                 precondition(conversation.lastAnswer == "fixture web answer", conversation.status)
                 let results = FixtureProtocol.lastToolResults
-                precondition(results.contains { $0.contains("untrusted_mcp_text") } == (decision == "allow"))
+                precondition(results.contains { $0.contains("untrusted_mcp_text") } == ["allow", "select-secondary"].contains(decision))
                 if decision == "timeout" { precondition(results.contains { $0.contains("MCP 资源读取超时") }) }
             } else {
                 precondition(conversation.lastAnswer != "fixture web answer")

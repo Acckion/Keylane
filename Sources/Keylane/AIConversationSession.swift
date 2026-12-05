@@ -8,7 +8,7 @@ final class AIConversationSession: ObservableObject {
     @Published private(set) var turns: [Turn] = []
     let composer = AIConversationComposer()
     let toolApproval = AIToolApprovalBroker()
-    private var toolSource: @MainActor () -> [AIToolRegistration] = { [] }
+    private var toolSource: @MainActor (AIToolRecipient?) -> [AIToolRegistration] = { _ in [] }
     private var toolEnabled: () -> Bool = { false }
     private var toolChanges: AnyCancellable?
     private var toolDiscovery: (@MainActor ([AIToolRegistration]) -> AIToolRegistration)?
@@ -19,7 +19,7 @@ final class AIConversationSession: ObservableObject {
     }
     @MainActor var toolCapabilities: [ToolCapability] {
         var seen = Set<ModuleID>()
-        return toolSource().compactMap { tool in
+        return toolSource(currentConnection?.toolRecipient).compactMap { tool in
             guard let owner = tool.owner, seen.insert(owner).inserted else { return nil }
             return ToolCapability(id: owner, title: tool.ownerTitle ?? owner.rawValue)
         }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -34,28 +34,28 @@ final class AIConversationSession: ObservableObject {
         guard toolSelection != AICapabilitySelection() else { return }
         stop(); toolSelection = .init()
     }
-    @MainActor private func selectedTools() -> [AIToolRegistration] {
-        let tools = toolSource().filter { toolSelection.permits($0.owner) }
+    @MainActor private func selectedTools(for recipient: AIToolRecipient?) -> [AIToolRegistration] {
+        let tools = toolSource(recipient).filter { toolSelection.permits($0.owner) }
         guard !tools.isEmpty, let toolDiscovery else { return tools }
         return tools + [toolDiscovery(tools)]
     }
-    @MainActor private func requestToolCatalog(supportsTools: Bool?) throws -> [AIToolRegistration] {
+    @MainActor private func requestToolCatalog(supportsTools: Bool?, recipient: AIToolRecipient?) throws -> [AIToolRegistration] {
         guard toolEnabled() else { return [] }
-        let selected = selectedTools()
+        let selected = selectedTools(for: recipient)
         guard selected.isEmpty || supportsTools != false else { throw AIResponseError.toolsUnavailable }
         guard selected.allSatisfy({ $0.available() }) else { throw AIActionError.unavailable }
         return selected
     }
     @MainActor func toolRegistrationsForRequest(supportsTools: Bool?) throws -> [AIToolRegistration] {
-        try requestToolCatalog(supportsTools: supportsTools).map { $0.forRun() }
+        try requestToolCatalog(supportsTools: supportsTools, recipient: currentConnection?.toolRecipient).map { $0.forRun() }
     }
 
-    @MainActor var availableTools: [AIToolDefinition] { selectedTools().map(\.definition) }
+    @MainActor var availableTools: [AIToolDefinition] { selectedTools(for: currentConnection?.toolRecipient).map(\.definition) }
 
     func configureTools(preferences: AIInteractionPreferences,
                         mcp: AIMCPReadCatalog? = nil,
                         discovery: (@MainActor ([AIToolRegistration]) -> AIToolRegistration)? = nil, source: @escaping @MainActor () -> [AIToolRegistration]) {
-        toolSource = { source() + (mcp?.registrations() ?? []) }
+        toolSource = { recipient in source() + (mcp?.registrations(for: recipient) ?? []) }
         toolDiscovery = discovery
         toolEnabled = { [weak preferences] in preferences?.toolsEnabled == true }
         toolChanges = preferences.$toolsEnabled.dropFirst().sink { [weak self] enabled in
@@ -226,7 +226,7 @@ final class AIConversationSession: ObservableObject {
             // This UI model is called on the main actor. Freeze metadata before
             // draft mutation; provider leases are still acquired only at dispatch.
             (toolCatalog, system) = try MainActor.assumeIsolated {
-                let catalog = try requestToolCatalog(supportsTools: connection.supportsTools)
+                let catalog = try requestToolCatalog(supportsTools: connection.supportsTools, recipient: connection.toolRecipient)
                 let sections = catalog.compactMap { tool -> AIInstructionSection? in
                     guard let owner = tool.owner, let definition = tool.moduleInstructions else { return nil }
                     return .init(moduleID: owner, definition: definition)
