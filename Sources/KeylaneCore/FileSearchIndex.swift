@@ -302,17 +302,22 @@ public final class FileSearchIndex {
     /// Compatibility path for Core callers and fixtures. Product scan workers
     /// obtain their certificate off the writer queue and submit it as data.
     public func stageMetadata(_ record: FileIndexRecord, root: String, epoch: String,
-                              contentSearch: Bool, force: Bool = false, wakeFromEvent: Bool = false,
-                              certification: FileContentReader.Session? = nil, allowCertification: Bool = true,
+                              contentSearch: Bool, force: Bool = false, revalidateUnchangedBody: Bool = false,
+                              wakeFromEvent: Bool = false, certification: FileContentReader.Session? = nil, allowCertification: Bool = true,
                               isCancelled: () -> Bool = { false }) throws {
-        let needsProof = try allowCertification && needsContentProof(record, root: root, contentSearch: contentSearch, force: force)
+        let needsProof = try allowCertification && needsContentProof(record, root: root, contentSearch: contentSearch,
+                                                                         force: force || revalidateUnchangedBody)
         let proof = needsProof ? (certification ?? FileContentReader.Session()).certify(path: record.path, owner: root, modified: record.modified, cancelled: isCancelled) : nil
         try stagePreparedMetadata(record, root: root, epoch: epoch, contentSearch: contentSearch, force: force,
+                                  revalidateUnchangedBody: revalidateUnchangedBody,
                                   wakeFromEvent: wakeFromEvent, proof: proof, isCancelled: isCancelled)
     }
 
+    /// Invalidating a prior body is independent of rewriting unchanged
+    /// metadata: the queue hides old body matches until verification commits.
     public func stagePreparedMetadata(_ record: FileIndexRecord, root: String, epoch: String,
-                                      contentSearch: Bool, force: Bool = false, wakeFromEvent: Bool = false,
+                                      contentSearch: Bool, force: Bool = false, revalidateUnchangedBody: Bool = false,
+                                      wakeFromEvent: Bool = false,
                                       proof: FileContentReader.Proof?, isCancelled: () -> Bool = { false }) throws {
         if isCancelled() { throw CancellationError() }
         let needsBody = contentSearch && !record.directory && !record.symlink && FileContentReader.supports(record.path)
@@ -330,8 +335,8 @@ public final class FileSearchIndex {
                     let waiting = status == SQLITE_ROW && sqlite3_column_double(q, 1) < 0
                     sqlite3_finalize(q)
                     guard status == SQLITE_ROW || status == SQLITE_DONE else { throw FileIndexError.database }
-                    guard status == SQLITE_ROW else { return }
-                    if old == proof {
+                    if status == SQLITE_DONE && !revalidateUnchangedBody { return }
+                    if status == SQLITE_ROW && old == proof {
                         if wakeFromEvent, waiting {
                             try writeContent("UPDATE file_content_queue SET ready=0,attempts=0,failure='',revision=revision+1 WHERE path=? AND root=?",
                                              [record.path,root])
@@ -804,15 +809,21 @@ public final class FileSearchIndex {
                 """)
     }
 
-    /// Drop only this root's proof before posting any non-atomic index changes.
-    /// A crash cannot leave a partial scan looking complete.
-    public func beginVolumeRecovery(root: String, requiring prior: VolumeRecoveryRecord? = nil) throws -> VolumeRecoveryScan? {
+    /// Drop this root's proof on reconciliation or startup recovery. A shallow
+    /// live replay can retain its previous *historical* point while doing no
+    /// metadata work: the triggers retire it atomically with any actual mutation.
+    /// The previous point never covers new work; restart still validates the
+    /// anchor and replays device history from that point.
+    public func beginVolumeRecovery(root: String, requiring prior: VolumeRecoveryRecord? = nil,
+                                    retainingPriorDuringShallowReplay: Bool = false) throws -> VolumeRecoveryScan? {
         guard activeVolumeRecoveryScans[root] == nil else { return nil }
         var scan: VolumeRecoveryScan?
         try transaction {
             if let prior, try volumeRecovery(root: root) != prior { return }
             try prepareVolumeRecoveryProtection()
-            try invalidateVolumeRecovery(root: root)
+            if !retainingPriorDuringShallowReplay || prior == nil {
+                try invalidateVolumeRecovery(root: root)
+            }
             scan = .init(root: root, id: UUID(), owner: ObjectIdentifier(self), dataVersion: try dataVersion(), prior: prior)
         }
         activeVolumeRecoveryScans[root] = scan?.id
@@ -823,9 +834,34 @@ public final class FileSearchIndex {
         if scan.owner == ObjectIdentifier(self), scan.id == activeVolumeRecoveryScans[scan.root] { activeVolumeRecoveryScans.removeValue(forKey: scan.root) }
     }
 
+    /// A live patch may write an unproved owner, or one already enrolled in
+    /// the current reconciliation. Otherwise leave its proof for its own scan.
+    public func canApplyLiveVolumePatch(root: String, scan: VolumeRecoveryScan?) throws -> Bool {
+        if let scan, scan.root == root, scan.owner == ObjectIdentifier(self),
+           activeVolumeRecoveryScans[root] == scan.id { return true }
+        let s = try statement("SELECT 1 FROM file_volume_recovery WHERE root=?", [root])
+        defer { sqlite3_finalize(s) }
+        switch sqlite3_step(s) {
+        case SQLITE_ROW: return false
+        case SQLITE_DONE: return true
+        default: throw FileIndexError.database
+        }
+    }
+
+    public func indexedOwner(of path: String) throws -> String? {
+        let s = try statement("SELECT root FROM files WHERE path=?", [path])
+        defer { sqlite3_finalize(s) }
+        switch sqlite3_step(s) {
+        case SQLITE_ROW: return text(s, 0)
+        case SQLITE_DONE: return nil
+        default: throw FileIndexError.database
+        }
+    }
+
     /// Publish only after the writer finishes the entire scan / replay and its
     /// cleanup. Other connections or a retired generation cannot bless its work.
     public func completeVolumeRecovery(_ scan: VolumeRecoveryScan, record: VolumeRecoveryRecord,
+                                       reconciledExclusions: Set<String> = [],
                                        whileCurrent isCurrent: () -> Bool) throws -> Bool {
         guard scan.owner == ObjectIdentifier(self), scan.id == activeVolumeRecoveryScans[scan.root] else { return false }
         defer { activeVolumeRecoveryScans.removeValue(forKey: scan.root) }
@@ -833,17 +869,71 @@ public final class FileSearchIndex {
         guard point.identity.path == scan.root, point.eventID > 0, point.eventID < UInt64.max,
               record.retryPaths.allSatisfy({ FileSearchLocation.contains($0, in: scan.root) }) else { return false }
         if let prior = scan.prior {
-            guard prior.point.identity == point.identity, prior.point.configuration == point.configuration,
-                  point.eventID >= prior.point.eventID else { return false }
+            guard prior.point.identity == point.identity, point.eventID >= prior.point.eventID else { return false }
+            if prior.point.configuration != point.configuration {
+                guard Self.validNativeExclusionTransition(from: prior.point.configuration, to: point.configuration,
+                                                          root: scan.root, reconciled: reconciledExclusions)
+                else { return false }
+            }
+        }
+        if scan.prior == nil || scan.prior?.point.configuration == point.configuration {
+            guard reconciledExclusions.isEmpty else { return false }
         }
         var saved = false
         try transaction {
             guard isCurrent(), try dataVersion() == scan.dataVersion, isCurrent() else { return }
-            let json = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
-            try write("INSERT INTO file_volume_recovery(root,state) VALUES(?,?) ON CONFLICT(root) DO UPDATE SET state=excluded.state", [scan.root, json])
+            if !reconciledExclusions.isEmpty {
+                let deletionEpoch = UUID().uuidString
+                for path in reconciledExclusions.sorted() {
+                    guard isCurrent(), path != scan.root, FileSearchLocation.contains(path, in: scan.root) else { throw CancellationError() }
+                    try removeUnseen(root: scan.root, subtree: path, epoch: deletionEpoch)
+                }
+                guard isCurrent() else { throw CancellationError() }
+            }
+            // Compare the decoded record, not JSON byte order (retry paths are
+            // a Set). A metadata mutation may already have retired the old row.
+            if try volumeRecovery(root: scan.root) != record {
+                let json = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
+                try write("INSERT INTO file_volume_recovery(root,state) VALUES(?,?) ON CONFLICT(root) DO UPDATE SET state=excluded.state", [scan.root, json])
+            }
             saved = true
         }
         return saved
+    }
+
+    /// The native fingerprint is structured. Only an automatic exclusion
+    /// change can preserve history, and newly excluded paths in this root must
+    /// be purged in the same transaction that publishes the new fingerprint.
+    private struct NativeIndexConfiguration: Decodable {
+        let version: Int
+        let options: FileSearchOptions
+        let restored: [String]
+        let exclusions: [String]
+        let rootIdentities: [String]
+    }
+
+    public static func volumeExclusionsToReconcile(from previous: String, to next: String, root: String) -> Set<String>? {
+        if previous == next { return [] }
+        let decoder = JSONDecoder()
+        guard let a = try? decoder.decode(NativeIndexConfiguration.self, from: Data(previous.utf8)),
+              let b = try? decoder.decode(NativeIndexConfiguration.self, from: Data(next.utf8)),
+              a.version == 2, b.version == 2, a.rootIdentities.isEmpty, b.rootIdentities.isEmpty,
+              a.options == b.options, a.restored == b.restored else { return nil }
+        let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library").path
+        func applies(_ path: String) -> Bool {
+            FileSearchLocation.contains(root, in: path)
+                || FileIndexVolumeHistory.ownsIndexPath(path, root: root, skippedLibrary: library)
+        }
+        let old = Set(a.exclusions.filter(applies)), new = Set(b.exclusions.filter(applies))
+        guard old.isSubset(of: new) else { return nil }
+        let added = new.subtracting(old)
+        guard added.allSatisfy({ $0 != root && FileSearchLocation.contains($0, in: root) }) else { return nil }
+        return added
+    }
+
+    private static func validNativeExclusionTransition(from previous: String, to next: String,
+                                                       root: String, reconciled: Set<String>) -> Bool {
+        volumeExclusionsToReconcile(from: previous, to: next, root: root) == reconciled
     }
 
     private func dataVersion() throws -> Int64 {

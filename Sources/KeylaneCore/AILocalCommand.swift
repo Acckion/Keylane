@@ -40,58 +40,18 @@ package struct AILocalCommand: Sendable {
     }
 
     package func run() async throws -> AIToolResult {
-        try Task.checkCancellation()
-        let process = Process()
-        let output = Pipe()
-        let reader = output.fileHandleForReading
-        let writer = output.fileHandleForWriting
-        let fd = reader.fileDescriptor
-        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw AIToolContractError.unavailable }
-        defer { try? reader.close(); try? writer.close() }
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.currentDirectoryURL = URL(fileURLWithPath: Self.workingDirectory, isDirectory: true)
-        process.environment = ["LC_ALL": "C", "TZ": "UTC", "PATH": "/usr/bin:/bin"]
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = output
-        process.standardError = output
-        try Task.checkCancellation()
-        try process.run()
-        try? writer.close()
-        // These fixed system commands do not spawn long-lived children or trap SIGTERM.
-        defer { if process.isRunning { process.terminate() } }
-
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(3)
-        let outputLimit = 4_096
-        var bytes = Data(), buffer = [UInt8](repeating: 0, count: 1024)
-        var truncated = false, eof = false
-        while true {
-            try Task.checkCancellation()
-            if clock.now >= deadline {
-                return try AIToolResult(text: "命令运行超时，已请求终止。不要自动重试。", isError: true)
-            }
-            if !eof {
-                let count = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
-                if count > 0 {
-                    let remaining = outputLimit - bytes.count
-                    bytes.append(contentsOf: buffer.prefix(min(remaining, count)))
-                    truncated = truncated || count > remaining
-                    continue
-                }
-                if count == 0 { eof = true }
-                else if errno == EINTR { continue }
-                else if errno != EAGAIN && errno != EWOULDBLOCK { throw AIToolContractError.unavailable }
-            }
-            if eof && !process.isRunning { break }
-            try await Task.sleep(for: .milliseconds(10))
+        let output: AIBoundedProcess.Output
+        do {
+            output = try await AIBoundedProcess.run(executable, arguments, directory: Self.workingDirectory,
+                                                   timeout: .seconds(3), outputLimit: 4_096)
+        } catch is AIBoundedProcess.Timeout {
+            return try AIToolResult(text: "命令运行超时，已请求终止。不要自动重试。", isError: true)
         }
-        try Task.checkCancellation()
-        let exitCode = process.terminationStatus
-        let exitedNormally = process.terminationReason == .exit
-        let suffix = truncated ? "\n（输出已截断）" : ""
+        let exitCode = output.status
+        let exitedNormally = output.exitedNormally
+        let suffix = output.truncated ? "\n（输出已截断）" : ""
         let status = exitedNormally ? "退出码：\(exitCode)" : "终止信号：\(exitCode)"
-        return try AIToolResult(text: status + "\n" + String(decoding: bytes, as: UTF8.self) + suffix,
+        return try AIToolResult(text: status + "\n" + String(decoding: output.bytes, as: UTF8.self) + suffix,
                                 isError: !exitedNormally || exitCode != 0)
     }
 }
