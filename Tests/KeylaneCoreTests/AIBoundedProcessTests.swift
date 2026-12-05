@@ -10,6 +10,13 @@ final class AIBoundedProcessTests: XCTestCase {
         } catch is AIBoundedProcess.Overflow {}
     }
 
+    func testFixedInputIsForwardedByteForByte() async throws {
+        let input = Data([0, 34, 10, 255, 0, 92])
+        let result = try await AIBoundedProcess.run("/bin/cat", [], timeout: .seconds(1), outputLimit: 64, input: input)
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.bytes, input)
+    }
+
     func testTimeoutStopsWaitingForSleepingChild() async throws {
         let clock = ContinuousClock()
         let started = clock.now

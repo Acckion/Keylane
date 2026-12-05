@@ -11,16 +11,21 @@ package struct AIMCPResourceReader: Sendable {
     package let expectedServer: String
     package let uri: String
     package let endpoint: URL?
-    private let exchange: Exchange
+    private let makeExchange: @Sendable () async throws -> Exchange
     private let timeout: Duration
 
     package init(expectedServer: String, uri: String, timeout: Duration = .seconds(5), endpoint: URL? = nil,
                  exchange: @escaping Exchange) {
+        self.init(expectedServer: expectedServer, uri: uri, timeout: timeout, endpoint: endpoint, makeExchange: { exchange })
+    }
+
+    init(expectedServer: String, uri: String, timeout: Duration, endpoint: URL?,
+         makeExchange: @escaping @Sendable () async throws -> Exchange) {
         self.expectedServer = expectedServer
         self.uri = uri
         self.endpoint = endpoint
         self.timeout = timeout
-        self.exchange = exchange
+        self.makeExchange = makeExchange
     }
 
     package func read(isAllowed: @escaping @Sendable () async -> Bool) async throws -> String {
@@ -62,6 +67,8 @@ package struct AIMCPResourceReader: Sendable {
     }
 
     private func perform(check: @Sendable () async throws -> Void) async throws -> String {
+        try await check()
+        let exchange = try await makeExchange()
         typealias Object = [String: AIToolValue]
         func send(_ method: String, id: Int? = nil, params: Object = [:]) async throws -> Object {
             var envelope: Object = ["jsonrpc": .string("2.0"), "method": .string(method)]

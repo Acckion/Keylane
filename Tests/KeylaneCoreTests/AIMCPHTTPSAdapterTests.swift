@@ -2,86 +2,66 @@ import Foundation
 import XCTest
 @testable import KeylaneCore
 
-private final class MCPHTTPSFixture: URLProtocol, @unchecked Sendable {
-    typealias Object = [String: AIToolValue]
-    private static let lock = NSLock()
-    private static var sent: [String: [URLRequest]] = [:]
-    private static var stopped: Set<String> = []
-    private var holdingResource = false
-    static func requests(_ path: String) -> [URLRequest] { lock.withLock { sent[path, default: []] } }
-    static func didStop(_ path: String) -> Bool { lock.withLock { stopped.contains(path) } }
+private actor MCPNetworkFixture {
+    var lookups = 0
+    var requests: [[String]] = []
+    var stopped = false
+    let mode: String
+    init(_ mode: String) { self.mode = mode }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {
-        guard let path = request.url?.path else { return }
-        Self.lock.withLock {
-            if holdingResource { _ = Self.stopped.insert(path) }
+    func dns(_ page: AIPublicWebPage) -> String {
+        XCTAssertEqual(page.host, "reference.example.com")
+        lookups += 1
+        switch mode {
+        case "private": return "ip_address: 192.168.0.1"
+        case "mixed": return "ip_address: 93.184.216.34\nip_address: 169.254.169.254"
+        case "ipv6-only": return "ipv6_address: 2001:db8::1"
+        default:
+            return lookups == 1 ? "ip_address: 93.184.216.34" : "ip_address: 127.0.0.1"
         }
     }
 
-    override func startLoading() {
-        let url = request.url!
-        let path = url.path
-        Self.lock.withLock { Self.sent[path, default: []].append(request) }
-        var requestData = request.httpBody ?? Data()
-        if requestData.isEmpty, let stream = request.httpBodyStream {
-            stream.open(); defer { stream.close() }
-            var buffer = [UInt8](repeating: 0, count: 8192)
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            if count > 0 { requestData.append(contentsOf: buffer.prefix(count)) }
-        }
-        let packet = try! JSONDecoder().decode(Object.self, from: requestData)
-        let method = packet["method"]!
-        let status: Int
-        var headers: [String: String] = ["Content-Type": "application/json", "Set-Cookie": "mcp-fixture=not-to-be-reused; Secure"]
-        let bytes: Data
+    func post(_ args: [String], _ bytes: Data) async throws -> Data {
+        requests.append(args)
+        let packet = try JSONDecoder().decode([String: AIToolValue].self, from: bytes)
+        let method = packet["method"]
+        var headers = "Content-Type: application/json\r\n"
+        var status = "200 OK"
+        var body = Data()
         if method == .string("notifications/initialized") {
-            status = path.contains("bad-notification") ? 200 : 202
-            bytes = path.contains("notification-body") ? Data("unexpected".utf8) : Data()
-        } else if path.contains("redirect") {
-            status = 307
-            headers["Location"] = "https://redirect.example.com/next"
-            bytes = Data()
-        } else if path.contains("auth-required") {
-            status = 401
-            headers["WWW-Authenticate"] = "Basic realm=\"fixture\""
-            bytes = Data()
-        } else if path.contains("unavailable") {
-            status = 404
-            bytes = Data()
-        } else if path.contains("oversize") {
-            status = 200
-            bytes = Data(repeating: 32, count: AIMCPResourceReader.maximumReplyBytes + 1)
+            status = mode == "bad-notification" ? "200 OK" : "202 Accepted"
+            if mode == "notification-body" { body = Data("unexpected".utf8) }
+        } else if mode == "redirect" || mode == "auth-required" || mode == "unavailable" {
+            status = mode == "redirect" ? "307 Temporary Redirect" : mode == "unavailable" ? "404 Not Found" : "401 Unauthorized"
+            headers += "Location: https://redirect.example.com/next\r\n"
+        } else if mode == "oversize" {
+            body = Data(repeating: 32, count: AIMCPResourceReader.maximumReplyBytes + 1)
         } else {
-            status = 200
-            let result: Object
+            let result: [String: AIToolValue]
             if method == .string("initialize") {
-                result = ["protocolVersion": .string(AIMCPResourceReader.version),
-                          "capabilities": .object(["resources": .object([:])]),
+                result = ["protocolVersion": .string(AIMCPResourceReader.version), "capabilities": .object(["resources": .object([:])]),
                           "serverInfo": .object(["name": .string("fixture"), "version": .string("1")])]
-                if path.contains("stateful") { headers["MCP-Session-Id"] = "do-not-echo" }
+                if mode == "stateful" { headers += "MCP-Session-Id: do-not-use\r\n" }
             } else {
                 XCTAssertEqual(method, .string("resources/read"))
                 XCTAssertEqual(packet["params"], .object(["uri": .string("fixture://catalog/reference")]))
-                result = ["contents": .array([.object(["uri": .string("fixture://catalog/reference"), "mimeType": .string("text/plain"), "text": .string("synthetic text")])])]
+                if mode == "hold" {
+                    do { try await Task.sleep(for: .seconds(60)) }
+                    catch { stopped = true; throw error }
+                }
+                result = ["contents": .array([.object(["uri": .string("fixture://catalog/reference"),
+                    "mimeType": .string("text/plain"), "text": .string("synthetic text")])])]
             }
-            let response: Object = ["jsonrpc": .string("2.0"), "id": packet["id"]!, "result": .object(result)]
-            let body = try! JSONEncoder().encode(response)
-            if path.contains("events") {
-                headers["Content-Type"] = "text/event-stream"
-                let prefix = path.contains("callback")
+            let json = try JSONEncoder().encode(["jsonrpc": AIToolValue.string("2.0"), "id": packet["id"]!, "result": .object(result)])
+            if mode.hasPrefix("events") {
+                headers = "Content-Type: text/event-stream\r\n"
+                let prefix = mode == "events-callback"
                     ? "data: {\"jsonrpc\":\"2.0\",\"id\":400,\"method\":\"sampling/createMessage\"}\n\n"
                     : "id: priming\r\ndata:\r\n\r\n: pulse\n\n"
-                bytes = Data((prefix + "data: ").utf8) + body + Data("\r\n\r\n".utf8)
-            } else { bytes = body }
+                body = Data((prefix + "data: ").utf8) + json + Data("\r\n\r\n".utf8)
+            } else { body = json }
         }
-        let hold = path.contains("hold") && method == .string("resources/read")
-        Self.lock.withLock { holdingResource = hold }
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!, cacheStoragePolicy: .notAllowed)
-        if hold { return }
-        if !bytes.isEmpty { client?.urlProtocol(self, didLoad: bytes) }
-        client?.urlProtocolDidFinishLoading(self)
+        return Data("HTTP/1.1 \(status)\r\n\(headers)\r\n".utf8) + body
     }
 }
 
@@ -91,11 +71,18 @@ final class AIMCPHTTPSAdapterTests: XCTestCase {
         func revoke() { allowed = false }
     }
 
-    private func fixture(_ mode: String, timeout: Duration = .seconds(5)) throws -> (String, AIMCPResourceReader) {
-        let path = "/mcp/" + mode + "/" + UUID().uuidString
-        let adapter = try AIMCPHTTPSAdapter(endpoint: URL(string: "https://reference.example.com" + path)!,
-                                             protocolClasses: [MCPHTTPSFixture.self])
-        return (path, adapter.reader(expectedServer: "fixture", uri: "fixture://catalog/reference", timeout: timeout))
+    private func reader(_ fixture: MCPNetworkFixture, timeout: Duration = .seconds(5)) throws -> AIMCPResourceReader {
+        try AIMCPHTTPSAdapter(endpoint: URL(string: "https://reference.example.com/mcp")!,
+                             resolve: { await fixture.dns($0) },
+                             run: { args, body, stop in
+            let response = try await fixture.post(args, body)
+            var fragment = Data()
+            for chunk in stride(from: 0, to: response.count, by: 17) {
+                fragment.append(response[chunk..<min(chunk + 17, response.count)])
+                if try stop(fragment) { return fragment }
+            }
+            return response
+        }).reader(expectedServer: "fixture", uri: "fixture://catalog/reference", timeout: timeout)
     }
 
     func testFixedEndpointRejectsCredentialsAndAmbiguousURLs() {
@@ -105,59 +92,69 @@ final class AIMCPHTTPSAdapterTests: XCTestCase {
         }
     }
 
-    func testApprovedReadUsesFixedAnonymousPostsAndVersionedHeaders() async throws {
+    func testDeniedReadDoesNotResolveAndApprovedReadPinsAllPosts() async throws {
         for mode in ["json", "events"] {
-            let (path, reader) = try fixture(mode)
-            XCTAssertTrue(MCPHTTPSFixture.requests(path).isEmpty)
-            do { _ = try await reader.read { false }; XCTFail("Denied reader sent a request") }
-            catch is CancellationError {}
-            XCTAssertTrue(MCPHTTPSFixture.requests(path).isEmpty)
+            let fixture = MCPNetworkFixture(mode), reader = try reader(fixture)
+            do { _ = try await reader.read { false }; XCTFail("Unexpected approval") } catch is CancellationError {}
+            let deniedLookups = await fixture.lookups
+            XCTAssertEqual(deniedLookups, 0)
             let text = try await reader.read { true }
             XCTAssertEqual(text, "synthetic text")
-            let requests = MCPHTTPSFixture.requests(path)
+            let lookups = await fixture.lookups, requests = await fixture.requests
+            XCTAssertEqual(lookups, 1)
             XCTAssertEqual(requests.count, 3)
-            for (index, request) in requests.enumerated() {
-                XCTAssertEqual(request.url, reader.endpoint)
-                XCTAssertEqual(request.httpMethod, "POST")
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/json, text/event-stream")
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
-                XCTAssertEqual(request.value(forHTTPHeaderField: "MCP-Protocol-Version"), index == 0 ? nil : AIMCPResourceReader.version)
-                for header in ["Authorization", "Cookie", "Proxy-Authorization", "MCP-Session-Id"] {
-                    XCTAssertNil(request.value(forHTTPHeaderField: header))
-                }
+            for (index, args) in requests.enumerated() {
+                XCTAssertEqual(args.first, "-q")
+                XCTAssertTrue(args.contains("reference.example.com:443:93.184.216.34"))
+                XCTAssertTrue(args.contains("https://reference.example.com/mcp"))
+                XCTAssertTrue(args.contains("--noproxy") && args.contains("--ipv4") && args.contains("--path-as-is"))
+                XCTAssertFalse(args.contains("--location") || args.contains("--insecure") || args.contains("--netrc"))
+                XCTAssertEqual(args.contains("MCP-Protocol-Version: " + AIMCPResourceReader.version), index != 0)
             }
+            // A new approval re-resolves. The fixture has rebound to loopback.
+            do { _ = try await reader.read { true }; XCTFail("Rebound host was connected") } catch {}
+            let afterRebind = await fixture.requests
+            XCTAssertEqual(afterRebind.count, 3)
+        }
+    }
+
+    func testPrivateMixedAndIPv6OnlyDNSNeverStartHTTP() async throws {
+        for mode in ["private", "mixed", "ipv6-only"] {
+            let fixture = MCPNetworkFixture(mode)
+            do { _ = try await reader(fixture).read { true }; XCTFail("Unexpected HTTP for " + mode) } catch {}
+            let requests = await fixture.requests
+            XCTAssertTrue(requests.isEmpty, mode)
         }
     }
 
     func testUnsupportedOrOversizedResponsesStopWithoutFallback() async throws {
-        for (mode, requests) in [("redirect", 1), ("auth-required", 1), ("unavailable", 1), ("stateful", 1),
+        for (mode, expected) in [("redirect", 1), ("auth-required", 1), ("unavailable", 1), ("stateful", 1),
                                  ("oversize", 1), ("events-callback", 1), ("notification-body", 2), ("bad-notification", 2)] {
-            let (path, reader) = try fixture(mode)
-            do { _ = try await reader.read { true }; XCTFail("Unexpected success for " + mode) } catch {}
-            XCTAssertEqual(MCPHTTPSFixture.requests(path).count, requests, mode)
+            let fixture = MCPNetworkFixture(mode)
+            do { _ = try await reader(fixture).read { true }; XCTFail("Unexpected success for " + mode) } catch {}
+            let requests = await fixture.requests
+            XCTAssertEqual(requests.count, expected, mode)
         }
     }
 
-    func testTimeoutRevokeAndTaskCancellationStopHeldHTTPBody() async throws {
+    func testTimeoutRevokeAndCancellationStopHeldResponse() async throws {
         for action in ["timeout", "revoke", "cancel"] {
-            let (path, reader) = try fixture("hold", timeout: action == "timeout" ? .seconds(1) : .seconds(5))
-            let grant = Grant()
+            let fixture = MCPNetworkFixture("hold"), grant = Grant()
+            let reader = try reader(fixture, timeout: action == "timeout" ? .seconds(1) : .seconds(5))
             let task = Task { try await reader.read { await grant.allowed } }
             let clock = ContinuousClock(), deadline = clock.now + .seconds(3)
-            while MCPHTTPSFixture.requests(path).count < 3, clock.now < deadline {
+            while await fixture.requests.count < 3, clock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))
             }
-            XCTAssertEqual(MCPHTTPSFixture.requests(path).count, 3)
             if action == "revoke" { await grant.revoke() }
             if action == "cancel" { task.cancel() }
             do { _ = try await task.value; XCTFail("Held response was published") }
             catch AIMCPResourceReader.Failure.timeout { XCTAssertEqual(action, "timeout") }
             catch is CancellationError { XCTAssertNotEqual(action, "timeout") }
             let stopDeadline = clock.now + .seconds(1)
-            while !MCPHTTPSFixture.didStop(path), clock.now < stopDeadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            XCTAssertTrue(MCPHTTPSFixture.didStop(path), action)
+            while await !fixture.stopped, clock.now < stopDeadline { try await Task.sleep(for: .milliseconds(10)) }
+            let stopped = await fixture.stopped
+            XCTAssertTrue(stopped, action)
         }
     }
 }

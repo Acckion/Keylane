@@ -13,7 +13,8 @@ enum AIBoundedProcess {
     }
 
     static func run(_ executable: String, _ arguments: [String], directory: String = "/",
-                    timeout: Duration, outputLimit: Int, failOnOverflow: Bool = false) async throws -> Output {
+                    timeout: Duration, outputLimit: Int, failOnOverflow: Bool = false,
+                    input: Data? = nil, stopAfter: (Data) throws -> Bool = { _ in false }) async throws -> Output {
         try Task.checkCancellation()
         let process = Process()
         let output = Pipe()
@@ -26,7 +27,17 @@ enum AIBoundedProcess {
         process.arguments = arguments
         process.currentDirectoryURL = URL(fileURLWithPath: directory, isDirectory: true)
         process.environment = ["LC_ALL": "C", "TZ": "UTC", "PATH": "/usr/bin:/bin"]
-        process.standardInput = FileHandle.nullDevice
+        let stdin: FileHandle
+        if let input {
+            guard let temporary = tmpfile() else { throw AIToolContractError.unavailable }
+            defer { fclose(temporary) }
+            let copied = dup(fileno(temporary))
+            guard copied >= 0 else { throw AIToolContractError.unavailable }
+            stdin = FileHandle(fileDescriptor: copied, closeOnDealloc: true)
+            try stdin.write(contentsOf: input)
+            try stdin.seek(toOffset: 0)
+        } else { stdin = .nullDevice }
+        process.standardInput = stdin
         process.standardOutput = output
         process.standardError = output
         try Task.checkCancellation()
@@ -51,6 +62,10 @@ enum AIBoundedProcess {
                     bytes.append(contentsOf: buffer.prefix(min(remaining, count)))
                     truncated = truncated || count > remaining
                     if truncated && failOnOverflow { throw Overflow() }
+                    if try stopAfter(bytes) {
+                        try Task.checkCancellation()
+                        return .init(bytes: bytes, status: 0, exitedNormally: true, truncated: false)
+                    }
                     continue
                 }
                 if count == 0 { eof = true }

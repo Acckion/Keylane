@@ -66,7 +66,7 @@ package struct AIPublicWebPage: Sendable {
         }
     }
 
-    private static func rejectLocalInterface(_ address: String) throws {
+    static func rejectLocalInterface(_ address: String) throws {
         var ipv4 = in_addr()
         guard inet_pton(AF_INET, address, &ipv4) == 1 else { throw Failure.blocked }
         var interfaces: UnsafeMutablePointer<ifaddrs>?
@@ -92,11 +92,15 @@ package struct AIPublicWebPage: Sendable {
          "--url", url.absoluteString]
     }
 
-    package func read() async throws -> String {
+    func dnsAnswer() async throws -> String {
         let answer = try await AIBoundedProcess.run("/usr/bin/dscacheutil", dnsArguments, timeout: .seconds(3),
                                                    outputLimit: 4096, failOnOverflow: true)
         guard answer.exitedNormally, answer.status == 0 else { throw Failure.blocked }
-        let address = try Self.address(from: String(decoding: answer.bytes, as: UTF8.self))
+        return String(decoding: answer.bytes, as: UTF8.self)
+    }
+
+    package func read() async throws -> String {
+        let address = try await Self.address(from: dnsAnswer())
         try Task.checkCancellation()
         try Self.rejectLocalInterface(address)
         // Curl verifies TLS for the original hostname but connects only to the

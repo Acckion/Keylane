@@ -1,122 +1,132 @@
 import Foundation
 
-/// Dormant until a host explicitly constructs a reader from an approved endpoint.
-/// Stateless Streamable HTTP (2025-11-25), one bounded POST response at a time.
+/// Stateless, fixed-origin Streamable HTTP. Resolve once after approval and pin
+/// the same validated address for all three POSTs while TLS verifies the hostname.
 package struct AIMCPHTTPSAdapter: Sendable {
-    enum Failure: Error, Equatable { case invalidEndpoint, invalidResponse, unsupportedSession, responseTooLarge }
-    private let endpoint: URL
-    private let protocolClasses: [AnyClass]?
+    enum Failure: Error { case invalidEndpoint, invalidResponse, unsupportedSession, responseTooLarge }
+    typealias Run = @Sendable ([String], Data, (Data) throws -> Bool) async throws -> Data
+    private let page: AIPublicWebPage
+    private let resolve: @Sendable (AIPublicWebPage) async throws -> String
+    private let run: Run
 
     package init(endpoint: URL) throws {
-        try self.init(endpoint: endpoint, protocolClasses: nil)
+        try self.init(endpoint: endpoint, resolve: { try await $0.dnsAnswer() }, run: { args, body, stop in
+            let result = try await AIBoundedProcess.run("/usr/bin/curl", args, timeout: .seconds(5),
+                                                       outputLimit: Self.limit + Self.headerLimit, failOnOverflow: true,
+                                                       input: body, stopAfter: stop)
+            if result.exitedNormally, result.status == 28 { throw AIMCPResourceReader.Failure.timeout }
+            guard result.exitedNormally, result.status == 0 else { throw Failure.invalidResponse }
+            return result.bytes
+        })
     }
 
-    // Only isolated fixtures inject URLProtocol. Never accept a caller's session,
-    // configuration, credential storage, headers, redirect rules or cookies.
-    init(endpoint: URL, protocolClasses: [AnyClass]?) throws {
-        guard let validated = try? AIPublicWebPage(["url": .string(endpoint.absoluteString)]) else {
-            throw Failure.invalidEndpoint
-        }
-        self.endpoint = validated.url
-        self.protocolClasses = protocolClasses
+    init(endpoint: URL, resolve: @escaping @Sendable (AIPublicWebPage) async throws -> String,
+         run: @escaping Run) throws {
+        guard let page = try? AIPublicWebPage(["url": .string(endpoint.absoluteString)]) else { throw Failure.invalidEndpoint }
+        self.page = page
+        self.resolve = resolve
+        self.run = run
     }
 
     package func reader(expectedServer: String, uri: String, timeout: Duration = .seconds(5)) -> AIMCPResourceReader {
-        AIMCPResourceReader(expectedServer: expectedServer, uri: uri, timeout: timeout, endpoint: endpoint) { request in
-            try await exchange(request)
-        }
-    }
-
-    private func exchange(_ message: Data) async throws -> Data? {
-        try Task.checkCancellation()
-        guard let envelope = try? JSONDecoder().decode([String: AIToolValue].self, from: message),
-              case .string(let method) = envelope["method"],
-              ["initialize", "notifications/initialized", "resources/read"].contains(method) else {
-            throw Failure.invalidResponse
-        }
-        let notification = method == "notifications/initialized"
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-        request.httpMethod = "POST"
-        request.httpBody = message
-        request.httpShouldHandleCookies = false
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
-        if method != "initialize" {
-            request.setValue(AIMCPResourceReader.version, forHTTPHeaderField: "MCP-Protocol-Version")
-        }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForResource = 5
-        if let protocolClasses { configuration.protocolClasses = protocolClasses }
-        let session = URLSession(configuration: configuration, delegate: AIMCPHTTPPolicy(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        do {
-            let (bytes, rawResponse) = try await session.bytes(for: request)
-            defer { bytes.task.cancel() }
+        AIMCPResourceReader(expectedServer: expectedServer, uri: uri, timeout: timeout,
+                            endpoint: page.url, makeExchange: {
+            let answer = try await resolve(page)
             try Task.checkCancellation()
-            guard let response = rawResponse as? HTTPURLResponse, response.url == endpoint,
-                  response.statusCode == (notification ? 202 : 200) else { throw Failure.invalidResponse }
-            guard response.value(forHTTPHeaderField: "MCP-Session-Id") == nil else { throw Failure.unsupportedSession }
-            let limit = AIMCPResourceReader.maximumReplyBytes
-            guard response.expectedContentLength <= (notification ? 0 : Int64(limit)) else {
-                throw Failure.responseTooLarge
+            let address = try AIPublicWebPage.address(from: answer)
+            return { message in try await exchange(message, address: address) }
+        })
+    }
+
+    private static let limit = AIMCPResourceReader.maximumReplyBytes
+    private static let headerLimit = 8192
+
+    private func exchange(_ message: Data, address: String) async throws -> Data? {
+        try Task.checkCancellation()
+        try AIPublicWebPage.rejectLocalInterface(address)
+        guard message.count <= 8192,
+              let envelope = try? JSONDecoder().decode([String: AIToolValue].self, from: message),
+              case .string(let method) = envelope["method"],
+              ["initialize", "notifications/initialized", "resources/read"].contains(method) else { throw Failure.invalidResponse }
+        var arguments = ["-q", "--silent", "--no-buffer", "--include", "--http1.1", "--ipv4", "--globoff",
+                         "--proto", "=https", "--tlsv1.2", "--path-as-is", "--disallow-username-in-url",
+                         "--proxy", "", "--noproxy", "*", "--max-redirs", "0",
+                         "--resolve", "\(page.host):443:\(address)", "--connect-timeout", "3", "--max-time", "5",
+                         "--max-filesize", String(Self.limit), "--header", "Expect:", "--header", "Content-Type: application/json",
+                         "--header", "Accept: application/json, text/event-stream", "--data-binary", "@-"]
+        if method != "initialize" { arguments += ["--header", "MCP-Protocol-Version: " + AIMCPResourceReader.version] }
+        arguments += ["--url", page.url.absoluteString]
+        var response = Response(notification: method == "notifications/initialized", id: envelope["id"])
+        do {
+            let bytes = try await run(arguments, message) { try response.consume($0); return response.event != nil }
+            try Task.checkCancellation()
+            try response.consume(bytes)
+            return try response.finish(bytes)
+        } catch is AIBoundedProcess.Timeout { throw AIMCPResourceReader.Failure.timeout }
+    }
+
+    private struct Response {
+        let notification: Bool
+        let id: AIToolValue?
+        var start: Int?
+        var scanned = 0
+        var sse = false
+        var decoder = AISSEEventDecoder()
+        var event: Data?
+
+        mutating func consume(_ bytes: Data) throws {
+            guard event == nil else { return }
+            if start == nil {
+                guard let boundary = bytes.range(of: Data("\r\n\r\n".utf8)) else {
+                    guard bytes.count < headerLimit else { throw Failure.responseTooLarge }
+                    return
+                }
+                guard boundary.upperBound <= headerLimit,
+                      let header = String(data: bytes[..<boundary.lowerBound], encoding: .isoLatin1) else { throw Failure.invalidResponse }
+                let lines = header.components(separatedBy: "\r\n")
+                let status = lines.first?.split(separator: " ") ?? []
+                guard status.count >= 2, status[0] == "HTTP/1.1" || status[0] == "HTTP/1.0",
+                      status[1] == (notification ? "202" : "200") else { throw Failure.invalidResponse }
+                var fields: [String: String] = [:]
+                for line in lines.dropFirst() {
+                    guard let at = line.firstIndex(of: ":"), line.first?.isWhitespace == false else { throw Failure.invalidResponse }
+                    let name = line[..<at].lowercased()
+                    if name == "mcp-session-id" { throw Failure.unsupportedSession }
+                    guard ["content-type", "content-length", "content-encoding"].contains(name) else { continue }
+                    guard fields[name] == nil else { throw Failure.invalidResponse }
+                    fields[name] = line[line.index(after: at)...].trimmingCharacters(in: .whitespaces).lowercased()
+                }
+                if let length = fields["content-length"] {
+                    guard let count = Int(length), (0...(notification ? 0 : limit)).contains(count) else { throw Failure.responseTooLarge }
+                }
+                guard fields["content-encoding"] == nil || fields["content-encoding"] == "identity" else { throw Failure.invalidResponse }
+                let mime = fields["content-type"]?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces)
+                guard notification || mime == "application/json" || mime == "text/event-stream" else { throw Failure.invalidResponse }
+                sse = mime == "text/event-stream"
+                start = boundary.upperBound
+                scanned = boundary.upperBound
             }
-            let mime = response.mimeType?.lowercased()
-            guard notification || mime == "application/json" || mime == "text/event-stream" else {
-                throw Failure.invalidResponse
-            }
-            var data = Data()
-            var decoder = AISSEEventDecoder()
-            var received = 0
-            for try await byte in bytes {
-                try Task.checkCancellation()
-                guard !notification else { throw Failure.invalidResponse }
-                guard received < limit else { throw Failure.responseTooLarge }
-                received += 1
-                if mime == "text/event-stream" {
-                    // Empty priming events and comments are ignored by the framer.
-                    // Never dispatch a server request, notification, or nested tool call.
-                    if let payload = try decoder.consume(byte) {
-                        guard let reply = try? JSONDecoder().decode([String: AIToolValue].self, from: payload),
-                              reply["jsonrpc"] == .string("2.0"), reply["id"] == envelope["id"],
-                              reply["method"] == nil, reply["result"] != nil || reply["error"] != nil else {
-                            throw Failure.invalidResponse
-                        }
-                        return payload
+            guard let start, bytes.count - start <= (notification ? 0 : limit) else { throw Failure.responseTooLarge }
+            if sse {
+                for byte in bytes[scanned...] {
+                    scanned += 1
+                    if let data = try decoder.consume(byte) {
+                        guard let reply = try? JSONDecoder().decode([String: AIToolValue].self, from: data),
+                              reply["jsonrpc"] == .string("2.0"), reply["id"] == id, reply["method"] == nil,
+                              reply["result"] != nil || reply["error"] != nil else { throw Failure.invalidResponse }
+                        event = data
+                        return
                     }
-                } else { data.append(byte) }
+                }
             }
-            if notification { return nil }
-            guard mime == "application/json", !data.isEmpty else { throw Failure.invalidResponse }
-            return data
-        } catch let error as URLError where error.code == .timedOut {
-            throw AIMCPResourceReader.Failure.timeout
         }
-    }
-}
 
-private final class AIMCPHTTPPolicy: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        rejectCredentials(challenge, completionHandler)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        rejectCredentials(challenge, completionHandler)
-    }
-
-    private func rejectCredentials(_ challenge: URLAuthenticationChallenge,
-                                   _ reply: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        reply(challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
-              ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
+        func finish(_ bytes: Data) throws -> Data? {
+            guard let start else { throw Failure.invalidResponse }
+            if notification { return nil }
+            if let event { return event }
+            guard !sse, bytes.count > start else { throw Failure.invalidResponse }
+            return Data(bytes[start...])
+        }
     }
 }

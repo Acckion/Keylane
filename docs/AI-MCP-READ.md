@@ -8,7 +8,9 @@ AI Chat 和 Quick AI 通过共享的 `AIConversationSession.configureTools` 接�
 
 客户端只实现 MCP 2025-11-25 的 initialize、initialized 通知和 resources/read。响应核对版本、服务名、资源能力、请求 ID 和原 URI。每条响应最多 32 KiB，资源限单份 4 KiB 的 text/plain。服务返回的内容是模型数据，不执行其中的指令，成功后共享工具执行器拦截本轮后续调用。聊天过程只显示读取状态。协议参见 [生命周期](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) 和 [资源](https://modelcontextprotocol.io/specification/2025-11-25/server/resources)。
 
-HTTPS 适配器独立于生产装配。宿主固定完整 HTTPS 端点，确认界面展示该端点。沿用公开网页工具的 URL 形态校验，同时使用系统 TLS 验证原主机身份。拒绝 URL 凭据、查询参数、非默认端口、IP 字面量和本地主机名。它不复用模型连接或浏览器会话，不发送 Cookie、Authorization、客户端证书或服务器凭据，并拒绝所有跳转、认证挑战及重试式回退。未验证任何真实 DNS 路由或网络代理配置；启用前需为选定端点核定网络范围，不能把 URL 形态校验当成 IP 固定或私网隔离。
+HTTPS 适配器独立于生产装配。宿主固定完整 HTTPS 端点，确认界面展示该端点。沿用公开网页的 URL 与公网 IPv4 校验。每次人工批准之后才做一次解析，拒绝混入私有、回环、链路本地或特殊用途 IPv4 的结果，也拒绝没有合格 IPv4 的域名。每次连接前核对该地址不属于本机接口。握手、通知与资源读取都固定到这个 IPv4，保留原域名的 TLS 验证，不因重新解析或失败换地址。下一次人工批准会重新解析与校验。
+
+传输关闭代理和用户 curl 配置，无浏览器状态、Cookie、凭据和重定向。固定系统客户端只接收宿主组装的参数，正文通过标准输入传入，不拼接 shell 命令。响应头上限 8 KiB，正文上限 32 KiB。网络范围限制仅针对这一段 MCP 服务连接，不改变模型接收方的独立授权。真实端点及其 VPN、DNS 和系统路由验收仍待进行。
 
 传输只支持 [MCP 2025-11-25 Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 的无状态只读子集。使用 POST，初始化后的请求携带准确的协议版本标头，初始化通知必须收到空的 HTTP 202。请求接受 JSON 或单次 POST 的 SSE 响应，最多读取 32 KiB，匹配响应后关闭流。不会处理来自服务端的请求或通知，也不支持会话 ID、独立 GET 流、事件恢复、自动重连、旧 HTTP+SSE、stdio 或版本回退。
 
