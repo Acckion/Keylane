@@ -1,7 +1,7 @@
 import Foundation
 
 /// Limits for the reviewed generators, not changes to the runner's global quotas.
-enum MacOSReviewedIdentifierGeneration {
+package enum MacOSReviewedIdentifierGeneration {
     static let maximumCount = 50
     static let maximumClipboardBytes = 4_096
 
@@ -47,6 +47,108 @@ enum MacOSReviewedIdentifierGeneration {
             normalized[countKey] = String(quantity)
             return normalized
         }
+    }
+
+    static let revision = "886cbd73fe377ad1d8f0c17083e6cd4c96748a33"
+    static let slug = "uuid-generator"
+
+    static func command(_ id: String) -> Command? {
+        let prefix = "extension:raycast:jmaeso/uuid-generator/"
+        guard id.hasPrefix(prefix) else { return nil }
+        return Command(rawValue: String(id.dropFirst(prefix.count)))
+    }
+
+    package static func upgradeAdditions(_ installation: RaycastStoreInstallation) -> [String] {
+        guard installation.source.slug == slug, installation.source.revision == revision else { return [] }
+        let installed = Set(installation.manifest.commands.map(\.id))
+        return MacOSReviewedRaycastCommand.entries.filter {
+            $0.slug == slug && $0.revision == revision && !installed.contains($0.commandID)
+        }.map(\.commandID)
+    }
+
+    static func isExpectedUpgrade(_ current: RaycastStoreInstallation, replacement: RaycastExtensionManifest) -> Bool {
+        let additions = upgradeAdditions(current)
+        guard !additions.isEmpty else { return false }
+        return Set(replacement.commands.map(\.id)) == Set(current.manifest.commands.map(\.id)).union(additions)
+    }
+
+    static func buildFiles(_ files: [MacOSExtensionBuild.File], entries: [String],
+                           source: RaycastStoreSource) throws -> [MacOSExtensionBuild.File] {
+        let replacements = Dictionary(uniqueKeysWithValues: Command.allCases.map {
+            ("src/" + $0.rawValue + ($0 == .generateTypeID ? ".ts" : ".tsx"), $0)
+        })
+        guard source.slug == slug, source.revision == revision, entries.contains(where: { replacements[$0] != nil }) else { return files }
+        let entropyPath = "node_modules/@keylane/id-entropy/"
+        guard !files.contains(where: { $0.path.lowercased().hasPrefix(entropyPath) }) else {
+            throw RaycastStoreArtifactSeal.Failure.integrity
+        }
+        let patched = Set(["node_modules/uuid", "node_modules/typeid-js/node_modules/uuid"].flatMap { root in
+            ["rng.js", "native.js"].map { root + "/dist/esm-browser/" + $0 }
+        })
+        guard patched.isSubset(of: Set(files.map(\.path))) else { throw RaycastStoreArtifactSeal.Failure.integrity }
+        return files.map { file in
+            if let command = replacements[file.path], entries.contains(file.path) {
+                return .init(path: file.path, body: sourceForCommand(command))
+            }
+            if patched.contains(file.path) {
+                return .init(path: file.path, body: Data("import { crypto } from '@keylane/id-entropy';\n".utf8) + file.body)
+            }
+            return file
+        } + [
+            .init(path: entropyPath + "package.json", body: Data(#"{"name":"@keylane/id-entropy","type":"module","main":"index.js"}"#.utf8)),
+            .init(path: entropyPath + "index.js", body: Data("export const crypto = ".utf8) +
+                Data(randomFactory.utf8) + Data("(globalThis.keylane.randomID);".utf8))
+        ]
+    }
+
+    static func sourceForCommand(_ command: Command) -> Data {
+        let imports: String
+        let generator: String
+        let kind: String
+        switch command {
+        case .generate:
+            (imports, generator, kind) = ("import { v4 } from 'uuid';", "v4", "uuidV4")
+        case .generateV5:
+            (imports, generator, kind) = ("import { v5, validate } from 'uuid';",
+                "(() => { if (!validate(prefs.uuidNamespace)) throw new Error('Invalid UUID namespace'); return () => v5(args.name, prefs.uuidNamespace); })()", "uuidV5")
+        case .generateV7:
+            (imports, generator, kind) = ("import { v7 } from 'uuid'; import { typeid } from 'typeid-js';",
+                "(prefs.base32Encoding ? () => typeid('').toString() : v7)", "uuidV7")
+        case .generateUlid:
+            (imports, generator, kind) = ("import { detectPRNG, monotonicFactory } from 'ulidx'; import { crypto } from '@keylane/id-entropy';",
+                "monotonicFactory(detectPRNG({ crypto }))", "ulid")
+        case .generateTypeID:
+            (imports, generator, kind) = ("import { typeid } from 'typeid-js';", "() => typeid(args.prefix).toString()", "typeid")
+        }
+        let countField = command.arguments.names.last!
+        return Data("""
+        import { Clipboard, LocalStorage, getPreferenceValues, showHUD } from '@raycast/api';
+        \(imports)
+        export default async ({ arguments: args }) => {
+          const prefs = getPreferenceValues();
+          const count = Number(args.\(countField));
+          if (!Number.isInteger(count) || count < 1 || count > \(maximumCount) || prefs.defaultAction !== 'copy') {
+            throw new Error('Invalid generation request');
+          }
+          const next = \(generator);
+          const identifiers = Array.from({ length: count }, () => {
+            const value = next();
+            return prefs.upperCaseLetters ? value.toUpperCase() : value;
+          });
+          const copy = identifiers.join("\\r\\n");
+          if (copy.length > \(maximumClipboardBytes)) throw new Error('Identifier output exceeds clipboard limit');
+          const stored = await LocalStorage.getItem('uuidHistory');
+          const history = stored === undefined ? [] : JSON.parse(stored);
+          if (!Array.isArray(history)) throw new Error('Invalid history');
+          const timestamp = new Date().toISOString();
+          for (const uuid of identifiers) history.push({ uuid, timestamp, type: '\(kind)' });
+          // The runner discards all effects on rejection. A full history
+          // must not queue copy/HUD, and the host persists before dispatch.
+          await LocalStorage.setItem('uuidHistory', JSON.stringify(history));
+          await Clipboard.copy(copy);
+          await showHUD('已复制 ' + identifiers.length + ' 个标识符');
+        };
+        """.utf8)
     }
 
     /// The upstream commands accept parseInt prefixes. Reject ambiguous or

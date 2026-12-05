@@ -58,6 +58,47 @@ final class MacOSIdentifierGenerationFoundationTests: XCTestCase {
         XCTAssertFalse(Policy.historyFits(snapshot: Data("[]".utf8), replacingWith: "{}"))
     }
 
+    static func fixtureProject() throws -> (URL, RaycastStoreBuildProject, Data) {
+        guard let location = ProcessInfo.processInfo.environment["KEYLANE_UUID_OFFLINE_FIXTURE"] else {
+            throw XCTSkip("Set the pinned UUID fixture root for the offline bundle check")
+        }
+        let root = URL(fileURLWithPath: location, isDirectory: true)
+        let slug = MacOSReviewedIdentifierGeneration.slug
+        let revision = MacOSReviewedIdentifierGeneration.revision
+        let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: revision, slugs: [slug]))
+        let snapshot = try MacOSReviewedRaycastCommand.snapshot(for: source)
+        let files = try Dictionary(uniqueKeysWithValues: snapshot.files.map {
+            ($0.path, try Data(contentsOf: root.appendingPathComponent("source/" + $0.path)))
+        })
+        let package = try RaycastStoreSourcePackage(snapshot: snapshot, files: files)
+        let versions = MacOSBuildProfile.qualifiedRuntimeSDKVersions
+        let selection = try RaycastStoreBuildDependencies(source: package, supportedRuntimeAPIVersions: versions, target: .macOSArm64)
+        let archives = try Dictionary(uniqueKeysWithValues: selection.packages.map { entry in
+            (entry.path, try Data(contentsOf: root.appendingPathComponent("archives/" + entry.path.dropFirst("node_modules/".count) + "/archive.tgz")))
+        })
+        let project = try RaycastStoreBuildProject(source: package, supportedRuntimeAPIVersions: versions, tarballs: archives, target: .macOSArm64)
+        return (root, project, try XCTUnwrap(files["package.json"]))
+    }
+
+    func testPinnedGeneratorBuildInputs() throws {
+        let (_, project, _) = try Self.fixtureProject()
+        let source = project.source
+        let entries = MacOSReviewedIdentifierGeneration.Command.allCases.map { "src/" + $0.rawValue + ($0 == .generateTypeID ? ".ts" : ".tsx") }
+        let projected = try MacOSReviewedIdentifierGeneration.buildFiles(
+            project.files.map { .init(path: $0.path, body: $0.body) }, entries: entries, source: source)
+        let plan = try MacOSExtensionBuild.Plan(files: projected, entries: entries)
+        if let dest = ProcessInfo.processInfo.environment["KEYLANE_UUID_OFFLINE_STAGE"] {
+            let directory = URL(fileURLWithPath: dest, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            for file in plan.files {
+                let url = directory.appendingPathComponent(file.path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try file.body.write(to: url, options: .withoutOverwriting)
+            }
+        }
+        XCTAssertEqual(Set(plan.entries), Set(entries))
+    }
+
     func testRandomBridgeRoundTripsNativeEncodingAndFailsClosed() throws {
         let context = try XCTUnwrap(JSContext())
         _ = context.evaluateScript("const factory = " + MacOSReviewedIdentifierGeneration.randomFactory)

@@ -105,7 +105,7 @@ public actor RaycastStoreInstaller {
                 guard existing.id == expected.id, existing.source == expected.source,
                       existing.generation == expected.generation, existing.enabled == expected.enabled,
                       existing.pendingOperation == expected.pendingOperation else { throw Failure.invalidReceipt }
-                if existing.source == source { return existing }
+                if existing.source == source, MacOSReviewedIdentifierGeneration.upgradeAdditions(existing).isEmpty { return existing }
             } else {
                 guard existing.source == source else { throw Failure.existingDifferentRevision }; return existing
             }

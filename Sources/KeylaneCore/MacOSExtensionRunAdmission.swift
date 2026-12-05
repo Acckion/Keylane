@@ -122,7 +122,7 @@ package final class MacOSExtensionRunAdmission: Sendable {
 
     static func launchContext(commandID: String, trusted: RaycastStoreTrustedDescription,
                               snapshot: RaycastStorePreferenceSnapshot, arguments: [String: String]? = nil) throws -> StoreGuestLaunchContext {
-        let valuesToSend = arguments ?? [:]
+        var valuesToSend = arguments ?? [:]
         if let arguments {
             if let entry = MacOSReviewedRaycastCommand.entry(forCommandID: commandID), !entry.argumentNames.isEmpty {
                 guard entry.orderedArguments(arguments) != nil else { throw Failure.unsupportedCommand }
@@ -151,6 +151,14 @@ package final class MacOSExtensionRunAdmission: Sendable {
             case .bool(let toggle): values[entry.id.name] = .toggle(toggle)
             case .application(let application): values[entry.id.name] = .application(application)
             }
+        }
+        if let arguments, let generator = MacOSReviewedIdentifierGeneration.command(commandID) {
+            let base32: Bool
+            if case .toggle(let value) = values["base32Encoding"] { base32 = value } else { base32 = false }
+            guard let normalized = generator.normalized(arguments, v7Base32: base32) else {
+                throw Failure.unsupportedCommand
+            }
+            valuesToSend = normalized
         }
         // The schema orders extension preferences before command overrides.
         let byName = schema.entries.reduce(into: [String: RaycastExtensionManifest.Field]()) { fields, entry in

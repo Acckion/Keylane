@@ -487,7 +487,15 @@ public actor RaycastStoreDiskRegistry {
         guard candidate.phase == .prepared, let base = candidate.baseGeneration, base < UInt64.max,
               (installed.phase == .active && installed.generation == base && candidate.baseEnabled == installed.enabled) ||
               (installed.phase == .pending && installed.generation == base + 1 && !installed.enabled) else { throw Failure.stale }
-        _ = try verified(candidate)
+        let verifiedCandidate = try verified(candidate)
+        if expected.source == source {
+            let existing = try verified(installed)
+            if !MacOSReviewedIdentifierGeneration.isExpectedUpgrade(expected, replacement: verifiedCandidate.manifest) ||
+                !existing.manifest.commands.allSatisfy({ existing.capabilities(for: $0.id) == verifiedCandidate.capabilities(for: $0.id) }) {
+                if installed.phase == .pending { throw Failure.stale }
+                return nil
+            }
+        }
         return .init(id: candidate.id, source: source, contentDigest: candidate.digest)
     }
 
@@ -520,12 +528,18 @@ public actor RaycastStoreDiskRegistry {
             guard candidate.phase == .prepared, candidate.baseGeneration == base.generation,
                   candidate.baseEnabled == base.enabled, try candidate.source == previous.source,
                   candidate.digest == previous.contentDigest,
-                  source.revision != previous.source.revision else { throw Failure.stale }
+                  (source.revision != previous.source.revision || expected.source == source) else { throw Failure.stale }
         } else if index != nil { throw Failure.stale }
         let record = Record(id: base.id, slug: source.slug, revision: source.revision, digest: expectedDigest,
             bytes: bytes, grants: grantedCapabilities, generation: 0, enabled: false, phase: .prepared,
             baseGeneration: base.generation, baseEnabled: base.enabled)
-        _ = try verified(record)
+        let verifiedRecord = try verified(record)
+        if expected.source == source {
+            let existing = try verified(base)
+            guard MacOSReviewedIdentifierGeneration.isExpectedUpgrade(expected, replacement: verifiedRecord.manifest),
+                  existing.manifest.commands.allSatisfy({ existing.capabilities(for: $0.id) == verifiedRecord.capabilities(for: $0.id) })
+            else { throw Failure.stale }
+        }
         try Task.checkCancellation()
         if let index { state.candidates![index] = record }
         else { state.candidates = (state.candidates ?? []) + [record] }

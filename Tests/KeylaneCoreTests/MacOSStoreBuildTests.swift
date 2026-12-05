@@ -38,23 +38,135 @@ private final class M1Trust: RaycastStoreArtifactTrust, @unchecked Sendable {
     }
 }
 
+private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
+    let seal: RaycastStoreArtifactSeal
+    let replacement: RaycastStoreInstallCoordinator.BuiltArtifact
+    let buildTarget: RaycastStoreBuildDependencies.Target = .macOSArm64
+    func qualifiedAPIVersions() async throws -> Set<String> { ["1.93.2"] }
+    func verify(bytes: Data, source: RaycastStoreSource, installationID: UUID) throws -> RaycastStoreTrustedDescription {
+        try seal.verify(bytes: bytes, source: source, installationID: installationID)
+    }
+    func build(project: RaycastStoreBuildProject, source: RaycastStoreSource, installationID: UUID) async throws
+        -> RaycastStoreInstallCoordinator.BuiltArtifact { replacement }
+    func readiness(_ context: RaycastStoreInstallCoordinator.RunContext) async throws -> RaycastStoreLaunchReadiness { .ready }
+    func runCurrent(_ context: RaycastStoreInstallCoordinator.RunContext) async throws {}
+    func revoke(installationID: UUID, before generation: UInt64) async throws {}
+}
+
 @MainActor final class MacOSStoreBuildTests: XCTestCase {
     let key = P256.Signing.PrivateKey()
     func testReviewedCommandCohortsBindRevisionVersionModeAndGrants() throws {
         let all = MacOSReviewedRaycastCommand.entries
-        XCTAssertEqual(all.count, 12)
+        XCTAssertEqual(all.count, 17)
         XCTAssertEqual(Set(all.map(\.commandID)).count, all.count)
-        for (slug, count) in [("uuid-generator", 3), ("silent-mention", 2), ("lorem-ipsum", 5)] {
+        for (slug, count) in [("uuid-generator", 8), ("silent-mention", 2), ("lorem-ipsum", 5)] {
             let entry = try XCTUnwrap(all.first { $0.slug == slug })
             let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: entry.revision, slugs: [slug]))
             let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: entry.apiVersion)
             XCTAssertEqual(reviewed.count, count)
-            XCTAssertTrue(reviewed.allSatisfy { $0.mode == .noView && $0.capabilities == entry.capabilities })
+            XCTAssertTrue(reviewed.allSatisfy {
+                let generation = MacOSReviewedIdentifierGeneration.command($0.commandID) != nil
+                return $0.mode == .noView && $0.capabilities == (generation ? entry.capabilities.union(["storage.request"]) : entry.capabilities)
+            })
             XCTAssertTrue(entry.capabilities.isSubset(of: MacOSNoViewCapabilities.supported))
             XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "0.0.0"))
             let differentRevision = try RaycastStoreSource(slug: slug,
                 catalog: .init(revision: String(repeating: "0", count: 40), slugs: [slug]))
             XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: differentRevision, apiVersion: entry.apiVersion))
+        }
+    }
+
+    func testUUIDSameRevisionRefreshPreservesInstallationAndActivatesNewCommands() async throws {
+        let (fixture, project, data) = try MacOSIdentifierGenerationFoundationTests.fixtureProject()
+        let source = project.source
+        let reviewed = MacOSReviewedRaycastCommand.entries.filter { $0.slug == source.slug }
+        let manifest = try MacOSReviewedRaycastCommand.manifest(data: data, files: Set(project.files.map(\.path)),
+            source: source, apiVersion: project.runtimeAPIVersion)
+        XCTAssertEqual(manifest.commands.count, 8)
+        let build = try MacOSExtensionBuild.Recipe(compilerSHA256: String(repeating: "1", count: 64),
+                                                  helperSHA256: String(repeating: "2", count: 64))
+        let runtime = String(repeating: "3", count: 64)
+        let seal = try RaycastStoreArtifactSeal(publicKey: key.publicKey, recipe: .init(identifier: "refresh-fixture",
+            runtimeDigest: runtime, qualifiedAPIVersions: ["1.93.2"], buildRecipe: build))
+        for originalCount in [1, 3] {
+            let id = UUID()
+            let oldIDs = Set(reviewed.prefix(originalCount).map(\.commandID))
+            func issue(ids: Set<String>) throws -> RaycastStoreInstallCoordinator.BuiltArtifact {
+                let paths = Set(manifest.commands.filter { ids.contains($0.id) }.map(\.entry))
+                let selected = try manifest.selectingStoreEntries(paths)
+                let grants = Dictionary(uniqueKeysWithValues: reviewed.filter { ids.contains($0.commandID) }.map { ($0.commandID, $0.capabilities) })
+                let plan = try MacOSReviewedRaycastViewAdapter.installationPlan(project: project, manifest: selected, commandGrants: grants)
+                let outputs = try selected.commands.map { command in
+                    MacOSExtensionBuild.File(path: command.entry, body: try Data(contentsOf: fixture
+                        .appendingPathComponent("bundles/" + URL(fileURLWithPath: command.entry).lastPathComponent + ".js")))
+                }
+                let req = try MacOSExtensionBuild.Request(recipe: build, plan: plan)
+                let artifact = try MacOSExtensionBuild.Artifact(request: req, reply: .init(id: req.id,
+                    recipeDigest: build.digest, projectDigest: plan.digest, commands: outputs))
+                let digest = try StoreRuntimeBridge.projectDigest(entry: plan.entries[0],
+                    files: project.files.map { .init(path: $0.path, body: $0.body) })
+                let built = outputs.map { value in
+                    StoreRuntimeBridge.BuiltCommand(receipt: .init(provenance: .init(installation: .init(id: id.uuidString, generation: 0),
+                        entry: value.path, projectDigest: digest, runtimeDigest: runtime), artifactDigest: MacOSExtensionBuild.hash(value.body)),
+                        artifact: value.body)
+                }
+                return try seal.issue(source: source, installationID: id, project: project, built: built,
+                    capabilities: Set(grants.values.flatMap { $0 }), commandCapabilities: grants,
+                    buildArtifact: artifact, sign: { try key.signature(for: $0) })
+            }
+            let old = try issue(ids: oldIDs)
+            let replacement = try issue(ids: Set(reviewed.map(\.commandID)))
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let anchor = M1Anchor()
+            let service = UUIDRefreshFixtureService(seal: seal, replacement: replacement)
+            let registry = try RaycastStoreDiskRegistry(root: root, trust: service, anchor: anchor)
+            let initial = try await registry.prepare(bytes: old.bytes, expectedDigest: old.digest, source: source,
+                                                      grantedCapabilities: old.capabilities, installationID: id)
+            let installed = try await registry.activate(initial)
+            XCTAssertEqual(installed.manifest.commands.count, originalCount)
+            let pref = RaycastStorePreferenceKey(scope: .extensionWide, name: "upperCaseLetters")
+            var preferences = RaycastStorePreferenceChanges()
+            preferences.values[pref] = .set(.bool(true))
+            try await registry.save(installationID: id, generation: installed.generation, changes: preferences)
+            do {
+                _ = try await registry.replaceUpdateCandidate(nil, replacing: installed, bytes: old.bytes,
+                    expectedDigest: old.digest, source: source, grantedCapabilities: old.capabilities)
+                XCTFail("A same-revision candidate that omits the reviewed commands must not replace the existing install")
+            } catch RaycastStoreDiskRegistry.Failure.stale {}
+            let backend = try RaycastStoreInstallCoordinator(root: root, service: service, anchor: anchor,
+                                                              acquireProject: { _, _ in project })
+            let installer = RaycastStoreInstaller(backend: backend)
+            _ = try await installer.refreshInstalled()
+            let same = try await installer.prepareAndInstall(source)
+            XCTAssertEqual(same.generation, installed.generation)
+            let updated = try await installer.prepareAndUpdate(source, replacing: same)
+            XCTAssertEqual(updated.id, id)
+            XCTAssertEqual(updated.source, source)
+            XCTAssertEqual(updated.generation, installed.generation + 1)
+            XCTAssertEqual(updated.manifest.commands.count, 8)
+            let stored = try await registry.load(installationID: id, generation: updated.generation)
+            XCTAssertEqual(stored.values[pref], .bool(true))
+            let readAgain = try RaycastStoreDiskRegistry(root: root, trust: service, anchor: anchor)
+            let reopened = try await readAgain.installations()
+            XCTAssertEqual(reopened.first?.id, id)
+            XCTAssertEqual(reopened.first?.generation, updated.generation)
+            let trusted = try seal.verify(bytes: replacement.bytes, source: source, installationID: id)
+            let typeID = try XCTUnwrap(updated.manifest.commands.first { $0.name == "generateTypeID" })
+            let inputs = try MacOSExtensionRunAdmission.launchContext(commandID: typeID.id, trusted: trusted, snapshot: stored,
+                                                                      arguments: ["prefix": "demo"])
+            XCTAssertEqual(inputs.arguments, ["prefix": "demo", "numberOfUUIDsToGenerate": "1"])
+            XCTAssertThrowsError(try MacOSExtensionRunAdmission.launchContext(commandID: typeID.id, trusted: trusted,
+                                                                             snapshot: stored, arguments: [:]))
+            for command in updated.manifest.commands {
+                _ = try await registry.validate(installationID: id, generation: updated.generation, commandID: command.id, capabilities: [])
+            }
+            do {
+                _ = try await registry.validate(installationID: id, generation: installed.generation, commandID: reviewed[0].commandID, capabilities: [])
+                XCTFail("Superseded install generation is still accepted")
+            } catch RaycastStoreDiskRegistry.Failure.stale {}
+            let noOp = try await installer.prepareAndUpdate(source, replacing: updated)
+            XCTAssertEqual(noOp.generation, updated.generation)
         }
     }
 

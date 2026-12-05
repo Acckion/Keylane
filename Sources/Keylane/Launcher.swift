@@ -1470,7 +1470,8 @@ struct Launcher: View {
             argumentTarget = .init(title: row.name, singleValueLabel: reviewed.argumentNames.count > 1 ? nil
                                    : label,
                                    allowsEmptyValue: reviewed.argumentIsOptional,
-                                   argumentHint: reviewed.argumentNames.count > 1 ? "前缀 UUID（用空格分隔）" : nil) { arguments in
+                                   argumentHint: reviewed.argumentNames.count > 1
+                                       ? (reviewed.argumentNames.last == "numberOfUUIDsToGenerate" ? label + " 数量（可选，用空格分隔）" : "后缀 UUID（用空格分隔）") : nil) { arguments in
                 if model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: arguments) {
                     dismissArgumentEditor()
                     focusToken += 1

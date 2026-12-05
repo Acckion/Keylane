@@ -31,6 +31,8 @@ package enum MacOSReviewedRaycastCommand {
             case "typeID": return "输入 TypeID"
             case "text": return "输入要转换的文本"
             case "input": return "770 或 rwxrwx---（可选）"
+            case "name": return "UUID 名称"
+            case "prefix": return "TypeID 前缀"
             default: return "生成数量（可选）"
             }
         }
@@ -115,7 +117,14 @@ package enum MacOSReviewedRaycastCommand {
               commandID: "extension:raycast:taha_harradi/chmod-lookup/chmod",
               argument: "input",
               capabilities: ["view.render", "clipboard.write"])
-    ]
+    ] + MacOSReviewedIdentifierGeneration.Command.allCases.map { command in
+        .init(slug: MacOSReviewedIdentifierGeneration.slug, revision: MacOSReviewedIdentifierGeneration.revision,
+              apiVersion: "1.93.2", commandID: "extension:raycast:jmaeso/uuid-generator/" + command.rawValue,
+              argument: command.arguments.names.first,
+              capabilities: ["preferences.read", "feedback.toast", "clipboard.write", "storage.request"],
+              additionalArguments: Array(command.arguments.names.dropFirst()),
+              optionalTrailingArgumentCount: 1)
+    }
 
     package static let slug = entries[0].slug
     package static let revision = entries[0].revision
@@ -471,6 +480,13 @@ package enum MacOSReviewedRaycastCommand {
         guard Set(verified.commands.map(\.id)) == reviewedIDs,
               verified.commands.allSatisfy({ command in
                   guard let review = reviewedByID[command.id], review.mode == command.mode else { return false }
+                  if let generator = MacOSReviewedIdentifierGeneration.command(command.id) {
+                      let contract = generator.arguments
+                      return command.arguments.map(\.name) == contract.names &&
+                          command.arguments.enumerated().allSatisfy {
+                              $0.element.type == "text" && $0.element.required == ($0.offset < contract.requiredCount)
+                          }
+                  }
                   if review.mode == .view {
                       return review.argumentNames.isEmpty ? command.arguments.isEmpty : review.permitsViewArguments(command.arguments)
                   }

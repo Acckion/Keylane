@@ -17,6 +17,8 @@ final class ExtensionStoreController: ObservableObject {
     private var pendingPreferencesEntry = false
     private var detailSource: RaycastStoreSource?
     @Published var uuidArgument = ""
+    @Published var uuidGenerationName = ""
+    @Published var uuidGenerationCount = ""
     @Published var typeIDPrefix = ""
     @Published private(set) var query = ""
     @Published private(set) var category = "all"
@@ -339,16 +341,27 @@ final class ExtensionStoreController: ObservableObject {
                 let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: command.id)
                 let inputs = reviewed?.argumentNames ?? []
                 let prefix = typeIDPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
-                let values = inputs.count == 2 ? [prefix, uuid] : [uuid]
-                let hasValues = !inputs.isEmpty && values.allSatisfy { !$0.isEmpty && $0.utf8.count <= 256 }
+                let count = uuidGenerationCount.trimmingCharacters(in: .whitespacesAndNewlines)
+                var values: [String]
+                if inputs.last?.hasSuffix("ToGenerate") == true {
+                    switch inputs.first {
+                    case "name": values = [uuidGenerationName.trimmingCharacters(in: .whitespacesAndNewlines)]
+                    case "prefix": values = [prefix]
+                    default: values = []
+                    }
+                    if !count.isEmpty { values.append(count) }
+                } else {
+                    values = inputs.count == 2 ? [prefix, uuid] : (uuid.isEmpty ? [] : [uuid])
+                }
+                let named = reviewed?.namedArguments(values)
                 return .init(id: "store-run-" + command.name, title: "运行：" + command.title, icon: "play",
-                      enabled: available && receipt.enabled && (inputs.isEmpty || hasValues || (uuid.isEmpty && reviewed?.argumentIsOptional == true))
+                      enabled: available && receipt.enabled && (inputs.isEmpty || named != nil)
                         && presentation.launchReady.contains(receipt.id.uuidString + "/" + command.id)) {
                     if command.mode != .noView {
                         let current = self.activeInstallation(commandID: command.id, id: receipt.id.uuidString,
                                                               generation: receipt.generation)
                         let model = (NSApp.delegate as? Delegate)?.model
-                        guard current != nil, model?.runCommand(.init(rawValue: command.id), origin: .menu, arguments: hasValues ? values : []) == true else {
+                        guard current != nil, model?.runCommand(.init(rawValue: command.id), origin: .menu, arguments: inputs.isEmpty ? [] : values) == true else {
                             self.presentation.installationMessages[slug] = "扩展命令未能启动，请检查安装状态。"
                             return
                         }
@@ -359,7 +372,7 @@ final class ExtensionStoreController: ObservableObject {
                         do {
                             if !inputs.isEmpty, let backend = self.backend {
                                 try await withMacOSExtensionPresentation(NSApp.delegate as? Delegate) {
-                                    try await backend.launch(receipt, commandID: command.id, arguments: hasValues ? Dictionary(uniqueKeysWithValues: zip(inputs, values)) : [:])
+                                    try await backend.launch(receipt, commandID: command.id, arguments: named ?? [:])
                                 }
                             } else {
                                 try await withMacOSExtensionPresentation(NSApp.delegate as? Delegate) {
@@ -374,7 +387,18 @@ final class ExtensionStoreController: ObservableObject {
                     }
                 }
             }
-            return commands + [
+            let refresh: [LauncherAction] = MacOSReviewedIdentifierGeneration.upgradeAdditions(receipt).isEmpty ? [] : [
+                .init(id: "store-refresh-uuid", title: "更新此版本的命令", icon: "arrow.trianglehead.clockwise", enabled: available) {
+                    let alert = NSAlert()
+                    alert.messageText = "更新 UUID Generator 的命令？"
+                    alert.informativeText = "新增 UUID v4、v5、v7、ULID 和 TypeID 生成。新命令可写入此扩展自己的历史和剪贴板。原命令和设置保留。"
+                    alert.addButton(withTitle: "更新")
+                    alert.addButton(withTitle: "取消")
+                    guard alert.runModal() == .alertFirstButtonReturn else { return }
+                    Task { @MainActor in await self.mutate(source, operation: .reviewedUpdate(receipt)) }
+                }
+            ]
+            return commands + refresh + [
                 .init(id: "store-toggle", title: receipt.enabled ? "停用扩展" : "启用扩展", icon: "power", enabled: available) {
                     Task { @MainActor in await self.mutate(source, operation: .toggle(!receipt.enabled)) }
                 },
@@ -389,7 +413,7 @@ final class ExtensionStoreController: ObservableObject {
         }]
     }
 
-    private enum Mutation { case install, toggle(Bool), uninstall, reconcile }
+    private enum Mutation { case install, reviewedUpdate(RaycastStoreInstallation), toggle(Bool), uninstall, reconcile }
 
     @MainActor private func mutate(_ source: RaycastStoreSource, operation: Mutation) async {
         guard pendingInstallations.insert(source.slug).inserted else { return }
@@ -404,6 +428,7 @@ final class ExtensionStoreController: ObservableObject {
                     throw RaycastStoreInstaller.Failure.noRunnableCommands
                 }
                 _ = try await installer.prepareAndInstall(source)
+            case .reviewedUpdate(let receipt): _ = try await installer.prepareAndUpdate(source, replacing: receipt)
             case .toggle(let enabled): try await installer.setEnabled(slug: source.slug, enabled: enabled)
             case .uninstall: try await installer.uninstall(slug: source.slug)
             case .reconcile: try await installer.reconcile(slug: source.slug)
@@ -837,10 +862,14 @@ private struct ExtensionStoreView: View {
                     }
                     if slug == MacOSReviewedRaycastCommand.slug {
                         if store.isInstalled(slug) {
-                            TextField("打包 TypeID 时使用的前缀", text: $store.typeIDPrefix)
+                            TextField("TypeID 前缀或打包后缀", text: $store.typeIDPrefix)
                                 .textFieldStyle(.roundedBorder)
                         }
-                        Text("支持格式化 UUID，以及在 UUID 和 TypeID 之间转换。结果将复制到剪贴板。")
+                        if installedCommandNames?.contains("generate") == true {
+                            TextField("UUID v5 名称", text: $store.uuidGenerationName).textFieldStyle(.roundedBorder)
+                            TextField("生成数量（可选）", text: $store.uuidGenerationCount).textFieldStyle(.roundedBorder)
+                        }
+                        Text("结果将复制到剪贴板。生成命令会保存此扩展自己的历史。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

@@ -433,7 +433,8 @@ import KeylaneCore
         }
         guard installed.source == source, installed.enabled,
               let command = installed.manifest.commands.first(where: { $0.name == "formatUuid" }),
-              Set(installed.manifest.commands.map(\.name)) == ["formatUuid", "packTypeID", "parseTypeID"] else { exit(70) }
+              Set(installed.manifest.commands.map(\.name)) == ["formatUuid", "packTypeID", "parseTypeID",
+                    "generate", "generateV5", "generateV7", "generateUlid", "generateTypeID"] else { exit(70) }
         var missingArgumentRejected = false
         do {
             try await backend.launch(installed, commandID: command.id, arguments: [:])
@@ -452,12 +453,33 @@ import KeylaneCore
         try await backend.launch(installed, commandID: pack.id, arguments: ["suffix": "doctor", "uuid": uuid])
         try await backend.launch(installed, commandID: parse.id, arguments: ["typeID": typeID])
         let conversionsVerified = Array(clipboardEffects.dropFirst()) == [typeID, uuid]
+        guard let v5 = installed.manifest.commands.first(where: { $0.name == "generateV5" }) else { exit(70) }
+        var preferences = RaycastStorePreferenceChanges()
+        preferences.values[.init(scope: .command(v5.id), name: "uuidNamespace")] =
+            .set(.string("6ba7b810-9dad-11d1-80b4-00c04fd430c8"))
+        try await backend.save(installationID: installed.id, generation: installed.generation, changes: preferences)
+        let samples: [(String, [String: String], String)] = [
+            ("generate", [:], #"^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"#),
+            ("generateV5", ["name": "www.example.com"], "^2ed6657d-e927-568b-95e1-2665a8aea6a2$"),
+            ("generateV7", [:], #"^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"#),
+            ("generateUlid", [:], "^[0-9A-Z]{26}$"),
+            ("generateTypeID", ["prefix": "demo"], "^demo_[0-9a-z]{26}$")
+        ]
+        var generationVerified = true
+        for (name, args, pattern) in samples {
+            guard let command = installed.manifest.commands.first(where: { $0.name == name }) else { exit(70) }
+            let previous = clipboardEffects.count
+            try await backend.launch(installed, commandID: command.id, arguments: args)
+            generationVerified = generationVerified && clipboardEffects.count == previous + 1 &&
+                clipboardEffects.last?.range(of: pattern, options: .regularExpression) != nil
+        }
+
         if restarting {
             try await backend.uninstall(installationID: installed.id)
             let receipts = try await backend.installations()
-            emit(["officialUUIDRestartAndUninstall": copyVerified && feedbackVerified && conversionsVerified && receipts.isEmpty])
+            emit(["officialUUIDRestartAndUninstall": copyVerified && feedbackVerified && conversionsVerified && generationVerified && receipts.isEmpty])
         } else {
-            emit(["officialUUIDInstalledAndRan": copyVerified && feedbackVerified && conversionsVerified,
+            emit(["officialUUIDInstalledAndRan": copyVerified && feedbackVerified && conversionsVerified && generationVerified,
                   "officialUUIDMissingArgumentRejected": missingArgumentRejected])
         }
     }
