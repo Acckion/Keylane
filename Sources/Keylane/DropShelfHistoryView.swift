@@ -200,7 +200,6 @@ private struct DropShelfCardPreview: NSViewRepresentable {
 
     func makeNSView(context: Context) -> DropShelfPreview {
         let view = DropShelfPreview(frame: .zero)
-        view.unregisterDraggedTypes()
         view.setAccessibilityElement(false)
         return view
     }
