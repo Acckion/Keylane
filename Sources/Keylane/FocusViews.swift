@@ -179,6 +179,7 @@ private struct FocusTargets: View {
     @Binding var open: Bool
     @State private var query = ""
     @State private var highlighted = 0
+    @State private var restoringInputFocus = false
     @FocusState private var inputFocused: Bool
     private var options: [ResultFilterOption] {
         var result = categories.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }.map {
@@ -206,7 +207,11 @@ private struct FocusTargets: View {
                     TextField(applications.isEmpty && websites.isEmpty ? "搜索应用、网站或分类…" : "添加…", text: $query)
                         .textFieldStyle(.plain).focused($inputFocused).frame(width: applications.isEmpty && websites.isEmpty ? 290 : 100, height: 24)
                         .onTapGesture { open = true }
-                        .onChange(of: inputFocused) { _, value in if value { open = true } }
+                        .onChange(of: inputFocused) { _, value in
+                            guard value else { return }
+                            if restoringInputFocus { restoringInputFocus = false }
+                            else { open = true }
+                        }
                         .onChange(of: query) { _, _ in open = true; highlighted = 0 }
                         .onKeyPress(.downArrow) { move(1) }
                         .onKeyPress(.upArrow) { move(-1) }
@@ -215,22 +220,29 @@ private struct FocusTargets: View {
                             choose(options[highlighted]); return .handled
                         }
                         .onKeyPress(.escape) {
-                            guard open, !SearchField.isComposing else { return .ignored }; open = false; return .handled
+                            guard open, !SearchField.isComposing else { return .ignored }; dismiss(); return .handled
                         }
                 }
-                Button { open.toggle() } label: { Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption2) }
+                Button { if open { dismiss() } else { open = true } } label: { Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption2) }
                     .buttonStyle(.plain).help("选择应用与网站")
             }
         }.anchorPreference(key: CreationPickerMenuPreference.self, value: .bounds) { anchor in
             guard open else { return nil }
-            return CreationPickerMenu(id: "focus-targets", anchor: anchor, dismiss: { open = false }) { width, rows in
+            return CreationPickerMenu(id: "focus-targets", anchor: anchor, dismiss: dismiss) { width, rows in
                 AnyView(ResultFilterPanel(selection: "", options: options, query: $query,
                                           searchPlaceholder: "搜索应用、网站或分类…", emptyTitle: "没有匹配项，输入完整域名以添加网站",
                                           width: width, maximumVisibleRows: rows,
-                                          choose: choose, dismiss: { open = false })
+                                          choose: choose, dismiss: dismiss)
                     .modifier(LauncherMenuSurface(open: true)))
             }
         }
+    }
+    private func dismiss() {
+        // The first outside click is consumed: return typing to the surviving
+        // field without treating that focus handoff as a fresh open request.
+        restoringInputFocus = !inputFocused
+        open = false
+        inputFocused = true
     }
     private func chip(_ title: String, symbol: String, appID: String? = nil, remove: @escaping () -> Void) -> some View {
         HStack(spacing: 5) {

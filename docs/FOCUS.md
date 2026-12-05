@@ -95,3 +95,11 @@ P2 补充复核（2026-11-20）：保留启动失败后释放 URL 锁、有上�
 验证命令：`KEYLANE_FOCUS_UI_ONLY=1 bash scripts/verify-focus.sh /private/tmp/keylane-focus-picker-preview`。该模式仅使用生产表单／菜单／面板及临时偏好、合成目录；底部按钮替换为无副作用计数器，不构造生产 Model／Delegate、不启动专注服务或专用被阻止应用。窗口代理模拟失焦隐藏，以验证原生焦点保持。覆盖六行完整显示、搜索与 Return 添加网站、草稿保留、空白／返回／底部按钮首次仅收起、右键、Esc、模式／时长／图标菜单，以及 90%/100%/110% 缩放下的边界和焦点。预览只截取自己的隔离窗口。
 
 680 项完整 Swift 测试（含四项菜单几何回归）、80 项发布脚本测试和上述原生 UI 夹具通过。现有 `ai-composer-layout-main.swift` 的原生边界用例单独编译运行通过，覆盖原有点击透传、不同窗口、失焦与监听清理；未将完整 composer 脚本记为通过（其独立编译依赖在当前 dev 已不完整）。Release 构建和 Apple Development 签名 ARM64 DMG 的严格签名、完整清单、架构与 Focus 元数据验证通过。未安装或修改日用版本，未操作真实浏览器、系统专注模式或权限；日用 Launcher 的真实点击与输入法组合仍待安装版验收。
+
+### PR #278 审查补修（2026-12-05，待合并）
+
+- `PRRT_kwDOVplZmc7AHcSW`：目标菜单的统一收起路径显式归还行内输入焦点，跳过这次程序恢复引起的自动展开。首次外点与 Esc 都保留查询和表单草稿，随后输入或方向键仍可再次展开。
+- `PRRT_kwDOVplZmc7AHcSZ`：公共 `ResultFilterPanel` 在鼠标或 Return 选择时重置实际导航高亮，并在选项 ID 集合改变后约束索引；空查询选择末项导致列表缩短时，下一次 Return 可继续选择，空列表无副作用。
+- 本轮命令：`KEYLANE_FOCUS_BUILD=/private/tmp/keylane-focus-picker-review-build KEYLANE_FOCUS_UI_ONLY=1 KEYLANE_FOCUS_UI_BACKGROUND=1 bash scripts/verify-focus.sh /private/tmp/keylane-focus-picker-review-preview`。后台模式使用禁止激活、完全位于屏幕外的窗口，不切换用户前台；按键直接投递到该窗口，鼠标仍经过应用内事件监视器。两项应用仅为临时目录内的合成 bundle 元数据，没有可执行文件，不注册或启动应用。
+- 当前代码通过 32 项 Focus／菜单几何／设置导航定向测试及完整后台原生 UI 夹具（输出 52 条 PASS，含入口校验）；覆盖会话与分类收起后的现存输入焦点、恢复时不自动展开、后续输入重开、草稿保留、合成 marked text 提交后的文字保留，以及空查询用方向键／Return 从末项连续添加两个合成应用。原有菜单边界的点击透传、右键、不同窗口及监听清理用例单独通过。
+- 保留 SearchField 既有的组合输入保护；本轮合成文字验证不等同于真实输入法候选确认。未操作真实系统专注、浏览器或权限，未安装、转为 Ready、合并或发布。上一节 680 项回归与签名 DMG 是首批提交 `3540a683` 的证据，不借作本轮头的重新打包或安装验收。
