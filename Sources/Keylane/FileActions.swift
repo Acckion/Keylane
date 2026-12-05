@@ -48,8 +48,16 @@ final class FileActionsModel: ObservableObject {
     }
     func chooseApplication() {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.applicationBundle]; panel.directoryURL = URL(fileURLWithPath:"/Applications"); panel.prompt = "选择应用"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        if !applications.contains(url) { applications.append(url) }; selectedApplication = url.path
+        let ticket = generation
+        let selection: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, ticket == self.generation, response == .OK, let url = panel.url else { return }
+            if !self.applications.contains(url) { self.applications.append(url) }
+            self.selectedApplication = url.path
+        }
+        if let parent = NSApp.keyWindow {
+            guard parent.attachedSheet == nil else { return }
+            panel.beginSheetModal(for: parent, completionHandler: selection)
+        } else { selection(panel.runModal()) }
     }
     func openSelected() {
         guard !opening, validate(), !selectedApplication.isEmpty else { return }
@@ -101,6 +109,11 @@ final class FileActionsWindow: NSObject, NSWindowDelegate {
             model.opened = { [weak self] in self?.window?.close() }
         }
         if let window {
+            // Desktop shelves float at the popup level. Keep their explicit action
+            // window above them, but never carry that level over to other owners.
+            if case .dropShelf? = owner {
+                window.level = NSWindow.Level(rawValue: FloatingWindowVisibility.panelLevel.rawValue + 1)
+            } else { window.level = .normal }
             onActivate?(window)
             window.makeKeyAndOrderFront(nil)
         }
