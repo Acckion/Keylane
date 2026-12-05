@@ -129,7 +129,7 @@ package enum MacOSReviewedRaycastCommand {
               revision: MacOSReviewedIdentifierGeneration.revision,
               apiVersion: "1.93.2", commandID: MacOSReviewedIdentifierHistory.commandID,
               argument: nil, capabilities: ["view.render", "clipboard.write", "storage.request"])
-    ]
+    ] + MacOSReviewedUnixTimestamp.entries
 
     package static let slug = entries[0].slug
     package static let revision = entries[0].revision
@@ -164,6 +164,9 @@ package enum MacOSReviewedRaycastCommand {
     static func snapshot(for source: RaycastStoreSource) throws -> RaycastStoreSnapshot {
         guard let entry = entry(for: source) else {
             throw RaycastStoreArtifactSeal.Failure.identity
+        }
+        if entry.slug == MacOSReviewedUnixTimestamp.slug {
+            return try MacOSReviewedUnixTimestamp.snapshot(for: source)
         }
         if entry.slug == "chmod-lookup" {
             let treeSHA = "b45a3a24b561b598a389a5b655fad6336526789a"

@@ -37,14 +37,15 @@ def launch(helper, *arguments, **kwargs):
 
 
 class View:
-    def __init__(self, helper, bundle, snapshot):
+    def __init__(self, helper, bundle, snapshot=None, *, capabilities=None, preferences=None):
         self.process, self.owner = launch(helper, "--reviewed-view-session")
         self.session = str(uuid.uuid4())
         self.sequence = 0
         try:
             self.send(dict(source=bundle, mode="view", invocation={"type": "userInitiated"},
-                           arguments={}, capabilities=["view.render", "clipboard.write", "storage.request"],
-                           storage={"localStorage": snapshot}))
+                           arguments={}, capabilities=capabilities or ["view.render", "clipboard.write", "storage.request"],
+                           **({"storage": {"localStorage": snapshot}} if snapshot is not None else {}),
+                           **({"preferencesJSON": json.dumps(preferences)} if preferences is not None else {})))
         except BaseException:
             self.process.kill()
             self.process.communicate()

@@ -57,7 +57,7 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
     let key = P256.Signing.PrivateKey()
     func testReviewedCommandCohortsBindRevisionVersionModeAndGrants() throws {
         let all = MacOSReviewedRaycastCommand.entries
-        XCTAssertEqual(all.count, 18)
+        XCTAssertEqual(all.count, 21)
         XCTAssertEqual(Set(all.map(\.commandID)).count, all.count)
         for (slug, count) in [("uuid-generator", 9), ("silent-mention", 2), ("lorem-ipsum", 5)] {
             let entry = try XCTUnwrap(all.first { $0.slug == slug })

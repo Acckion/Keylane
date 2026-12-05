@@ -106,6 +106,10 @@ package final class MacOSExtensionRunAdmission: Sendable {
                     if command.mode == .view, command.id == MacOSReviewedIdentifierHistory.commandID {
                         return MacOSReviewedIdentifierHistory.permitsUnusedPreference($0)
                     }
+                    if command.mode == .view, capabilities.contains(MacOSNoViewCapabilities.preferences),
+                       MacOSReviewedUnixTimestamp.permitsPreference($0, commandID: command.id) {
+                        return true
+                    }
                     return command.mode == .menuBar && capabilities.contains(MacOSNoViewCapabilities.preferences)
                         && ["checkbox", "dropdown", "textfield"].contains($0.field.type)
                 }) == true

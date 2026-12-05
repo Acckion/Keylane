@@ -324,6 +324,17 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         return final
     }
 
+    static func desktopGrants(commandID: String, capabilities: Set<String>, foreground: Bool) throws -> Set<String> {
+        let available = capabilities.intersection(MacOSReviewedDesktopAction.Interaction.noViewCapabilities)
+        if commandID == MacOSReviewedUnixTimestamp.currentCommandID {
+            // This reviewed command promises a copy receipt. Do not silently
+            // fall back to the historical fire-and-forget presentation.
+            guard foreground, available == [MacOSNoViewCapabilities.clipboard] else { throw Failure.rejected }
+            return available
+        }
+        return foreground && !available.isSubset(of: [MacOSNoViewCapabilities.clipboard]) ? available : []
+    }
+
     package func run(bytes: Data, ticket: StoreGuestRunTicket) async throws {
         guard !bytes.isEmpty, bytes.count <= 4 * 1024 * 1024,
               MacOSExtensionBuild.hash(bytes) == ticket.receipt.artifactDigest else { throw Failure.invalidArtifact }
@@ -353,9 +364,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             snapshots = (nil, nil, nil)
         }
         let foregroundDesktop = ticket.launchContext.invocation.type == .userInitiated ? MacOSNoViewCapabilities.desktop : nil
-        let availableDesktopGrants = ticket.capabilities.intersection(MacOSReviewedDesktopAction.Interaction.noViewCapabilities)
-        let desktopGrants: Set<String> = foregroundDesktop == nil || availableDesktopGrants.isSubset(of: [MacOSNoViewCapabilities.clipboard])
-            ? [] : availableDesktopGrants
+        let desktopGrants = try Self.desktopGrants(commandID: ticket.commandID, capabilities: ticket.capabilities,
+                                                   foreground: foregroundDesktop != nil)
         let request = try JSONEncoder().encode(MacOSNoViewCapabilities.Request(
             cacheSnapshot: snapshots.cache, localStorageSnapshot: snapshots.localStorage,
             source: source, environment: environment, arguments: ticket.launchContext.arguments,
@@ -365,7 +375,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             sqlite: ticket.capabilities.contains(MacOSNoViewCapabilities.sqlite) ? true : nil,
             supportFiles: snapshots.supportFiles,
             toast: ticket.capabilities.contains(MacOSNoViewCapabilities.toast),
-            clipboard: ticket.capabilities.contains(MacOSNoViewCapabilities.clipboard),
+            clipboard: ticket.capabilities.contains(MacOSNoViewCapabilities.clipboard)
+                && ticket.commandID != MacOSReviewedUnixTimestamp.currentCommandID,
             closeWindow: ticket.capabilities.contains(MacOSNoViewCapabilities.closeWindow),
             clearSearch: ticket.capabilities.contains(MacOSNoViewCapabilities.clearSearch),
             popToRoot: ticket.capabilities.contains(MacOSNoViewCapabilities.popToRoot),
