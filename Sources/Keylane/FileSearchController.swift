@@ -1091,6 +1091,13 @@ final class FileSearchController: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
+    private var isContentIndexForeground: Bool {
+        // The launcher can be visible without activating the application.
+        NSApp?.windows.contains {
+            $0.isVisible && !$0.isMiniaturized && $0.canBecomeKey && $0.occlusionState.contains(.visible)
+        } == true
+    }
+
     private func drainContent(after delay: Double = 0) {
         guard isRunning, options.enabled, options.contentSearch, !indexPaused,
               !restoringIndex, !contentBusy, pendingContentDrain == nil else { return }
@@ -1107,6 +1114,8 @@ final class FileSearchController: ObservableObject {
             return
         }
         contentBusy = true
+        let limit = isContentIndexForeground || ProcessInfo.processInfo.isLowPowerModeEnabled
+            ? FileContentPacing.readLimit : FileContentPacing.commitLimit
         let startedAt = ProcessInfo.processInfo.systemUptime
         let config = eventConfiguration
         let contentRoots = contentAuthorizedRoots
@@ -1119,7 +1128,7 @@ final class FileSearchController: ObservableObject {
                 guard !token.cancelled, let db = self.writeDB else {
                     DispatchQueue.main.async { self.contentBusy = false; self.drainContent() }; return
                 }
-                let jobs = try db.nextContentJobs(certifiedOnly: true)
+                let jobs = try db.nextContentJobs(limit: limit, certifiedOnly: true)
                 guard !jobs.isEmpty else {
                     let next = try db.nextContentRetry(certifiedOnly: true)
                     let blocked = try db.hasEventDeferredContent()
@@ -1147,33 +1156,55 @@ final class FileSearchController: ObservableObject {
                     }
                 }
                 self.contentQueue.async {
-                    let session = FileContentReader.Session()
+                    var session = FileContentReader.Session()
                     var updates: [FileSearchIndex.ContentUpdate] = []
+                    var bodyBytes = 0
+                    let readStarted = ProcessInfo.processInfo.systemUptime
                     for job in jobs {
                         if token.cancelled { break }
-                        do {
-                            let outcome = try autoreleasepool { () throws -> FileContentReader.ReadResult in
-                                guard !token.cancelled else { throw CancellationError() }
-                                guard contentRoots.contains(job.root),
-                                      FileSearchLocation.contains(job.path, in: job.root),
-                                      job.path != job.root else { throw FileContentReader.Failure.unproved }
+                        // Bounded by each file's own extraction limit plus the
+                        // group budget. Never split a document or drop a job.
+                        if !updates.isEmpty && (bodyBytes >= FileContentPacing.softBodyByteLimit
+                            || ProcessInfo.processInfo.systemUptime - readStarted >= FileContentPacing.softReadSeconds) { break }
+                        if updates.count.isMultiple(of: FileContentPacing.readLimit), !updates.isEmpty {
+                            session = FileContentReader.Session()
+                        }
+                        let update = autoreleasepool { () -> FileSearchIndex.ContentUpdate in
+                            do {
                                 let custom = self.contentExtractor.map { extractor in { try extractor(job, { token.cancelled }) } }
-                                return try session.readResult(job, cancelled: { token.cancelled }, allows: {
-                                    var locations = FileSearchLocation(options: config.options, automaticExclusions: config.exclusions.map(\.path), restored: config.restored)
-                                    return locations.includesDeferredContent(at: job.path, ownedBy: job.root)
-                                }, externalVolumes: config.options.externalVolumes, extraction: custom)
+                                return .init(job: job, result: try Self.readIndexedBody(
+                                    job, token: token, contentRoots: contentRoots, config: config, session: session, extraction: custom))
+                            } catch {
+                                let failure = FileContentReader.classify(error)
+                                return .init(job: job, body: nil, failure: failure == .cancelled ? .transient : failure)
                             }
-                            updates.append(.init(job: job, result: outcome))
-                        } catch {
-                            let failure = FileContentReader.classify(error)
+                        }
+                        if token.cancelled { break }
+                        bodyBytes += update.body?.utf8.count ?? 0
+                        updates.append(update)
+                    }
+                    #if KEYLANE_FILE_EVENT_TESTING
+                    beforeCommit?(updates)
+                    #endif
+                    // Early results in an extended group wait longer. Recheck
+                    // the named entry and open permission off the SQLite writer
+                    // without re-reading any text. SQL still checks revisions.
+                    if updates.count > FileContentPacing.readLimit {
+                        for index in updates.indices {
                             if token.cancelled { break }
-                            updates.append(.init(job: job, body: nil, failure: failure == .cancelled ? .transient : failure))
+                            let update = updates[index]
+                            if index.isMultiple(of: FileContentPacing.readLimit) { session = FileContentReader.Session() }
+                            updates[index] = autoreleasepool {
+                                do {
+                                    try session.validateForCommit(update, cancelled: { token.cancelled })
+                                    return update
+                                } catch {
+                                    return .init(job: update.job, body: nil, failure: FileContentReader.classify(error))
+                                }
+                            }
                         }
                     }
                     let completed = updates
-                    #if KEYLANE_FILE_EVENT_TESTING
-                    beforeCommit?(completed)
-                    #endif
                     self.writer.async {
                         if self.activeContentBatch === batch { self.activeContentBatch = nil }
                         var applied = false
@@ -1202,12 +1233,10 @@ final class FileSearchController: ObservableObject {
                             self.contentBusy = false
                             guard !token.cancelled else { self.drainContent(); return }
                             if changed { self.scheduleContentRefresh() }
-                            let visible = NSApp?.isActive == true && NSApp.windows.contains {
-                                $0.isVisible && !$0.isMiniaturized && $0.canBecomeKey && $0.occlusionState.contains(.visible)
-                            }
                             let delay = FileContentPacing.delay(
                                 batchSeconds: ProcessInfo.processInfo.systemUptime - startedAt,
-                                foreground: visible, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+                                foreground: self.isContentIndexForeground,
+                                lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, jobs: completed.count)
                             self.drainContent(after: writeFailed ? max(60, delay) : delay)
                         }
                     }
@@ -1220,6 +1249,20 @@ final class FileSearchController: ObservableObject {
                 }
             }
         }
+    }
+
+    private static func readIndexedBody(_ job: FileSearchIndex.ContentJob, token: FileScanCancellation,
+                                        contentRoots: Set<String>, config: IndexEventConfiguration,
+                                        session: FileContentReader.Session,
+                                        extraction: (() throws -> String)?) throws -> FileContentReader.ReadResult {
+        guard !token.cancelled else { throw CancellationError() }
+        guard contentRoots.contains(job.root), FileSearchLocation.contains(job.path, in: job.root),
+              job.path != job.root else { throw FileContentReader.Failure.unproved }
+        return try session.readResult(job, cancelled: { token.cancelled }, allows: {
+            var locations = FileSearchLocation(options: config.options, automaticExclusions: config.exclusions.map(\.path),
+                                               restored: config.restored)
+            return locations.includesDeferredContent(at: job.path, ownedBy: job.root)
+        }, externalVolumes: config.options.externalVolumes, extraction: extraction)
     }
 
     private static func ownsScanPath(_ path: String, root: String, homeLibrary: String) -> Bool {

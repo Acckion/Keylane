@@ -10,12 +10,15 @@ precondition(["names", "verified", "backlog"].contains(mode))
 let scope = base.appendingPathComponent("fixture-" + mode)
 let database = base.appendingPathComponent(mode + ".sqlite")
 try FileManager.default.createDirectory(at: scope, withIntermediateDirectories: true)
-let count = 512
+let count = Int(ProcessInfo.processInfo.environment["KEYLANE_INDEX_BENCH_FILES"] ?? "512")!
+precondition((512...4096).contains(count))
 let changed = 32
 let body = "keylane-unique-body-marker " + String(repeating: "synthetic document fixture\n", count: 128)
 let files = (0..<count).map { scope.appendingPathComponent("fixture-\($0).txt") }
 let store = try FileSearchIndex(url: database)
 let content = mode != "names"
+let commitLimit = Int(ProcessInfo.processInfo.environment["KEYLANE_INDEX_BENCH_COMMIT_LIMIT"] ?? "8")!
+precondition([FileContentPacing.readLimit, FileContentPacing.commitLimit].contains(commitLimit))
 let releaseCache = ProcessInfo.processInfo.environment["KEYLANE_INDEX_BENCH_RETAIN_CACHE"] != "1"
 
 @_silgen_name("proc_pid_rusage")
@@ -49,7 +52,7 @@ func measure(_ phase: String, _ block: () throws -> Int) rethrows {
     let cpuNS = Double(end.ri_user_time - begin.ri_user_time + end.ri_system_time - begin.ri_system_time)
         * Double(timebase.numer) / Double(timebase.denom)
     let result: [String: Any] = [
-        "mode": mode, "phase": phase, "release_cache": releaseCache, "elapsed_s": elapsed, "cpu_ms": cpuNS / 1e6,
+        "mode": mode, "phase": phase, "release_cache": releaseCache, "commit_limit": commitLimit, "fixture_files": count, "elapsed_s": elapsed, "cpu_ms": cpuNS / 1e6,
         "process_read_bytes": end.ri_diskio_bytesread - begin.ri_diskio_bytesread,
         "process_write_bytes": end.ri_diskio_byteswritten - begin.ri_diskio_byteswritten,
         "billed_cpu_energy_nj": end.ri_billed_energy - begin.ri_billed_energy, "process_logical_write_bytes": end.ri_logical_writes - begin.ri_logical_writes, "end_footprint_bytes": end.ri_phys_footprint,
@@ -87,14 +90,32 @@ func stage(_ paths: [URL], epoch: String, revalidate: Bool = false) throws {
 func drain() throws -> Int {
     var n = 0
     while true {
-        let jobs = try store.nextContentJobs(certifiedOnly: true)
+        let jobs = try store.nextContentJobs(limit: commitLimit, certifiedOnly: true)
         if jobs.isEmpty { return n }
         // Aggregate phase costs across batches without logging or statting per file.
-        let session = FileContentReader.Session()
-        let updates = try jobs.map { FileSearchIndex.ContentUpdate(job: $0, result: try session.readResult($0)) }
+        var updates: [FileSearchIndex.ContentUpdate] = []
+        var session = FileContentReader.Session()
+        var bytes = 0
+        let started = ProcessInfo.processInfo.systemUptime
+        for job in jobs {
+            if !updates.isEmpty && (bytes >= FileContentPacing.softBodyByteLimit
+                || ProcessInfo.processInfo.systemUptime - started >= FileContentPacing.softReadSeconds) { break }
+            if updates.count.isMultiple(of: FileContentPacing.readLimit), !updates.isEmpty {
+                session = FileContentReader.Session()
+            }
+            let result = try session.readResult(job)
+            bytes += result.body.utf8.count
+            updates.append(.init(job: job, result: result))
+        }
+        if updates.count > FileContentPacing.readLimit {
+            for (index, update) in updates.enumerated() {
+                if index.isMultiple(of: FileContentPacing.readLimit) { session = FileContentReader.Session() }
+                try session.validateForCommit(update)
+            }
+        }
         try store.applyContent(updates)
         if releaseCache { store.releaseCachedPages() }
-        n += jobs.count
+        n += updates.count
     }
 }
 for file in files { try Data(body.utf8).write(to: file) }

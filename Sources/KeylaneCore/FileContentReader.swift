@@ -252,6 +252,41 @@ public enum FileContentReader {
             }
         }
 
+        /// Recheck a result after an extended batch waited to commit. This
+        /// only accepts a previously opened, verified local body. It never
+        /// extracts text or opens an unverified/skipped cloud item.
+        public func validateForCommit(_ update: FileSearchIndex.ContentUpdate, cancelled: () -> Bool = { false }) throws {
+            guard update.requiresCommitVerification else { return }
+            let job = update.job
+            guard let proof = job.proof, proof.file.isKnown, proof.root.isKnown else { throw Failure.unproved }
+            guard !cancelled() else { throw Failure.cancelled }
+            guard Self.valid(job.path), Self.valid(job.root) else { throw Failure.unsafePath }
+            let path = LocalFilePath.systemCanonical(job.path)
+            let scope = LocalFilePath.systemCanonical(job.root)
+            guard path != scope, FileSearchLocation.contains(path, in: scope) else { throw Failure.changed }
+            guard let slash = path.lastIndex(of: "/") else { throw Failure.unsafePath }
+            let folder = slash == path.startIndex ? "/" : String(path[..<slash])
+            let leaf = String(path[path.index(after: slash)...])
+            let parent = Darwin.open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
+            guard parent >= 0 else { throw posixFailure() }
+            defer { close(parent) }
+            var named = stat()
+            guard fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) == 0 else { throw posixFailure() }
+            guard named.st_mode & S_IFMT == S_IFREG, named.st_flags & UInt32(SF_DATALESS) == 0,
+                  Proof(root: proof.root, file: named) == proof else { throw Failure.changed }
+            // Access-only recheck: an already verified file cannot be
+            // downloaded or re-read here. File and scope must still match
+            // even if a directory was moved between these calls.
+            guard faccessat(parent, leaf, R_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0 else { throw posixFailure() }
+            var rootNow = stat()
+            guard lstat(scope, &rootNow) == 0, rootNow.st_mode & S_IFMT == S_IFDIR,
+                  rootNow.st_flags & UInt32(SF_DATALESS) == 0, Identity(rootNow) == proof.root,
+                  Self.matchesPath(parent, folder), fstatat(parent, leaf, &named, AT_SYMLINK_NOFOLLOW) == 0,
+                  named.st_flags & UInt32(SF_DATALESS) == 0, Proof(root: proof.root, file: named) == proof
+            else { throw Failure.changed }
+            guard !cancelled() else { throw Failure.cancelled }
+        }
+
         private static func canReadLocalBody(path: String, entry: stat, externalVolumes: Bool) throws -> Bool {
             // For ordinary local files Foundation may omit the iCloud
             // key. Require positively known local regular-file metadata

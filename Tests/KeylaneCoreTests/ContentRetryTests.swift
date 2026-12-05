@@ -249,6 +249,8 @@ final class ContentRetryTests: XCTestCase {
         XCTAssertEqual(FileContentPacing.delay(batchSeconds: 0.4, foreground: false, lowPower: false), 1.2, accuracy: 0.0001)
         XCTAssertEqual(FileContentPacing.delay(batchSeconds: 0.4, foreground: true, lowPower: false), 0.4)
         XCTAssertEqual(FileContentPacing.delay(batchSeconds: 0.4, foreground: true, lowPower: true), 2)
+        XCTAssertEqual(FileContentPacing.delay(batchSeconds: 0.01, foreground: false, lowPower: false, jobs: 32), 1)
+        XCTAssertEqual(FileContentPacing.delay(batchSeconds: 0.01, foreground: false, lowPower: true, jobs: 32), 2)
     }
 
     func testNativeUnreadableFileClassifiesAsPermission() throws {

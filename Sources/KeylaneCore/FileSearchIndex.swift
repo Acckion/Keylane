@@ -387,9 +387,9 @@ public final class FileSearchIndex {
         try nextContentJobs(limit: 1, now: now).first
     }
 
-    public func nextContentJobs(limit: Int = 8, now: Date = Date(), certifiedOnly: Bool = false) throws -> [ContentJob] {
+    public func nextContentJobs(limit: Int = FileContentPacing.readLimit, now: Date = Date(), certifiedOnly: Bool = false) throws -> [ContentJob] {
         let certified = certifiedOnly ? " AND proof IS NOT NULL" : ""
-        let s = try statement("SELECT path,token,root,modified,revision,proof FROM file_content_queue WHERE ready>=0 AND ready<=?" + certified + " ORDER BY ready,rowid LIMIT ?", [String(now.timeIntervalSince1970), String(max(1, min(8, limit)))])
+        let s = try statement("SELECT path,token,root,modified,revision,proof FROM file_content_queue WHERE ready>=0 AND ready<=?" + certified + " ORDER BY ready,rowid LIMIT ?", [String(now.timeIntervalSince1970), String(max(1, min(FileContentPacing.commitLimit, limit)))])
         defer { sqlite3_finalize(s) }
         var jobs: [ContentJob] = []
         while true {
@@ -436,6 +436,7 @@ public final class FileSearchIndex {
         public let body: String?
         public let failure: ContentFailure
         fileprivate let verifiedRead: Bool
+        var requiresCommitVerification: Bool { verifiedRead }
         public init(job: ContentJob, body: String?, failure: ContentFailure = .transient, parkUntilScan: Bool = false) {
             self.job = job; self.body = body; self.failure = parkUntilScan ? .unsafePath : failure
             self.verifiedRead = false
@@ -452,7 +453,7 @@ public final class FileSearchIndex {
 
     /// One bounded batch shares a WAL commit; extraction has already finished.
     @discardableResult public func applyContent(_ updates: [ContentUpdate], isCancelled: () -> Bool = { false }) throws -> Bool {
-        precondition(updates.count <= 8)
+        precondition(updates.count <= FileContentPacing.commitLimit)
         var applied = false
         try transaction {
             for update in updates {
