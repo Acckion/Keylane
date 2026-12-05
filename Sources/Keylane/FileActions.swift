@@ -55,8 +55,15 @@ final class FileActionsModel: ObservableObject {
     }
     func chooseApplication() {
         let panel = Self.applicationPicker()
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        selectApplication(url)
+        let ticket = generation
+        let selection: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, ticket == self.generation, response == .OK, let url = panel.url else { return }
+            self.selectApplication(url)
+        }
+        if let parent = NSApp.keyWindow {
+            guard parent.attachedSheet == nil else { return }
+            panel.beginSheetModal(for: parent, completionHandler: selection)
+        } else { selection(panel.runModal()) }
     }
     func selectApplication(_ url: URL) {
         if !applications.contains(url) { applications.append(url) }
@@ -163,6 +170,11 @@ final class FileActionsWindow: NSObject, NSWindowDelegate {
             }
         }
         if let window {
+            // Desktop shelves float at the popup level. Keep their explicit action
+            // window above them, but never carry that level over to other owners.
+            if case .dropShelf? = owner {
+                window.level = NSWindow.Level(rawValue: FloatingWindowVisibility.panelLevel.rawValue + 1)
+            } else { window.level = .normal }
             onActivate?(window)
             window.makeKeyAndOrderFront(nil)
         }
