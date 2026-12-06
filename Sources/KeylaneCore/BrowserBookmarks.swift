@@ -23,12 +23,57 @@ package enum BookmarkBrowser: String, CaseIterable, Sendable {
 }
 
 package struct BrowserBookmark: Identifiable, Equatable, Sendable {
-    package let id: String
+    // Store-qualified IDs are retained as aliases when the same link is in two stores.
+    fileprivate var persistentIDs: Set<String>
+    fileprivate let snapshotID = UUID()
+    package var id: String { persistentIDs.min() ?? "snapshot/\(snapshotID)" }
     package let browser: BookmarkBrowser
     package let profile: String?
     package let title: String
     package let url: URL
     package let folder: String
+}
+
+/// One snapshot owns both the displayed rows and the target of Open and Copy.
+package struct BrowserBookmarkSelection: Equatable {
+    package private(set) var results: [BrowserBookmark] = []
+    package private(set) var selectedID: String?
+
+    package init() {}
+
+    package func target(expectedID: String? = nil) -> BrowserBookmark? {
+        guard let selectedID, expectedID == nil || expectedID == selectedID else { return nil }
+        return results.first { $0.id == selectedID }
+    }
+
+    package mutating func select(_ id: String) {
+        selectedID = results.first { $0.id == id }?.id
+    }
+
+    package mutating func replace(with matches: [BrowserBookmark], reset: Bool) {
+        let previous = target()
+        results = matches
+        if reset {
+            selectedID = matches.first?.id
+        } else if let previous, !previous.persistentIDs.isEmpty {
+            let candidates = matches.filter {
+                !$0.persistentIDs.isDisjoint(with: previous.persistentIDs)
+            }
+            // An edited destination or a split deduplication group needs an explicit selection.
+            selectedID = candidates.count == 1 && candidates[0].url == previous.url ? candidates[0].id : nil
+        } else {
+            selectedID = nil
+        }
+    }
+
+    package mutating func move(_ delta: Int) {
+        guard !results.isEmpty, delta != 0 else { return }
+        guard let selectedID, let index = results.firstIndex(where: { $0.id == selectedID }) else {
+            self.selectedID = (delta > 0 ? results.first : results.last)?.id
+            return
+        }
+        self.selectedID = results[(index + delta % results.count + results.count) % results.count].id
+    }
 }
 
 package struct BrowserBookmarkCatalog: Sendable {
@@ -54,7 +99,8 @@ package struct BrowserBookmarkCatalog: Sendable {
 
     package static func load(library: URL) -> Self {
         var result = Self()
-        var seen = Set<String>()
+        var bookmarks: [BrowserBookmark] = []
+        var positions: [String: Int] = [:]
         for browser in BookmarkBrowser.allCases where !Task.isCancelled {
             let root = library.appendingPathComponent(browser.dataDirectory, isDirectory: true)
             do {
@@ -83,7 +129,12 @@ package struct BrowserBookmarkCatalog: Sendable {
                             // A local and an account store can contain the same bookmark.
                             let key = [browser.rawValue, profile ?? "", row.title, row.folder, row.url.absoluteString]
                                 .map { "\($0.utf8.count):\($0)" }.joined()
-                            if seen.insert(key).inserted { result.entries.append(SearchEntry(row)) }
+                            if let index = positions[key] {
+                                bookmarks[index].persistentIDs.formUnion(row.persistentIDs)
+                            } else {
+                                positions[key] = bookmarks.count
+                                bookmarks.append(row)
+                            }
                         }
                     } catch {
                         if browser != .safari, Self.isMissing(error), Self.hasEncryptedStore(for: file) {
@@ -95,6 +146,7 @@ package struct BrowserBookmarkCatalog: Sendable {
                 }
             } catch { result.record(error, browser: browser) }
         }
+        result.entries = bookmarks.map(SearchEntry.init)
         return result
     }
 
@@ -167,7 +219,7 @@ package struct BrowserBookmarkCatalog: Sendable {
             roots = folders.keys.sorted().compactMap { folders[$0] }
         }
         var bookmarks: [BrowserBookmark] = []
-        func visit(_ node: Node, folder: [String], path: String, depth: Int) {
+        func visit(_ node: Node, folder: [String], depth: Int) {
             guard depth <= 64, !Task.isCancelled else { return }
             let safari = browser == .safari
             let isFolder = safari ? node["WebBookmarkType"] as? String == "WebBookmarkTypeList" : node["type"] as? String == "folder"
@@ -175,20 +227,29 @@ package struct BrowserBookmarkCatalog: Sendable {
             if isFolder, let children = node[safari ? "Children" : "children"] as? [Node] {
                 let name = node[safari ? "Title" : "name"] as? String ?? ""
                 let next = name.isEmpty ? folder : folder + [name]
-                for (index, child) in children.enumerated() {
-                    visit(child, folder: next, path: path + "." + String(index), depth: depth + 1)
+                for child in children {
+                    visit(child, folder: next, depth: depth + 1)
                 }
             } else if isLink, let value = node[safari ? "URLString" : "url"] as? String,
                       let url = URL(string: value), let host = url.host, !host.isEmpty,
                       ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.user == nil, url.password == nil {
                 let name = (safari ? (node["URIDictionary"] as? Node)?["title"] as? String : node["name"] as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let id = [browser.rawValue, profile ?? "", store, path].joined(separator: "/")
-                bookmarks.append(.init(id: id, browser: browser, profile: profile, title: name.isEmpty ? host : name,
+                // Old Chromium numeric IDs may be reassigned. Only durable UUIDs
+                // are eligible for restoring a selection across reads.
+                let uuid = (node[safari ? "WebBookmarkUUID" : "guid"] as? String).flatMap(UUID.init(uuidString:))
+                let identity = uuid.map { [browser.rawValue, profile ?? "", store, $0.uuidString].joined(separator: "/") }
+                bookmarks.append(.init(persistentIDs: Set(identity.map { [$0] } ?? []),
+                                       browser: browser, profile: profile, title: name.isEmpty ? host : name,
                                        url: url, folder: folder.joined(separator: " › ")))
             }
         }
-        for (index, node) in roots.enumerated() { visit(node, folder: [], path: String(index), depth: 0) }
+        for node in roots { visit(node, folder: [], depth: 0) }
+        let identities = bookmarks.flatMap(\.persistentIDs)
+        let counts = identities.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+        for index in bookmarks.indices {
+            bookmarks[index].persistentIDs = bookmarks[index].persistentIDs.filter { counts[$0] == 1 }
+        }
         return bookmarks
     }
 }

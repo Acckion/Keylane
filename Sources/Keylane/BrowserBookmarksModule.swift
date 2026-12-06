@@ -17,7 +17,7 @@ enum BrowserBookmarksModule {
         let page = LauncherPage(id: pageID, placeholder: "搜索标题、网址或文件夹…", badge: ("浏览器书签", "bookmark"),
             contentPlacement: .underChrome, content: { AnyView(BrowserBookmarksView(controller: controller)) },
             queryChanged: { controller.query = $0 }, leave: controller.close,
-            move: controller.move, submit: controller.open,
+            move: controller.move, submit: { controller.open() },
             actionSelectionID: { controller.selected?.id }, actionContextTitle: { controller.selected?.title },
             primaryTitle: { controller.selected.map { "在 \($0.browser.rawValue) 中打开" } ?? "打开书签" },
             primaryEnabled: { controller.selected != nil },
@@ -25,14 +25,13 @@ enum BrowserBookmarksModule {
                 var actions: [LauncherAction] = []
                 if let bookmark = controller.selected {
                     actions.append(.init(id: "bookmark-open", title: "在 \(bookmark.browser.rawValue) 中打开",
-                                         icon: "arrow.up.forward.app", perform: controller.open))
+                                         icon: "arrow.up.forward.app", perform: { controller.open(expectedID: bookmark.id) }))
                     actions.append(.init(id: "bookmark-copy-url", title: "复制网址", icon: "doc.on.doc",
-                                         shortcut: .init("c", modifiers: .command), perform: controller.copy))
+                                         shortcut: .init("c", modifiers: .command), perform: { controller.copy(expectedID: bookmark.id) }))
                 }
                 return actions + [refresh]
             },
-            updates: Publishers.Merge(ViewObservation.changes(controller.$results),
-                                      ViewObservation.changes(controller.$selectedID)).eraseToAnyPublisher(),
+            updates: ViewObservation.changes(controller.$selection),
             enter: { controller.query = $0; controller.refresh(); return nil }, resume: controller.refresh,
             typeFilterWidth: 120,
             typeFilter: { [weak model] open in
@@ -50,13 +49,14 @@ enum BrowserBookmarksModule {
 private final class BrowserBookmarksController: ObservableObject {
     @Published var query = "" { didSet { if query != oldValue { updateResults(reset: true) } } }
     @Published var browserFilter = "" { didSet { if browserFilter != oldValue { updateResults(reset: true) } } }
-    @Published private(set) var results: [BrowserBookmark] = []
+    @Published private(set) var selection = BrowserBookmarkSelection()
+    var results: [BrowserBookmark] { selection.results }
     @Published private(set) var issues: [BookmarkBrowser: BrowserBookmarkCatalog.Issue] = [:]
     @Published private(set) var loading = false
-    @Published var selectedID: String?
+    private var hasLoaded = false
     private var catalog = BrowserBookmarkCatalog()
     private var refreshTask: Task<Void, Never>?
-    var selected: BrowserBookmark? { results.first { $0.id == selectedID } ?? results.first }
+    var selected: BrowserBookmark? { selection.target() }
 
     func refresh() {
         refreshTask?.cancel()
@@ -68,7 +68,8 @@ private final class BrowserBookmarksController: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             self.catalog = catalog
             self.issues = catalog.issues
-            self.updateResults(reset: false)
+            self.updateResults(reset: !self.hasLoaded)
+            self.hasLoaded = true
             self.loading = false
             self.refreshTask = nil
         }
@@ -78,26 +79,22 @@ private final class BrowserBookmarksController: ObservableObject {
         refreshTask?.cancel()
         refreshTask = nil
         catalog = .init()
-        results = []
+        selection = .init()
+        hasLoaded = false
         issues = [:]
-        selectedID = nil
         loading = false
     }
 
     private func updateResults(reset: Bool) {
         let matches = catalog.search(query, browser: BookmarkBrowser(rawValue: browserFilter))
-        let keepSelection = !reset && matches.contains { $0.id == selectedID }
-        results = matches
-        if !keepSelection { selectedID = matches.first?.id }
+        selection.replace(with: matches, reset: reset)
     }
 
-    func move(_ delta: Int) {
-        guard let selected, let index = results.firstIndex(of: selected), !results.isEmpty else { return }
-        selectedID = results[(index + delta + results.count) % results.count].id
-    }
+    func select(_ id: String) { selection.select(id) }
+    func move(_ delta: Int) { selection.move(delta) }
 
-    func open() {
-        guard let bookmark = selected else { return }
+    func open(expectedID: String? = nil) {
+        guard let bookmark = selection.target(expectedID: expectedID) else { return }
         guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bookmark.browser.bundleIdentifier) else {
             (NSApp.delegate as? Delegate)?.showLauncherFeedback("找不到 \(bookmark.browser.rawValue)", style: .failure)
             return
@@ -112,8 +109,8 @@ private final class BrowserBookmarksController: ObservableObject {
         }
     }
 
-    func copy() {
-        guard let bookmark = selected else { return }
+    func copy(expectedID: String) {
+        guard let bookmark = selection.target(expectedID: expectedID) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(bookmark.url.absoluteString, forType: .string)
         (NSApp.delegate as? Delegate)?.showLauncherFeedback("已复制网址", style: .success)
@@ -150,7 +147,7 @@ private struct BrowserBookmarksView: View {
                 }
                 SelectableResultList(selection: selected?.id, query: controller.query, firstResult: controller.results.first?.id) {
                     ForEach(controller.results) { row in
-                        ResultListButton(id: row.id, action: { controller.selectedID = row.id }) {
+                        ResultListButton(id: row.id, action: { controller.select(row.id) }) {
                             ResultListRow(selected: row.id == selected?.id) {
                                 SettingsIcon(symbol: "bookmark")
                             } content: {

@@ -59,6 +59,138 @@ final class BrowserBookmarkTests: XCTestCase {
         XCTAssertEqual(catalog.search("").map(\.title), ["Keeps working"])
     }
 
+    func testRefreshKeepsTheOpenAndCopyTargetThroughInsertionAndReorder() throws {
+        let root = try temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = leaf("A"), b = leaf("B"), x = leaf("X")
+        try writeChromium([a, b], in: root)
+        var selection = BrowserBookmarkSelection()
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: true)
+        let initial = try XCTUnwrap(selection.results.last)
+        selection.select(initial.id)
+        for rows in [[x, a, b], [b, x, a]] {
+            try writeChromium(rows, in: root)
+            selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: false)
+            XCTAssertEqual(selection.target()?.url.absoluteString, "https://example.com/B")
+            XCTAssertEqual(selection.target(expectedID: initial.id)?.url.absoluteString, "https://example.com/B")
+        }
+        try writeChromium([a, x], in: root)
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: false)
+        XCTAssertNil(selection.target())
+        XCTAssertNil(selection.target(expectedID: initial.id))
+        XCTAssertEqual(selection.results.count, 2)
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: false)
+        XCTAssertNil(selection.target(), "A later refresh must not choose a replacement")
+        selection.move(1)
+        XCTAssertEqual(selection.target()?.title, "A", "Explicit navigation can select a new target")
+
+        var edited = a
+        edited["url"] = "https://example.com/edited"
+        try writeChromium([edited, x], in: root)
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: false)
+        XCTAssertNil(selection.target(), "Even a matching GUID must not inherit a changed destination")
+
+        var legacy = a
+        legacy["guid"] = nil
+        legacy["id"] = "7"
+        try writeChromium([legacy], in: root)
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: true)
+        let legacyID = try XCTUnwrap(selection.target()).id
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: false)
+        XCTAssertNil(selection.target(expectedID: legacyID), "Legacy numeric IDs may be reassigned")
+        XCTAssertNil(selection.target())
+    }
+
+    func testPersistentIdentityIsScopedToBrowserProfileAndStore() throws {
+        let root = try temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let guid = UUID().uuidString
+        let same = leaf("Same", guid: guid)
+        try writeChromium([same], in: root)
+        try writeChromium([same], profile: "Profile 2", in: root)
+        try writeChromium([same], rootPath: "Application Support/Microsoft Edge", in: root)
+        var selection = BrowserBookmarkSelection()
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: true)
+        XCTAssertEqual(Set(selection.results.map(\.id)).count, 3)
+        let original = try XCTUnwrap(selection.target())
+        XCTAssertEqual(original.profile, "Default")
+        try writeChromium([], in: root)
+        // Even the same GUID and URL in a different store is not the old entry
+        // unless the stores were observed together as duplicates.
+        try writeChromium([same], store: "AccountBookmarks", in: root)
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: false)
+        XCTAssertNil(selection.target())
+    }
+
+    func testDualStoreDedupRetainsTheSurvivingAliasButRejectsSplit() throws {
+        let root = try temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = leaf("Same"), account = leaf("Same")
+        try writeChromium([local], in: root)
+        try writeChromium([account], store: "AccountBookmarks", in: root)
+        var selection = BrowserBookmarkSelection()
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: true)
+        let original = try XCTUnwrap(selection.target())
+        XCTAssertEqual(selection.results.count, 1)
+        try writeChromium([], store: "AccountBookmarks", in: root)
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: false)
+        let survivor = try XCTUnwrap(selection.target())
+        XCTAssertEqual(survivor.url, original.url)
+        XCTAssertNil(selection.target(expectedID: original.id), "A stale menu does not act on a changed row ID")
+        XCTAssertEqual(selection.target(expectedID: survivor.id)?.url, original.url)
+
+        try writeChromium([account], store: "AccountBookmarks", in: root)
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: false)
+        var moved = account
+        moved["url"] = "https://example.com/different"
+        try writeChromium([moved], store: "AccountBookmarks", in: root)
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: false)
+        XCTAssertEqual(selection.results.count, 2)
+        XCTAssertNil(selection.target(), "A formerly merged selection cannot choose between two destinations")
+    }
+
+    func testSafariUUIDSurvivesRefreshButOldOrAmbiguousIDsDoNot() throws {
+        let root = try temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let uuid = UUID().uuidString
+        let stable = ["WebBookmarkType": "WebBookmarkTypeLeaf", "WebBookmarkUUID": uuid,
+                      "URLString": "https://example.org/kept"]
+        let old = ["WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "https://example.org/old"]
+        func save(_ children: [[String: String]]) throws {
+            try write(PropertyListSerialization.data(fromPropertyList: ["Children": children], format: .binary, options: 0),
+                      to: "Safari/Bookmarks.plist", in: root)
+        }
+        var selection = BrowserBookmarkSelection()
+        try save([stable, old])
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: true)
+        let initial = try XCTUnwrap(selection.target())
+        try save([old, stable])
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: false)
+        XCTAssertEqual(selection.target(expectedID: initial.id)?.url, initial.url)
+        let legacy = try XCTUnwrap(selection.results.first)
+        selection.select(legacy.id)
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: false)
+        XCTAssertNil(selection.target(), "A legacy record cannot inherit selection even at the same location")
+        XCTAssertFalse(selection.results.contains { $0.id == legacy.id })
+        selection.select(initial.id)
+        var duplicate = stable
+        duplicate["URLString"] = "https://example.org/ambiguous"
+        try save([stable, duplicate])
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search(""), reset: false)
+        XCTAssertNil(selection.target())
+        XCTAssertEqual(Set(selection.results.map(\.id)).count, 2)
+    }
+
+    private func leaf(_ title: String, guid: String = UUID().uuidString) -> [String: String] {
+        ["type": "url", "guid": guid, "name": title, "url": "https://example.com/" + title]
+    }
+
+    private func writeChromium(_ children: [[String: String]], rootPath: String = "Application Support/Google/Chrome",
+                               profile: String = "Default", store: String = "Bookmarks", in root: URL) throws {
+        let document = ["roots": ["bookmark_bar": ["type": "folder", "children": children] as [String: Any]]]
+        try write(JSONSerialization.data(withJSONObject: document), to: [rootPath, profile, store].joined(separator: "/"), in: root)
+    }
+
     private func temporaryLibrary() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
