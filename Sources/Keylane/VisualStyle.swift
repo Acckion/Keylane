@@ -9,6 +9,7 @@ enum VisualStyle {
     static let launcherCornerRadius: CGFloat = 28
     static let launcherControlDiameter: CGFloat = 36
     static let launcherWidth: CGFloat = 760
+    static let launcherExpandedHeight: CGFloat = 470
     static let launcherEdgeInset: CGFloat = 10
     static let launcherTopInset: CGFloat = 61
     static let launcherBottomInset: CGFloat = 52
@@ -58,31 +59,68 @@ final class LauncherGlassView: NSGlassEffectView {
 /// Overlay content may be clipped, but the material's optical rim must not be
 /// clipped by an enclosing layer. Compact and expanded Launcher share this host.
 final class LauncherGlassHostView: NSView {
-    let glass = LauncherGlassView(frame: .zero)
+    lazy var glass = LauncherGlassView(frame: .zero)
+    private let contentClip = NSView()
+    private let includesGlass: Bool
+    private let canvasWidth: NSLayoutConstraint?
+    private let canvasHeight: NSLayoutConstraint?
 
-    init(content: NSView) {
+    init(content: NSView, canvasSize: NSSize? = nil, includesGlass: Bool = true) {
+        self.includesGlass = includesGlass
+        canvasWidth = canvasSize.map { content.widthAnchor.constraint(equalToConstant: $0.width) }
+        canvasHeight = canvasSize.map { content.heightAnchor.constraint(equalToConstant: $0.height) }
         super.init(frame: .zero)
-        // The glass owns its rounded shape; an additional rounded parent mask
-        // cuts off the system's edge highlight at the same boundary.
+        // Keep any separate native backdrop out of the foreground clip.
+        // The clip tracks native bounds while the fixed-size canvas stays top-aligned.
         wantsLayer = true
         layer?.masksToBounds = false
-        let contentClip = NSView()
         contentClip.wantsLayer = true
-        contentClip.layer?.cornerRadius = VisualStyle.launcherCornerRadius
+        contentClip.layer?.cornerRadius = cornerRadius(canvasWidth: canvasSize?.width)
         contentClip.layer?.cornerCurve = .continuous
         contentClip.layer?.masksToBounds = true
-        addSubview(glass)
+        if includesGlass { addSubview(glass) }
         addSubview(contentClip)
         contentClip.addSubview(content)
-        for (child, parent) in [(glass as NSView, self), (contentClip, self), (content, contentClip)] {
+        for child in subviews {
             child.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                child.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
-                child.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
-                child.topAnchor.constraint(equalTo: parent.topAnchor),
-                child.bottomAnchor.constraint(equalTo: parent.bottomAnchor)
+                child.leadingAnchor.constraint(equalTo: self.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: self.trailingAnchor),
+                child.topAnchor.constraint(equalTo: self.topAnchor),
+                child.bottomAnchor.constraint(equalTo: self.bottomAnchor)
             ])
         }
+        // Clip and native glass follow the window. The hosting view stays top-aligned
+        // at the final viewport height, so an intermediate resize does not resize its list.
+        content.translatesAutoresizingMaskIntoConstraints = false
+        if let canvasWidth, let canvasHeight {
+            NSLayoutConstraint.activate([
+                content.centerXAnchor.constraint(equalTo: contentClip.centerXAnchor),
+                content.topAnchor.constraint(equalTo: contentClip.topAnchor),
+                canvasWidth, canvasHeight
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                content.leadingAnchor.constraint(equalTo: contentClip.leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: contentClip.trailingAnchor),
+                content.topAnchor.constraint(equalTo: contentClip.topAnchor),
+                content.bottomAnchor.constraint(equalTo: contentClip.bottomAnchor)
+            ])
+        }
+    }
+
+    private func cornerRadius(canvasWidth: CGFloat?) -> CGFloat {
+        if includesGlass { return VisualStyle.launcherCornerRadius }
+        let scale = (canvasWidth ?? VisualStyle.launcherWidth) / VisualStyle.launcherWidth
+        return VisualStyle.launcherTopInset / 2 * scale
+    }
+
+    func setCanvasSize(_ size: NSSize) {
+        if canvasWidth?.constant != size.width {
+            contentClip.layer?.cornerRadius = cornerRadius(canvasWidth: size.width)
+        }
+        if let canvasWidth, canvasWidth.constant != size.width { canvasWidth.constant = size.width }
+        if let canvasHeight, canvasHeight.constant != size.height { canvasHeight.constant = size.height }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

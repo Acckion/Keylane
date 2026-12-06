@@ -23,12 +23,16 @@ let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 760, height: 61
 window.isReleasedWhenClosed = false
 window.isOpaque = false; window.backgroundColor = .clear
 let hosting = NSHostingView(rootView:
-    CompactLauncherBar(model: model, separation: 1, interactive: true, glassOpacity: 1) {
+    CompactLauncherBar(model: model, separation: 1, interactive: true) {
         TextField("搜索应用、文件和命令…", text: .constant(""))
             .textFieldStyle(.plain).padding(.horizontal, 19).frame(height: 61)
-    })
+    }
+    .background { LauncherGlassSurface(separation: 1, interactive: true, height: VisualStyle.launcherTopInset) }
+    .frame(width: VisualStyle.launcherWidth, height: VisualStyle.launcherExpandedHeight, alignment: .top))
 hosting.sizingOptions = []
-window.contentView = hosting
+let compactHost = LauncherGlassHostView(content: hosting,
+    canvasSize: NSSize(width: VisualStyle.launcherWidth, height: VisualStyle.launcherExpandedHeight), includesGlass: false)
+window.contentView = compactHost
 window.makeKeyAndOrderFront(nil)
 pump(0.2)
 for (index, shortcut) in CompactLauncherShortcut.allCases.enumerated() {
@@ -85,13 +89,21 @@ for theme in [ThemeDefinition.builtins[0], ThemeDefinition.builtins[1], ThemeDef
     let scheme: ColorScheme = theme.appearance == .dark ? .dark : .light
     window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
     do {
-        let view = CompactLauncherBar(model: model, separation: 1, interactive: true, glassOpacity: 1) { Color.clear }
+        let view = CompactLauncherBar(model: model, separation: 1, interactive: true) { Color.clear }
+            .background { LauncherGlassSurface(separation: 1, interactive: true, height: 61) }
             .keylaneTheme(store: store, backgroundOpacity: 0)
             .environment(\.colorScheme, scheme)
         let image = bitmap(view, height: 61)
-        for gap in [CGPoint(x: 557, y: 8), CGPoint(x: 626, y: 8), CGPoint(x: 695, y: 8)] {
-            precondition(color(image, gap.x, gap.y).alphaComponent < 0.05,
-                         "Compact gap became opaque: \(theme.name), \(gap)")
+        let geometry = CompactLauncherButtonGeometry.self
+        let midline = geometry.diameter / 2
+        let halfGap = (geometry.pitch - geometry.diameter) / 2
+        for index in CompactLauncherShortcut.allCases.indices {
+            let x = geometry.offset(for: index) - halfGap
+            // The closest edges meet at the midline, where a glass bridge is most visible.
+            for y: CGFloat in [8, midline] {
+                precondition(color(image, x, y).alphaComponent < 0.05,
+                             "Compact gap became opaque: \(theme.name), (\(x), \(y))")
+            }
         }
         if !theme.usesSystemMaterial {
             for x: CGFloat in [150, 591.5, 660.5, 729.5] {
@@ -132,5 +144,78 @@ for theme in [ThemeDefinition.builtins[0], ThemeDefinition.builtins[1], ThemeDef
         }
     }
 }
+// Snapshot the actual shared surface across the handoff and at full height.
+// Check a clear corner and continuous fill down the center of the material.
+for height: CGFloat in [61, 90, 210, 470] {
+    let image = bitmap(LauncherGlassSurface(separation: 0, interactive: false, height: height)
+        .environment(\.keylaneTheme, ThemeDefinition.builtins[2]), height: height)
+    precondition(color(image, 2, 2, height: height).alphaComponent < 0.05)
+    for fraction: CGFloat in [0.25, 0.5, 0.75] {
+        precondition(color(image, 380, height * fraction, height: height).alphaComponent > 0.8,
+                     "Launcher surface lost its fill while growing")
+    }
+}
 window.orderOut(nil)
 print("PASS compact theme backgrounds: default dark/light, harbor/forest, transparent gaps, visible surfaces, clickable shortcuts, reduced transparency, and expanded reveal")
+
+
+// Replay the same native window-height steps through both hosting arrangements.
+// A fixed canvas must retain its size and top anchor, while the real window and glass resize.
+struct ResizeFixture: View {
+    var body: some View {
+        ScrollView {
+            LazyVStack {
+                ForEach(0..<300) { index in
+                    Label("Synthetic result \(index)", systemImage: "doc")
+                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                }
+            }
+        }
+    }
+}
+func compareViewport(fixed: Bool, scale: CGFloat) {
+    let width = VisualStyle.launcherWidth * scale
+    let height = VisualStyle.launcherExpandedHeight * scale
+    let fixtureWindow = NSWindow(contentRect: NSRect(x: 100, y: 100, width: width, height: height),
+                                 styleMask: [.borderless], backing: .buffered, defer: false)
+    let content = NSHostingView(rootView: ResizeFixture())
+    content.sizingOptions = []
+    let host = LauncherGlassHostView(content: content,
+        canvasSize: fixed ? NSSize(width: width, height: height) : nil, includesGlass: !fixed)
+    fixtureWindow.contentView = host
+    fixtureWindow.orderFront(nil)
+    defer { fixtureWindow.orderOut(nil) }
+    let original = fixtureWindow.frame
+    var proposals: Set<CGFloat> = []
+    for step in Array(0...30) + Array((0..<30).reversed()) {
+        let visible = (61 + CGFloat(step) * 409 / 30) * scale
+        fixtureWindow.setFrame(NSRect(x: original.minX, y: original.maxY - visible, width: width, height: visible), display: false)
+        host.layoutSubtreeIfNeeded()
+        let canvas = content.convert(content.bounds, to: host)
+        precondition(abs(canvas.maxY - host.bounds.maxY) < 1, "canvas top drifted during resize")
+        if !fixed { precondition(abs(host.glass.frame.height - host.bounds.height) < 1, "native glass did not track window") }
+        else { precondition(host.glass.superview == nil, "Launcher unexpectedly mounted a second glass surface") }
+        precondition(abs(host.bounds.height - visible) < 1, "window hit bounds did not track resize")
+        if fixed {
+            let clip = content.superview!
+            precondition(clip.layer?.masksToBounds == true && abs(clip.bounds.height - visible) < 1,
+                         "The clip must track the native window throughout shrink and reveal")
+            precondition(abs((clip.layer?.cornerRadius ?? 0) - VisualStyle.launcherTopInset / 2 * scale) < 0.01,
+                         "Clip radius must match the scaled glass")
+            precondition(abs(canvas.width - width) < 1 && abs(canvas.height - height) < 1, "list viewport was resized")
+        }
+        proposals.insert(canvas.height)
+    }
+    precondition(fixed ? proposals.count == 1 : proposals.count == 31,
+                 "unexpected distinct sizes seen by SwiftUI: \(proposals.count)")
+    if fixed {
+        host.setCanvasSize(NSSize(width: width - 10, height: height - 10))
+        host.layoutSubtreeIfNeeded()
+        precondition(abs(content.bounds.height - (height - 10)) < 1, "scale changes must resize canvas")
+    }
+}
+for scale: CGFloat in [0.9, 1, 1.1] {
+    compareViewport(fixed: false, scale: scale)
+    compareViewport(fixed: true, scale: scale)
+}
+print("PASS native window reveal: 31 varying heights vs 1 fixed SwiftUI canvas at each of 3 scales")

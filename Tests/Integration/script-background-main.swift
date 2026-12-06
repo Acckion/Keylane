@@ -123,6 +123,26 @@ advance(1.8)
 precondition(scans == scansBeforeDisable)
 controller.enabled = true
 precondition(wait(5) { controller.entries.count == 3 && !controller.scanning })
+// Atomic swap means the configured path is never absent. A path-only
+// equality check must not keep the watcher bound to the retired directory.
+let swapped = base.appendingPathComponent("swap-staging", isDirectory: true)
+try FileManager.default.createDirectory(at: swapped, withIntermediateDirectories: false)
+try """
+#!/bin/sh
+# @raycast.schemaVersion 1
+# @raycast.title Atomic Replacement
+# @raycast.mode silent
+exit 0
+""".write(to: swapped.appendingPathComponent("atomic.sh"), atomically: true, encoding: .utf8)
+let streamStartsBeforeSwap = controller.testFolderWatchStarts
+precondition(renameatx_np(AT_FDCWD, root.path, AT_FDCWD, swapped.path, UInt32(RENAME_SWAP)) == 0)
+precondition(wait(5) { controller.entries.map(\.title) == ["Atomic Replacement"] && !controller.scanning })
+precondition(controller.testFolderWatchStarts > streamStartsBeforeSwap,
+             "same-path recovery did not create a new stream")
+try writeSilent("written after atomic replacement")
+precondition(wait(5) { controller.entries.contains { $0.title == "written after atomic replacement" } && !controller.scanning },
+             "watcher missed a write to the replacement directory at the same configured path")
+print("PASS real events after same-path atomic script root replacement")
 let original = base.appendingPathComponent("previous")
 try FileManager.default.moveItem(at: root, to: original)
 precondition(wait(5) { controller.entries.isEmpty && !controller.scanning })

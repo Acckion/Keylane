@@ -138,7 +138,7 @@ controller.startIndex(); wait("Stable index refresh") { !controller.indexing }
 RunLoop.current.run(until:Date().addingTimeInterval(0.2))
 precondition(emptyFrames == 0 && repeatedRefreshes == 0,"Unchanged query must not clear or republish the list")
 controller.search("不存在A"); controller.search("不存在B"); controller.search("作业")
-RunLoop.current.run(until:Date().addingTimeInterval(0.3))
+wait("Final query settles after superseded inputs") { !controller.isSearching && controller.lastPublishedQuery == "作业" }
 precondition(emptyFrames == 0 && results.first?.name == "作业-2.pdf")
 recordsRefresh = false
 controller.options.searchFromLauncher = true
@@ -146,9 +146,15 @@ precondition(!controller.indexing,"Launcher setting must not trigger a full inde
 precondition(try! JSONDecoder().decode(FileSearchOptions.self,from:prefs.data(forKey:"fileSearchOptions")!).searchFromLauncher)
 controller.search("预算 报告")
 wait("Multiple Chinese words") { results.count == 1 && results.first?.name == "报告 预算2026.txt" }
-controller.search("skip.log"); RunLoop.current.run(until:Date().addingTimeInterval(0.2)); precondition(results.isEmpty)
+controller.search("skip.log")
+// The controller deliberately keeps the last published rows during a new
+// search. Wait for this query, not a wall-clock sample of the previous one.
+wait("Ignored log query settles") { !controller.isSearching && controller.lastPublishedQuery == "skip.log" }
+precondition(results.isEmpty, "An ignored log must not appear in its settled query")
 controller.search("keep.log"); wait("Ignore negation") { results.first?.name == "keep.log" }
-controller.search("LOCAL CONTENT"); RunLoop.current.run(until:Date().addingTimeInterval(0.2)); precondition(results.isEmpty)
+controller.search("LOCAL CONTENT")
+wait("Body query settles before opting into content search") { !controller.isSearching && controller.lastPublishedQuery == "LOCAL CONTENT" }
+precondition(results.isEmpty, "A body-only query must not match before content search is enabled")
 controller.options.contentSearch = true
 wait("Opt-in content index") { !controller.indexing && results.first?.name == "报告 预算2026.txt" }
 controller.search("PDF DOCUMENT NEEDLE"); wait("PDF text extraction") { results.first?.name == "作业-2.pdf" }
@@ -485,6 +491,20 @@ controller.startRuntime()
 controller.startIndex()
 controller.search("runtime-restored")
 wait("File changed while disabled appears after restart") { !controller.indexing && results.first?.id == resumed.path }
+let drag = try controller.prepareFileDrag(resumed)
+precondition(drag.urls == [resumed])
+controller.removeScope(scope.path)
+do {
+    _ = try controller.prepareFileDrag(resumed)
+    preconditionFailure("Removed authorization must reject new drags even for a previously indexed row")
+} catch {}
+precondition(drag.urls == [resumed] && FileManager.default.fileExists(atPath: resumed.path),
+             "Removing a scope must not mutate a prepared source file")
+print("PASS removed scope rejects new file drags; prepared source remains unchanged (not OS authorization revocation)")
 controller.stopRuntime()
+do {
+    _ = try controller.prepareFileDrag(resumed)
+    preconditionFailure("Stopped file search must reject new drags")
+} catch {}
 blocked.stopRuntime()
 print("PASS file controller: stable refresh/no empty frames, stale-query cancellation, launcher preference, Chinese filename, multiple keywords, ignore/negation, opt-in text/PDF content, low-space pause, hidden files, ignore toggle, FSEvents refresh, real stats, offline retention/removal")

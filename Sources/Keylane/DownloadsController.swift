@@ -12,7 +12,8 @@ final class DownloadsController: ObservableObject {
     @Published private(set) var folder: ScreenshotScope?
     @Published var autoShelf: Bool { didSet { defaults.set(autoShelf, forKey: "downloads.autoShelf"); tracker.reset(); refresh() } }
     private let defaults: UserDefaults
-    private let watcher = FolderChangeWatcher()
+    private static let settleTime: TimeInterval = 2
+    private let watcher = FolderChangeWatcher(latency: 0.15)
     private var enabled = false
     private var task: Task<Void, Never>?
     private var retry: Task<Void, Never>?
@@ -21,6 +22,7 @@ final class DownloadsController: ObservableObject {
     private var revision = 0
     private var access: URL?
     var addToShelf: (([URL]) -> Bool)?
+    var addAutomaticallyToShelf: (([URL]) -> Bool)?
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         folder = defaults.data(forKey: "downloads.folder").flatMap { try? JSONDecoder().decode(ScreenshotScope.self, from: $0) }
@@ -93,16 +95,16 @@ final class DownloadsController: ObservableObject {
             self.task = nil
             switch outcome {
             case .success(let snapshot):
-                self.scanError = ""; self.files = snapshot; self.reconcileSelection()
-                let ready = self.tracker.update(snapshot)
-                if self.autoShelf, !ready.isEmpty {
-                    // Directories are browsable but their recursive contents may still be downloading.
-                    let urls = ready.filter { !$0.directory }.map(\.url)
-                    if !urls.isEmpty, self.addToShelf?(urls) != true { self.scanError = "自动加入失败，请先启用暂存架。文件仍保留在下载目录。" }
+                self.scanError = ""
+                // Directories are browsable but their recursive contents may still be downloading.
+                let ready = self.autoShelf ? self.tracker.update(snapshot.filter { !$0.directory }, settle: Self.settleTime) : []
+                if !ready.isEmpty {
+                    if self.addAutomaticallyToShelf?(ready.map(\.url)) != true { self.scanError = "自动加入失败，请先启用暂存架。文件仍保留在下载目录。" }
                 }
-                if self.tracker.needsRescan {
+                self.files = snapshot; self.reconcileSelection()
+                if let delay = self.tracker.nextRescanDelay(settleFor: { _ in Self.settleTime }) {
                     self.retry = Task { @MainActor [weak self] in
-                        do { try await Task.sleep(for: .milliseconds(2100)) } catch { return }
+                        do { try await Task.sleep(for: .seconds(min(2.1, delay + 0.015))) } catch { return }
                         self?.refresh()
                     }
                 }
@@ -121,6 +123,14 @@ final class DownloadsController: ObservableObject {
                   FileManager.default.fileExists(atPath: file.url.path) else { throw CocoaError(.fileNoSuchFile) }
             try action(file.url)
         } catch { self.operationError = error.localizedDescription; refresh() }
+    }
+    func prepareFileDrag(id: String, completion: @escaping (ResultFileDragPayload?) -> Void) {
+        guard enabled, let file = results.first(where: { $0.id == id }), let root = folder?.accessibleURL else { completion(nil); return }
+        do {
+            guard file.url.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL,
+                  try file.url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw CocoaError(.fileReadNoPermission) }
+            completion(try ResultFileDragPayload(urls: [file.url], scopes: [root]))
+        } catch { operationError = error.localizedDescription; completion(nil) }
     }
     func dismissOperationError() { operationError = "" }
     func sendSelectedToShelf() { withSelected { url in

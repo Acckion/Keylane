@@ -29,6 +29,17 @@ import KeylaneCore
         try Data("synthetic needle".utf8).write(to: note)
         try Data("protected fixture".utf8).write(to: root.appendingPathComponent(".env"))
         precondition(registrations().contains { $0.definition.name == "keylane_edit_file" })
+        let declared = registrations()
+        precondition(declared.allSatisfy(\.requiresConfirmation), "Impact metadata must preserve native file approvals")
+        for name in ["keylane_edit_file", "keylane_replace_file", "keylane_move_file", "keylane_trash_file", "keylane_restore_file"] {
+            precondition(declared.first { $0.definition.name == name }?.impact == .unspecified,
+                         "Later mutation tools must not inherit a read-only classification")
+        }
+        precondition(declared.first { $0.definition.name == "keylane_read_file" }?.impact == .privateRead)
+        precondition(declared.first { $0.definition.name == "keylane_write_file" }?.impact == .createFile)
+        precondition(declared.first { $0.definition.name == "keylane_create_directory" }?.impact == .createDirectory)
+        print("PASS impact metadata: original read/create classifications retained; later mutations remain unspecified with native confirmation")
+
         var approvals: [String] = [], events: [AIResponseEvent] = []
         var allow = false
         var onApproval: (() -> Void)?
@@ -41,6 +52,26 @@ import KeylaneCore
         func execute(_ run: AIToolRun, _ name: String, _ arguments: [String: AIToolValue]) async throws -> AIToolResult {
             try await run.execute(AIToolCall(id: UUID().uuidString, name: "keylane_" + name, arguments: arguments), scope: "fixture", progress: { event in await MainActor.run { events.append(event) } })
         }
+        let localTool = [AILocalCommandTool.registration]
+        let timestamp: [String: AIToolValue] = ["operation": .string("timestamp_utc"), "timestamp": .number(0)]
+        let blocked = try await execute(run(localTool), "run_local_command", timestamp)
+        precondition(blocked.isError && approvals.count == 1)
+        precondition(approvals[0].contains("/bin/date -u -r 0") && approvals[0].contains("工作目录：/"))
+        precondition(approvals[0].contains(recipient.destination) && approvals[0].contains(recipient.model))
+        precondition(events.contains { if case .tool(_, _, _, .notExecuted) = $0 { true } else { false } })
+        allow = true
+        let unbound = try await execute(run(localTool, recipient: nil), "run_local_command", timestamp)
+        precondition(unbound.isError && approvals.count == 1)
+        let injected = try await execute(run(localTool), "run_local_command", timestamp.merging(["command": .string("unrecognized")]) { a, _ in a })
+        precondition(injected.isError && approvals.count == 1)
+        let approvedRun = try run(localTool)
+        let converted = try await execute(approvedRun, "run_local_command", timestamp)
+        precondition(!converted.isError && converted.text.contains("1970-01-01T00:00:00Z") && approvals.count == 2)
+        let convertedAgain = try await execute(approvedRun, "run_local_command", timestamp)
+        precondition(!convertedAgain.isError && approvals.count == 3)
+        approvals.removeAll(); events.removeAll(); allow = false
+        print("PASS local commands: typed operation, recipient-bound per-call confirmation, denial and no arbitrary command injection")
+
         let deniedOperations: [(String, [String: AIToolValue])] = [
             ("file_roots", [:]), ("read_file", ["path": .string("note.txt")]),
             ("file_info", ["path": .string("note.txt")]),

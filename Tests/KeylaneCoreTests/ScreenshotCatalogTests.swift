@@ -24,6 +24,57 @@ final class ScreenshotCatalogTests: XCTestCase {
         XCTAssertEqual(media.items.filter { $0.kind == .movie }.count, 1)
     }
 
+    func testIncomingProbeReadsFreshMetadataAndRejectsRemovedOrLinkedFiles() throws {
+        let fm = FileManager.default
+        let fixture = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = fixture.appendingPathComponent("watched", isDirectory: true)
+        let child = root.appendingPathComponent("child", isDirectory: true)
+        let outside = fixture.appendingPathComponent("outside", isDirectory: true)
+        try fm.createDirectory(at: child, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: fixture) }
+        let rewritten = root.appendingPathComponent("Screenshot rewritten.png")
+        let removed = root.appendingPathComponent("Screenshot removed.png")
+        let replaced = root.appendingPathComponent("Screenshot replaced.png")
+        let escaped = child.appendingPathComponent("Screenshot escaped.png")
+        for url in [rewritten, removed, replaced, escaped] { try Data([1]).write(to: url) }
+        let initial = ScreenshotCatalog.scan(folders: [root], includeAllMedia: false).items.map {
+            IncomingFile(url: $0.url, modified: $0.modified, size: Int64($0.size))
+        }
+        try Data([1, 2, 3]).write(to: rewritten)
+        try fm.removeItem(at: removed)
+        try fm.removeItem(at: replaced)
+        try fm.createSymbolicLink(at: replaced, withDestinationURL: rewritten)
+        try fm.moveItem(at: child, to: outside)
+        try fm.createSymbolicLink(at: child, withDestinationURL: outside)
+        let confirmed = try ScreenshotCatalog.recheckIncoming(initial, in: [root])
+        XCTAssertEqual(confirmed.map { $0.url.lastPathComponent }, [rewritten.lastPathComponent])
+        XCTAssertEqual(confirmed.first?.size, 3)
+    }
+
+    func testIncomingProbeMatchesFullScanForFilesystemHiddenFilesAndParents() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        var hiddenParent = root.appendingPathComponent("Hidden Folder", isDirectory: true)
+        try fm.createDirectory(at: hiddenParent, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        var hiddenFile = root.appendingPathComponent("Screenshot hidden.png")
+        let nested = hiddenParent.appendingPathComponent("Screenshot nested.png")
+        let visible = root.appendingPathComponent("Screenshot visible.png")
+        for url in [hiddenFile, nested, visible] { try Data([1]).write(to: url) }
+        var attributes = URLResourceValues()
+        attributes.isHidden = true
+        try hiddenFile.setResourceValues(attributes)
+        try hiddenParent.setResourceValues(attributes)
+        for item in [hiddenFile, hiddenParent] {
+            let fresh = URL(fileURLWithPath: item.path)
+            XCTAssertEqual(try fresh.resourceValues(forKeys: [.isHiddenKey]).isHidden, true)
+        }
+        XCTAssertEqual(ScreenshotCatalog.scan(folders: [root], includeAllMedia: false).items.map(\.name),
+                       [visible.lastPathComponent])
+        let eligible = try ScreenshotCatalog.probeIncoming(paths: [hiddenFile.path, nested.path, visible.path], in: [root])
+        XCTAssertEqual(eligible.map { $0.url.lastPathComponent }, [visible.lastPathComponent])
+    }
+
     func testRelativeDatesUseLocalCalendarWithExclusiveEnd() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.firstWeekday = 2

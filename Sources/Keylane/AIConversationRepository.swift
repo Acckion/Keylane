@@ -33,6 +33,7 @@ struct AIChatRecord: Sendable {
         let model: ModelReference
         let turns: [AIConversationTurn]
         var instructions: String?
+        var agentID: UUID?
     }
 
     let id: UUID

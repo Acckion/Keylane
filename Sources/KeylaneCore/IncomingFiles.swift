@@ -39,9 +39,13 @@ public enum IncomingFiles {
 /// This is a filesystem heuristic, not a browser download-completion API.
 public struct IncomingFileTracker {
     private var known: Set<String>?
-    private var pending: [String: (file: IncomingFile, since: Date)] = [:]
+    private var pending: [String: (file: IncomingFile, since: Date, order: Int)] = [:]
     public init() {}
+    public var isSeeded: Bool { known != nil }
     public var needsRescan: Bool { !pending.isEmpty }
+    public var pendingFiles: [IncomingFile] {
+        pending.values.sorted { $0.order < $1.order }.map(\.file)
+    }
     public mutating func reset() { known = nil; pending = [:] }
     public mutating func update(_ files: [IncomingFile], now: Date = Date(), settle: TimeInterval = 2) -> [IncomingFile] {
         update(files, now: now, settleFor: { _ in settle })
@@ -58,16 +62,59 @@ public struct IncomingFileTracker {
                                 settleFor: (IncomingFile) -> TimeInterval) -> [IncomingFile] {
         let paths = Set(files.map(\.id))
         guard let old = known else { known = paths; return [] }
+        known = old.intersection(paths)
+        return advance(files.filter { !old.contains($0.id) }, now: now, settleFor: settleFor)
+    }
+
+    /// Visibility changes are catalog maintenance, not newly captured files.
+    public mutating func establishHistoricalPaths(_ paths: Set<String>) {
+        known?.formUnion(paths)
+        for path in paths { pending.removeValue(forKey: path) }
+    }
+
+    public mutating func dismissPending(where contains: (String) -> Bool) {
+        pending = pending.filter { !contains($0.key) }
+    }
+
+    /// Apply a bounded path update without replacing the rest of the directory baseline.
+    public mutating func observeChanges(_ files: [IncomingFile], paths: Set<String>, now: Date = Date(),
+                                        settleFor: (IncomingFile) -> TimeInterval) -> [IncomingFile] {
+        guard let old = known else { return [] }
+        let present = Set(files.map(\.id))
+        let absent = paths.subtracting(present)
+        known?.subtract(absent)
+        for path in absent { pending.removeValue(forKey: path) }
+        let changed = files.filter { paths.contains($0.id) && !old.contains($0.id) }
+        // Include the other outstanding candidates so their timers/baseline are intact.
+        let rest = pendingFiles.filter { !paths.contains($0.id) }
+        return advance(rest + changed, now: now, settleFor: settleFor, eligibleToEmit: present)
+    }
+
+    /// Recheck only the outstanding candidates. A missing candidate disappears without
+    /// discarding the baseline of already seen files that are not part of this probe.
+    public mutating func recheckPending(_ files: [IncomingFile], now: Date = Date(),
+                                      settleFor: (IncomingFile) -> TimeInterval) -> [IncomingFile] {
+        advance(files.filter { pending[$0.id] != nil }, now: now, settleFor: settleFor)
+    }
+
+    private mutating func advance(_ files: [IncomingFile], now: Date,
+                                  settleFor: (IncomingFile) -> TimeInterval,
+                                  eligibleToEmit: Set<String>? = nil) -> [IncomingFile] {
+        let candidates = files.filter { IncomingFiles.isCompleteName($0.url) }
+        let paths = Set(candidates.map(\.id))
         pending = pending.filter { paths.contains($0.key) }
         var ready: [IncomingFile] = []
-        for file in files where !old.contains(file.id) && IncomingFiles.isCompleteName(file.url) {
+        for (order, file) in candidates.enumerated() {
             if let previous = pending[file.id], previous.file == file {
-                if now.timeIntervalSince(max(previous.since, file.modified)) >= settleFor(file) {
+                if (eligibleToEmit?.contains(file.id) ?? true),
+                   now.timeIntervalSince(max(previous.since, file.modified)) >= settleFor(file) {
                     ready.append(file); pending.removeValue(forKey: file.id)
+                } else {
+                    pending[file.id]?.order = order
                 }
-            } else { pending[file.id] = (file, now) }
+            } else { pending[file.id] = (file, now, order) }
         }
-        known = old.intersection(paths).union(ready.map(\.id))
+        known?.formUnion(ready.map(\.id))
         return ready
     }
 }

@@ -5,7 +5,22 @@ import KeylaneCore
 struct AIToolRecipient: Sendable {
     let destination: String
     let model: String
+    var directConnectionID: UUID? = nil
     let runID = UUID()
+
+    struct DirectRoute: Hashable, Sendable {
+        let connectionID: UUID
+        let endpoint: String
+        let model: String
+    }
+
+    var directHTTPSRoute: DirectRoute? {
+        guard let directConnectionID, !model.isEmpty,
+              let url = URLComponents(string: destination), url.scheme == "https",
+              url.host?.isEmpty == false, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil else { return nil }
+        return .init(connectionID: directConnectionID, endpoint: destination, model: model)
+    }
 }
 
 struct AIToolPreparedOperation: Sendable {
@@ -13,6 +28,7 @@ struct AIToolPreparedOperation: Sendable {
     let displayArguments: String
     let approvalArguments: String
     var isCurrent: @MainActor @Sendable () -> Bool = { true }
+    var impact: AIActionImpact = .unspecified
     let perform: @MainActor @Sendable () async throws -> AIToolResult
 }
 
@@ -21,7 +37,12 @@ struct AIToolRegistration: Sendable {
     let definition: AIToolDefinition
     var owner: ModuleID?
     var ownerTitle: String?
+    var moduleInstructions: AIInstructionDefinition?
     var requiresConfirmation = false
+    // Once untrusted external text enters a model turn, it cannot lead to tool effects.
+    var concludesToolUseOnSuccess = false
+    var bindsDirectRecipientOnSuccess = false
+    var impact: AIActionImpact = .unspecified
     var prepare: (@MainActor @Sendable ([String: AIToolValue], AIToolRecipient?) async throws -> AIToolPreparedOperation)? = nil
     var available: @MainActor @Sendable () -> Bool = { true }
     var snapshotAvailability: (@MainActor @Sendable () -> (@MainActor @Sendable () -> Bool))? = nil
@@ -29,20 +50,20 @@ struct AIToolRegistration: Sendable {
     var performInRun: (@MainActor @Sendable ([String: AIToolValue], AIToolRunScope) async throws -> AIToolResult)? = nil
     var perform: @MainActor @Sendable ([String: AIToolValue]) async throws -> AIToolResult = { _ in throw AIToolContractError.unavailable }
 
-    init(definition: AIToolDefinition, requiresConfirmation: Bool = false,
+    init(definition: AIToolDefinition, requiresConfirmation: Bool = false, impact: AIActionImpact = .unspecified,
          prepare: (@MainActor @Sendable ([String: AIToolValue], AIToolRecipient?) async throws -> AIToolPreparedOperation)? = nil,
          available: @escaping @MainActor @Sendable () -> Bool = { true },
          perform: @escaping @MainActor @Sendable ([String: AIToolValue]) async throws -> AIToolResult) {
-        self.definition = definition; self.requiresConfirmation = requiresConfirmation
+        self.definition = definition; self.requiresConfirmation = requiresConfirmation; self.impact = impact
         self.available = available; self.prepare = prepare; self.perform = perform
     }
 
-    init(definition: AIToolDefinition, requiresConfirmation: Bool = false,
+    init(definition: AIToolDefinition, requiresConfirmation: Bool = false, impact: AIActionImpact = .unspecified,
          available: @escaping @MainActor @Sendable () -> Bool = { true },
          snapshotAvailability: @escaping @MainActor @Sendable () -> (@MainActor @Sendable () -> Bool),
          confirmationDetail: (@MainActor @Sendable ([String: AIToolValue], AIToolRunScope) throws -> String)? = nil,
          performInRun: @escaping @MainActor @Sendable ([String: AIToolValue], AIToolRunScope) async throws -> AIToolResult) {
-        self.definition = definition; self.requiresConfirmation = requiresConfirmation
+        self.definition = definition; self.requiresConfirmation = requiresConfirmation; self.impact = impact
         self.available = available; self.snapshotAvailability = snapshotAvailability
         self.confirmationDetail = confirmationDetail; self.performInRun = performInRun
     }
@@ -73,6 +94,7 @@ struct AIToolApproval: Identifiable, Sendable {
     let id = UUID()
     let title: String
     let arguments: String
+    let impact: AIActionImpact
 }
 
 /// The owning conversation cancels this broker on stop/reset; old buttons cannot approve a new request.
@@ -82,8 +104,11 @@ final class AIToolApprovalBroker: ObservableObject {
     private var timeout: Task<Void, Never>?
 
     @MainActor func request(title: String, arguments: String) async -> Bool {
+        await request(.init(title: title, arguments: arguments))
+    }
+    @MainActor func request(_ context: AIToolApprovalContext) async -> Bool {
         guard !Task.isCancelled else { return false }
-        let request = AIToolApproval(title: title, arguments: arguments)
+        let request = AIToolApproval(title: context.title, arguments: context.arguments, impact: context.impact)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { reply in
                 guard !Task.isCancelled else { reply.resume(returning: false); return }
@@ -118,10 +143,12 @@ actor AIToolRun {
     private let registrations: [String: AIToolRegistration]
     private let recipient: AIToolRecipient?
     private let isCurrent: @MainActor @Sendable () -> Bool
-    private let approve: @MainActor @Sendable (String, String) async -> Bool
+    private let approve: @MainActor @Sendable (AIToolApprovalContext) async -> Bool
     private let runScope = AIToolRunScope()
     private var budget = AIToolRunBudget()
     private var sourceGuards: [@MainActor @Sendable () -> Bool] = []
+    private var toolUseConcluded = false
+    private var directRecipientBound = false
     private var executing = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
@@ -136,14 +163,20 @@ actor AIToolRun {
 
     init(registrations: [AIToolRegistration], recipient: AIToolRecipient? = nil, isCurrent: @escaping @MainActor @Sendable () -> Bool,
          approve: @escaping @MainActor @Sendable (String, String) async -> Bool) throws {
+        try self.init(registrations: registrations, recipient: recipient, isCurrent: isCurrent,
+                      approveRequest: { context in await approve(context.title, context.arguments) })
+    }
+
+    init(registrations: [AIToolRegistration], recipient: AIToolRecipient? = nil, isCurrent: @escaping @MainActor @Sendable () -> Bool,
+         approveRequest: @escaping @MainActor @Sendable (AIToolApprovalContext) async -> Bool) throws {
         guard registrations.allSatisfy({ $0.snapshotAvailability == nil }) else { throw AIToolContractError.unavailable }
         catalog = try AIToolCatalog(registrations.map(\.definition))
         self.registrations = Dictionary(uniqueKeysWithValues: registrations.map { ($0.definition.name, $0) })
         // A reused registration array must not turn an opaque read cursor into a
         // cross-request or cross-model capability.
-        self.recipient = recipient.map { AIToolRecipient(destination: $0.destination, model: $0.model) }
+        self.recipient = recipient.map { AIToolRecipient(destination: $0.destination, model: $0.model, directConnectionID: $0.directConnectionID) }
         self.isCurrent = isCurrent
-        self.approve = approve
+        self.approve = approveRequest
     }
 
     func nextRound() async throws {
@@ -157,6 +190,13 @@ actor AIToolRun {
         for source in sourceGuards { guard await source() else { throw CancellationError() } }
     }
 
+    // Checked before sending a transcript containing a recipient-bound result.
+    func requiresNoRedirect(for route: AIToolRecipient.DirectRoute?) throws -> Bool {
+        guard directRecipientBound else { return false }
+        guard let route, route == recipient?.directHTTPSRoute else { throw AIToolContractError.unavailable }
+        return true
+    }
+
     func execute(_ call: AIToolCall, scope: String,
                  progress: @Sendable (AIResponseEvent) async -> Void) async throws -> AIToolResult {
         await acquire()
@@ -166,6 +206,11 @@ actor AIToolRun {
         // Reserve a whole bounded result before an operation can have effects.
         guard budget.resultBytes <= 131_072 - 32_768 else { throw AIToolContractError.limitReached }
         try budget.admit([call])
+        if toolUseConcluded {
+            let blocked = try AIToolResult(text: "读取外部内容后，本轮工具已关闭。请直接回答用户的问题。", isError: true)
+            try budget.record(blocked, for: call.id)
+            return blocked
+        }
         let registration = registrations[call.name]
         var arguments = registration?.prepare == nil ? try AIToolWire.string(call.arguments) : "目标尚未核实"
         let name = registrations[call.name]?.definition.title ?? call.name
@@ -189,7 +234,7 @@ actor AIToolRun {
                     }
                     approvalArguments = detail
                 }
-                guard await approve(name, approvalArguments) else {
+                guard await approve(.init(title: name, arguments: approvalArguments, impact: tool.impact.merging(prepared?.impact ?? .unspecified))) else {
                     try await validateCurrent()
                     let denied = try AIToolResult(text: prepared == nil ? "用户未允许本次操作。不要重试该操作，向用户说明未执行。" : AIToolPreparedOperation.unapprovedResult, isError: true)
                     try budget.record(denied, for: call.id)
@@ -197,6 +242,9 @@ actor AIToolRun {
                     await progress(.toolResult(id: ledgerID, text: denied.text))
                     return denied
                 }
+            }
+            if tool.bindsDirectRecipientOnSuccess, recipient?.directHTTPSRoute == nil {
+                throw AIToolContractError.unavailable
             }
             disclosureAllowed = true
             try await validateCurrent()
@@ -215,6 +263,8 @@ actor AIToolRun {
             result = try await invoke()
             try await validateCurrent()
             guard await tool.available() else { throw AIToolContractError.unavailable }
+            if tool.concludesToolUseOnSuccess, !result.isError { toolUseConcluded = true }
+            if tool.bindsDirectRecipientOnSuccess, !result.isError { directRecipientBound = true }
             if tool.performInRun != nil, !result.isError {
                 // Retain the frozen lease until transport publication, including other
                 // tool approvals in this response and subsequent model rounds.
@@ -234,7 +284,10 @@ actor AIToolRun {
         }
         try budget.record(result, for: call.id)
         await progress(.tool(id: ledgerID, name: name, arguments: arguments, state: result.isError ? .failed : .completed))
-        await progress(.toolResult(id: ledgerID, text: result.text))
+        // Do not render arbitrary webpage text in the native tool-progress UI.
+        let visible = registration?.concludesToolUseOnSuccess == true && !result.isError
+            ? "已读取外部内容。本轮工具已关闭。" : result.text
+        await progress(.toolResult(id: ledgerID, text: visible))
         return result
     }
 }

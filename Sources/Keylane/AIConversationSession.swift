@@ -8,7 +8,7 @@ final class AIConversationSession: ObservableObject {
     @Published private(set) var turns: [Turn] = []
     let composer = AIConversationComposer()
     let toolApproval = AIToolApprovalBroker()
-    private var toolSource: @MainActor () -> [AIToolRegistration] = { [] }
+    private var toolSource: @MainActor (AIToolRecipient?) -> [AIToolRegistration] = { _ in [] }
     private var toolEnabled: () -> Bool = { false }
     private var toolChanges: AnyCancellable?
     private var toolDiscovery: (@MainActor ([AIToolRegistration]) -> AIToolRegistration)?
@@ -19,7 +19,7 @@ final class AIConversationSession: ObservableObject {
     }
     @MainActor var toolCapabilities: [ToolCapability] {
         var seen = Set<ModuleID>()
-        return toolSource().compactMap { tool in
+        return agentScopedTools(toolSource(currentConnection?.toolRecipient)).compactMap { tool in
             guard let owner = tool.owner, seen.insert(owner).inserted else { return nil }
             return ToolCapability(id: owner, title: tool.ownerTitle ?? owner.rawValue)
         }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -34,22 +34,35 @@ final class AIConversationSession: ObservableObject {
         guard toolSelection != AICapabilitySelection() else { return }
         stop(); toolSelection = .init()
     }
-    @MainActor private func selectedTools() -> [AIToolRegistration] {
-        let tools = toolSource().filter { toolSelection.permits($0.owner) }
-        guard !tools.isEmpty, let toolDiscovery else { return tools }
+    @MainActor private func agentScopedTools(_ registrations: [AIToolRegistration]) -> [AIToolRegistration] {
+        let agent = currentAgent
+        guard currentAgentID == nil || agent != nil else { return [] }
+        return registrations.filter { agent?.toolNames.contains($0.definition.name) ?? true }
+    }
+
+    @MainActor private func selectedTools(for recipient: AIToolRecipient?) -> [AIToolRegistration] {
+        let tools = agentScopedTools(toolSource(recipient)).filter { toolSelection.permits($0.owner) }
+        // An Agent cannot advertise an additional discovery capability it did not select.
+        guard currentAgentID == nil, !tools.isEmpty, let toolDiscovery else { return tools }
         return tools + [toolDiscovery(tools)]
     }
-    @MainActor func toolRegistrationsForRequest(supportsTools: Bool?) throws -> [AIToolRegistration] {
+    @MainActor private func requestToolCatalog(supportsTools: Bool?, recipient: AIToolRecipient?) throws -> [AIToolRegistration] {
         guard toolEnabled() else { return [] }
-        let selected = selectedTools()
+        let selected = selectedTools(for: recipient)
         guard selected.isEmpty || supportsTools != false else { throw AIResponseError.toolsUnavailable }
-        return selected.map { $0.forRun() }
+        guard selected.allSatisfy({ $0.available() }) else { throw AIActionError.unavailable }
+        return selected
     }
-    @MainActor var availableTools: [AIToolDefinition] { selectedTools().map(\.definition) }
+    @MainActor func toolRegistrationsForRequest(supportsTools: Bool?) throws -> [AIToolRegistration] {
+        try requestToolCatalog(supportsTools: supportsTools, recipient: currentConnection?.toolRecipient).map { $0.forRun() }
+    }
+
+    @MainActor var availableTools: [AIToolDefinition] { selectedTools(for: currentConnection?.toolRecipient).map(\.definition) }
 
     func configureTools(preferences: AIInteractionPreferences,
+                        mcp: AIMCPReadCatalog? = nil,
                         discovery: (@MainActor ([AIToolRegistration]) -> AIToolRegistration)? = nil, source: @escaping @MainActor () -> [AIToolRegistration]) {
-        toolSource = source
+        toolSource = { recipient in source() + (mcp?.registrations(for: recipient) ?? []) }
         toolDiscovery = discovery
         toolEnabled = { [weak preferences] in preferences?.toolsEnabled == true }
         toolChanges = preferences.$toolsEnabled.dropFirst().sink { [weak self] enabled in
@@ -66,9 +79,60 @@ final class AIConversationSession: ObservableObject {
     @Published private(set) var currentProjectID: UUID?
     @Published private(set) var projectError = ""
     var currentProject: AIChatProject? { projects.first { $0.id == currentProjectID } }
-    var effectiveInstructions: String? {
-        let parts = [currentProject?.instructions ?? "", chatInstructions].filter { !$0.isEmpty }
-        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    @Published private(set) var agents: [AIAgentProfile] = []
+    @Published private(set) var currentAgentID: UUID?
+    private let agentLibrary: AIAgentLibrary?
+    var agentLibraryError: String? { agentLibrary?.loadError?.localizedDescription }
+    var currentAgent: AIAgentProfile? { agents.first { $0.id == currentAgentID } }
+    var canSelectAgent: Bool { !running && !loadingChat && !composer.loadingFiles && turns.isEmpty }
+    var agentIssue: String? {
+        guard currentAgentID != nil else { return nil }
+        guard currentAgent != nil else { return "这个对话的角色已不可用。请新建对话继续。" }
+        if currentConnection == nil { return "角色的模型连接不可用。请核对模型或新建对话。" }
+        return nil
+    }
+
+    @discardableResult
+    func selectAgent(_ id: UUID?) -> Bool {
+        guard canSelectAgent, id == nil || agents.contains(where: { $0.id == id }) else { return false }
+        guard currentAgentID != id else { return true }
+        currentAgentID = id
+        conversationModel = nil
+        quickModelIsAutomatic = id == nil
+        return true
+    }
+
+    func saveAgent(_ draft: AIAgentProfile) throws {
+        guard let agentLibrary else { throw AIAgentLibrary.Failure.unreadable }
+        let old = currentAgent
+        try agentLibrary.save(draft)
+        if let old, agentLibrary.profiles.first(where: { $0.id == old.id }) != old { stop() }
+        agents = agentLibrary.profiles
+    }
+
+    func removeAgent(_ id: UUID) throws {
+        guard let agentLibrary else { throw AIAgentLibrary.Failure.unreadable }
+        try agentLibrary.remove(id)
+        if currentAgentID == id {
+            stop()
+            if turns.isEmpty { _ = selectAgent(nil) }
+        }
+        agents = agentLibrary.profiles
+    }
+
+    @MainActor func agentToolDefinitions() -> [AIToolDefinition] {
+        var names = Set<String>()
+        return toolSource(nil).map(\.definition).filter { names.insert($0.name).inserted }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    var effectiveInstructions: String? { composedInstructions(override: nil) }
+
+    private func composedInstructions(override: String?) -> String? {
+        let parts = [currentAgent?.instructions ?? "", currentProject?.instructions ?? "", chatInstructions]
+        let base = override.map { [currentAgent?.instructions ?? "", $0] } ?? parts
+        let nonempty = base.filter { !$0.isEmpty }
+        return nonempty.isEmpty ? nil : nonempty.joined(separator: "\n\n")
     }
     @Published private(set) var chats: [AIChatSummary] = []
     @Published private(set) var chatID: UUID?
@@ -89,6 +153,7 @@ final class AIConversationSession: ObservableObject {
     private let configuration: AIConfiguration
     private let runtime: AIRuntime
     private let preferredQuickModel: (() -> UUID?)?
+    private let validateVisualInput: ([AIMessage], AIConnection) throws -> Void
     private let readKey: @Sendable (AIConnection) throws -> String?
     private var configurationChanges: AnyCancellable?
     private var task: AIRunHandle?
@@ -98,14 +163,19 @@ final class AIConversationSession: ObservableObject {
     @Published private(set) var presentation = Presentation.quick
     var isInChat: Bool { presentation == .chat }
 
-    init(configuration: AIConfiguration, runtime: AIRuntime, history: AIConversationRepository? = nil,
+    init(configuration: AIConfiguration, runtime: AIRuntime, history: AIConversationRepository? = nil, agentLibrary: AIAgentLibrary? = nil,
          observesDefaultConnection: Bool = true, preferredQuickModel: (() -> UUID?)? = nil,
+         validateVisualInput: @escaping ([AIMessage], AIConnection) throws -> Void = { try AIVisualInputPolicy.validate($0, connection: $1) },
          readKey: @escaping @Sendable (AIConnection) throws -> String? = { try AIConfiguration.key(for: $0) }) {
         self.configuration = configuration
         self.runtime = runtime
         self.history = history
+        self.agentLibrary = agentLibrary
+        self.agents = agentLibrary?.profiles ?? []
         self.readKey = readKey
+        self.validateVisualInput = validateVisualInput
         self.preferredQuickModel = preferredQuickModel
+        composer.observeResourceAvailability(configuration.$state.map(\.enabled).removeDuplicates().eraseToAnyPublisher())
         refreshProjects()
         refreshHistory(restoreLatest: false)
         guard observesDefaultConnection else { return }
@@ -122,6 +192,7 @@ final class AIConversationSession: ObservableObject {
                 guard changedAutomaticDefault || current.map(AIChatRecord.ModelReference.init) != updated.map(AIChatRecord.ModelReference.init)
                     || current?.mode != updated?.mode else { return }
                 if self.isInChat { self.stop() }
+                else if self.currentAgentID != nil { self.stop() }
                 else { self.reset() }
             }
     }
@@ -143,8 +214,17 @@ final class AIConversationSession: ObservableObject {
     }
 
     var canSendDraft: Bool {
-        !running && !loadingChat && !composer.loadingFiles && matchesCurrentModel && currentConnection != nil &&
+        !running && !loadingChat && !composer.loadingFiles && matchesCurrentModel && currentConnection != nil && visualInputIssue == nil &&
         (!composer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composer.attachments.isEmpty)
+    }
+
+    var visualInputIssue: String? {
+        guard let connection = currentConnection, !AIVisualInputPolicy.supports(connection) else { return nil }
+        let attachments = composer.attachments
+        let question = submissionQuestion(composer.text, attachments: attachments)
+        let outgoing = messages(for: AIConversationAttachment.requestText(question: question, attachments: attachments),
+                                images: attachments.compactMap(\.image), sources: attachments.compactMap(\.visualSource))
+        return outgoing.contains { !$0.images.isEmpty } ? AIResponseError.visionUnavailable.localizedDescription : nil
     }
 
     /// The attachment follows this live session, including its explicit model selection.
@@ -155,14 +235,19 @@ final class AIConversationSession: ObservableObject {
 
     private func connection(in state: AIConfiguration.State) -> AIConnection? {
         guard state.enabled else { return nil }
-        if let conversationModel {
-            return state.connections.first {
-                $0.id == conversationModel.profileID && $0.isConfigured && $0.taskKind == .text && AIChatRecord.ModelReference($0) == conversationModel
-            }
+        if currentAgentID != nil, currentAgent == nil { return nil }
+        if let reference = conversationModel ?? currentAgent?.defaultModel {
+            return resolveModel(reference, in: state)
         }
         if !isInChat, let id = preferredQuickModel?(),
            let connection = state.connections.first(where: { $0.id == id && $0.isConfigured && $0.taskKind == .text }) { return connection }
         return state.connection(for: isInChat ? .chat : .quick)
+    }
+
+    private func resolveModel(_ reference: AIChatRecord.ModelReference, in state: AIConfiguration.State) -> AIConnection? {
+        state.connections.first {
+            $0.id == reference.profileID && $0.isConfigured && $0.taskKind == .text && AIChatRecord.ModelReference($0) == reference
+        }
     }
 
     var matchesCurrentModel: Bool {
@@ -178,14 +263,20 @@ final class AIConversationSession: ObservableObject {
 
     @discardableResult
     func submit(_ input: String, instructions: String? = nil, connection override: AIConnection? = nil, attachments suppliedAttachments: [AIConversationAttachment]? = nil) -> Bool {
+        submit(input, instructions: instructions, connection: override, attachments: suppliedAttachments, branchPrefix: nil)
+    }
+
+    /// Validate the complete outbound request before committing a retry branch.
+    private func submit(_ input: String, instructions: String?, connection override: AIConnection?,
+                        attachments suppliedAttachments: [AIConversationAttachment]?, branchPrefix: [Turn]?) -> Bool {
+        guard agentIssue == nil else { status = agentIssue ?? ""; return false }
         guard !running, !loadingChat, !composer.loadingFiles, configuration.state.enabled,
-              !isInChat || override == nil,
+              !isInChat || override == nil || branchPrefix != nil,
               let connection = override ?? currentConnection, connection.isConfigured, connection.taskKind == .text,
               configuration.state.connections.contains(connection),
-              conversationModel == nil || conversationModel == AIChatRecord.ModelReference(connection) else { return false }
+              branchPrefix != nil || conversationModel == nil || conversationModel == AIChatRecord.ModelReference(connection) else { return false }
         let attachments = suppliedAttachments ?? composer.attachments
-        let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        let question = raw.isEmpty && !attachments.isEmpty ? "请分析所附内容。" : raw
+        let question = submissionQuestion(input, attachments: attachments)
         guard !question.isEmpty else { return false }
         let maximumQuestionBytes = 32_000
         let requestText = AIConversationAttachment.requestText(question: question, attachments: attachments)
@@ -194,9 +285,28 @@ final class AIConversationSession: ObservableObject {
             return false
         }
 
-        let system = instructions ?? effectiveInstructions
-        guard validateInstructions(system) else { return false }
-        let requestMessages = messages(for: requestText, instructions: system)
+        let baseInstructions = composedInstructions(override: instructions)
+        guard validateInstructions(baseInstructions) else { return false }
+        let toolCatalog: [AIToolRegistration]
+        let system: String?
+        do {
+            // This UI model is called on the main actor. Freeze metadata before
+            // draft mutation; provider leases are still acquired only at dispatch.
+            (toolCatalog, system) = try MainActor.assumeIsolated {
+                let catalog = try requestToolCatalog(supportsTools: connection.supportsTools, recipient: connection.toolRecipient)
+                let sections = catalog.compactMap { tool -> AIInstructionSection? in
+                    guard let owner = tool.owner, let definition = tool.moduleInstructions else { return nil }
+                    return .init(moduleID: owner, definition: definition)
+                }
+                return (catalog, try AIInstructionSection.compose(base: baseInstructions, sections: sections))
+            }
+        } catch { status = error.localizedDescription; return false }
+        guard AIConversationAttachment.fits(attachments) else { status = AIResponseError.requestTooLarge.localizedDescription; return false }
+        let requestMessages = messages(for: requestText, instructions: system,
+                                       images: attachments.compactMap(\.image), sources: attachments.compactMap(\.visualSource), history: branchPrefix)
+        do { try validateVisualInput(requestMessages, connection) }
+        catch { status = error.localizedDescription; return false }
+        if let branchPrefix { startBranch(with: branchPrefix) }
         let turn = Turn(question: question, attachments: attachments.isEmpty ? nil : attachments, progress: .init())
         composer.clear()
         revealedMessage = nil
@@ -212,15 +322,18 @@ final class AIConversationSession: ObservableObject {
         task = AIRunHandle.start(runtime: runtime, connection: connection, readKey: readKey, messages: requestMessages,
             prepareTools: { [weak self] in
                 guard let self else { return nil }
-                let registrations = try self.toolRegistrationsForRequest(supportsTools: connection.supportsTools)
+                guard self.toolEnabled() || toolCatalog.isEmpty,
+                      toolCatalog.allSatisfy({ $0.available() }) else { throw AIActionError.unavailable }
+                let registrations = toolCatalog.map { $0.forRun() }
+                guard registrations.allSatisfy({ $0.available() }) else { throw AIActionError.unavailable }
                 guard !registrations.isEmpty else { return nil }
                 return try AIToolRun(registrations: registrations, recipient: connection.toolRecipient, isCurrent: { [weak self] in
                     guard let self else { return false }
                     return self.activeID == turn.id && self.toolEnabled() && self.configuration.state.enabled &&
-                        self.currentConnection == connection
-                }, approve: { [weak self] title, arguments in
+                        self.currentConnection == connection && registrations.allSatisfy({ $0.available() })
+                }, approveRequest: { [weak self] context in
                     guard let self else { return false }
-                    return await self.toolApproval.request(title: title, arguments: arguments)
+                    return await self.toolApproval.request(context)
                 })
             }, progress: { [weak self] event in
                 guard let self, self.activeID == turn.id, let index = self.turns.indices.last else { return }
@@ -243,19 +356,29 @@ final class AIConversationSession: ObservableObject {
         return true
     }
 
-    func messages(for question: String, instructions: String? = nil) -> [AIMessage] {
+    private func submissionQuestion(_ input: String, attachments: [AIConversationAttachment]) -> String {
+        let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty && !attachments.isEmpty ? "请分析所附内容。" : raw
+    }
+
+    func messages(for question: String, instructions: String? = nil, images: [AIImageInput] = [], sources: [AIVisualSource] = [], history sourceTurns: [Turn]? = nil) -> [AIMessage] {
         var history = [AIMessage]()
         var remaining = 64_000 - question.utf8.count
-        for previous in turns.reversed() where previous.complete {
+        var imageBytes = AIImageInput.maximumRequestBytes - images.reduce(0, { $0 + $1.data.count })
+        var imageCount = 5 - images.count
+        for previous in (sourceTurns ?? turns).reversed() where previous.complete {
             let size = previous.requestText.utf8.count + previous.answer.utf8.count
-            guard size <= remaining else { break }
+            let previousImages = (previous.attachments ?? []).compactMap(\.image)
+            let previousBytes = previousImages.reduce(0, { $0 + $1.data.count })
+            guard size <= remaining, previousImages.count <= imageCount, previousBytes <= imageBytes else { break }
+            imageBytes -= previousBytes; imageCount -= previousImages.count
             history.append(AIMessage(role: .assistant, content: previous.answer))
-            history.append(AIMessage(role: .user, content: previous.requestText))
+            history.append(AIMessage(role: .user, content: previous.requestText, images: previousImages, visualSources: (previous.attachments ?? []).compactMap(\.visualSource)))
             remaining -= size
         }
         var messages = instructions.map { [AIMessage(role: .system, content: $0)] } ?? []
         messages.append(contentsOf: history.reversed())
-        messages.append(AIMessage(role: .user, content: question))
+        messages.append(AIMessage(role: .user, content: question, images: images, visualSources: sources))
         return messages
     }
 
@@ -279,7 +402,7 @@ final class AIConversationSession: ObservableObject {
             }
             saveChat()
         }
-        else { refreshHistory(restoreLatest: restoreLatest) }
+        else { refreshHistory(restoreLatest: restoreLatest && currentAgentID == nil) }
     }
 
     func openChat(_ id: UUID) {
@@ -306,6 +429,7 @@ final class AIConversationSession: ObservableObject {
                 self.currentProjectID = self.chats.first { $0.id == record.id }?.projectID
                 self.chatTitle = self.chats.first { $0.id == record.id }?.title ?? ""
                 self.chatID = record.id
+                self.currentAgentID = record.content.agentID
                 self.conversationModel = record.content.model
                 self.turns = record.content.turns.map { stored in
                     var turn = stored
@@ -398,6 +522,7 @@ final class AIConversationSession: ObservableObject {
     @discardableResult
     func chooseModel(_ id: UUID, behavior: ModelChange = .emptyOnly, automatic: Bool = false) -> Bool {
         guard !running, !loadingChat, !composer.loadingFiles, configuration.state.enabled,
+              (currentAgentID == nil || currentAgent != nil), !(automatic && currentAgentID != nil),
               let connection = configuration.state.connections.first(where: { $0.id == id && $0.isConfigured && $0.taskKind == .text }) else { return false }
         if !turns.isEmpty {
             guard behavior == .forkContinuation, matchesCurrentModel, currentConnection != nil else { return false }
@@ -426,10 +551,9 @@ final class AIConversationSession: ObservableObject {
             nextModel = candidate
         } else { nextModel = nil }
         let draft = composer.snapshot
-        startBranch(with: Array(turns.prefix(index)))
-        if let nextModel { conversationModel = AIChatRecord.ModelReference(nextModel) }
-        let accepted = submit(input, attachments: attachments)
-        composer.restore(draft)
+        let accepted = submit(input, instructions: nil, connection: nextModel, attachments: attachments,
+                              branchPrefix: Array(turns.prefix(index)))
+        if accepted { composer.restore(draft) }
         return accepted
     }
 
@@ -453,7 +577,7 @@ final class AIConversationSession: ObservableObject {
 
     private func validateInstructions(_ instructions: String?) -> Bool {
         guard (instructions?.utf8.count ?? 0) <= 32_000 else {
-            status = "项目与会话指令过长，请缩短后重试。"
+            status = "角色、项目与会话指令合计过长，请缩短后重试。"
             return false
         }
         return true
@@ -579,6 +703,7 @@ final class AIConversationSession: ObservableObject {
         chatID = nil
         currentProjectID = projectID.flatMap { id in projects.contains { $0.id == id } ? id : nil }
         conversationModel = nil
+        currentAgentID = nil
         turns = []
         chatTitle = ""
         restoringChat = true
@@ -606,7 +731,7 @@ final class AIConversationSession: ObservableObject {
         guard let history, let conversationModel, !turns.isEmpty else { return }
         let id = chatID ?? UUID()
         chatID = id
-        let record = AIChatRecord(id: id, content: .init(model: conversationModel, turns: turns, instructions: chatInstructions.isEmpty ? nil : chatInstructions))
+        let record = AIChatRecord(id: id, content: .init(model: conversationModel, turns: turns, instructions: chatInstructions.isEmpty ? nil : chatInstructions, agentID: currentAgentID))
         let title = chatTitle
         let projectID = currentProjectID
         history.perform({ store in

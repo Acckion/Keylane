@@ -123,11 +123,7 @@ final class ClipboardController: ObservableObject {
     private let storageDirectory: URL
     private var runtime: ImageTextRecognitionWork?
     private var store: ClipboardStore?
-    private let listThumbnailCache: NSCache<NSString, NSImage> = {
-        let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 200; cache.totalCostLimit = 8 * 1024 * 1024
-        return cache
-    }()
+    private let listThumbnailCache = ResourceCache<NSString, NSImage>(.clipboard)
 
     private var monitoringRequested = false
     private var timer: Timer?
@@ -313,12 +309,20 @@ final class ClipboardController: ObservableObject {
         presentationActive = true
         query = value; searching = true; pendingSearch?.cancel(); pendingReload?.cancel(); generation += 1
         if opening {
+            select(nil)
             reload()
             return
         }
         let work = DispatchWorkItem { [weak self] in self?.reload() }; pendingSearch = work
         DispatchQueue.main.asyncAfter(deadline:.now()+0.06,execute:work)
     }
+    /// A new presentation starts at the first result; ordinary refreshes preserve selection.
+    func resetPresentationSelection() {
+        guard presentationActive else { return }
+        select(nil)
+        reload()
+    }
+
     /// Closing the page ends preview work; capture and storage remain independent.
     func endPresentation() {
         textDraft = nil
@@ -716,6 +720,24 @@ final class ClipboardController: ObservableObject {
 
     func files(for detail: ClipDetail) -> ClipboardFiles {
         ClipboardFiles(detail.assetURL.map { [ClipFile(path: $0.path)] } ?? detail.files)
+    }
+
+    func prepareFileDrag(id: String, completion: @escaping (ResultFileDragPayload?) -> Void) {
+        guard let runtime, !runtime.cancelled, items.contains(where: { $0.id == id }) else { completion(nil); return }
+        worker.async { [weak self] in
+            let result = Result { () throws -> ClipDetail in
+                guard let record = try self?.store?.detail(id: id) else { throw CocoaError(.fileNoSuchFile) }
+                return record
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !runtime.cancelled, self.items.contains(where: { $0.id == id }) else { completion(nil); return }
+                do {
+                    let detail = try result.get()
+                    let access = self.files(for: detail)
+                    completion(try ResultFileDragPayload(urls: access.urls, retaining: access))
+                } catch { self.status = error.localizedDescription; completion(nil) }
+            }
+        }
     }
 
     static func isImageFile(_ file: ClipFile) -> Bool {

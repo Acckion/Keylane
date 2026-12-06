@@ -46,6 +46,8 @@ final class Delegate: NSObject, NSApplicationDelegate { func hideLauncher() {} }
         controller.query = "missing"
         try require(controller.selected == nil, "Filtering must clear stale action targets")
         controller.query = ""
+        controller.addAutomaticallyToShelf = { received += $0; return true }
+        controller.addToShelf = { _ in preconditionFailure("Automatic delivery must not use the manual callback") }
         controller.autoShelf = true
         try await Task.sleep(for: .milliseconds(500))
         try require(received.count == 1, "Enabling auto delivery must seed existing files")
@@ -54,15 +56,34 @@ final class Delegate: NSObject, NSApplicationDelegate { func hideLauncher() {} }
         controller.refresh()
         try await Task.sleep(for: .milliseconds(500))
         try require(!controller.files.contains { $0.url == temporary } && received.count == 1, "Partial downloads must be ignored")
+        let renameStarted = ProcessInfo.processInfo.systemUptime
         try FileManager.default.moveItem(at: temporary, to: root.appendingPathComponent("new.zip"))
         try await wait { received.count == 2 }
+        print(String(format: "MEASURE download rename to shelf handoff: %.3f s", ProcessInfo.processInfo.systemUptime - renameStarted))
         try require(received[1].lastPathComponent == "new.zip", "Completed name must settle and arrive once")
         controller.refresh(); try await Task.sleep(for: .milliseconds(400))
         try require(received.count == 2, "Repeated events must not create duplicate shelves")
+        let refreshed = root.appendingPathComponent("refresh-during-settle.zip")
+        let refreshStarted = ProcessInfo.processInfo.systemUptime
+        try Data([3]).write(to: refreshed)
+        try await wait { controller.files.contains { $0.id == refreshed.standardizedFileURL.path } }
+        try await Task.sleep(for: .milliseconds(700))
+        try require(received.count == 2, "An in-progress stability wait must not deliver early")
+        controller.refresh()
+        try await wait { received.count == 3 }
+        print(String(format: "MEASURE download write with intervening refresh to shelf handoff: %.3f s",
+                     ProcessInfo.processInfo.systemUptime - refreshStarted))
+        try require(received.last?.lastPathComponent == refreshed.lastPathComponent, "A refresh during settling must still deliver the candidate")
+        let dragID = controller.files[0].id
+        var drag: ResultFileDragPayload?
+        controller.prepareFileDrag(id: dragID) { drag = $0 }
+        try require(drag?.urls == [controller.files[0].url], "Drag must resolve the requested download")
         controller.setEnabled(false)
+        controller.prepareFileDrag(id: dragID) { drag = $0 }
+        try require(drag == nil, "Disabled downloads must reject new drags")
         try Data([3]).write(to: root.appendingPathComponent("disabled.txt"))
         try await Task.sleep(for: .seconds(3))
-        try require(controller.files.isEmpty && received.count == 2, "Stopping must clear UI and stop delivery")
+        try require(controller.files.isEmpty && received.count == 3, "Stopping must clear UI and stop delivery")
         print("PASS downloads: opt-in, baseline, manual shelf action, filtering, temporary download, rename, stable delivery, duplicate, disable")
     }
     @MainActor static func wait(_ condition: () -> Bool) async throws {

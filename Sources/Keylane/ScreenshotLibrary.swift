@@ -84,6 +84,8 @@ final class ScreenshotLibrary: ObservableObject {
                 latestTask = nil
                 ocrCache = ScreenshotTextCache()
                 items = []
+                hiddenCatalogDirectories.removeAll()
+                visitedCatalogDirectories.removeAll()
                 query = ""
                 skippedOCR = 0
                 inaccessibleFolders = 0
@@ -119,7 +121,7 @@ final class ScreenshotLibrary: ObservableObject {
     @Published var includeAll: Bool {
         didSet {
             defaults.set(includeAll, forKey: "screenshotIncludeAll")
-            if pageActive, oldValue != includeAll { refresh() }
+            if enabled, oldValue != includeAll, pageActive || autoShelf { refresh() }
         }
     }
     @Published var recognizesText: Bool {
@@ -153,12 +155,24 @@ final class ScreenshotLibrary: ObservableObject {
     @Published private(set) var unavailableScopePaths: [String] = []
     @Published private(set) var skippedOCR = 0
 
-    private let watcher = FolderChangeWatcher(latency: 0.2)
+    private let watcher = FolderChangeWatcher(latency: 0.1)
     private var pageActive = false
     private var needsRefresh = false
+    private var pendingCapturePaths = Set<String>()
+    private var pendingDirectoryPaths = Set<String>()
+    private var hiddenCatalogDirectories = Set<String>()
+    private var visitedCatalogDirectories = Set<String>()
+    #if KEYLANE_SCREENSHOT_TESTING
+    private(set) var testCatalogScans = 0
+    private(set) var testEventPathProbes = 0
+    var testHiddenCatalogDirectories: Set<String> { hiddenCatalogDirectories }
+    #endif
     private var scopeAccess: [URL] = []
     private var aiContextWork: [UUID: ImageTextRecognitionWork] = [:]
-    private var items: [ScreenshotMedia] = []
+    private var items: [ScreenshotMedia] = [] {
+        didSet { catalogPaths = Set(items.map { $0.url.standardizedFileURL.path }) }
+    }
+    private var catalogPaths = Set<String>()
     private var query = ""
     private var scanTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
@@ -399,9 +413,14 @@ final class ScreenshotLibrary: ObservableObject {
         UTType(filenameExtension: file.url.pathExtension)?.conforms(to: .image) == true ? 0.35 : 2
     }
 
-    private func receiveNewCaptures(_ candidates: [IncomingFile], complete: Bool) {
+    private func receiveNewCaptures(_ candidates: [IncomingFile], complete: Bool, pendingOnly: Bool = false) {
         guard autoShelf, enabled, complete else { return }
-        let ready = incomingTracker.update(candidates, settleFor: Self.settleTime)
+        let ready = pendingOnly ? incomingTracker.recheckPending(candidates, settleFor: Self.settleTime)
+            : incomingTracker.update(candidates, settleFor: Self.settleTime)
+        deliverAndSchedule(ready)
+    }
+
+    private func deliverAndSchedule(_ ready: [IncomingFile]) {
         if !ready.isEmpty {
             let access = scopes.compactMap(\.accessibleURL).filter { $0.startAccessingSecurityScopedResource() }
             defer { access.forEach { $0.stopAccessingSecurityScopedResource() } }
@@ -410,10 +429,168 @@ final class ScreenshotLibrary: ObservableObject {
         incomingTimer?.cancel(); incomingTimer = nil
         if let delay = incomingTracker.nextRescanDelay(settleFor: Self.settleTime) {
             incomingTimer = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .seconds(min(2.1, delay + 0.05))) } catch { return }
+                do { try await Task.sleep(for: .seconds(min(2.1, delay + 0.015))) } catch { return }
                 guard let self, self.enabled, self.autoShelf else { return }
                 self.incomingTimer = nil
-                self.scanAfterFolderChange()
+                self.recheckPendingCaptures()
+            }
+        }
+    }
+
+    private func folderChanged(_ batch: FolderChangeWatcher.Batch) {
+        if batch.rebuildWatch || !incomingTracker.isSeeded || !autoShelf || !unavailableScopePaths.isEmpty {
+            if batch.rebuildWatch {
+                // Replace the stream only after it has returned from this callback.
+                Task { @MainActor [weak self] in
+                    guard let self, self.enabled, self.pageActive || self.autoShelf else { return }
+                    self.refresh()
+                }
+            } else { scanAfterFolderChange() }
+            return
+        }
+        // Structural changes can contain captures that have no individual event.
+        if batch.events.contains(where: { event in
+            guard event.isDirectory, event.isReplacement else { return false }
+            // FSEvents may replay ItemCreated alongside current metadata for a
+            // directory we have already scanned. Real removal/rename still reconciles.
+            return event.isRemovalOrRename || !event.hasDirectoryMetadataChange
+                || !visitedCatalogDirectories.contains(event.path)
+        }) {
+            scanAfterFolderChange()
+            return
+        }
+        let paths = batch.events.filter { !$0.isDirectory }.map(\.path)
+        let directories = batch.events.filter(\.hasDirectoryMetadataChange).map(\.path)
+        guard !paths.isEmpty || !directories.isEmpty else { return }
+        pendingCapturePaths.formUnion(paths)
+        pendingDirectoryPaths.formUnion(directories)
+        if pendingCapturePaths.count + pendingDirectoryPaths.count >= 512 {
+            pendingCapturePaths.removeAll()
+            pendingDirectoryPaths.removeAll()
+            scanAfterFolderChange()
+            return
+        }
+        advanceWatcherWork()
+    }
+
+    private func advanceWatcherWork() {
+        guard scanTask == nil else { return }
+        let folders = scopes.compactMap(\.accessibleURL)
+        guard !pendingCapturePaths.isEmpty || !pendingDirectoryPaths.isEmpty,
+              folders.count == scopes.count, autoShelf, enabled, incomingTracker.isSeeded else {
+            pendingCapturePaths.removeAll()
+            pendingDirectoryPaths.removeAll()
+            if needsRefresh {
+                needsRefresh = false
+                scan(folders, showingProgress: false)
+            }
+            return
+        }
+        let paths = pendingCapturePaths
+        let directories = pendingDirectoryPaths
+        let hidden = hiddenCatalogDirectories
+        pendingCapturePaths.removeAll()
+        pendingDirectoryPaths.removeAll()
+        #if KEYLANE_SCREENSHOT_TESTING
+        testEventPathProbes += paths.count
+        #endif
+        let includeAll = includeAll
+        scanTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let outcome = Result {
+                try ScreenshotCatalog.probeChanges(paths: paths.sorted(), in: folders, includeAllMedia: includeAll,
+                                                   directories: directories, previouslyHidden: hidden)
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                self.scanTask = nil
+                self.checkFolders()
+                if case .success(let changed) = outcome, self.unavailableScopePaths.isEmpty {
+                    for visibility in changed.visibility { self.applyDirectoryVisibility(visibility) }
+                    let ready = self.incomingTracker.observeChanges(changed.incoming, paths: paths, settleFor: Self.settleTime)
+                    self.deliverAndSchedule(ready)
+                    self.applyCatalogChanges(changed.items, paths: paths)
+                } else {
+                    self.needsRefresh = true
+                }
+                self.advanceWatcherWork()
+            }
+        }
+    }
+
+    private func isInSubtree(_ path: String, of directory: String) -> Bool {
+        path.hasPrefix(directory == "/" ? "/" : directory + "/")
+    }
+
+    private func applyDirectoryVisibility(_ visibility: ScreenshotCatalog.DirectoryVisibility) {
+        let directory = visibility.path
+        // An explicitly selected descendant remains visible in its own scope.
+        let nestedScopes = scopes.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path }
+            .filter { isInSubtree($0, of: directory) }
+        let affected: (String) -> Bool = { path in
+            self.isInSubtree(path, of: directory) && !nestedScopes.contains(where: { self.isInSubtree(path, of: $0) })
+        }
+        let oldPaths = Set(catalogPaths.filter(affected))
+        if let revealed = visibility.revealed {
+            hiddenCatalogDirectories.remove(directory)
+            hiddenCatalogDirectories = hiddenCatalogDirectories.filter { !affected($0) }
+            hiddenCatalogDirectories.formUnion(revealed.hiddenDirectories.filter(affected))
+            visitedCatalogDirectories = visitedCatalogDirectories.filter { !affected($0) }
+            visitedCatalogDirectories.formUnion(revealed.visitedDirectories.filter(affected))
+            let items = revealed.items.filter { affected($0.url.standardizedFileURL.path) }
+            let paths = Set(items.map { $0.url.standardizedFileURL.path })
+            incomingTracker.establishHistoricalPaths(paths)
+            applyCatalogChanges(items, paths: oldPaths.union(paths))
+        } else {
+            hiddenCatalogDirectories.insert(directory)
+            incomingTracker.dismissPending(where: affected)
+            applyCatalogChanges([], paths: oldPaths)
+        }
+    }
+
+    private func applyCatalogChanges(_ changed: [ScreenshotMedia], paths: Set<String>) {
+        guard !changed.isEmpty || !catalogPaths.isDisjoint(with: paths) else { return }
+        // Enumeration and FSEvents can spell the same /var path differently.
+        let kept = items.filter { !paths.contains($0.url.standardizedFileURL.path) }
+        let sorted = changed.sorted { $0.precedes($1) }
+        var updated: [ScreenshotMedia] = []
+        updated.reserveCapacity(kept.count + sorted.count)
+        var old = 0, new = 0
+        while old < kept.count, new < sorted.count {
+            if kept[old].precedes(sorted[new]) { updated.append(kept[old]); old += 1 }
+            else { updated.append(sorted[new]); new += 1 }
+        }
+        updated.append(contentsOf: kept[old...])
+        updated.append(contentsOf: sorted[new...])
+        guard updated != items else { return }
+        reconcilePins(in: updated)
+        let preferred = selectionAfterRename(in: updated)
+        items = updated
+        if pageActive { applySearch(query, preservingResults: true, preferred: preferred) }
+    }
+
+    private func recheckPendingCaptures() {
+        // A full scan in flight also checks stability. Do not queue another enumeration.
+        guard scanTask == nil else { return }
+        let folders = scopes.compactMap(\.accessibleURL)
+        guard folders.count == scopes.count else {
+            checkFolders()
+            return
+        }
+        let paths = incomingTracker.pendingFiles.map(\.id)
+        let includeAll = includeAll
+        scanTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let result = Result { try ScreenshotCatalog.probeChanges(paths: paths, in: folders, includeAllMedia: includeAll) }
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                self.scanTask = nil
+                self.checkFolders()
+                guard self.unavailableScopePaths.isEmpty else { return }
+                if case .success(let snapshot) = result {
+                    self.receiveNewCaptures(snapshot.incoming, complete: true, pendingOnly: true)
+                    self.applyCatalogChanges(snapshot.items, paths: Set(paths))
+                } else { self.needsRefresh = true }
+                self.advanceWatcherWork()
             }
         }
     }
@@ -428,13 +605,14 @@ final class ScreenshotLibrary: ObservableObject {
         scanTask?.cancel()
         scanTask = nil
         needsRefresh = false
+        pendingCapturePaths.removeAll()
+        pendingDirectoryPaths.removeAll()
         checkFolders()
         let folders = scopes.compactMap(\.accessibleURL)
         if pageActive || autoShelf {
-            watcher.changed = { [weak self] rebuild in
+            watcher.batchChanged = { [weak self] batch in
                 guard let self, self.enabled, self.pageActive || self.autoShelf else { return }
-                if rebuild { self.refresh() }
-                else { self.scanAfterFolderChange() }
+                self.folderChanged(batch)
             }
             watcher.stop()
             releaseScopeAccess()
@@ -468,6 +646,9 @@ final class ScreenshotLibrary: ObservableObject {
             inaccessibleFolders = 0
             return
         }
+        #if KEYLANE_SCREENSHOT_TESTING
+        testCatalogScans += 1
+        #endif
         if showingProgress && (pageActive || !autoShelf) { scanning = true }
         let includeAll = includeAll
         let watchForShelf = autoShelf
@@ -490,6 +671,15 @@ final class ScreenshotLibrary: ObservableObject {
                 self.inaccessibleFolders = snapshot.inaccessibleFolders
                 self.checkFolders()
                 self.reconcilePins(in: snapshot.items)
+                // A recovery scan can see an unhide without its live metadata event.
+                // Those preexisting files are a baseline, not a burst of new captures.
+                let revealed = self.hiddenCatalogDirectories.subtracting(snapshot.hiddenDirectories)
+                if !revealed.isEmpty {
+                    let historical = incoming.filter { item in revealed.contains { self.isInSubtree(item.id, of: $0) } }
+                    self.incomingTracker.establishHistoricalPaths(Set(historical.map(\.id)))
+                }
+                self.hiddenCatalogDirectories = snapshot.hiddenDirectories
+                self.visitedCatalogDirectories = snapshot.visitedDirectories
                 self.receiveNewCaptures(incoming, complete: scansEveryScope && snapshot.inaccessibleFolders == 0 && self.unavailableScopePaths.isEmpty)
                 if self.items != snapshot.items || showingProgress {
                     let preferred = self.selectionAfterRename(in: snapshot.items)
@@ -498,10 +688,7 @@ final class ScreenshotLibrary: ObservableObject {
                 } else if (self.pageActive || !self.autoShelf) && self.results.isEmpty && self.searchingText == false {
                     self.applySearch(self.query, preservingResults: true)
                 }
-                if self.needsRefresh {
-                    self.needsRefresh = false
-                    self.scan(self.scopes.compactMap(\.accessibleURL), showingProgress: false)
-                }
+                self.advanceWatcherWork()
             }
         }
     }
@@ -526,6 +713,8 @@ final class ScreenshotLibrary: ObservableObject {
         searchingText = false; scanning = false; skippedOCR = 0
         guard !enabled || !autoShelf else { return }
         incomingTimer?.cancel(); incomingTimer = nil; incomingTracker.reset()
+        pendingCapturePaths.removeAll()
+        pendingDirectoryPaths.removeAll()
         watcher.stop()
         releaseScopeAccess()
         needsRefresh = false
@@ -840,12 +1029,7 @@ private final class ScreenshotTextCache: @unchecked Sendable {
         override var hash: Int { value.hashValue }
         override func isEqual(_ object: Any?) -> Bool { (object as? CacheKey)?.value == value }
     }
-    private let cache: NSCache<CacheKey, NSString> = {
-        let value = NSCache<CacheKey, NSString>()
-        value.countLimit = 2_000
-        value.totalCostLimit = 16 * 1024 * 1024
-        return value
-    }()
+    private let cache = ResourceCache<CacheKey, NSString>(.screenshotText)
 
     func read(_ item: ScreenshotMedia, accurate: Bool, allowCloud: Bool, work: ImageTextRecognitionWork) -> String? {
         guard !work.cancelled else { return nil }
@@ -862,7 +1046,7 @@ private final class ScreenshotTextCache: @unchecked Sendable {
               let text = try? ImageTextRecognition.ocr.recognize(in: VNImageRequestHandler(cgImage: image),
                                                                  accurate: accurate, work: work),
               !work.cancelled, (try? ScreenshotFileVersion.check(item, allowCloud: allowCloud)) != nil else { return nil }
-        cache.setObject(text as NSString, forKey: key, cost: text.utf8.count)
+        cache.setObject(text as NSString, forKey: key, cost: max(text.utf8.count, (text as NSString).length * 2))
         return text
     }
 }

@@ -5,6 +5,8 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import KeylaneCore
 
+ResourceCaches.setBackground(false)
+
 final class PreviewFixtureProtocol: URLProtocol {
     static let lock = NSLock()
     static var requests = 0
@@ -157,7 +159,14 @@ controller.endPresentation()
 RunLoop.current.run(until: Date().addingTimeInterval(0.15))
 precondition(controller.detail == nil && controller.thumbnail == nil && !controller.loadingDetail)
 controller.search("")
-wait("reopen after cancelling an in-flight preview") { controller.detail?.item.id == image.id && controller.thumbnail != nil }
+wait("reopen selects first result and replaces cancelled preview") { controller.selectedID == controller.items.first?.id && controller.detail?.item.id == controller.items.first?.id && !controller.loadingDetail }
+controller.select(controller.items.last!.id)
+let browsedID = controller.selectedID
+controller.reload()
+wait("refresh preserves current browsing selection") { !controller.searching && controller.detail?.item.id == browsedID }
+precondition(controller.selectedID == browsedID)
+controller.resetPresentationSelection()
+wait("launcher show resets selection to first result") { controller.selectedID == controller.items.first?.id && controller.detail?.item.id == controller.items.first?.id && !controller.loadingDetail }
 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 let file = root.appendingPathComponent("fixture.txt"); try Data("OWN FIXTURE".utf8).write(to: file)
 board.clearContents(); board.writeObjects([file as NSURL]); controller.poll()
@@ -446,6 +455,17 @@ defer { searchBoard.releaseGlobally(); searchPrefs.removePersistentDomain(forNam
 precondition(!imageSearch.automaticOCR)
 imageSearch.search("剪贴板文字测试")
 wait("Vision OCR") { Set(imageSearch.items.map(\.id)) == Set([rawID, imageFileID]) && !imageSearch.indexingImageText }
+var fileDragFinished = false
+var fileDragPayload: ResultFileDragPayload?
+imageSearch.prepareFileDrag(id: imageFileID) { fileDragPayload = $0; fileDragFinished = true }
+wait("clipboard file drag preparation") { fileDragFinished }
+precondition(fileDragPayload?.urls == [searchImageFile])
+fileDragPayload = nil
+fileDragFinished = false
+imageSearch.prepareFileDrag(id: rawID) { fileDragPayload = $0; fileDragFinished = true }
+wait("clipboard image asset drag preparation") { fileDragFinished }
+precondition(fileDragPayload?.urls.count == 1 && fileDragPayload!.urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+fileDragPayload = nil
 imageSearch.kind = "files"
 wait("OCR file filter") { imageSearch.items.map(\.id) == [imageFileID] }
 imageSearch.endPresentation()

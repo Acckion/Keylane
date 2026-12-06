@@ -22,54 +22,159 @@ public struct ScreenshotMedia: Identifiable, Hashable, Sendable {
     public internal(set) var identity: Identity? = nil
     public var id: String { url.path }
     public var name: String { url.lastPathComponent }
+
+    public func precedes(_ other: Self) -> Bool {
+        date == other.date ? id < other.id : date > other.date
+    }
 }
 
 public struct ScreenshotScan: Sendable {
     public let items: [ScreenshotMedia]
     public let inaccessibleFolders: Int
+    public let hiddenDirectories: Set<String>
+    public let visitedDirectories: Set<String>
 }
 
 public enum ScreenshotCatalog {
+    private static let mediaKeys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .isHiddenKey, .creationDateKey,
+        .contentModificationDateKey, .fileSizeKey, .fileAllocatedSizeKey, .isUbiquitousItemKey,
+        .ubiquitousItemDownloadingStatusKey, .fileResourceIdentifierKey, .volumeIdentifierKey]
+
+    public struct PathChanges: Sendable {
+        public let items: [ScreenshotMedia]
+        public let incoming: [IncomingFile]
+        public let visibility: [DirectoryVisibility]
+    }
+
+    public struct DirectoryVisibility: Sendable {
+        public let path: String
+        /// No snapshot when the directory became hidden.
+        public let revealed: ScreenshotScan?
+    }
+
     public static func scan(folders: [URL], includeAllMedia: Bool) -> ScreenshotScan {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .creationDateKey,
-                                        .contentModificationDateKey, .fileSizeKey, .fileAllocatedSizeKey,
-                                        .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
-                                        .fileResourceIdentifierKey, .volumeIdentifierKey]
+        let keys = mediaKeys
         let manager = FileManager.default
         var items: [ScreenshotMedia] = []
         var seen: Set<String> = []
         var unreadable: Set<String> = []
+        var hiddenDirectories: Set<String> = []
+        var visitedDirectories: Set<String> = []
         for folder in folders {
             guard !Task.isCancelled else { break }
             let access = folder.startAccessingSecurityScopedResource()
             defer { if access { folder.stopAccessingSecurityScopedResource() } }
             guard let children = manager.enumerator(at: folder, includingPropertiesForKeys: Array(keys),
-                options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { url, _ in
+                options: [.skipsPackageDescendants], errorHandler: { url, _ in
                     unreadable.insert(url.path)
                     return true
                 }) else { unreadable.insert(folder.path); continue }
             for case let url as URL in children {
                 guard !Task.isCancelled else { break }
-                guard let values = try? url.resourceValues(forKeys: keys),
-                      values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+                if url.lastPathComponent.hasPrefix(".") { children.skipDescendants(); continue }
+                guard let values = try? url.resourceValues(forKeys: keys) else { continue }
+                if values.isDirectory == true, values.isSymbolicLink != true {
+                    let path = url.standardizedFileURL.path
+                    visitedDirectories.insert(path)
+                    if values.isHidden == true {
+                        hiddenDirectories.insert(path)
+                        children.skipDescendants()
+                    }
+                }
+                if values.isHidden == true { continue }
+                guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
                 guard let kind = mediaKind(url) else { continue }
                 guard seen.insert(url.standardizedFileURL.path).inserted else { continue }
                 if !includeAllMedia && !isSystemCapture(url) { continue }
-                let modified = values.contentModificationDate ?? .distantPast
-                let cloud = needsCloudAccess(url, values: values)
-                let identity: ScreenshotMedia.Identity?
-                if let volume = values.volumeIdentifier as? Data, let file = values.fileResourceIdentifier as? Data {
-                    identity = .init(volume: volume, file: file)
-                } else {
-                    identity = nil
-                }
-                items.append(.init(url: url, date: values.creationDate ?? modified, modified: modified,
-                                   size: values.fileSize ?? 0, kind: kind, needsCloudAccess: cloud, identity: identity))
+                items.append(makeMedia(url, kind: kind, values: values))
             }
         }
-        return ScreenshotScan(items: items.sorted {
-            $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date
-        }, inaccessibleFolders: unreadable.count)
+        return ScreenshotScan(items: items.sorted(by: { $0.precedes($1) }), inaccessibleFolders: unreadable.count,
+                              hiddenDirectories: hiddenDirectories, visitedDirectories: visitedDirectories)
+    }
+
+    private static func makeMedia(_ url: URL, kind: ScreenshotMedia.Kind, values: URLResourceValues) -> ScreenshotMedia {
+        let modified = values.contentModificationDate ?? .distantPast
+        let identity: ScreenshotMedia.Identity?
+        if let volume = values.volumeIdentifier as? Data, let file = values.fileResourceIdentifier as? Data {
+            identity = .init(volume: volume, file: file)
+        } else { identity = nil }
+        return .init(url: url, date: values.creationDate ?? modified, modified: modified,
+                     size: values.fileSize ?? 0, kind: kind, needsCloudAccess: needsCloudAccess(url, values: values),
+                     identity: identity)
+    }
+
+    /// Metadata-only admission on a bounded set of changed paths. It never enumerates
+    /// siblings or follows a nested symlink to another location.
+    public static func probeChanges(paths: [String], in folders: [URL], includeAllMedia: Bool,
+                                    directories: Set<String> = [], previouslyHidden: Set<String> = []) throws -> PathChanges {
+        let access = folders.filter { $0.startAccessingSecurityScopedResource() }
+        defer { access.forEach { $0.stopAccessingSecurityScopedResource() } }
+        let roots = folders.map { folder in
+            let logical = folder.standardizedFileURL.path
+            let physical = folder.resolvingSymlinksInPath().path
+            return (logical == "/" ? "/" : logical + "/", physical == "/" ? "/" : physical + "/")
+        }
+        func authorizedBelowRoot(_ url: URL) -> Bool {
+            let path = url.path
+            // Explicitly selected roots already define their own visibility policy.
+            guard !folders.contains(where: { $0.standardizedFileURL.path == path }),
+                  let root = roots.filter({ path.hasPrefix($0.0) }).max(by: { $0.0.count < $1.0.count }) else { return false }
+            let relative = path.dropFirst(root.0.count)
+            let components = relative.split(separator: "/")
+            guard !components.isEmpty, !components.contains(where: { $0.hasPrefix(".") }),
+                  url.resolvingSymlinksInPath().path == root.1 + relative else { return false }
+            var parent = URL(fileURLWithPath: root.0, isDirectory: true)
+            for part in components.dropLast() {
+                parent.appendPathComponent(String(part), isDirectory: true)
+                guard let values = try? parent.resourceValues(forKeys: [.isPackageKey, .isSymbolicLinkKey, .isHiddenKey]),
+                      values.isPackage != true, values.isSymbolicLink != true, values.isHidden != true else { return false }
+            }
+            return true
+        }
+
+        var incoming: [IncomingFile] = []
+        let items: [ScreenshotMedia] = try paths.compactMap { candidate in
+            try Task.checkCancellation()
+            // Reconstruct the URL rather than reusing resource values cached by a scan.
+            let url = URL(fileURLWithPath: candidate).standardizedFileURL
+            guard authorizedBelowRoot(url) else { return nil }
+            let values: URLResourceValues
+            do { values = try url.resourceValues(forKeys: mediaKeys) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                return nil
+            }
+            guard values.isRegularFile == true, values.isSymbolicLink != true, values.isHidden != true,
+                  let kind = mediaKind(url) else { return nil }
+            let systemCapture = isSystemCapture(url)
+            guard includeAllMedia || systemCapture else { return nil }
+            let item = makeMedia(url, kind: kind, values: values)
+            if systemCapture, !item.needsCloudAccess, IncomingFiles.isCompleteName(url) {
+                incoming.append(.init(url: url, modified: item.modified, size: Int64(item.size)))
+            }
+            return item
+        }
+        let visibility: [DirectoryVisibility] = try directories.sorted().compactMap { path in
+            try Task.checkCancellation()
+            let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+            guard authorizedBelowRoot(url),
+                  let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isHiddenKey, .isPackageKey, .isSymbolicLinkKey]),
+                  values.isDirectory == true, values.isPackage != true, values.isSymbolicLink != true,
+                  let hidden = values.isHidden, hidden != previouslyHidden.contains(url.path) else { return nil }
+            // FSEvents uses the same flags for an ordinary directory mtime update.
+            // Only a visibility transition may remove or reconcile this subtree.
+            return .init(path: url.path, revealed: hidden ? nil : scan(folders: [url], includeAllMedia: includeAllMedia))
+        }
+        return .init(items: items, incoming: incoming, visibility: visibility)
+    }
+
+    public static func probeIncoming(paths: [String], in folders: [URL]) throws -> [IncomingFile] {
+        try probeChanges(paths: paths, in: folders, includeAllMedia: false).incoming
+    }
+
+    /// Fresh metadata for already pending captures, without re-enumerating their library.
+    public static func recheckIncoming(_ candidates: [IncomingFile], in folders: [URL]) throws -> [IncomingFile] {
+        try probeIncoming(paths: candidates.map(\.id), in: folders)
     }
 
     public static func needsCloudAccess(_ url: URL, values: URLResourceValues) -> Bool {

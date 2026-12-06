@@ -42,12 +42,14 @@ enum DownloadsModule {
                 AnyView(DownloadsPreferences(controller: controller, model: model, commands: commands, anchor: anchor))
             })], services: [.init(start: { [weak model] in
                 controller.addToShelf = { [weak model] in model?.dropShelf.addFiles($0) ?? false }
+                controller.addAutomaticallyToShelf = { [weak model] in model?.dropShelf.addAutomaticFiles($0, source: .download) ?? false }
                 permission.startObserving(); controller.setEnabled(permission.available)
                 changes = Publishers.Merge(permission.updates, ViewObservation.changes(controller.$folder)).receive(on: DispatchQueue.main).sink {
                     permission.recheck(); controller.setEnabled(permission.available)
                 }
             }, stop: {
                 changes?.cancel(); changes = nil; permission.stopObserving(); controller.setEnabled(false); controller.addToShelf = nil
+                controller.addAutomaticallyToShelf = nil
             })])
     }
     private static func actions(_ controller: DownloadsController, model: Model) -> [LauncherAction] {
@@ -91,7 +93,9 @@ private struct DownloadsView: View {
                 SelectableResultList(selection: controller.selectedID, query: controller.query, firstResult: controller.results.first?.id) {
                     ResultListSection(title: "下载文件", isFirst: true) {
                         ForEach(controller.results) { file in
-                            ResultListButton(id: file.id, action: { controller.selectedID = file.id }) {
+                            ResultListButton(id: file.id, fileDrag: ResultFileDrag(id: AnyHashable(file.id),
+                                select: { controller.selectedID = file.id }, prepare: { controller.prepareFileDrag(id: file.id, completion: $0) }),
+                                action: { controller.selectedID = file.id }) {
                                 ResultListRow(selected: file.id == controller.selectedID) {
                                     Image(nsImage: NSWorkspace.shared.icon(forFile: file.url.path)).resizable().scaledToFit().frame(width: 28, height: 28)
                                 } content: {

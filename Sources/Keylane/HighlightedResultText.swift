@@ -5,6 +5,13 @@ struct HighlightedResultText: View {
     let text: String
     let query: String
 
+    var body: some View { HighlightedResultLabel(text: text, query: query).equatable() }
+}
+
+private struct HighlightedResultLabel: View, Equatable {
+    let text: String
+    let query: String
+
     var body: some View { Text(highlighted) }
 
     private var highlighted: AttributedString {

@@ -4,6 +4,7 @@ import KeylaneCore
 import SwiftUI
 
 enum AIModule {
+    static let toolInstructions = AIInstructionDefinition("File path tools require an explicitly authorized root. Read only after native approval; continue private pages with the current request's keylane_read_result cursor. Continuation reads the original version/snapshot, not the latest file. Search-reference tools and path tools use separate authorization and arguments. Do not infer success from a denied or unconfirmed operation.")
     static let models = SettingsItem(id: "ai-models", page: "ai-models", title: "模型与提供方",
                                      keywords: "AI 模型 提供方 接口 API 密钥 Keychain 流式 Ollama")
 
@@ -14,6 +15,23 @@ enum AIModule {
     static let interactions = SettingsItem(id: "ai-interactions", page: "ai", title: "Quick AI 与聊天",
                                            keywords: "Tab 回车 发送 备选命令 窗口置顶")
 
+    /// The production command-to-draft route is testable without creating the user's Model/stores.
+    @discardableResult
+    static func attachResourceContext(to composer: AIConversationComposer, source: AIActionSource,
+                                      commandID: CommandID, registry: LauncherModuleRegistry,
+                                      disabledCommands: AnyPublisher<Set<String>, Never>, enabled: AnyPublisher<Bool, Never>,
+                                      available: @escaping () -> Bool) -> Bool {
+        guard available(), registry.moduleOwningCommand(commandID) == source.moduleID else { return false }
+        let guarded = registry.guardedAIContextSource(source)
+        let availability = Publishers.Merge3(
+            disabledCommands.map { !$0.contains(commandID.rawValue) },
+            registry.availabilityChanges.map { [weak registry] in registry?.isCommandModuleEnabled(commandID) == true },
+            enabled
+        ).eraseToAnyPublisher()
+        composer.loadResourceReaders([.init(source: guarded, available: available)], availability: availability)
+        return true
+    }
+
     static func make(model: Model) -> LauncherModule {
         let configuration = model.aiSettings
         let interaction = model.aiInteraction
@@ -21,15 +39,15 @@ enum AIModule {
         let historyURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Keylane/AI/history.sqlite")
         let quickAI = AIConversationSession(configuration: configuration, runtime: runtime,
-                                        history: AIConversationRepository(url: historyURL), preferredQuickModel: { interaction.preferredModelID })
+                                        history: AIConversationRepository(url: historyURL), agentLibrary: AIAgentLibrary(), preferredQuickModel: { interaction.preferredModelID })
         quickAI.configureTools(preferences: interaction, discovery: AIFileToolProvider.discovery) { [weak model, weak quickAI] in
             guard let model, let quickAI else { return [] }
             let tools = (model.launcherModules?.availableAITools ?? []) + AIFileToolProvider.registrations(
                 preferences: model.aiFileAccess, project: quickAI.currentProject,
-                currentProject: { [weak quickAI] in quickAI?.currentProject }, index: model.fileSearch.aiToolIndexSource())
+                currentProject: { [weak quickAI] in quickAI?.currentProject }, index: model.fileSearch.aiToolIndexSource()) + [AILocalCommandTool.registration, AIPublicWebTool.registration()]
             return tools.map { registration in
                 var copy = registration
-                if copy.owner == nil { copy.owner = .init(rawValue: "keylane.ai"); copy.ownerTitle = "AI" }
+                if copy.owner == nil { copy.owner = .init(rawValue: "keylane.ai"); copy.ownerTitle = "AI"; copy.moduleInstructions = toolInstructions }
                 return copy
             }
         }
@@ -49,16 +67,13 @@ enum AIModule {
             guard let model, let quickAI, let registry = model.launcherModules,
                   model.canAttachModuleAIContext(),
                   registry.moduleOwningCommand(commandID) == source.moduleID, !model.disabledCommands.contains(commandID.rawValue) else { return false }
-            let guarded = registry.guardedAIContextSource(source)
-            let availability = Publishers.Merge3(
-                model.$disabledCommands.map { !$0.contains(commandID.rawValue) },
-                registry.availabilityChanges.map { registry.isCommandModuleEnabled(commandID) },
-                configuration.$state.map(\.enabled)
-            ).eraseToAnyPublisher()
-            quickAI.composer.loadAttachments(availability: availability) {
-                let context = try await guarded.load()
-                return [.init(title: context.title, text: context.text, symbol: "doc.text")]
-            }
+            guard attachResourceContext(to: quickAI.composer, source: source, commandID: commandID, registry: registry,
+                disabledCommands: model.$disabledCommands.eraseToAnyPublisher(),
+                enabled: configuration.$state.map(\.enabled).eraseToAnyPublisher(),
+                available: { [weak model, weak registry] in
+                    guard let model, let registry else { return false }
+                    return configuration.state.enabled && registry.isCommandModuleEnabled(commandID) && !model.disabledCommands.contains(commandID.rawValue)
+                }) else { return false }
             if quickAI.isInChat { openChat("") }
             else { model.openPageWithExistingDraft(QuickAILauncher.pageID) }
             return true
@@ -161,7 +176,7 @@ enum AIModule {
             ViewObservation.changes(interaction.$rootTab)
         ], dynamicCommandSettings: .init(model: model, items: { library.commands }, title: \.title,
                                         commandID: \.commandID, updates: { [ViewObservation.changes(library.$commands)] },
-                                        entry: { $0.settingsEntry(model: $1) }))
+                                        entry: { $0.settingsEntry(model: $1) })).withAIInstructions(toolInstructions.text)
     }
 }
 
@@ -222,7 +237,7 @@ private struct AIInteractionSettings: View {
             Divider()
             toggle("AI Chat 窗口置顶", value: $preferences.chatFloating)
             Divider()
-            toggle("允许 AI 调用基础工具", detail: "可查询时间、计算、应用与日程。文件访问与创建须另行启用并授权目录；披露、创建与打开应用逐次确认。结果发送给所选模型。", value: $preferences.toolsEnabled)
+            toggle("允许 AI 调用基础工具", detail: "可查询时间、计算、应用与日程。文件访问与创建须另行启用并授权目录；披露、创建、打开应用与运行固定本地命令与读取公开网页均逐次确认。结果发送给所选模型。", value: $preferences.toolsEnabled)
         }
     }
 
