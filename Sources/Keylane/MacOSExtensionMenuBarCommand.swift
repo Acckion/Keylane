@@ -27,17 +27,17 @@ final class MacOSExtensionMenuBarCommand {
 
     private var id: String { "store-menu:" + command.id }
     private var owner: String { id + ":" + installation.id.uuidString }
-    private var preference: String { id + ".activated" }
 
     func restore() {
-        guard UserDefaults.standard.bool(forKey: preference) else { return }
+        guard MacOSReviewedMenuActivation.shouldRestore(command.id, installationEnabled: installation.enabled,
+                                                        preferences: .standard) else { return }
         activate(input: .init(type: .background))
     }
 
     func activate(input: MacOSReviewedCommandLifecycle.Input = .init()) {
         guard let delegate else { return }
         if input.type == .userInitiated {
-            UserDefaults.standard.set(true, forKey: preference)
+            MacOSReviewedMenuActivation.remember(command.id, preferences: .standard)
         }
         if !active {
             active = true

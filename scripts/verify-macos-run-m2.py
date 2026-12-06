@@ -198,8 +198,15 @@ def main():
     parser.add_argument("--batch-11-exec", action="store_true", help="Add the offline useExec prototype to the signed batch-10-ask run")
     parser.add_argument("--batch-06", action="store_true")
     parser.add_argument("--batch-07", action="store_true")
+    parser.add_argument("--launcher-restart", action="store_true", help="Run only first-party cross-process menu and form recovery")
     parser.add_argument("--batch-07-countdown", nargs=2, type=Path, metavar=("SOURCES", "DATE_FNS_ARCHIVE"))
     args = parser.parse_args()
+    if args.launcher_restart and (not (args.batch_03 and args.batch_03_react_archives) or any(
+        vars(args)[name] for name in ('batch_01', 'batch_02', 'batch_04', 'batch_05', 'batch_05_chmod_source',
+                                     'batch_06', 'batch_07', 'batch_07_countdown', 'batch_08', 'batch_09',
+                                     'batch_10_tools', 'batch_10_ask', 'batch_11_exec')
+    )):
+        parser.error("--launcher-restart requires only --batch-03 and --batch-03-react-archives")
     if args.batch_11_exec and not args.batch_10_ask:
         parser.error("--batch-11-exec requires --batch-10-ask")
     if args.batch_10_ask and (args.batch_10_tools or any(vars(args)[name] for name in (
@@ -284,6 +291,34 @@ def main():
         subprocess.run([*sign, '--entitlements', str(empty), str(app)], check=True, capture_output=True)
         broker.m0.verify_signature(runtime, identity, rights)
         broker.m0.verify_signature(app, identity, {})
+        if args.launcher_restart:
+            bundle_reviewed_fixture(host, task, args.batch_03, 'Batch03HUD')
+            bundle_react_fixture(task, args.batch_03_react_archives)
+            bundle_native_view_fixtures(host, task, False, False, None, True, True, None, False, False)
+            try:
+                verified = []
+                for phase in ("seed", "open"):
+                    result = subprocess.run([str(host), "launcher-restart-" + phase, str(task)], timeout=25,
+                                            capture_output=True, text=True)
+                    if result.returncode:
+                        print(f"launcher-restart-{phase}: {result.stderr}")
+                    cases[phase] = result.returncode == 0 and not broker.helper_pids(helper)
+                    if not cases[phase]:
+                        break
+                    if phase == "open":
+                        verified = [line.removeprefix("restart-verified:") for line in result.stdout.splitlines()
+                                    if line.startswith("restart-verified:")]
+                scenarios = ("neverActivated", "activated", "disabled", "formSaved", "formIndependent")
+                for scenario in scenarios:
+                    cases[scenario] = verified.count(scenario) == 1
+            finally:
+                subprocess.run([str(host), "launcher-restart-cleanup", str(task)], check=True, timeout=8)
+            broker.m0.verify_signature(runtime, identity, rights)
+            broker.m0.verify_signature(app, identity, {})
+            with args.report.open('x') as output:
+                json.dump({'fixtureOnly': True, 'scope': 'Menu and form recovery across two signed host processes',
+                           'cases': cases, 'gate': 'incomplete' if all(cases.values()) else 'blocked'}, output, indent=2)
+            return 0 if all(cases.values()) else 2
         if args.batch_10_ask:
             compiler, archives = args.batch_10_ask
             bundle_reviewed_fixture(host, task, compiler, 'Batch03HUD')

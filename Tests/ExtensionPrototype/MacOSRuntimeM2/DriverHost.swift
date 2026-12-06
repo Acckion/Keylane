@@ -50,13 +50,29 @@ import os
         }
         let observed = ObservedEffects()
         let dataProbe = FixtureDataHTTP()
-        let network = mode.hasPrefix("view-production-b04-data-") || mode.hasPrefix("view-production-b04-write-") || mode.hasPrefix("view-production-b04-auth-") || mode.hasPrefix("view-production-b04-stream-") || mode.hasPrefix("view-production-b05-") || mode.hasPrefix("view-production-b07-") ? dataProbe.transport() : nil
+        let network = mode.hasPrefix("view-production-b04-data-") || mode.hasPrefix("view-production-b04-write-") || mode.hasPrefix("view-production-b04-auth-") || mode.hasPrefix("view-production-b04-stream-") || mode.hasPrefix("view-production-b05-") || mode.hasPrefix("view-production-b07-") || mode.hasPrefix("launcher-restart-") ? dataProbe.transport() : nil
         let driver = MacOSRestrictedNoViewDriver(application: .main, expectedDigest: mode == "helper-digest" ? "" : FixtureSigning.digest,
                                                  signingRequirement: FixtureSigning.requirement, ownership: ownership,
                                                  deliver: { observed.record($0) },
                                                  storage: mode.hasPrefix("batch-02-") || mode.hasPrefix("view-production-b04-")
-                                                    || mode.hasPrefix("batch-04-cache-") || mode.hasPrefix("view-production-b04-auth-") || mode.hasPrefix("view-production-b05-persist") || mode.hasPrefix("view-production-b06-form-state") ? .init(root: scratch) : nil,
+                                                    || mode.hasPrefix("batch-04-cache-") || mode.hasPrefix("view-production-b04-auth-") || mode.hasPrefix("view-production-b05-persist") || mode.hasPrefix("view-production-b06-form-state") || mode.hasPrefix("launcher-restart-") ? .init(root: scratch) : nil,
                                                  network: network)
+        if mode == "launcher-restart-cleanup" {
+            for sample in RestartSample.allCases {
+                let suite = restartSuite(sample, scratch: scratch)
+                UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+            }
+            exit(0)
+        }
+        if mode == "launcher-restart-seed" || mode == "launcher-restart-open" {
+            do {
+                try await exerciseLauncherRestart(seed: mode.hasSuffix("-seed"), driver: driver, scratch: scratch)
+                exit(0)
+            } catch {
+                FileHandle.standardError.write(Data("Launcher restart: \(error)\n".utf8))
+                exit(1)
+            }
+        }
         #if BATCH_10_ASK_FIXTURE
         if mode == "batch-11-use-exec" {
             do { try await Batch11UseExecFixture.run(driver: driver, scratch: scratch); exit(0) }
@@ -1067,10 +1083,11 @@ import os
 
     private static func exerciseFormState(allowed: Bool, admission: MacOSExtensionRunAdmission,
                                           context: RaycastStoreInstallCoordinator.RunContext, profileID: UUID,
-                                          seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver) async throws {
+                                          seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver,
+                                          launches: ClosedRange<Int> = 0...2, storedValue: Bool? = nil) async throws {
         typealias Session = MacOSReviewedViewSession
         let file = "/selection/00000000-0000-0000-0000-000000000001"
-        for launch in 0...2 {
+        for launch in launches {
             let mailbox = Session.Mailbox()
             var complete = false
             let presentation = Session.Presentation(mailbox: mailbox) { frame, revision in
@@ -1098,7 +1115,7 @@ import os
                 case (0, 4): finish(frame.markdown == "submitted")
                 case (1, 0) where valid && name?.initial == .text(allowed ? "remember-me" : "initial"): submit("rejected")
                 case (1, 1): finish(valid)
-                case (2, 0): finish(valid && name?.initial == .text(allowed ? "remember-me" : "initial"))
+                case (2, 0): finish(valid && name?.initial == .text((storedValue ?? allowed) ? "remember-me" : "initial"))
                 default:
                     FileHandle.standardError.write(Data("Unexpected Form state at launch \(launch) revision \(revision)\n".utf8))
                     finish(false)
@@ -1404,7 +1421,163 @@ import os
         try await reject(refreshed, reason: .missing)
     }
 
-    private static func runThroughRegistry(driver: MacOSRestrictedNoViewDriver, scratch: URL, withCapabilities: Bool, viewMode: String? = nil) async throws {
+    private enum RestartSample: String, CaseIterable {
+        case neverActivated, activated, disabled, formSaved, formIndependent
+
+        var isForm: Bool { self == .formSaved || self == .formIndependent }
+        var viewMode: String { isForm ? "view-production-b06-form-state" : "view-production-b07-menu" }
+    }
+
+    /// Test-only durable head. The receipts and registry format are production,
+    /// but this fixture does not enroll a profile or access a system keychain.
+    private struct RestartAnchor: RaycastStoreRegistryAnchor {
+        let file: URL
+
+        func verify(expectedDigest: String?) throws {
+            let current: String?
+            do { current = try String(contentsOf: file, encoding: .utf8) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile { current = nil }
+            guard current == expectedDigest else { throw RaycastStoreDiskRegistry.Failure.anchor }
+        }
+
+        func advance(previousDigest: String?, to nextDigest: String) throws {
+            try verify(expectedDigest: previousDigest)
+            try Data(nextDigest.utf8).write(to: file, options: .atomic)
+        }
+    }
+
+    private static func fixtureRecipe() throws -> RaycastStoreArtifactSeal.Recipe {
+        let build = try MacOSExtensionBuild.Recipe(compilerSHA256: String(repeating: "a", count: 64),
+                                                   helperSHA256: String(repeating: "b", count: 64))
+        return .init(identifier: "m2-fixture", runtimeDigest: FixtureSigning.digest,
+                     qualifiedAPIVersions: [], buildRecipe: build)
+    }
+
+    private static func restartSuite(_ sample: RestartSample, scratch: URL) -> String {
+        "org.keylane.tests.restart." + scratch.lastPathComponent + "." + sample.rawValue
+    }
+
+    private static func restartFolder(_ sample: RestartSample, scratch: URL, create: Bool) throws -> URL {
+        let folder = scratch.appendingPathComponent("restart-" + sample.rawValue, isDirectory: true)
+        if create {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+        }
+        return folder
+    }
+
+    @MainActor
+    private static func seedRestart(
+        _ sample: RestartSample, folder: URL, preferences: UserDefaults,
+        context: RaycastStoreInstallCoordinator.RunContext, admission: MacOSExtensionRunAdmission,
+        profileID: UUID, seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver
+    ) async throws {
+        let original = context.installation
+        try Data(String(original.generation).utf8).write(to: folder.appendingPathComponent("previous-generation"),
+                                                          options: .withoutOverwriting)
+        switch sample {
+        case .neverActivated, .formIndependent:
+            break
+        case .activated, .disabled:
+            try await exerciseMenu(mode: "view-production-b07-menu", admission: admission, context: context,
+                                   profileID: profileID, seal: seal, driver: driver)
+            MacOSReviewedMenuActivation.remember(context.commandID, preferences: preferences)
+            let disabled = try await context.registry.setEnabled(installationID: original.id,
+                                                                  expectedGeneration: original.generation, enabled: false)
+            if sample == .activated {
+                _ = try await context.registry.setEnabled(installationID: original.id,
+                                                           expectedGeneration: disabled.generation, enabled: true)
+            }
+        case .formSaved:
+            try await exerciseFormState(allowed: true, admission: admission, context: context, profileID: profileID,
+                                        seal: seal, driver: driver, launches: 0...1)
+        }
+    }
+
+    @MainActor
+    private static func exerciseLauncherRestart(seed: Bool, driver: MacOSRestrictedNoViewDriver, scratch: URL) async throws {
+        // cfprefsd needs a distinct suite for each scenario, and an actual process
+        // exit between writing and reading. No app preference domain is accessed.
+        for sample in RestartSample.allCases {
+            let suite = restartSuite(sample, scratch: scratch)
+            guard let preferences = UserDefaults(suiteName: suite) else { throw CocoaError(.fileReadCorruptFile) }
+            defer { if !seed { preferences.removePersistentDomain(forName: suite) } }
+            if seed {
+                do {
+                    try await runThroughRegistry(driver: driver, scratch: scratch, withCapabilities: false,
+                                                 viewMode: sample.viewMode, restart: sample, preferences: preferences)
+                    guard preferences.synchronize() else { throw CocoaError(.fileWriteUnknown) }
+                } catch {
+                    preferences.removePersistentDomain(forName: suite)
+                    throw error
+                }
+                continue
+            }
+
+            let folder = try restartFolder(sample, scratch: scratch, create: false)
+            let publicKey = try P256.Signing.PublicKey(x963Representation: Data(contentsOf: folder.appendingPathComponent("public-key")))
+            let seal = try RaycastStoreArtifactSeal(publicKey: publicKey, recipe: fixtureRecipe())
+            let admission = MacOSExtensionRunAdmission()
+            let registry = try RaycastStoreDiskRegistry(root: folder.appendingPathComponent("registry"),
+                trust: Trust(seal: seal, admission: admission), anchor: RestartAnchor(file: folder.appendingPathComponent("fixture-anchor")))
+            let installations = try await registry.installations()
+            guard let installation = installations.first, installations.count == 1,
+                  let command = installation.manifest.commands.first, installation.manifest.commands.count == 1,
+                  let previous = try UInt64(String(contentsOf: folder.appendingPathComponent("previous-generation"), encoding: .utf8))
+            else { throw CocoaError(.fileReadCorruptFile) }
+
+            let restored = installations.flatMap { value in
+                value.manifest.commands.filter {
+                    $0.mode == .menuBar && !$0.disabledByDefault
+                        && MacOSReviewedMenuActivation.shouldRestore($0.id, installationEnabled: value.enabled, preferences: preferences)
+                }
+            }
+            let remembered = MacOSReviewedMenuActivation.shouldRestore(command.id, installationEnabled: true, preferences: preferences)
+            guard remembered == (sample == .activated || sample == .disabled),
+                  restored.map(\.id) == (sample == .activated ? [command.id] : [])
+            else { throw CocoaError(.fileReadCorruptFile) }
+
+            func reject(_ generation: UInt64, _ reason: RaycastStoreDiskRegistry.Failure) async throws {
+                do {
+                    _ = try await registry.validate(installationID: installation.id, generation: generation,
+                                                    commandID: command.id, capabilities: [])
+                    throw CocoaError(.fileReadCorruptFile)
+                } catch let failure as RaycastStoreDiskRegistry.Failure where failure == reason {}
+            }
+            if sample == .disabled || sample == .activated {
+                guard installation.generation > previous else { throw CocoaError(.fileReadCorruptFile) }
+                try await reject(previous, .stale)
+            }
+            if sample == .disabled {
+                guard !installation.enabled else { throw CocoaError(.fileReadCorruptFile) }
+                try await reject(installation.generation, .inactive)
+                print("restart-verified:" + sample.rawValue)
+                continue
+            }
+
+            guard installation.enabled else { throw CocoaError(.fileReadCorruptFile) }
+            let artifact = try await registry.validate(installationID: installation.id, generation: installation.generation,
+                                                        commandID: command.id, capabilities: [])
+            let context = RaycastStoreInstallCoordinator.RunContext(installation: installation, commandID: command.id,
+                                                                     artifact: artifact, registry: registry)
+            if sample.isForm {
+                try await exerciseFormState(allowed: true, admission: admission, context: context, profileID: installation.id,
+                    seal: seal, driver: driver, launches: 2...2, storedValue: sample == .formSaved)
+            } else {
+                try await exerciseMenu(mode: "view-production-b07-background", admission: admission, context: context,
+                    profileID: installation.id, seal: seal, driver: driver)
+                if sample == .activated {
+                    try await exerciseMenu(mode: "view-production-b07-menu", admission: admission, context: context,
+                        profileID: installation.id, seal: seal, driver: driver)
+                }
+            }
+            print("restart-verified:" + sample.rawValue)
+        }
+    }
+
+    private static func runThroughRegistry(driver: MacOSRestrictedNoViewDriver, scratch: URL, withCapabilities: Bool,
+                                           viewMode: String? = nil, restart: RestartSample? = nil,
+                                           preferences: UserDefaults? = nil) async throws {
         let key = P256.Signing.PrivateKey(), id = UUID(), revision = String(repeating: "a", count: 40)
         let source = try RaycastStoreSource(slug: "m2-fixture", catalog: .init(revision: revision, slugs: ["m2-fixture"]))
         let entry = "src/main.js"
@@ -1518,15 +1691,14 @@ import os
             recursiveTreeJSON: JSONSerialization.data(withJSONObject: ["sha":revision,"truncated":false,"tree":tree]))
         let project = try RaycastStoreBuildProject(source: .init(snapshot: snapshot, files: files),
                                                    supportedRuntimeAPIVersions: [], tarballs: [:], target: .macOSArm64)
-        let recipe = try MacOSExtensionBuild.Recipe(compilerSHA256: String(repeating: "a", count: 64),
-                                                    helperSHA256: String(repeating: "b", count: 64))
-        let runtime = FixtureSigning.digest
-        let seal = try RaycastStoreArtifactSeal(publicKey: key.publicKey, recipe: .init(
-            identifier: "m2-fixture", runtimeDigest: runtime, qualifiedAPIVersions: [], buildRecipe: recipe))
+        let recipe = try fixtureRecipe()
+        let runtime = recipe.runtimeDigest
+        guard let recipeBuild = recipe.buildRecipe else { throw CocoaError(.fileReadCorruptFile) }
+        let seal = try RaycastStoreArtifactSeal(publicKey: key.publicKey, recipe: recipe)
         let plan = try MacOSExtensionBuild.Plan(files: project.files.map { .init(path: $0.path, body: $0.body) }, entries: [entry])
-        let request = try MacOSExtensionBuild.Request(recipe: recipe, plan: plan)
+        let request = try MacOSExtensionBuild.Request(recipe: recipeBuild, plan: plan)
         let built = try MacOSExtensionBuild.Artifact(request: request, reply: .init(id: request.id,
-            recipeDigest: recipe.digest, projectDigest: plan.digest, commands: [.init(path: entry, body: bytes)]))
+            recipeDigest: recipeBuild.digest, projectDigest: plan.digest, commands: [.init(path: entry, body: bytes)]))
         let provenance = try StoreRuntimeBridge.Provenance(installation: .init(id: id.uuidString, generation: 0),
             entry: entry, projectDigest: StoreRuntimeBridge.projectDigest(entry: entry, files: project.files.map {
                 .init(path: $0.path, body: $0.body)
@@ -1535,8 +1707,13 @@ import os
             built: [.init(receipt: .init(provenance: provenance, artifactDigest: MacOSExtensionBuild.hash(bytes)), artifact: bytes)],
             capabilities: grants, buildArtifact: built, sign: { try key.signature(for: $0) })
         let admission = MacOSExtensionRunAdmission()
-        let registry = try RaycastStoreDiskRegistry(root: scratch.appendingPathComponent(UUID().uuidString),
-            trust: Trust(seal: seal, admission: admission), anchor: Anchor())
+        let folder = try restart.map { try restartFolder($0, scratch: scratch, create: true) }
+        if let folder { try key.publicKey.x963Representation.write(to: folder.appendingPathComponent("public-key"), options: .withoutOverwriting) }
+        let anchor: any RaycastStoreRegistryAnchor
+        if let folder { anchor = RestartAnchor(file: folder.appendingPathComponent("fixture-anchor")) }
+        else { anchor = Anchor() }
+        let registry = try RaycastStoreDiskRegistry(root: folder?.appendingPathComponent("registry") ?? scratch.appendingPathComponent(UUID().uuidString),
+            trust: Trust(seal: seal, admission: admission), anchor: anchor)
         let staged = try await registry.prepare(bytes: sealed.bytes, expectedDigest: sealed.digest,
                                                 source: source, grantedCapabilities: grants, installationID: id)
         let installed = try await registry.activate(staged)
@@ -1545,6 +1722,11 @@ import os
                                                     commandID: command, capabilities: [])
         let context = RaycastStoreInstallCoordinator.RunContext(installation: installed, commandID: command,
                                                                  artifact: artifact, registry: registry)
+        if let restart, let folder, let preferences {
+            try await seedRestart(restart, folder: folder, preferences: preferences,
+                                  context: context, admission: admission, profileID: id, seal: seal, driver: driver)
+            return
+        }
         if let viewMode, viewMode.hasPrefix("view-production-b07-") {
             try await exerciseMenu(mode: viewMode, admission: admission, context: context, profileID: id, seal: seal, driver: driver)
             if viewMode == "view-production-b07-menu" || viewMode == "view-production-b07-countdown" {
