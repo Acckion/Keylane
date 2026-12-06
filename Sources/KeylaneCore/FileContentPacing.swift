@@ -8,6 +8,10 @@ public enum FileContentPacing {
     public static let softBodyByteLimit = 512 * 1024
     public static let softReadSeconds = 0.15
 
+    public static func batchLimit(foreground: Bool, lowPower: Bool) -> Int {
+        foreground || lowPower ? readLimit : commitLimit
+    }
+
     public static func delay(batchSeconds: TimeInterval, foreground: Bool, lowPower: Bool, jobs: Int = 1) -> TimeInterval {
         // A larger commit should not multiply the minimum background read rate.
         let slices = Double(max(1, (jobs + readLimit - 1) / readLimit))

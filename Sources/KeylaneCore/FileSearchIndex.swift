@@ -408,6 +408,7 @@ public final class FileSearchIndex {
         try nextContentJobs(limit: 1, now: now).first
     }
 
+    /// Default reads stay small; callers may explicitly request a larger bounded commit batch.
     public func nextContentJobs(limit: Int = FileContentPacing.readLimit, now: Date = Date(), certifiedOnly: Bool = false) throws -> [ContentJob] {
         let certified = certifiedOnly ? " AND proof IS NOT NULL" : ""
         let s = try statement("SELECT path,token,root,modified,revision,proof FROM file_content_queue WHERE ready>=0 AND ready<=?" + certified + " ORDER BY ready,rowid LIMIT ?", [String(now.timeIntervalSince1970), String(max(1, min(FileContentPacing.commitLimit, limit)))])

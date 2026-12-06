@@ -1114,8 +1114,8 @@ final class FileSearchController: ObservableObject {
             return
         }
         contentBusy = true
-        let limit = isContentIndexForeground || ProcessInfo.processInfo.isLowPowerModeEnabled
-            ? FileContentPacing.readLimit : FileContentPacing.commitLimit
+        let limit = FileContentPacing.batchLimit(foreground: isContentIndexForeground,
+                                                lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
         let startedAt = ProcessInfo.processInfo.systemUptime
         let config = eventConfiguration
         let contentRoots = contentAuthorizedRoots
