@@ -264,3 +264,13 @@ RunLoop.current.run(until: Date().addingTimeInterval(0.1))
 check(prompts == 2 && cancelController.session == nil, "canceling preparation stops later browser requests and session creation")
 cancelController.stopService()
 print("FOCUS_SAFETY_PASS")
+
+let noOpDirectory = root.appendingPathComponent("unchanged-system-filter")
+let noOpController = FocusController(registry: registry, defaults: defaults, directory: noOpDirectory,
+                                     authorization: .init(check: { true }, request: { $0(true) }, guidance: ""),
+                                     observeSystemFocus: false, browserDriver: Fake().driver)
+noOpController.startService()
+for _ in 0..<40 { try noOpController.applySystemFilter(.init()) }
+check(!FileManager.default.fileExists(atPath: noOpDirectory.appendingPathComponent("state.json").path),
+      "Unchanged inactive filters do not create or rewrite Focus state")
+noOpController.stopService()
