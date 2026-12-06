@@ -99,6 +99,9 @@ enum ScreenshotActions {
     static func controls(_ model: Model, chooseFolders: @escaping () -> Void) -> [LauncherAction] {
         let library = model.screenshots
         var actions: [LauncherAction] = [
+            .init(id: "screenshot-scrolling", title: "截长图…", icon: "rectangle.expand.vertical") {
+                model.runCommand(.init(rawValue: "capture-scrolling"), origin: .menu)
+            },
             .init(id: "screenshot-refresh", title: "刷新截图", icon: "arrow.clockwise", perform: library.refresh),
             .init(id: "screenshot-folders", title: "添加搜索文件夹…", icon: "folder.badge.plus", perform: chooseFolders),
             .init(id: "screenshot-settings", title: "截图设置…", icon: "gearshape",
