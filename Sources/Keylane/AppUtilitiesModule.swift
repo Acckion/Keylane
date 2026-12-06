@@ -17,6 +17,11 @@ enum AppUtilitiesModule {
         var cameraChanges: AnyCancellable?
         var pendingCapture: DispatchWorkItem?
         let commands: [LauncherModule.Command] = [
+            .init(declaration: .init(id: .init(rawValue: "capture-scrolling"), title: "截长图", detail: "截取其他应用的可滚动屏幕区域，自动拼接",
+                                     symbol: "rectangle.expand.vertical", keywords: ["Scrolling Screenshot", "长截图", "滚动截图"],
+                                     destination: .action, settingsPage: settingsID),
+                  settingsEnabled: Binding(get: { capture.enabled }, set: capture.setEnabled), permission: capture,
+                  execute: { _ in ScrollingCapture.shared.begin(permission: capture) }),
             .init(declaration: .init(id: .init(rawValue: "capture-keylane-window"), title: "截取 Keylane 窗口",
                                      detail: "截取 Keylane 启动器或设置窗口", symbol: "macwindow",
                                      keywords: ["Capture Window", "Capture Windows", "窗口截图"], destination: .action,
@@ -102,6 +107,7 @@ enum AppUtilitiesModule {
             pendingCapture?.cancel()
             pendingCapture = nil
             SystemTools.shared.stopScreenshot()
+            ScrollingCapture.shared.cancel()
             camera.stop()
         })], searchUpdates: [capture.updates, windowCapture.updates, cameraPermission.updates],
            shortcutSettingsUpdates: [capture.settingsUpdates, windowCapture.settingsUpdates, cameraPermission.settingsUpdates])
