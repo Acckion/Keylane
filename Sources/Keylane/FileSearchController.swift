@@ -1276,12 +1276,59 @@ final class FileSearchController: ObservableObject {
         let prior: FileSearchIndex.VolumeRecoveryRecord?
     }
 
+    /// Exact, bounded targets. Nothing in this plan is committed before the
+    /// stream passes its history barrier, witness and identity checks.
+    private final class StartupVolumePlan {
+        private let point: FileIndexVolumeHistory.Checkpoint
+        private let classify: ([FileIndexVolumeReplay.Event]) -> IndexEventResult?
+        private(set) var paths = Set<String>()
+        private(set) var recursive = Set<String>()
+        private(set) var permissionWakes = Set<String>()
+        private(set) var anchors = FileIndexStartupAnchors()
+        private(set) var hasWitness = false
+        private var pathBytes = 0
+        private(set) var failure: String?
+
+        init(point: FileIndexVolumeHistory.Checkpoint, classify: @escaping ([FileIndexVolumeReplay.Event]) -> IndexEventResult?) {
+            self.point = point
+            self.classify = classify
+        }
+
+        func include(_ page: [FileIndexVolumeReplay.Event]) -> Bool {
+            anchors.merge(page)
+            if !hasWitness, let witnesses = point.anchors {
+                hasWitness = page.contains { witnesses.contains(.init(eventID: $0.id, path: $0.path)) }
+            }
+            let changes = page.filter { $0.id > point.eventID }
+            guard !changes.isEmpty else { return true }
+            guard let classified = classify(changes), !classified.requiresFullScan else {
+                failure = "classificationRequiresScan"
+                return false
+            }
+            for path in classified.paths where paths.insert(path).inserted {
+                pathBytes += path.utf8.count
+                // Bound both Swift collection overhead and path payload per scope.
+                guard paths.count <= 32_768, pathBytes <= 8 * 1_024 * 1_024 else {
+                    failure = "planBudget"
+                    return false
+                }
+            }
+            recursive.formUnion(classified.recursivePaths.intersection(classified.paths))
+            permissionWakes.formUnion(classified.permissionWakeDirectories.intersection(classified.paths))
+            return true
+        }
+    }
+
     /// Lives only during startup collection. Enforce the bound before storing
     /// events and accept only the batch that spanned the history barrier.
     private final class StartupVolumeReplay {
         private let lock = NSLock()
         private var state: FileIndexVolumeReplay
         private var result: [FileIndexVolumeReplay.Event]?
+        private var deliveredCount = 0
+        private var stagedPages = 0
+        private var stageFailure: String?
+        private var plan: StartupVolumePlan?
         private var highest: UInt64?
         private var ended = false
         private let group: DispatchGroup
@@ -1289,20 +1336,42 @@ final class FileSearchController: ObservableObject {
         private var elapsedMS: UInt64 = 0
 
         init(volume: FileIndexVolumeHistory, eventID: UInt64, configuration: String,
-             homeLibrary: String, checkpoint: FileIndexVolumeHistory.Checkpoint? = nil, group: DispatchGroup) {
-            state = FileIndexVolumeReplay(volume: volume, since: eventID, configuration: configuration, limit: 8_192,
+             homeLibrary: String, checkpoint: FileIndexVolumeHistory.Checkpoint? = nil,
+             plan: StartupVolumePlan? = nil, pageSize: Int = 8_192, group: DispatchGroup) {
+            state = FileIndexVolumeReplay(volume: volume, since: eventID, configuration: configuration, limit: pageSize,
                                           startup: .init(skippedLibrary: homeLibrary, checkpoint: checkpoint))
             self.group = group
+            self.plan = plan
             group.enter()
         }
 
         func receive(_ events: [FileIndexVolumeReplay.Event]) {
             lock.lock(); defer { lock.unlock() }
             guard !ended else { return }
-            switch state.receive(events) {
-            case .waiting: return
-            case .reconcile: break
-            case .apply(let events, let ticket): result = events; highest = ticket.eventID
+            let plan = self.plan
+            var stagedCount = 0
+            var pages = 0
+            defer { stagedPages += pages }
+            switch state.receive(events, stage: { page in
+                stagedCount += page.count
+                pages += 1
+                return plan?.include(page) == true
+            }) {
+            case .waiting:
+                deliveredCount += stagedCount
+                return
+            case .reconcile:
+                stageFailure = plan?.failure
+                self.plan = nil
+            case .apply(let tail, let ticket):
+                if let plan, !plan.include(tail) {
+                    stageFailure = plan.failure
+                    self.plan = nil
+                } else {
+                    result = plan == nil ? tail : []
+                    highest = ticket.eventID
+                    deliveredCount += stagedCount + tail.count
+                }
             }
             ended = true
             elapsedMS = (DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
@@ -1313,6 +1382,7 @@ final class FileSearchController: ObservableObject {
             lock.lock(); defer { lock.unlock() }
             if !ended {
                 ended = true
+                plan = nil
                 elapsedMS = (DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
                 group.leave()
             }
@@ -1320,12 +1390,19 @@ final class FileSearchController: ObservableObject {
             return (result, highest)
         }
 
+        func takePlan() -> StartupVolumePlan? {
+            lock.lock(); defer { lock.unlock() }
+            let prepared = plan
+            plan = nil
+            return prepared
+        }
+
         // Read after finish: late callbacks are fenced off by the same lock.
         var diagnostic: VolumeReplayDiagnostic {
             lock.lock(); defer { lock.unlock() }
-            return .init(reason: state.failure?.rawValue ?? (result == nil ? "historyTimeout" : "historyReceived"),
-                         elapsedMS: elapsedMS, raw: state.rawCount, delivered: result?.count ?? 0,
-                         oversized: state.oversizedCallbackCount)
+            return .init(reason: stageFailure ?? state.failure?.rawValue ?? (result == nil ? "historyTimeout" : "historyReceived"),
+                         elapsedMS: elapsedMS, raw: state.rawCount, delivered: result == nil ? 0 : deliveredCount,
+                         oversized: state.oversizedCallbackCount, stagedPages: stagedPages)
         }
     }
 
@@ -1335,6 +1412,7 @@ final class FileSearchController: ObservableObject {
         var raw = 0
         var delivered = 0
         var oversized = 0
+        var stagedPages = 0
     }
 
     private static func volumeDiagnosticScope(_ root: String, home: String, ordinal: Int) -> String {
@@ -1434,6 +1512,11 @@ final class FileSearchController: ObservableObject {
         guard usesNativeVolumeRecovery, !indexPaused, !authorizedRoots.isEmpty else { startIndex(); return }
         let snapshot = eventConfiguration
         let token = cancellation
+        #if KEYLANE_FILE_EVENT_TESTING
+        let replayPageSize = testStartupReplayPageSize
+        #else
+        let replayPageSize = 8_192
+        #endif
         let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library").path
         // The ordinary host stream overlaps the short device-history reads;
         // an event that lands after HistoryDone still enters the live inbox.
@@ -1472,8 +1555,14 @@ final class FileSearchController: ObservableObject {
                 }
                 // HistoryDone can echo an arbitrary future sinceWhen. Replay
                 // from just before our real anchor and require it in the data.
+                let plan = StartupVolumePlan(point: point.point) { changes in
+                    guard !token.cancelled, !watcher.cancelled else { return nil }
+                    let batch = IndexEventBatch(paths: changes.map(\.path) as CFArray, flags: changes.map(\.flags),
+                                                date: Date(), eventID: 0, historical: true)
+                    return Self.classifyEvents([batch], configuration: snapshot, churn: [:], lifetime: token)
+                }
                 let replay = StartupVolumeReplay(volume: volume, eventID: oldest - 1, configuration: fingerprint,
-                                                 homeLibrary: library, checkpoint: point.point, group: group)
+                                                 homeLibrary: library, checkpoint: point.point, plan: plan, pageSize: replayPageSize, group: group)
                 if let stream = FileIndexDeviceEventStream(volume: volume, since: oldest - 1, queue: queue, receive: replay.receive) {
                     streams[root] = (volume, point, replay, stream)
                 } else {
@@ -1491,30 +1580,19 @@ final class FileSearchController: ObservableObject {
                 source.stop()
                 var diagnostic = replay.diagnostic
                 defer { diagnostics[root] = diagnostic }
-                guard !token.cancelled, !watcher.cancelled, let (events, high) = received else { continue }
+                guard !token.cancelled, !watcher.cancelled, let (_, high) = received, let plan = replay.takePlan() else { continue }
                 guard volume.isCurrent() else { diagnostic.reason = "identityChanged"; continue }
-                let foundAnchor = prior.point.anchors.map { witnesses in
-                    events.contains { witnesses.contains(.init(eventID: $0.id, path: $0.path)) }
-                } ?? false
-                guard foundAnchor else { diagnostic.reason = "missingAnchor"; continue }
+                guard plan.hasWitness else { diagnostic.reason = "missingAnchor"; continue }
                 guard high >= prior.point.eventID else { diagnostic.reason = "belowCheckpoint"; continue }
-                let changes = events.filter { $0.id > prior.point.eventID }
-                let batch = IndexEventBatch(paths: changes.map(\.path) as CFArray, flags: changes.map(\.flags),
-                                            date: Date(), eventID: high, historical: true)
-                guard let classified = Self.classifyEvents([batch], configuration: snapshot, churn: [:], lifetime: token),
-                      !classified.requiresFullScan else { diagnostic.reason = "classificationRequiresScan"; continue }
                 diagnostic.reason = "proved"
-                permissionWakeDirectories.formUnion(classified.permissionWakeDirectories.intersection(classified.paths))
+                permissionWakeDirectories.formUnion(plan.permissionWakes)
                 paths.remove(root); recursive.remove(root)
-                paths.formUnion(classified.paths.filter { $0 != root || classified.recursivePaths.contains(root) })
+                paths.formUnion(plan.paths.filter { $0 != root || plan.recursive.contains(root) })
                 let retries = prior.retryPaths.filter { Self.ownsScanPath($0, root: root, homeLibrary: library) }
                 paths.formUnion(retries)
-                recursive.formUnion(classified.recursivePaths.intersection(classified.paths))
+                recursive.formUnion(plan.recursive)
                 recursive.formUnion(retries)
-                let anchors = Self.recentVolumeAnchors(events.filter {
-                    Self.ownsScanPath($0.path, root: root, homeLibrary: library)
-                })
-                seeds[root] = .init(volume: volume, eventID: high, anchors: anchors, prior: prior)
+                seeds[root] = .init(volume: volume, eventID: high, anchors: plan.anchors.anchors, prior: prior)
                 replayed += 1
             }
             let fallback = eligible.filter { seeds[$0.key] == nil }
@@ -1528,7 +1606,7 @@ final class FileSearchController: ObservableObject {
                 let scope = Self.volumeDiagnosticScope(root, home: home, ordinal: offset + 1)
                 let entry = diagnostics[root] ?? .init(reason: "ineligible")
                 let outcome = entry.reason == "proved" ? "proved" : (seeds[root] == nil ? "scanWithoutSeed" : "scanWithSeed")
-                logger.info("volume_replay_scope scope=\(scope, privacy: .public) outcome=\(outcome, privacy: .public) reason=\(entry.reason, privacy: .public) elapsed_ms=\(entry.elapsedMS, privacy: .public) raw=\(entry.raw, privacy: .public) delivered=\(entry.delivered, privacy: .public) oversized=\(entry.oversized, privacy: .public)")
+                logger.info("volume_replay_scope scope=\(scope, privacy: .public) outcome=\(outcome, privacy: .public) reason=\(entry.reason, privacy: .public) elapsed_ms=\(entry.elapsedMS, privacy: .public) raw=\(entry.raw, privacy: .public) delivered=\(entry.delivered, privacy: .public) oversized=\(entry.oversized, privacy: .public) staged_pages=\(entry.stagedPages, privacy: .public)")
             }
             logger.info(
                 "volume_replay scopes=\(roots.count) eligible=\(eligible.count) probed=\(streams.count) proved=\(replayed) seeded=\(seeds.count - replayed)")
@@ -2603,6 +2681,7 @@ final class FileSearchController: ObservableObject {
     // Feed loss/wrap flags deterministically through the production event pipeline.
     var testScanCompleted: ((Bool, Int) -> Void)?
     var testDisableVolumeRecovery = false
+    var testStartupReplayPageSize = 8_192
     var testRoutineLibraryPath: String?
     var testRefreshIsDeferred: Bool { pendingRefreshDeferred }
     private(set) var testLastScanRuleReads = 0

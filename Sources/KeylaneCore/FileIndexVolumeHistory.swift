@@ -223,7 +223,7 @@ public struct FileIndexVolumeReplay {
     public enum ReplayFailure: String, Sendable {
         case callbackBudget, userDropped, kernelDropped, eventIDsWrapped, scopeIdentityChanged
         case recursiveOwnedPath, recursiveExcludedPath, recursiveUnknownPath
-        case invalidEvent, rawBudget, bufferedBudget, invalidated
+        case invalidEvent, rawBudget, bufferedBudget, planBudget, invalidated
     }
 
     public private(set) var failure: ReplayFailure?
@@ -284,7 +284,9 @@ public struct FileIndexVolumeReplay {
         self.startup = startup
     }
 
-    public mutating func receive(_ batch: [Event]) -> Delivery {
+    /// Stage an exact page in a provisional plan. The caller must discard all
+    /// staged work unless the history barrier and its saved witness validate.
+    public mutating func receive(_ batch: [Event], stage: (([Event]) -> Bool)? = nil) -> Delivery {
         guard failure == nil else { return .reconcile }
         for event in batch {
             let flags = event.flags
@@ -330,10 +332,17 @@ public struct FileIndexVolumeReplay {
                         high = max(high, event.id)
                         continue
                     }
-                    positions[key] = buffered.count
                 }
             }
-            guard buffered.count < limit else { return invalidate(.bufferedBudget) }
+            if buffered.count == limit {
+                guard startup?.checkpoint != nil, limit > 0, let stage else { return invalidate(.bufferedBudget) }
+                guard stage(buffered) else { return invalidate(.planBudget) }
+                buffered.removeAll(keepingCapacity: true)
+                positions.removeAll(keepingCapacity: true)
+            }
+            if let startup, startup.checkpoint.map({ event.id > $0.eventID }) ?? true {
+                positions[EventKey(path: path, flags: flags)] = buffered.count
+            }
             buffered.append(normalized)
             // File events in one delivery need not be sorted by ID.
             high = max(high, event.id)

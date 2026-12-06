@@ -105,6 +105,56 @@ final class FileIndexStartupReplayTests: XCTestCase {
         }
     }
 
+    func testHeavyHistoryStagesExactPagesAndRejectsLossAfterStaging() throws {
+        try withVolume { volume in
+            let root = volume.identity.path
+            let relative = volume.identity.relativePath
+            let anchor = FileIndexVolumeReplay.Event(path: relative + "/anchor", flags: 0, id: 11)
+            let point = FileIndexVolumeHistory.Checkpoint(identity: volume.identity, configuration: "config", eventID: 11,
+                                                            anchors: [.init(eventID: 11, path: root + "/anchor")])
+            let changes: [FileIndexVolumeReplay.Event] = (0..<10_000).map { i in
+                .init(path: relative + "/changed-\(i)", flags: UInt32(kFSEventStreamEventFlagItemRenamed), id: UInt64(i + 12))
+            }
+            let outside: [FileIndexVolumeReplay.Event] = (0..<11_664).map { i in
+                .init(path: relative + "/Library/noise-\(i)", flags: 0, id: UInt64(i + 12))
+            }
+            let startup = FileIndexVolumeReplay.StartupPolicy(skippedLibrary: root + "/Library", checkpoint: point)
+            for lost in [false, true] {
+                var replay = FileIndexVolumeReplay(volume: volume, since: 10, configuration: "config", limit: 8_192, startup: startup)
+                var staged: [FileIndexVolumeReplay.Event] = []
+                func stage(_ page: [FileIndexVolumeReplay.Event]) -> Bool {
+                    XCTAssertEqual(page.count, 8_192)
+                    staged += page
+                    return true
+                }
+                XCTAssertEqual(replay.receive([anchor], stage: stage), .waiting)
+                let traffic = outside + changes
+                for start in stride(from: 0, to: traffic.count, by: 1_024) {
+                    let end = min(traffic.count, start + 1_024)
+                    XCTAssertEqual(replay.receive(Array(traffic[start..<end]), stage: stage), .waiting)
+                }
+                XCTAssertEqual(replay.rawCount, 21_665)
+                XCTAssertEqual(staged.first?.path, root + "/anchor")
+                if lost {
+                    XCTAssertEqual(replay.receive([.init(path: "", flags: UInt32(kFSEventStreamEventFlagKernelDropped), id: 0),
+                                                   barrier], stage: stage), .reconcile)
+                    XCTAssertEqual(replay.failure, .kernelDropped)
+                    XCTAssertEqual(replay.takeReady(), .reconcile)
+                } else {
+                    guard case .apply(let tail, let ticket) = replay.receive([barrier], stage: stage) else {
+                        return XCTFail("Healthy large history did not cross the barrier")
+                    }
+                    XCTAssertEqual(staged.count + tail.count, 10_001)
+                    XCTAssertEqual((staged + tail).map(\.id), [anchor.id] + changes.map(\.id))
+                    XCTAssertEqual(ticket.eventID, changes.last?.id)
+                }
+            }
+            var rejected = FileIndexVolumeReplay(volume: volume, since: 10, configuration: "config", limit: 1, startup: startup)
+            XCTAssertEqual(rejected.receive([anchor, changes[0]], stage: { _ in false }), .reconcile)
+            XCTAssertEqual(rejected.failure, .planBudget)
+        }
+    }
+
     func testStartingAtLibraryItselfDoesNotFilterItsAuthorizedChildren() throws {
         try withVolume { volume in
             let root = volume.identity.path
