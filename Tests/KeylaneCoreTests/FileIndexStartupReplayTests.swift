@@ -49,17 +49,59 @@ final class FileIndexStartupReplayTests: XCTestCase {
                 startup: .init(skippedLibrary: root + "/Library"))
             XCTAssertEqual(loss.receive([.init(path: library, flags: UInt32(kFSEventStreamEventFlagMustScanSubDirs), id: 11),
                                          barrier]), .reconcile)
+            XCTAssertEqual(loss.failure, .recursiveExcludedPath)
             var overflow = FileIndexVolumeReplay(volume: volume, since: 10, configuration: "config", limit: 1,
                 startup: .init(skippedLibrary: root + "/Library"))
             XCTAssertEqual(overflow.receive([.init(path: relative + "/first", flags: 0, id: 11),
                                              .init(path: relative + "/second", flags: 0, id: 12)]), .reconcile)
+            XCTAssertEqual(overflow.failure, .bufferedBudget)
             var rawOverflow = FileIndexVolumeReplay(volume: volume, since: 10, configuration: "config",
                 startup: .init(skippedLibrary: root + "/Library", rawLimit: 1))
             XCTAssertEqual(rawOverflow.receive([.init(path: library + "/first", flags: 0, id: 11),
                                                 .init(path: library + "/second", flags: 0, id: 12)]), .reconcile)
+            XCTAssertEqual(rawOverflow.failure, .rawBudget)
             var invalid = FileIndexVolumeReplay(volume: volume, since: 10, configuration: "config",
                 startup: .init(skippedLibrary: root + "/Library"))
             XCTAssertEqual(invalid.receive([.init(path: library + "/../invalid", flags: 0, id: 11)]), .reconcile)
+            XCTAssertEqual(invalid.failure, .invalidEvent)
+        }
+    }
+
+    func testCallbackBudgetIsNotReportedAsSystemLoss() throws {
+        try withVolume { volume in
+            let library = volume.identity.path + "/Library"
+            let relativeLibrary = volume.identity.relativePath + "/Library"
+            var replay = FileIndexVolumeReplay(volume: volume, since: 10, configuration: "config",
+                                              startup: .init(skippedLibrary: library))
+            var materialized = false
+            let atLimit = FileIndexVolumeReplay.Event.nativeBatch(count: 4_096) {
+                materialized = true
+                return [barrier]
+            }
+            XCTAssertTrue(materialized)
+            XCTAssertEqual(atLimit, [barrier])
+            let aboveLimit = FileIndexVolumeReplay.Event.nativeBatch(count: 4_097) {
+                XCTFail("Oversized native batch must not materialize paths")
+                return []
+            }
+            XCTAssertEqual(replay.receive(aboveLimit), .reconcile)
+            XCTAssertEqual(replay.failure, .callbackBudget)
+            XCTAssertEqual(replay.oversizedCallbackCount, 4_097)
+            XCTAssertEqual(replay.receive([barrier]), .reconcile)
+            XCTAssertEqual(replay.failure, .callbackBudget)
+
+            for (flag, expected) in [
+                (kFSEventStreamEventFlagUserDropped, FileIndexVolumeReplay.ReplayFailure.userDropped),
+                (kFSEventStreamEventFlagKernelDropped, .kernelDropped),
+                (kFSEventStreamEventFlagEventIdsWrapped, .eventIDsWrapped)
+            ] {
+                var system = FileIndexVolumeReplay(volume: volume, since: 10, configuration: "config",
+                                                   startup: .init(skippedLibrary: library))
+                let flags = UInt32(flag | kFSEventStreamEventFlagMustScanSubDirs)
+                XCTAssertEqual(system.receive([.init(path: relativeLibrary, flags: flags, id: 11), barrier]), .reconcile)
+                XCTAssertEqual(system.failure, expected)
+                XCTAssertEqual(system.oversizedCallbackCount, 0)
+            }
         }
     }
 

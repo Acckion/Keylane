@@ -203,7 +203,32 @@ public struct FileIndexVolumeReplay {
         public let path: String
         public let flags: UInt32
         public let id: UInt64
+        fileprivate var oversizedCallbackCount: Int? = nil
+
+        public init(path: String, flags: UInt32, id: UInt64) {
+            self.path = path
+            self.flags = flags
+            self.id = id
+        }
+
+        // Check the limit before materializing any native paths.
+        static func nativeBatch(count: Int, materialize: () -> [Self]) -> [Self] {
+            guard count > 4_096 else { return materialize() }
+            var marker = Self(path: "", flags: 0, id: 0)
+            marker.oversizedCallbackCount = count
+            return [marker]
+        }
     }
+
+    public enum ReplayFailure: String, Sendable {
+        case callbackBudget, userDropped, kernelDropped, eventIDsWrapped, scopeIdentityChanged
+        case recursiveOwnedPath, recursiveExcludedPath, recursiveUnknownPath
+        case invalidEvent, rawBudget, bufferedBudget, invalidated
+    }
+
+    public private(set) var failure: ReplayFailure?
+    public private(set) var oversizedCallbackCount = 0
+    public private(set) var rawCount = 0
 
     public enum Delivery: Equatable {
         case waiting
@@ -228,7 +253,6 @@ public struct FileIndexVolumeReplay {
     private let startup: StartupPolicy?
     private var positions: [EventKey: Int] = [:]
     private var witnesses: Set<FileIndexVolumeHistory.Anchor> = []
-    private var rawCount = 0
 
     /// Only startup replay compacts history. Keep anchors verbatim and
     /// deduplicate actionable events by exact path and flags so a rename or
@@ -250,7 +274,6 @@ public struct FileIndexVolumeReplay {
     private var delivered: Ticket?
     private var historyBarrierPending = false
     private var ready: Bool = false
-    private var failed: Bool = false
 
     public init(volume: FileIndexVolumeHistory, since: UInt64, configuration: String, limit: Int = 4096, startup: StartupPolicy? = nil) {
         self.volume = volume
@@ -262,23 +285,36 @@ public struct FileIndexVolumeReplay {
     }
 
     public mutating func receive(_ batch: [Event]) -> Delivery {
-        guard !failed else { return .reconcile }
+        guard failure == nil else { return .reconcile }
         for event in batch {
             let flags = event.flags
-            let lost = UInt32(kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped |
-                kFSEventStreamEventFlagEventIdsWrapped | kFSEventStreamEventFlagRootChanged |
-                kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount | kFSEventStreamEventFlagMustScanSubDirs)
-            if flags & lost != 0 { return invalidate() }
+            if let count = event.oversizedCallbackCount {
+                oversizedCallbackCount = count
+                return invalidate(.callbackBudget)
+            }
+            if flags & UInt32(kFSEventStreamEventFlagUserDropped) != 0 { return invalidate(.userDropped) }
+            if flags & UInt32(kFSEventStreamEventFlagKernelDropped) != 0 { return invalidate(.kernelDropped) }
+            if flags & UInt32(kFSEventStreamEventFlagEventIdsWrapped) != 0 { return invalidate(.eventIDsWrapped) }
+            if flags & UInt32(kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount) != 0 {
+                return invalidate(.scopeIdentityChanged)
+            }
+            if flags & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 {
+                guard let path = volume.authorizedPath(for: event.path) else { return invalidate(.recursiveUnknownPath) }
+                if let startup, !FileIndexVolumeHistory.ownsIndexPath(path, root: volume.identity.path, skippedLibrary: startup.library) {
+                    return invalidate(.recursiveExcludedPath)
+                }
+                return invalidate(.recursiveOwnedPath)
+            }
             if flags & UInt32(kFSEventStreamEventFlagHistoryDone) != 0 {
                 if !ready { historyBarrierPending = true }
                 ready = true
                 continue
             }
             guard let path = volume.authorizedPath(for: event.path), event.id >= start,
-                  event.id != kFSEventStreamEventIdSinceNow else { return invalidate() }
+                  event.id != kFSEventStreamEventIdSinceNow else { return invalidate(.invalidEvent) }
             let normalized = Event(path: path, flags: flags, id: event.id)
             if let startup {
-                guard rawCount < startup.rawLimit else { return invalidate() }
+                guard rawCount < startup.rawLimit else { return invalidate(.rawBudget) }
                 rawCount += 1
                 guard FileIndexVolumeHistory.ownsIndexPath(path, root: volume.identity.path, skippedLibrary: startup.library)
                 else { continue }
@@ -297,7 +333,7 @@ public struct FileIndexVolumeReplay {
                     positions[key] = buffered.count
                 }
             }
-            guard buffered.count < limit else { return invalidate() }
+            guard buffered.count < limit else { return invalidate(.bufferedBudget) }
             buffered.append(normalized)
             // File events in one delivery need not be sorted by ID.
             high = max(high, event.id)
@@ -308,14 +344,14 @@ public struct FileIndexVolumeReplay {
     /// Called after the writer has applied and cleaned up the entire delivery.
     /// A failed or stale write never produces a checkpoint.
     public mutating func finish(_ ticket: Ticket, committed: Bool) -> FileIndexVolumeHistory.Checkpoint? {
-        guard !failed, delivered == ticket else { return nil }
+        guard failure == nil, delivered == ticket else { return nil }
         delivered = nil
         guard committed, volume.isCurrent() else { _ = invalidate(); return nil }
         return .init(identity: volume.identity, configuration: configuration, eventID: ticket.eventID)
     }
 
     public mutating func takeReady() -> Delivery {
-        guard !failed else { return .reconcile }
+        guard failure == nil else { return .reconcile }
         guard ready, delivered == nil else { return .waiting }
         guard historyBarrierPending || !buffered.isEmpty else { return .waiting }
         historyBarrierPending = false
@@ -329,8 +365,8 @@ public struct FileIndexVolumeReplay {
     }
 
     @discardableResult
-    public mutating func invalidate() -> Delivery {
-        failed = true
+    public mutating func invalidate(_ reason: ReplayFailure = .invalidated) -> Delivery {
+        if failure == nil { failure = reason }
         buffered = []
         positions.removeAll()
         witnesses.removeAll()
@@ -368,13 +404,8 @@ public final class FileIndexDeviceEventStream {
             guard let context else { return }
             let receiver = Unmanaged<Receiver>.fromOpaque(context).takeUnretainedValue()
             let names = paths.assumingMemoryBound(to: UnsafePointer<CChar>.self)
-            // Do not materialize an unbounded callback before enforcing a cap.
-            guard count <= 4096 else {
-                receiver.receive([.init(path: "", flags: UInt32(kFSEventStreamEventFlagUserDropped), id: 0)])
-                return
-            }
-            receiver.receive((0..<count).map {
-                .init(path: String(cString: names[$0]), flags: flags[$0], id: ids[$0])
+            receiver.receive(FileIndexVolumeReplay.Event.nativeBatch(count: count) {
+                (0..<count).map { .init(path: String(cString: names[$0]), flags: flags[$0], id: ids[$0]) }
             })
         }, &context, volume.device, [volume.identity.relativePath] as CFArray, since, 0.2, flags) else { return nil }
         FSEventStreamSetDispatchQueue(stream, queue)
