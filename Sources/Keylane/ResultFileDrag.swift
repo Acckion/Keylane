@@ -28,18 +28,19 @@ struct ResultFileDrag {
 }
 
 struct ResultFileDragSurface: NSViewRepresentable {
-    let source: ResultFileDrag
+    let source: ResultFileDrag?
     let click: () -> Void
     func makeNSView(context: Context) -> ResultFileDragView { ResultFileDragView() }
     func updateNSView(_ view: ResultFileDragView, context: Context) {
-        if view.source?.id != source.id { view.cancelPreparation() }
+        if view.source?.id != source?.id { view.cancelPreparation() }
         view.source = source; view.click = click
     }
     static func dismantleNSView(_ view: ResultFileDragView, coordinator: ()) { view.cancelPreparation() }
 }
 
 /// The SwiftUI button keeps its layout, keyboard and accessibility behavior. This transparent
-/// surface handles the mouse threshold so a drag never also activates the row's command.
+/// surface accepts the whole row. Optional file sources retain the drag threshold
+/// so a drag never also activates the row's command.
 final class ResultFileDragView: NSView, NSDraggingSource {
     private static var activeSource: ResultFileDragView?
     var source: ResultFileDrag?

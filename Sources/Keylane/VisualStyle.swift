@@ -27,6 +27,21 @@ enum LauncherGlassMaterial {
     static var swiftUI: Glass { .regular.tint(Color(nsColor: tintColor)) }
 }
 
+/// Keep clicks in the launcher, even when the hosting view is hit over empty
+/// content. Window dragging is handled by LauncherPanel's explicit top strip.
+final class LauncherHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+}
+
+/// An inert, full-surface SwiftUI hit target behind expanded launcher controls.
+/// It must not be used for the transparent gaps between compact controls.
+struct LauncherBackgroundHitTarget: View {
+    var body: some View {
+        Color.clear.contentShape(Rectangle()).onTapGesture {}.accessibilityHidden(true)
+    }
+}
+
 /// Shared backing for floating Keylane panels. Keep glass at the window's root
 /// so AppKit composites it as the window material.
 final class LauncherGlassView: NSGlassEffectView {

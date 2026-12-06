@@ -338,6 +338,9 @@ struct Launcher: View {
                 .launcherViewportBottom(resize)
             }
         }
+        .background {
+            if !compactSurface { LauncherBackgroundHitTarget() }
+        }
         .launcherFrameLayer(resize) { content, geometry in
             content.background(alignment: .top) {
                 LauncherGlassSurface(separation: split ? 1 : 1 - geometry.merge,

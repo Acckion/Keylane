@@ -1187,7 +1187,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.hasShadow = false
         window.level = FloatingWindowVisibility.panelLevel; window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isMovableByWindowBackground = true
-        let hosting = NSHostingView(rootView: Launcher(model: model))
+        let hosting = LauncherHostingView(rootView: Launcher(model: model))
         // The panel owns the viewport, including fractional interface scales.
         hosting.sizingOptions = []
         let backing = LauncherGlassHostView(content: hosting, canvasSize: model.launcherCanvasSize, includesGlass: false)
