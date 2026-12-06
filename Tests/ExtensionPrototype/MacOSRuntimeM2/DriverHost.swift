@@ -1358,6 +1358,52 @@ import os
         return nil
     }
 
+    /// Continue the same registered sample beyond the successful core action.
+    /// A stale launcher target must not open another helper or publish a frame.
+    private static func exerciseInstalledSampleTeardown(
+        _ context: RaycastStoreInstallCoordinator.RunContext, admission: MacOSExtensionRunAdmission,
+        profileID: UUID, seal: RaycastStoreArtifactSeal, driver: MacOSRestrictedNoViewDriver
+    ) async throws {
+        let registry = context.registry
+        let id = context.installation.id
+        let command = context.commandID
+        let generation = context.installation.generation
+        let mailbox = MacOSReviewedViewSession.Mailbox()
+        var published = false
+        let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox) { _, revision in
+            published = true
+            mailbox.submit(.finish, revision: revision)
+        }
+        func reject(_ target: RaycastStoreInstallCoordinator.RunContext,
+                    reason: RaycastStoreDiskRegistry.Failure) async throws {
+            do {
+                try await MacOSReviewedViewSession.$presentation.withValue(presentation) {
+                    try await admission.start(target, profileID: profileID, seal: seal, driver: driver)
+                }
+                throw CocoaError(.fileReadCorruptFile)
+            } catch let failure as RaycastStoreDiskRegistry.Failure where failure == reason {}
+            guard !published else { throw CocoaError(.fileReadCorruptFile) }
+        }
+
+        let disabled = try await registry.setEnabled(installationID: id, expectedGeneration: generation, enabled: false)
+        guard disabled.id == id, !disabled.enabled, disabled.generation > generation else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        try await reject(context, reason: .stale)
+        let disabledTarget = RaycastStoreInstallCoordinator.RunContext(
+            installation: disabled, commandID: command, artifact: context.artifact, registry: registry)
+        try await reject(disabledTarget, reason: .inactive)
+
+        let enabled = try await registry.setEnabled(installationID: id, expectedGeneration: disabled.generation, enabled: true)
+        try await reject(context, reason: .stale)
+        let current = try await registry.validate(installationID: id, generation: enabled.generation, commandID: command, capabilities: [])
+        let refreshed = RaycastStoreInstallCoordinator.RunContext(
+            installation: enabled, commandID: command, artifact: current, registry: registry)
+        try await registry.uninstall(installationID: id, expectedGeneration: enabled.generation)
+        guard try await registry.installations().isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        try await reject(refreshed, reason: .missing)
+    }
+
     private static func runThroughRegistry(driver: MacOSRestrictedNoViewDriver, scratch: URL, withCapabilities: Bool, viewMode: String? = nil) async throws {
         let key = P256.Signing.PrivateKey(), id = UUID(), revision = String(repeating: "a", count: 40)
         let source = try RaycastStoreSource(slug: "m2-fixture", catalog: .init(revision: revision, slugs: ["m2-fixture"]))
@@ -1501,6 +1547,9 @@ import os
                                                                  artifact: artifact, registry: registry)
         if let viewMode, viewMode.hasPrefix("view-production-b07-") {
             try await exerciseMenu(mode: viewMode, admission: admission, context: context, profileID: id, seal: seal, driver: driver)
+            if viewMode == "view-production-b07-menu" || viewMode == "view-production-b07-countdown" {
+                try await exerciseInstalledSampleTeardown(context, admission: admission, profileID: id, seal: seal, driver: driver)
+            }
             return
         }
         if let viewMode, viewMode.hasPrefix("view-production-b09-browser-") {
@@ -1687,6 +1736,9 @@ import os
         if let viewMode, viewMode.hasPrefix("view-production-b06-") {
             try await exerciseGridForm(denied: viewMode.hasSuffix("denied"), admission: admission,
                                        context: context, profileID: id, seal: seal, driver: driver)
+            if viewMode == "view-production-b06-grid-form" {
+                try await exerciseInstalledSampleTeardown(context, admission: admission, profileID: id, seal: seal, driver: driver)
+            }
             return
         }
         if let viewMode, viewMode.hasPrefix("view-production-b05-persist") {
@@ -1696,6 +1748,9 @@ import os
         }
         if let viewMode, viewMode.hasPrefix("view-production-b05-") {
             try await exerciseList(mode: viewMode, admission: admission, context: context, profileID: id, seal: seal, driver: driver)
+            if viewMode == "view-production-b05-list" || viewMode == "view-production-b05-chmod" {
+                try await exerciseInstalledSampleTeardown(context, admission: admission, profileID: id, seal: seal, driver: driver)
+            }
             return
         }
         if let viewMode, viewMode.hasPrefix("view-production-b04-selected-sqlite-") {
