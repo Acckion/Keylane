@@ -8,13 +8,14 @@ final class ScrollingCapture: ObservableObject {
     static let shared = ScrollingCapture()
     @Published var status = "准备截图"
     @Published var automatic = false
-    @Published var paused = false
+    @Published private var session = ScrollingCaptureSession()
+    var paused: Bool { session.phase != .capturing }
     @Published var busy = false
     @Published private(set) var frameCount = 0
     private var overlays: [NSPanel] = []
-    private var controls: NSPanel?
+    private var controls: ScrollingCapturePanel?
     private var task: Task<Void, Never>?
-    private var generation = UUID()
+    private var foregroundObserver: NSObjectProtocol?
     private var stitcher = ScrollingScreenshot()
     private var target: NSRunningApplication?
     private var source: (SCContentFilter, SCStreamConfiguration)?
@@ -25,13 +26,20 @@ final class ScrollingCapture: ObservableObject {
 
     func begin(permission: PermissionFeature) {
         guard permission.available, controls == nil, overlays.isEmpty else { return }
+        let current = NSWorkspace.shared.frontmostApplication
+        let cached = (NSApp.delegate as? Delegate)?.previousApplication
+        guard let pid = ScrollingCaptureSession.target(current: current?.processIdentifier,
+                                                       cached: cached?.processIdentifier,
+                                                       own: ProcessInfo.processInfo.processIdentifier),
+              let application = NSRunningApplication(processIdentifier: pid), !application.isTerminated else { return }
         self.permission = permission
-        target = (NSApp.delegate as? Delegate)?.previousApplication ?? NSWorkspace.shared.frontmostApplication
-        guard target?.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        target = application
+        session.begin(target: pid)
         (NSApp.delegate as? Delegate)?.hideLauncher()
         (NSApp.delegate as? Delegate)?.settingsWindow?.orderOut(nil)
-        generation = UUID(); stitcher = ScrollingScreenshot(); source = nil; stillFrames = 0
-        automatic = false; paused = false; busy = false; frameCount = 0
+        stitcher = ScrollingScreenshot(); source = nil; stillFrames = 0
+        automatic = false; busy = false; frameCount = 0
+        guard !NSScreen.screens.isEmpty else { cancel(); return }
         for screen in NSScreen.screens {
             let panel = CaptureSelectionPanel(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
             panel.level = .screenSaver; panel.isOpaque = false; panel.backgroundColor = .clear
@@ -44,25 +52,25 @@ final class ScrollingCapture: ObservableObject {
     }
 
     private func select(_ rect: CGRect, screen: NSScreen) {
+        guard session.phase == .selecting else { return }
         guard rect.width >= 100, rect.height >= 100 else { status = "请至少选择 100 × 100 的区域"; return }
         overlays.forEach { $0.close() }; overlays = []
-        let token = generation
+        let token = session.generation
         scale = screen.backingScaleFactor
         let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
         let local = CGRect(x: rect.minX - screen.frame.minX, y: screen.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
         let displayBounds = displayID.map { CGDisplayBounds($0) } ?? .zero
         region = local.offsetBy(dx: displayBounds.minX, dy: displayBounds.minY)
-        let panel = NSPanel(contentRect: CGRect(x: screen.visibleFrame.midX - 260, y: screen.visibleFrame.minY + 24, width: 520, height: 100),
-                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "截长图 · 屏幕正文区域"; panel.level = .floating; panel.isReleasedWhenClosed = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        let panel = ScrollingCapturePanel(rect: CGRect(x: screen.visibleFrame.midX - 260, y: screen.visibleFrame.minY + 24, width: 520, height: 100))
+        panel.onClose = { [weak self] in self?.cancel() }
         panel.contentView = NSHostingView(rootView: ScrollingCaptureControls(capture: self))
         controls = panel; panel.orderFrontRegardless()
         target?.activate()
         task = Task { @MainActor in
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-                guard generation == token, let display = content.displays.first(where: { $0.displayID == displayID }) else { return }
+                guard session.isCurrent(token), !Task.isCancelled else { return }
+                guard let display = content.displays.first(where: { $0.displayID == displayID }) else { throw CocoaError(.featureUnsupported) }
                 let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
                 guard !own.isEmpty else { throw CocoaError(.featureUnsupported) }
                 let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
@@ -70,37 +78,53 @@ final class ScrollingCapture: ObservableObject {
                 configuration.sourceRect = local; configuration.width = Int(rect.width * scale); configuration.height = Int(rect.height * scale)
                 configuration.showsCursor = false
                 source = (filter, configuration)
-                while !Task.isCancelled, generation == token {
+                session.ready()
+                foregroundObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                    forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+                ) { [weak self] notification in
+                    guard let self, self.session.isCurrent(token),
+                          let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                          application.processIdentifier != self.session.targetPID else { return }
+                    self.session.pause(); self.automatic = false
+                    self.status = "目标应用已改变，请切回原应用后继续"
+                }
+                while !Task.isCancelled, session.isCurrent(token) {
                     if !paused { await sample(token: token) }
                     try await Task.sleep(for: .milliseconds(automatic ? 650 : 300))
                 }
             } catch is CancellationError {} catch {
-                if generation == token { status = "屏幕捕获失败：\(error.localizedDescription)"; paused = true }
+                if session.isCurrent(token) {
+                    cancel()
+                    (NSApp.delegate as? Delegate)?.toast.show("屏幕捕获失败：\(error.localizedDescription)", style: .failure)
+                }
             }
         }
     }
 
     private func sample(token: UUID) async {
-        guard !busy, let source else { return }
-        guard permission?.available == true else { paused = true; automatic = false; status = "屏幕录制权限或截图功能已关闭"; return }
-        guard target?.isTerminated == false, NSWorkspace.shared.frontmostApplication?.processIdentifier == target?.processIdentifier else {
-            paused = true; status = "目标应用已改变，请切回原应用后继续"; return
+        guard !busy, let source, session.isCurrent(token), !Task.isCancelled else { return }
+        guard permission?.available == true else { session.pause(); automatic = false; status = "屏幕录制权限或截图功能已关闭"; return }
+        guard permitsSample(token) else {
+            session.pause(); status = "目标应用已改变，请切回原应用后继续"; return
         }
+        let sampleGeneration = session.sampleGeneration
         busy = true
-        defer { if token == generation { busy = false } }
+        defer { if session.isCurrent(token) { busy = false } }
         do {
             let image = try await SCScreenshotManager.captureImage(contentFilter: source.0, configuration: source.1)
-            guard token == generation, !Task.isCancelled, !paused, permission?.available == true else { return }
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target?.processIdentifier else {
-                paused = true; status = "目标应用已改变，已暂停捕获"; return
+            guard session.isCurrent(token), session.sampleGeneration == sampleGeneration,
+                  !Task.isCancelled, !paused, permission?.available == true else { return }
+            guard permitsSample(token) else {
+                session.pause(); status = "目标应用已改变，已暂停捕获"; return
             }
             let current = stitcher
             let (next, update) = await Task.detached(priority: .userInitiated) {
                 var next = current; let result = next.append(image); return (next, result)
             }.value
-            guard token == generation, !Task.isCancelled, !paused, permission?.available == true else { return }
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target?.processIdentifier else {
-                paused = true; status = "目标应用已改变，已暂停捕获"; return
+            guard session.isCurrent(token), session.sampleGeneration == sampleGeneration,
+                  !Task.isCancelled, !paused, permission?.available == true else { return }
+            guard permitsSample(token) else {
+                session.pause(); status = "目标应用已改变，已暂停捕获"; return
             }
             stitcher = next; frameCount = next.count
             switch update {
@@ -108,52 +132,68 @@ final class ScrollingCapture: ObservableObject {
                 stillFrames = 0; status = "已捕获 \(next.count) 屏 · \(next.height) 像素高"
             case .unchanged:
                 stillFrames += 1
-                if automatic && stillFrames >= 5 { automatic = false; paused = true; status = "画面不再移动，已暂停；可完成或继续" }
+                if automatic && stillFrames >= 5 { automatic = false; session.pause(); status = "画面不再移动，已暂停；可完成或继续" }
             case .unmatched:
-                automatic = false; paused = true; status = "未找到可靠重叠，请向上回滚一些再继续"
+                automatic = false; session.pause(); status = "未找到可靠重叠，请向上回滚一些再继续"
             case .limit:
-                automatic = false; paused = true; status = "已达到长度或像素上限，请完成保存"
+                automatic = false; session.pause(); status = "已达到长度或像素上限，请完成保存"
             }
             if automatic && !paused {
                 guard AXIsProcessTrusted() else { automatic = false; status = "自动滚动需要辅助功能权限，可继续手动滚动"; return }
                 let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                     wheel1: -Int32(region.height * 0.25), wheel2: 0, wheel3: 0)
                 event?.location = CGPoint(x: region.midX, y: region.midY)
-                event?.post(tap: .cghidEventTap)
+                guard permitsSample(token), !Task.isCancelled else { session.pause(); return }
+                if let pid = session.targetPID { event?.postToPid(pid) }
             }
-        } catch { if token == generation { paused = true; status = "捕获失败：\(error.localizedDescription)" } }
+        } catch { if session.isCurrent(token) { session.pause(); status = "捕获失败：\(error.localizedDescription)" } }
+    }
+
+    private func permitsSample(_ token: UUID) -> Bool {
+        session.permitsSample(token, foreground: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                              targetAlive: target?.isTerminated == false, permission: permission?.available == true)
     }
 
     func toggleAutomatic() {
+        guard session.phase == .capturing || session.phase == .paused else { return }
         if !automatic && !AXIsProcessTrusted() {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
             _ = AXIsProcessTrustedWithOptions(options)
             status = "请授权辅助功能后重试自动滚动；手动模式无需此权限"
             return
         }
-        automatic.toggle(); paused = false; stillFrames = 0; target?.activate()
+        automatic.toggle(); session.resume(); stillFrames = 0; target?.activate()
     }
-    func resume() { paused.toggle(); stillFrames = 0; if !paused { target?.activate() } }
+    func resume() {
+        guard session.phase == .capturing || session.phase == .paused else { return }
+        if paused { session.resume(); target?.activate() } else { session.pause() }
+        stillFrames = 0
+    }
     func finish() {
         guard !busy, stitcher.count > 0 else { return }
-        task?.cancel(); paused = true
-        let token = generation, value = stitcher, scale = scale
+        guard session.beginExport() else { return }
+        automatic = false
+        let token = session.generation, value = stitcher, scale = scale
         busy = true
         Task { @MainActor in
             let image = await Task.detached(priority: .userInitiated) { value.image() }.value
-            guard token == generation else { return }
+            guard session.isCurrent(token) else { return }
             busy = false
-            guard let image else { status = "无法生成长图，可重试或取消"; return }
+            guard let image else { session.exportFailed(); status = "无法生成长图，可继续捕获、重试或取消"; return }
             do {
                 try KeylaneToolActions.deliverCapture(image, scale: scale, label: "长截图")
                 cancel()
-            } catch { status = "保存失败：\(error.localizedDescription)" }
+            } catch { session.exportFailed(); status = "保存失败：\(error.localizedDescription)" }
         }
     }
     func cancel() {
-        generation = UUID(); task?.cancel(); task = nil
-        overlays.forEach { $0.close() }; overlays = []; controls?.close(); controls = nil
-        source = nil; stitcher = ScrollingScreenshot(); busy = false; frameCount = 0
+        session.end(); task?.cancel(); task = nil
+        if let foregroundObserver { NSWorkspace.shared.notificationCenter.removeObserver(foregroundObserver) }
+        foregroundObserver = nil
+        overlays.forEach { $0.close() }; overlays = []
+        let panel = controls; controls = nil; panel?.onClose = nil; panel?.delegate = nil; panel?.close()
+        source = nil; target = nil; permission = nil; stitcher = ScrollingScreenshot()
+        automatic = false; busy = false; frameCount = 0
     }
 }
 
@@ -165,8 +205,8 @@ private struct ScrollingCaptureControls: View {
             HStack {
                 Text("手动滚动会自动拼接").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button(capture.automatic ? "改为手动" : "自动滚动") { capture.toggleAutomatic() }
-                Button(capture.paused ? "继续" : "暂停") { capture.resume() }
+                Button(capture.automatic ? "改为手动" : "自动滚动") { capture.toggleAutomatic() }.disabled(capture.busy)
+                Button(capture.paused ? "继续" : "暂停") { capture.resume() }.disabled(capture.busy && capture.paused)
                 Button("完成") { capture.finish() }.disabled(capture.busy || capture.frameCount == 0)
                 Button("取消") { capture.cancel() }
             }
