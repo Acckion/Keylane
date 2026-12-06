@@ -63,6 +63,7 @@
 | NOTE-01 | Apple 备忘录搜索、新建与原生编辑 | 部分实现 | 常用账户、授权恢复和安装版快捷键验收 | [Apple 备忘录](APPLE-NOTES.md) |
 | NOTE-02 | Raycast Notes 式独立笔记体验 | 待确认范围 | 现有选择是集成 Apple 备忘录，单独记录笔记/浮窗/同步差异 | [当前方案](APPLE-NOTES.md)、[Raycast Notes](https://manual.raycast.com/notes) |
 | LINK-01 | 快捷链接集合、参数、标签、置顶及迁移 | 部分实现 | 网站图标、模板、浏览器标签及临时打开方式 | [快捷链接](QUICKLINKS.md)、[差异](TODO.md)、[Raycast](https://manual.raycast.com/quicklinks) |
+| LINK-02 | Safari、Chrome、Edge 本机书签搜索 | 待合并 | 搜索、筛选、打开及复制网址；已安装版的 Safari 权限与浏览器打开待验收 | [浏览器书签](BROWSER-BOOKMARKS.md) |
 | SNIP-01 | 文字片段、富文本、缩写与动态字段 | 部分实现 | 应用兼容性、中文输入法、Secure Input 与字段语法对照 | [片段](SNIPPETS.md)、[Raycast](https://manual.raycast.com/snippets) |
 
 ## 系统、工具和窗口
@@ -447,3 +448,5 @@
 维护记录：2026-12-06，FILE-01 / CLIP-01：共享内嵌文件预览绕开 Quick Look 文本插件导致的布局重入。合成文本切换和缩放验证通过，完整安装版首次搜索仍待复验。详见 [内嵌文本预览](FILE-INLINE-TEXT-PREVIEW.md)。
 
 维护记录：2026-12-06，FILE-01 / #279：正文队列验证区分默认、前台和低电量 8 项与普通后台显式上限 32 项；使用 45 项夹具验证取消整批回滚和成功提交后的精确剩余项。不改变运行时策略或替换安装版。
+
+维护记录：2026-12-06，LINK-02，`feat/browser-bookmark-search` 增加本地浏览器书签搜索。使用独立页面按需读取，不进入根搜索。686 项 Swift 与 81 项发布脚本测试通过，尚未安装验收；支持范围见 [浏览器书签](BROWSER-BOOKMARKS.md)。
