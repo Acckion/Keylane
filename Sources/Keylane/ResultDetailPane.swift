@@ -114,12 +114,15 @@ struct DetailInformationRows: View {
     }
 }
 
-/// Both modules use the same embedded system preview and fallback.
+/// Both modules share the inline preview routing and missing-file fallback.
 struct ResultFilePreview: View {
     let urls: [URL]
     var body: some View {
         if urls.count == 1, let url = urls.first {
-            if FileManager.default.fileExists(atPath: url.path) { EmbeddedFilePreview(url: url) }
+            if FileManager.default.fileExists(atPath: url.path) {
+                if InlineTextPreview.usesSystemPreview(url) { EmbeddedFilePreview(url: url) }
+                else { InlineTextPreviewSurface(url: url) }
+            }
             else { ContentUnavailableView("原文件不可用", systemImage: "doc.badge.ellipsis", description: Text("文件可能已移动、删除，或需要重新授权。")) }
         } else if urls.count > 1 {
             ZStack {
@@ -131,6 +134,46 @@ struct ResultFilePreview: View {
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityLabel("\(urls.count)个文件")
+        }
+    }
+}
+
+private struct InlineTextPreviewSurface: View {
+    let url: URL
+    @State private var loaded: (URL, InlineTextPreview.Excerpt?)?
+
+    var body: some View {
+        Group {
+            if let loaded, loaded.0 == url {
+                if let excerpt = loaded.1 {
+                    ScrollView([.vertical, .horizontal]) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(verbatim: excerpt.text.isEmpty ? "空文件" : excerpt.text)
+                                .font(.system(size: 12, design: .monospaced))
+                                .fixedSize(horizontal: true, vertical: true)
+                            if excerpt.truncated { Text("仅显示文件开头").font(.caption).foregroundStyle(.secondary) }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
+                    .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+                } else {
+                    ContentUnavailableView("无法内嵌预览", systemImage: "doc",
+                                           description: Text("可使用“快速查看”打开完整预览。"))
+                }
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: url) {
+            let requested = url
+            let reader = Task.detached(priority: .utility) {
+                InlineTextPreview.read(requested, cancelled: { Task.isCancelled })
+            }
+            let excerpt = await withTaskCancellationHandler { await reader.value } onCancel: { reader.cancel() }
+            guard !Task.isCancelled else { return }
+            loaded = (requested, excerpt)
         }
     }
 }
