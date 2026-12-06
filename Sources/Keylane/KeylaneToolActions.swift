@@ -117,7 +117,7 @@ enum KeylaneToolActions {
         }
     }
 
-    private static func deliverCapture(_ image: CGImage, scale: CGFloat) throws {
+    static func deliverCapture(_ image: CGImage, scale: CGFloat, label: String = "Keylane 窗口") throws {
         let bitmap = NSBitmapImageRep(cgImage: image)
         bitmap.size = NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
         let copyImage = copiesCapture
@@ -136,7 +136,7 @@ enum KeylaneToolActions {
             NSPasteboard.general.clearContents()
             guard NSPasteboard.general.writeObjects([picture]) else { throw CocoaError(.fileWriteUnknown) }
         }
-        feedback(copyImage ? "已复制 Keylane 窗口" : "已将 Keylane 窗口保存到桌面", success: true)
+        feedback(copyImage ? "已复制 \(label)" : "已将 \(label)保存到桌面", success: true)
     }
 
     private static func copy(_ text: String, success: String) {
