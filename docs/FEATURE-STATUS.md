@@ -63,6 +63,7 @@
 | NOTE-01 | Apple 备忘录搜索、新建与原生编辑 | 部分实现 | 常用账户、授权恢复和安装版快捷键验收 | [Apple 备忘录](APPLE-NOTES.md) |
 | NOTE-02 | Raycast Notes 式独立笔记体验 | 待确认范围 | 现有选择是集成 Apple 备忘录，单独记录笔记/浮窗/同步差异 | [当前方案](APPLE-NOTES.md)、[Raycast Notes](https://manual.raycast.com/notes) |
 | LINK-01 | 快捷链接集合、参数、标签、置顶及迁移 | 部分实现 | 网站图标、模板、浏览器标签及临时打开方式 | [快捷链接](QUICKLINKS.md)、[差异](TODO.md)、[Raycast](https://manual.raycast.com/quicklinks) |
+| LINK-02 | Safari、Chrome、Edge 本机书签搜索 | 待合并 | 搜索、筛选、打开及复制网址；已安装版的 Safari 权限与浏览器打开待验收 | [浏览器书签](BROWSER-BOOKMARKS.md) |
 | SNIP-01 | 文字片段、富文本、缩写与动态字段 | 部分实现 | 应用兼容性、中文输入法、Secure Input 与字段语法对照 | [片段](SNIPPETS.md)、[Raycast](https://manual.raycast.com/snippets) |
 
 ## 系统、工具和窗口
@@ -433,3 +434,5 @@
 维护记录：2026-12-06，SHOT-04 从原会话恢复长截图实现并同步最新 dev，重新验证后提交 PR；实机验收仍待完成。
 
 维护记录：2026-12-06，SHOT-04／PR #281 修复当前前台优先、失活控制条、导出失败继续、初始化／关闭清理和前台切换在途帧失效。13 项定向 Swift、81 项发布检查通过；完整 Swift 中失败的隔离测试组正常权限复验 57 项通过；真实交互待验收。
+
+维护记录：2026-12-06，LINK-02，`feat/browser-bookmark-search` 增加本地浏览器书签搜索。使用独立页面按需读取，不进入根搜索。686 项 Swift 与 81 项发布脚本测试通过，尚未安装验收；支持范围见 [浏览器书签](BROWSER-BOOKMARKS.md)。
