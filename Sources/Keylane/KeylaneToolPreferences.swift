@@ -22,7 +22,7 @@ struct KeylaneToolPreferences: View {
 
     var body: some View {
         let order = [
-            "capture-keylane-window", "view-release-notes", "check-extension-updates", "check-for-updates",
+            "capture-keylane-window", "capture-scrolling", "view-release-notes", "check-extension-updates", "check-for-updates",
             "copy-keylane-logs", "copy-keylane-version", "export-settings", "import-settings", "show-camera",
             "open-keylane-website", "open-keylane-github", "quit-keylane", "reveal-keylane-logs",
             "send-keylane-feedback", "settings", "share-keylane", "show-onboarding", "keylane-extension-store", "screenshot"
@@ -62,12 +62,12 @@ struct KeylaneToolPreferences: View {
 
     private func disclosure(_ command: LauncherModule.Command) -> CommandSettingsDisclosure? {
         let id = command.declaration.id.rawValue
-        guard id == "capture-keylane-window" || id == "show-camera" else { return nil }
+        guard id == "capture-keylane-window" || id == "capture-scrolling" || id == "show-camera" else { return nil }
         return CommandSettingsDisclosure(isExpanded: Binding(get: { expanded.contains(id) }, set: { value in
             if value { expanded.insert(id) } else { expanded.remove(id) }
-        }), revealItem: id == "capture-keylane-window" ? .keylaneWindowCapture : .keylaneCamera) {
+        }), revealItem: id == "show-camera" ? .keylaneCamera : .keylaneWindowCapture) {
             AnyView(VStack(alignment: .leading, spacing: 10) {
-                if id == "capture-keylane-window" {
+                if id != "show-camera" {
                     Toggle("复制到剪贴板", isOn: $copyCapture)
                     Divider()
                     Toggle(isOn: $revealCapture) {
