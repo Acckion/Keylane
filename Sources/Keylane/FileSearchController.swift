@@ -125,6 +125,8 @@ final class FileSearchController: ObservableObject {
     private var includesQueryContents = true
     private var standalone = true
     private var showPathItself = false
+    private var queryResultsVisible = true
+    private var indexRefreshDeferred = false
     private var hasQuery = false
     private var recentPaths: [String]
     private var recentOpenDates: [String: Date]
@@ -666,6 +668,7 @@ final class FileSearchController: ObservableObject {
         options = Self.defaults
     }
     func cancel() {
+        indexRefreshDeferred = false
         cancelMerge()
         let wasSearching = hasQuery
         hasQuery = false
@@ -681,6 +684,7 @@ final class FileSearchController: ObservableObject {
     func search(_ text: String, includeContents: Bool = true, standalone: Bool = true, showPathItself: Bool = false) {
         let scopeChanged = includesQueryContents != includeContents || self.standalone != standalone
         let changed = !hasQuery || currentQuery != text || scopeChanged || self.showPathItself != showPathItself
+        if changed { indexRefreshDeferred = false }
         hasQuery = true
         currentQuery = text
         includesQueryContents = includeContents
@@ -929,6 +933,26 @@ final class FileSearchController: ObservableObject {
             }
         }
     }
+    func setQueryResultsVisible(_ visible: Bool) {
+        queryResultsVisible = visible
+        if visible && indexRefreshDeferred {
+            indexRefreshDeferred = false
+            refreshIndexedResults()
+        }
+    }
+
+    // Index maintenance continues while the launcher is covered. Only the
+    // presentation query can wait until its results are visible again.
+    private func refreshIndexedResults() {
+        guard hasQuery, !queryIsBlank else { return }
+        guard queryResultsVisible else {
+            indexRefreshDeferred = true
+            return
+        }
+        if FileSearchLocation.typedURL(currentQuery) == nil { refreshQuery() }
+        else { reloadSearch() }
+    }
+
     private func refreshQuery(delay: Double = 0) {
         guard isRunning, options.enabled, !queryIsBlank else { return }
         pendingQuery?.cancel()
@@ -1122,7 +1146,7 @@ final class FileSearchController: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self, !token.cancelled else { return }
             self.pendingContentRefresh = nil
-            if self.hasQuery, !self.queryIsBlank, self.includesQueryContents { self.refreshQuery() }
+            if self.hasQuery, !self.queryIsBlank, self.includesQueryContents { self.refreshIndexedResults() }
         }
         pendingContentRefresh = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
@@ -1899,7 +1923,7 @@ final class FileSearchController: ObservableObject {
                                 self.pendingContentDrain?.cancel(); self.pendingContentDrain = nil
                                 self.drainContent()
                                 if self.lastPublished.isEmpty && !self.queryIsBlank && FileSearchLocation.typedURL(self.currentQuery) == nil
-                                    && !self.isSearching { self.refreshQuery() }
+                                    && !self.isSearching { self.refreshIndexedResults() }
                             } }
                         }
                     }
@@ -1989,10 +2013,7 @@ final class FileSearchController: ObservableObject {
                         self.saveAutomatic()
                     }
                     self.indexStatus = denied.isEmpty ? "索引已更新" : "部分目录无法访问，请重新授权搜索范围。"
-                    if self.hasQuery, !self.queryIsBlank {
-                        if FileSearchLocation.typedURL(self.currentQuery) == nil { self.refreshQuery() }
-                        else { self.reloadSearch() }
-                    }
+                    self.refreshIndexedResults()
                     self.scheduleRefresh()
                     self.saveIdleRecoveryPoint()
                     // Newly staged work must wake a queue waiting on an older
@@ -2187,7 +2208,7 @@ final class FileSearchController: ObservableObject {
             flush()
             DispatchQueue.main.async {
                 guard self.scanSession === session, !session.token.cancelled else { return }
-                if self.hasQuery, !self.queryIsBlank, FileSearchLocation.typedURL(self.currentQuery) == nil { self.refreshQuery() }
+                if self.hasQuery, !self.queryIsBlank, FileSearchLocation.typedURL(self.currentQuery) == nil { self.refreshIndexedResults() }
                 self.pendingContentDrain?.cancel(); self.pendingContentDrain = nil
                 self.drainContent()
             }
@@ -2549,7 +2570,7 @@ final class FileSearchController: ObservableObject {
     var testBeforeCommitMetadata: ((String) -> Void)?
     var testEventsIdle: Bool { !processingEvents && pendingEvents.isEmpty && pendingRefresh == nil && !indexing }
     var testQueryDiagnostics: LatestWorkQueue.Diagnostics { queryWork.diagnostics }
-    func testRefreshQuery() { refreshQuery() }
+    func testRefreshQuery() { refreshIndexedResults() }
     var testHasNativeFileWatcher: Bool { watch != nil && watchLifetime != nil }
     var testEventPipelineIdle: Bool {
         !indexing && !processingEvents && !localBacklogPending && pendingEvents.isEmpty && pendingRefresh == nil && dirtyPaths.isEmpty

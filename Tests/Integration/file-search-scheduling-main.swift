@@ -56,6 +56,30 @@ for _ in 0..<1000 { controller.search("match") }
 pump(0.1)
 precondition(controller.testQueryDiagnostics.submitted == stable, "Identical public search repeated SQL")
 print("PASS 1000 duplicate search calls perform no extra SQL")
+// A covered result list can outlive its visible window on another Space.
+controller.setQueryResultsVisible(false)
+let hiddenCount = controller.testQueryDiagnostics.submitted
+let replacement = scope.appendingPathComponent("match-replacement.txt")
+try Data().write(to: replacement)
+try db.removeUnseenEntry(root: scope.path, path: latest.path, epoch: "removed")
+try db.put(.init(path: replacement.path, name: replacement.lastPathComponent, volume: "/", modified: 2, directory: false, symlink: false), root: scope.path, epoch: "new")
+for _ in 0..<100 { controller.testRefreshQuery() }
+pump(0.1)
+precondition(controller.testQueryDiagnostics.submitted == hiddenCount)
+controller.setQueryResultsVisible(true)
+controller.setQueryResultsVisible(true)
+wait("One refresh includes additions and removals") {
+    Set(results.map(\.name)) == ["match-first.txt", "match-replacement.txt"]
+}
+precondition(controller.testQueryDiagnostics.submitted == hiddenCount + 1)
+controller.setQueryResultsVisible(false)
+controller.testRefreshQuery()
+controller.cancel()
+controller.setQueryResultsVisible(true)
+pump(0.1)
+precondition(controller.testQueryDiagnostics.submitted == hiddenCount + 1)
+try db.put(.init(path: latest.path, name: latest.lastPathComponent, volume: "/", modified: 1, directory: false, symlink: false), root: scope.path, epoch: "restored")
+print("PASS covered launcher submits zero index-triggered queries, resumes once, and drops cancelled refreshes")
 // A changed query must revoke the blocked old result, unlike a data-only refresh.
 let obsoleteGate = DispatchSemaphore(value: 0)
 var entered = false
@@ -89,6 +113,22 @@ for _ in 0..<2 {
 }
 controller.testBeforeShortContentSearch = nil
 print("PASS short Chinese name appears before content search; deletion and retyping preserve final hits")
+// Resume the same short query against a changed body index.
+controller.setQueryResultsVisible(false)
+let beforeBodyChange = controller.testQueryDiagnostics.submitted
+let bodyOnly = scope.appendingPathComponent("another-note.txt")
+try Data("进程".utf8).write(to: bodyOnly)
+try db.put(.init(path: bodyOnly.path, name: bodyOnly.lastPathComponent, volume: "/", modified: 2, directory: false, symlink: false),
+           body: "进程", root: scope.path, epoch: "covered")
+controller.testRefreshQuery()
+controller.testRefreshQuery()
+precondition(controller.testQueryDiagnostics.submitted == beforeBodyChange)
+controller.setQueryResultsVisible(true)
+wait("Resumed short query includes the new body match") {
+    Set(results.map(\.name)) == ["进程说明.txt", "notes.txt", "another-note.txt"]
+}
+precondition(controller.testQueryDiagnostics.submitted == beforeBodyChange + 1)
+print("PASS one resumed short query includes body changes made while covered")
 // Disable with a request in flight: the old task cannot restore rows or keep busy state.
 entered = false
 controller.search("match-first")

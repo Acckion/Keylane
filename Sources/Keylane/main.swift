@@ -1156,9 +1156,13 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        model.fileSearch.setQueryResultsVisible(false)
         resourceWindowObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification,
-                                                                        object: nil, queue: .main) { [weak self] _ in
+                                                                        object: nil, queue: .main) { [weak self] note in
             guard let self else { return }
+            if let changed = note.object as? NSWindow, changed === self.window {
+                self.model.fileSearch.setQueryResultsVisible(changed.isVisible && changed.occlusionState.contains(.visible))
+            }
             if self.hasVisibleContentWindow { self.prepareUIResources() }
             else { self.scheduleIdleMemoryTrim() }
         }

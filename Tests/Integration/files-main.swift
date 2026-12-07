@@ -225,7 +225,14 @@ try Data("event fixture".utf8).write(to: added)
 controller.search("实时")
 wait("FSEvents refresh") { results.contains { $0.url == added } }
 precondition(try! index.search("sentinel", options: controller.options).first?.id == sentinel)
+controller.setQueryResultsVisible(false)
+let submissionsBeforeRename = controller.testQueryDiagnostics.submitted
 try FileManager.default.moveItem(at: added, to: renamed)
+wait("Covered launcher still indexes a real rename") {
+    controller.testEventsIdle && (try? index.search("实时", options: controller.options).map(\.url)) == [renamed]
+}
+precondition(controller.testQueryDiagnostics.submitted == submissionsBeforeRename)
+controller.setQueryResultsVisible(true)
 wait("FSEvents rename reconciles both paths") { results.map(\.url) == [renamed] }
 try FileManager.default.removeItem(at: renamed)
 wait("FSEvents deletion removes stale row") { results.isEmpty }
