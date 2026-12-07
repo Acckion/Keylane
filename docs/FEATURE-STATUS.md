@@ -47,7 +47,7 @@
 | APP-01 | 应用发现、拼音搜索、收藏及刷新 | 部分实现 | 新安装更新及共享实时监听修复待合并；外置/网络卷、扫描深度和失效路径继续验收 | [应用生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/applications) |
 | APP-02 | 应用正常退出、卸载与残留预览 | 部分实现 | 应用差异、拒绝权限及残留范围逐项验收 | [卸载](UNINSTALL-PREVIEW.md) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
-| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；按卷启动恢复已合入 #247，动态元数据调度待合并；浅层增量写入去重、回放压缩、空历史扩窗和检查点归属修复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[增量写入](INDEX-INCREMENTAL-WRITES.md)、[启动恢复](FILE-INDEX-RESTART.md)、[Raycast](https://manual.raycast.com/file-search) |
+| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；按卷启动恢复已合入 #247，动态元数据调度、遮挡时延后刷新文件结果待合并；浅层增量写入去重、回放压缩、空历史扩窗和检查点归属修复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[增量写入](INDEX-INCREMENTAL-WRITES.md)、[启动恢复](FILE-INDEX-RESTART.md)、[Raycast](https://manual.raycast.com/file-search) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 无待退出应用时不再定时唤醒（待合并，AppKit 夹具）；各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
 | FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复和正文队列拆分已合入，查询调度待合并，安装版长期能耗待复验 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/file-search) |
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
@@ -436,3 +436,5 @@
 维护记录：2026-12-06，SHOT-04／PR #281 修复当前前台优先、失活控制条、导出失败继续、初始化／关闭清理和前台切换在途帧失效。13 项定向 Swift、81 项发布检查通过；完整 Swift 中失败的隔离测试组正常权限复验 57 项通过；真实交互待验收。
 
 维护记录：2026-12-06，LINK-02，`feat/browser-bookmark-search` 增加本地浏览器书签搜索。使用独立页面按需读取，不进入根搜索。686 项 Swift 与 81 项发布脚本测试通过，尚未安装验收；支持范围见 [浏览器书签](BROWSER-BOOKMARKS.md)。
+
+维护记录：2026-12-07，FILE-01：启动器不可见时合并索引触发的结果刷新，重新可见时查询当前索引。覆盖新增、删除及取消查询。安装版长期能耗待复测。

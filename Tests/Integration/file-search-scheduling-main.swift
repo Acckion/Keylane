@@ -56,6 +56,30 @@ for _ in 0..<1000 { controller.search("match") }
 pump(0.1)
 precondition(controller.testQueryDiagnostics.submitted == stable, "Identical public search repeated SQL")
 print("PASS 1000 duplicate search calls perform no extra SQL")
+// A covered result list can outlive its visible window on another Space.
+controller.setQueryResultsVisible(false)
+let hiddenCount = controller.testQueryDiagnostics.submitted
+let replacement = scope.appendingPathComponent("match-replacement.txt")
+try Data().write(to: replacement)
+try db.removeUnseenEntry(root: scope.path, path: latest.path, epoch: "removed")
+try db.put(.init(path: replacement.path, name: replacement.lastPathComponent, volume: "/", modified: 2, directory: false, symlink: false), root: scope.path, epoch: "new")
+for _ in 0..<100 { controller.testRefreshQuery() }
+pump(0.1)
+precondition(controller.testQueryDiagnostics.submitted == hiddenCount)
+controller.setQueryResultsVisible(true)
+controller.setQueryResultsVisible(true)
+wait("One refresh includes additions and removals") {
+    Set(results.map(\.name)) == ["match-first.txt", "match-replacement.txt"]
+}
+precondition(controller.testQueryDiagnostics.submitted == hiddenCount + 1)
+controller.setQueryResultsVisible(false)
+controller.testRefreshQuery()
+controller.cancel()
+controller.setQueryResultsVisible(true)
+pump(0.1)
+precondition(controller.testQueryDiagnostics.submitted == hiddenCount + 1)
+try db.put(.init(path: latest.path, name: latest.lastPathComponent, volume: "/", modified: 1, directory: false, symlink: false), root: scope.path, epoch: "restored")
+print("PASS covered launcher submits zero index-triggered queries, resumes once, and drops cancelled refreshes")
 // A changed query must revoke the blocked old result, unlike a data-only refresh.
 let obsoleteGate = DispatchSemaphore(value: 0)
 var entered = false
