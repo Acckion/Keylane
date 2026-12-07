@@ -134,6 +134,7 @@ final class FileSearchController: ObservableObject {
     private var recentlyRemoved = Set<String>()
     private var preparedRecents: (roots: [String], expires: ContinuousClock.Instant, files: [RecentlyUsedFile])?
     private var usePreparedRecents = false
+    private var queryStartedAt = 0.0
     private var localQueryResolved = false
     private var didStart = false
     private var restoringIndex = false
@@ -708,6 +709,7 @@ final class FileSearchController: ObservableObject {
         }
         if !didStart && !restoringIndex { startInitialIndex() }
         guard changed else { return }
+        queryStartedAt = ProcessInfo.processInfo.systemUptime
         stopSearchJobs()
         isSearching = true
         if scopeChanged { emit([], "正在搜索…") }
@@ -963,6 +965,8 @@ final class FileSearchController: ObservableObject {
         // match from cached body text while an unverified baseline is rebuilding.
         config.contentSearch = config.contentSearch && includesQueryContents && !reconcilingUnprovedStartup
         let queryOptions = config
+        let showNamesFirst = standalone && isSearching && !localQueryResolved && config.contentSearch
+            && FileSearchRules.tokens(text).allSatisfy { FileSearchRules.fold($0).count < 3 }
         let excluded = options.excludedPaths + automaticExclusions.map(\.path)
         let restoredPaths = restored
         let work = DispatchWorkItem { [weak self] in
@@ -975,14 +979,39 @@ final class FileSearchController: ObservableObject {
                 guard !cancellation.cancelled, !latest.isCancelled else { return }
                 do {
                     var locations = FileSearchLocation(options: queryOptions, automaticExclusions: excluded, restored: restoredPaths)
+                    let databaseStart = ProcessInfo.processInfo.systemUptime
+                    let preview: ([RankedFile]) -> Void = { names in
+                        guard showNamesFirst else { return }
+                        if !names.isEmpty {
+                            DispatchQueue.main.async {
+                                guard self.queryVersion == ticket, !cancellation.cancelled, !latest.isCancelled,
+                                      !self.localQueryResolved else { return }
+                                self.localResults = names
+                                self.publish()
+                            }
+                        }
+                        #if KEYLANE_FILE_EVENT_TESTING
+                        self.testBeforeShortContentSearch?()
+                        #endif
+                    }
+                    let words = FileSearchRules.tokens(text)
+                    if showNamesFirst, !(words.count == 1 && FileSearchRules.fold(words[0]).count == 2) {
+                        var namesOnly = queryOptions
+                        namesOnly.contentSearch = false
+                        preview(try self.readDB?.searchRanked(text, options: namesOnly, excluded: excluded,
+                            pathAllowed: { locations.includesSavedResult(at: $0, directory: $1) },
+                            isCancelled: { cancellation.cancelled || latest.isCancelled }) ?? [])
+                    }
                     let result = try self.readDB?.searchRanked(text, options: queryOptions, excluded: excluded,
                         pathAllowed: { locations.includesSavedResult(at: $0, directory: $1) },
+                        onNameMatches: preview,
                         isCancelled: { cancellation.cancelled || latest.isCancelled }) ?? []
+                    let databaseMS = Int((ProcessInfo.processInfo.systemUptime - databaseStart) * 1000)
                     DispatchQueue.main.async {
                         guard self.queryVersion == ticket, !cancellation.cancelled, !latest.isCancelled else { return }
                         self.localResults = result
                         self.localQueryResolved = true
-                        self.publish()
+                        self.publish(databaseMS: databaseMS)
                     }
                 } catch {
                     DispatchQueue.main.async {
@@ -1009,12 +1038,13 @@ final class FileSearchController: ObservableObject {
         mergeVersion += 1
     }
 
-    private func publish() {
+    private func publish(databaseMS: Int? = nil) {
         guard isRunning, options.enabled, !queryIsBlank else { return }
         let ticket = mergeVersion
         let query = currentQuery
         let config = authorizedOptions
         let exclusions = config.excludedPaths + automaticExclusions.map(\.path)
+        let resolved = localQueryResolved
         let local = localResults
         let removed = recentlyRemoved
         let system = config.useIgnoreFiles ? [] : spotlightResults
@@ -1063,7 +1093,14 @@ final class FileSearchController: ObservableObject {
                     status = "请检查搜索范围、忽略规则或文件夹授权。"
                 }
                 self.emit(rows, status)
-                if self.isSearching && self.localQueryResolved { self.isSearching = false }
+                if self.isSearching && resolved {
+                    self.isSearching = false
+                    if let databaseMS, self.standalone {
+                        let elapsed = Int((ProcessInfo.processInfo.systemUptime - self.queryStartedAt) * 1000)
+                        Logger(subsystem: "org.keylane.launcher", category: "file-search-timing")
+                            .debug("completed total_ms=\(elapsed) database_ms=\(databaseMS) rows=\(rows.count)")
+                    }
+                }
             }
         }
     }
@@ -2524,6 +2561,7 @@ final class FileSearchController: ObservableObject {
     var testDidDecideLivePatch: (([String], Set<String>) -> Void)?
     var testBeforeClassifyingEvents: (() -> Void)?
     var testPendingRepairPaths: Set<String> { pendingRepairPaths }
+    var testBeforeShortContentSearch: (() -> Void)?
     var testBeforeLocalQuery: ((String) -> Void)?
     var testBeforeScanDirectory: ((String) -> Void)?
     var testBeforeEnumeratingDirectory: ((String) -> Void)?
