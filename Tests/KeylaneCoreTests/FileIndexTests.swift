@@ -780,6 +780,38 @@ final class FileIndexTests: XCTestCase {
     }
 
 
+    func testFrequentShortBodyQueryStopsAfterEnoughPermittedHits() throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let db = try FileSearchIndex(url: fixture.appendingPathComponent("index.sqlite"))
+        let root = "/offline"
+        var options = FileSearchOptions(roots: [root])
+        options.contentSearch = true
+        options.ignorePatterns = []
+        let term = "进程"
+        try db.transaction {
+            for n in 0..<5000 {
+                let name = n == 0 ? term : "file-" + String(n)
+                try db.put(.init(path: root + "/" + name, name: name, volume: "/", modified: Double(n / 11),
+                                 directory: false, symlink: false), body: term, root: root, epoch: "fixture")
+            }
+        }
+        func allowed(_ path: String) -> Bool {
+            guard let n = Int(path.split(separator: "-").last ?? "") else { return true }
+            return !n.isMultiple(of: 3)
+        }
+        let reference = try db.search(term, options: options, within: root, pathAllowed: { path, _ in allowed(path) })
+        var checks = 0
+        let actual = try db.search(term, options: options, pathAllowed: { path, _ in
+            checks += 1
+            return allowed(path)
+        })
+        XCTAssertEqual(actual.map(\.id), reference.map(\.id))
+        XCTAssertEqual(actual.count, 200)
+        XCTAssertEqual(actual.first?.name, term)
+        XCTAssertLessThan(checks, 330)
+    }
+
     func testRepeatedTwoCharacterQueryRechecksPolicyAndDatabaseChanges() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
