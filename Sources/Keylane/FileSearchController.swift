@@ -939,6 +939,8 @@ final class FileSearchController: ObservableObject {
         // match from cached body text while an unverified baseline is rebuilding.
         config.contentSearch = config.contentSearch && includesQueryContents && !reconcilingUnprovedStartup
         let queryOptions = config
+        let showNamesFirst = standalone && isSearching && !localQueryResolved && config.contentSearch
+            && FileSearchRules.tokens(text).allSatisfy { FileSearchRules.fold($0).count < 3 }
         let excluded = options.excludedPaths + automaticExclusions.map(\.path)
         let restoredPaths = restored
         let work = DispatchWorkItem { [weak self] in
@@ -951,6 +953,24 @@ final class FileSearchController: ObservableObject {
                 guard !cancellation.cancelled, !latest.isCancelled else { return }
                 do {
                     var locations = FileSearchLocation(options: queryOptions, automaticExclusions: excluded, restored: restoredPaths)
+                    if showNamesFirst {
+                        var namesOnly = queryOptions
+                        namesOnly.contentSearch = false
+                        let names = try self.readDB?.searchRanked(text, options: namesOnly, excluded: excluded,
+                            pathAllowed: { locations.includesSavedResult(at: $0, directory: $1) },
+                            isCancelled: { cancellation.cancelled || latest.isCancelled }) ?? []
+                        if !names.isEmpty {
+                            DispatchQueue.main.async {
+                                guard self.queryVersion == ticket, !cancellation.cancelled, !latest.isCancelled,
+                                      !self.localQueryResolved else { return }
+                                self.localResults = names
+                                self.publish()
+                            }
+                        }
+                        #if KEYLANE_FILE_EVENT_TESTING
+                        self.testBeforeShortContentSearch?()
+                        #endif
+                    }
                     let result = try self.readDB?.searchRanked(text, options: queryOptions, excluded: excluded,
                         pathAllowed: { locations.includesSavedResult(at: $0, directory: $1) },
                         isCancelled: { cancellation.cancelled || latest.isCancelled }) ?? []
@@ -2503,6 +2523,7 @@ final class FileSearchController: ObservableObject {
     var testDidDecideLivePatch: (([String], Set<String>) -> Void)?
     var testBeforeClassifyingEvents: (() -> Void)?
     var testPendingRepairPaths: Set<String> { pendingRepairPaths }
+    var testBeforeShortContentSearch: (() -> Void)?
     var testBeforeLocalQuery: ((String) -> Void)?
     var testBeforeScanDirectory: ((String) -> Void)?
     var testBeforeEnumeratingDirectory: ((String) -> Void)?

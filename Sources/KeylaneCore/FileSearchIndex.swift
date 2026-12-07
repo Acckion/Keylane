@@ -64,6 +64,16 @@ public final class FileSearchIndex {
     }
     public private(set) var writeDiagnostics = WriteDiagnostics()
     private var db: OpaquePointer?
+    // Cache text candidates only. Scope and filesystem policy still apply to every result.
+    private struct ShortQueryCandidates {
+        let term: String
+        let roots: [String]
+        let externalVolumes: Bool
+        let version: Int64
+        let changes: Int64
+        let ids: [Int64]
+    }
+    private var recentShortQuery: ShortQueryCandidates?
     private var contentStatements: [String: OpaquePointer] = [:]
     private var transientSeenEpoch: String?
     private var activeRecoveryScan: UUID?
@@ -953,6 +963,41 @@ public final class FileSearchIndex {
     public func search(_ query: String, options: FileSearchOptions, excluded: [String] = [], limit: Int = 200, within: String? = nil, pathAllowed: ((String, Bool) -> Bool)? = nil, isCancelled: @escaping () -> Bool = { false }) throws -> [SpotlightFile] {
         try searchRanked(query, options: options, excluded: excluded, limit: limit, within: within, pathAllowed: pathAllowed, isCancelled: isCancelled).map(\.file)
     }
+    private func shortQueryIDs(term: String, options: FileSearchOptions, predicate: String,
+                               bindings: [String], isCancelled: () -> Bool) throws -> [Int64]? {
+        let versionQuery = try statement("PRAGMA data_version")
+        defer { sqlite3_finalize(versionQuery) }
+        guard sqlite3_step(versionQuery) == SQLITE_ROW else { throw FileIndexError.database }
+        let version = sqlite3_column_int64(versionQuery, 0)
+        let changes = sqlite3_total_changes64(db)
+        if let recent = recentShortQuery, recent.term == term, recent.roots == options.roots,
+           recent.externalVolumes == options.externalVolumes, recent.version == version, recent.changes == changes {
+            return recent.ids
+        }
+        let roots = options.roots.map { _ in "?" }.joined(separator: ",")
+        let external = options.externalVolumes ? "" : " AND external=0"
+        let limit = 4096
+        let sql = "SELECT rowid FROM files WHERE root IN (" + roots + ")" + external
+            + " AND " + predicate + " LIMIT " + String(limit + 1)
+        let matches = try statement(sql, options.roots + bindings)
+        defer { sqlite3_finalize(matches) }
+        var ids = [Int64]()
+        while !isCancelled() {
+            switch sqlite3_step(matches) {
+            case SQLITE_ROW:
+                guard ids.count < limit else { return nil }
+                ids.append(sqlite3_column_int64(matches, 0))
+            case SQLITE_DONE:
+                recentShortQuery = ShortQueryCandidates(term: term, roots: options.roots,
+                    externalVolumes: options.externalVolumes, version: version, changes: changes, ids: ids)
+                return ids
+            case SQLITE_INTERRUPT where isCancelled(): return nil
+            default: throw FileIndexError.database
+            }
+        }
+        return nil
+    }
+
     public func searchRanked(_ query: String, options: FileSearchOptions, excluded: [String] = [], limit: Int = 200, within: String? = nil, pathAllowed: ((String, Bool) -> Bool)? = nil, isCancelled: @escaping () -> Bool = { false }) throws -> [RankedFile] {
         guard !isCancelled() else { return [] }
         let cancellation = QueryCancellation(isCancelled)
@@ -1019,6 +1064,25 @@ public final class FileSearchIndex {
             sqlite3_create_function_v2(db, "keylane_search_path_allowed", 3, SQLITE_UTF8, nil, nil, nil, nil, nil)
             withExtendedLifetime(pathFilter) {}
         }
+        // Pin one WAL snapshot across version lookup, candidate selection and ranking.
+        // An enclosing writer transaction may contain uncommitted or rolled-back rows.
+        var snapshot: OpaquePointer?
+        defer { sqlite3_finalize(snapshot) }
+        var hasCandidateIDs = false
+        if words.count == 1, words[0].count == 2, let predicate = shortContentMatches.first,
+           within == nil, sqlite3_get_autocommit(db) != 0 {
+            snapshot = try statement("SELECT (SELECT rowid FROM files LIMIT 1)")
+            guard sqlite3_step(snapshot) == SQLITE_ROW else { throw FileIndexError.database }
+            if let ids = try shortQueryIDs(term: words[0], options: options, predicate: predicate,
+                                           bindings: shortContentValues, isCancelled: isCancelled) {
+                guard !ids.isEmpty else { return [] }
+                // SQLite-generated integers only; use direct rowid seeks even for sparse hits.
+                conditions.append("rowid IN (" + ids.map { String($0) }.joined(separator: ",") + ")")
+                shortContentMatches.removeAll()
+                hasCandidateIDs = true
+            }
+            if isCancelled() { return [] }
+        }
         let pathAllowedSQL = "keylane_search_path_allowed(path,directory,root)"
         if shortContentMatches.isEmpty {
             conditions.append(pathAllowedSQL + "=1")
@@ -1043,7 +1107,8 @@ public final class FileSearchIndex {
         // queries should intersect their row IDs with the root index.
         let shortNameScan = !options.contentSearch && words.allSatisfy { $0.count < 3 }
         let searchIndex = shortNameScan ? "files_name_search" : "files_root"
-        let sql = "SELECT path,modified,directory FROM files INDEXED BY " + searchIndex + " WHERE " + conditions.joined(separator: " AND ")
+        let source = hasCandidateIDs ? "files NOT INDEXED" : "files INDEXED BY " + searchIndex
+        let sql = "SELECT path,modified,directory FROM " + source + " WHERE " + conditions.joined(separator: " AND ")
             + " ORDER BY " + relevance + ",modified DESC,path LIMIT 2000"
         let s = try statement(sql, values)
         defer { sqlite3_finalize(s) }

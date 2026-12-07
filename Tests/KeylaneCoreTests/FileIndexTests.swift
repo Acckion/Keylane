@@ -780,6 +780,39 @@ final class FileIndexTests: XCTestCase {
     }
 
 
+    func testRepeatedTwoCharacterQueryRechecksPolicyAndDatabaseChanges() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("index.sqlite")
+        let reader = try FileSearchIndex(url: url)
+        let writer = try FileSearchIndex(url: url)
+        let root = "/offline-repeat"
+        var options = FileSearchOptions(roots: [root])
+        options.contentSearch = true
+        options.ignorePatterns = []
+        let file = FileIndexRecord(path: root + "/document", name: "document", volume: "/",
+                                   modified: 1, directory: false, symlink: false)
+        func hits(_ allowed: Bool = true) throws -> Int {
+            try reader.searchRanked("进程", options: options, pathAllowed: { _, _ in allowed }).count
+        }
+        XCTAssertEqual(try hits(), 0)
+        try writer.put(file, body: "进程", root: root, epoch: "fixture")
+        XCTAssertEqual(try hits(), 1)
+        XCTAssertEqual(try hits(false), 0)
+        XCTAssertEqual(try hits(), 1)
+        try writer.put(file, body: "其他", root: root, epoch: "fixture")
+        XCTAssertEqual(try hits(), 0)
+        enum Rollback: Error { case fixture }
+        XCTAssertThrowsError(try reader.transaction {
+            try reader.put(file, body: "进程", root: root, epoch: "fixture")
+            XCTAssertEqual(try hits(), 1)
+            throw Rollback.fixture
+        })
+        XCTAssertEqual(try hits(), 0)
+        try reader.put(file, body: "进程", root: root, epoch: "fixture")
+        XCTAssertEqual(try hits(), 1)
+    }
+
     func testShortContentQueryChecksPathsOnlyForTextMatches() throws {
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: fixture) }
