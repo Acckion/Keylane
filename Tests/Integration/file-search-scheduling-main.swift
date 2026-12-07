@@ -10,7 +10,7 @@ try Data().write(to: file)
 let suite = "org.keylane.search-scheduling." + UUID().uuidString
 let prefs = UserDefaults(suiteName: suite)!
 defer { prefs.removePersistentDomain(forName: suite) }
-var options = FileSearchOptions(roots: [scope.path]); options.ignorePatterns = []; options.contentSearch = false
+var options = FileSearchOptions(roots: [scope.path]); options.ignorePatterns = []; options.contentSearch = true
 prefs.set(try JSONEncoder().encode(options), forKey: "fileSearchOptions")
 prefs.set(options.roots, forKey: "fileSearchSelectedScopes")
 let store = base.appendingPathComponent("index")
@@ -69,6 +69,26 @@ pump(0.1)
 obsoleteGate.signal()
 wait("New input wins") { controller.lastPublishedQuery == "match-latest" && results.map(\.name) == ["match-latest.txt"] && !controller.isSearching }
 print("PASS changed input cancels obsolete work and never publishes the old query")
+// Start with the real page empty, then delete and retype the same Chinese term.
+for (name, body) in [("进程说明.txt", ""), ("notes.txt", "后台进程")] {
+    let url = scope.appendingPathComponent(name)
+    try Data(body.utf8).write(to: url)
+    try db.put(.init(path: url.path, name: name, volume: "/", modified: 1, directory: false, symlink: false),
+               body: body, root: scope.path, epoch: "fixture")
+}
+for _ in 0..<2 {
+    controller.search("")
+    let bodyGate = DispatchSemaphore(value: 0)
+    controller.testBeforeShortContentSearch = { bodyGate.wait() }
+    controller.search("进程")
+    wait("Name visible before body scan completes") {
+        controller.lastPublishedQuery == "进程" && controller.isSearching && results.map(\.name) == ["进程说明.txt"]
+    }
+    bodyGate.signal()
+    wait("Body results included") { !controller.isSearching && results.map(\.name) == ["进程说明.txt", "notes.txt"] }
+}
+controller.testBeforeShortContentSearch = nil
+print("PASS short Chinese name appears before content search; deletion and retyping preserve final hits")
 // Disable with a request in flight: the old task cannot restore rows or keep busy state.
 entered = false
 controller.search("match-first")
