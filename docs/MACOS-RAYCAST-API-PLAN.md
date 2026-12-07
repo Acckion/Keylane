@@ -701,3 +701,11 @@ python3 scripts/verify-macos-run-m2.py --products "$PRODUCTS" \
   --batch-03 "$ESBUILD_ARCHIVE" --batch-03-react-archives "$REACT_ARCHIVES" \
   --launcher-restart --report "$NEW_REPORT"
 ```
+
+### 续验：与书签搜索集成
+
+2026-12-07 · LINK-02／EXT-01-a · 草稿 #261 · 合并 `dev f1f4fa37`（#284）。
+
+- 源码核对两个命令及页面 ID 各声明一次，组合点各注册一次。书签命令走 `BrowserBookmarks` 页面，仅按需读取本地书签；Safari 预览仍由签名预览条件守卫，跳转到独立详情页，进入页面不读取当前标签。两者不共用数据读取、权限或可用性状态。
+- 合成书签回归验证同名不同 URL 不合并，重排后选中及陈旧菜单 ID 都不会转到另一 URL，重开后稳定 ID 可重新选回正确目标。临时 Safari 文件实际撤掉读取权限后，Chrome 仍可读；修正 Foundation 包装的底层权限错误分类，不增加任何访问权限。
+- 集成源码编译、38 项定向 Swift（书签、Safari 中转、扩展安装与目录）及 3 项 Safari 模拟测试通过。扩展生命周期另独立验证，不宣称已把真实书签、扩展与 Safari 放在同一个前台会话里验收。上轮跨进程签名测试不重复计数，本机原编译器归档已不存在，未在此提交重新执行该签名套件。未启动或替换安装版。
