@@ -115,7 +115,7 @@ let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
 app.postEvent(NSEvent(cgEvent: scroll)!, atStart: true)
 expect(app.nextEvent(matching: .scrollWheel, until: Date().addingTimeInterval(0.2), inMode: .default, dequeue: true) != nil,
        "fixture dequeues its own local scroll event")
-expect(!(backing.hitTest(backing.convert(point, from: nil)) is ResultFileDragView),
-       "scroll events pass through the row receiver")
+expect(backing.hitTest(backing.convert(point, from: nil)) is ResultFileDragView,
+       "scroll events retain a native receiver inside the row")
 window.close()
 print("LAUNCHER_CLICK_UI_PASS: no user app opened, no global input or foreground activation")

@@ -30,6 +30,9 @@ enum LauncherGlassMaterial {
 /// Keep clicks in the launcher, even when the hosting view is hit over empty
 /// content. Window dragging is handled by LauncherPanel's explicit top strip.
 final class LauncherHostingView<Content: View>: NSHostingView<Content> {
+    override func scrollWheel(with event: NSEvent) {
+        if !LauncherScrollRouting.route(event, from: self) { super.scrollWheel(with: event) }
+    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
 }
@@ -74,6 +77,9 @@ final class LauncherGlassView: NSGlassEffectView {
 /// Overlay content may be clipped, but the material's optical rim must not be
 /// clipped by an enclosing layer. Compact and expanded Launcher share this host.
 final class LauncherGlassHostView: NSView {
+    override func scrollWheel(with event: NSEvent) {
+        if !LauncherScrollRouting.route(event, from: self) { super.scrollWheel(with: event) }
+    }
     lazy var glass = LauncherGlassView(frame: .zero)
     private let contentClip = NSView()
     private let includesGlass: Bool

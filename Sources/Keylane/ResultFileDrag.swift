@@ -55,8 +55,11 @@ final class ResultFileDragView: NSView, NSDraggingSource {
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? {
-        if let type = NSApp.currentEvent?.type, [.scrollWheel, .rightMouseDown, .rightMouseUp].contains(type) { return nil }
+        if let type = NSApp.currentEvent?.type, [.rightMouseDown, .rightMouseUp].contains(type) { return nil }
         return super.hitTest(point)
+    }
+    override func scrollWheel(with event: NSEvent) {
+        if !LauncherScrollRouting.route(event, from: self) { super.scrollWheel(with: event) }
     }
     override func mouseDown(with event: NSEvent) {
         cancelPreparation()
