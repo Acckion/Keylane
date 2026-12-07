@@ -63,6 +63,7 @@
 | NOTE-01 | Apple 备忘录搜索、新建与原生编辑 | 部分实现 | 常用账户、授权恢复和安装版快捷键验收 | [Apple 备忘录](APPLE-NOTES.md) |
 | NOTE-02 | Raycast Notes 式独立笔记体验 | 待确认范围 | 现有选择是集成 Apple 备忘录，单独记录笔记/浮窗/同步差异 | [当前方案](APPLE-NOTES.md)、[Raycast Notes](https://manual.raycast.com/notes) |
 | LINK-01 | 快捷链接集合、参数、标签、置顶及迁移 | 部分实现 | 网站图标、模板、浏览器标签及临时打开方式 | [快捷链接](QUICKLINKS.md)、[差异](TODO.md)、[Raycast](https://manual.raycast.com/quicklinks) |
+| LINK-02 | Safari、Chrome、Edge 本机书签搜索 | 待合并 | 搜索、筛选、打开及复制网址；已安装版的 Safari 权限与浏览器打开待验收 | [浏览器书签](BROWSER-BOOKMARKS.md) |
 | SNIP-01 | 文字片段、富文本、缩写与动态字段 | 部分实现 | 应用兼容性、中文输入法、Secure Input 与字段语法对照 | [片段](SNIPPETS.md)、[Raycast](https://manual.raycast.com/snippets) |
 
 ## 系统、工具和窗口
@@ -600,3 +601,5 @@
 维护记录：2026-12-06，EXT-01-a／EXT-03，草稿 #261 本地续验。同步 `dev 4eb2b9f`，补列表、表单、复制及菜单栏样板的停用、重启用旧入口和卸载后拒绝。60 项签名夹具通过，未改商店准入或日用版。 [验收记录](MACOS-RAYCAST-API-PLAN.md#续验列表表单复制和菜单栏的安装生命周期)
 
 维护记录：2026-12-06，EXT-01-a／EXT-03，草稿 #261。首方签名样板跨两个宿主进程验证复原，包含启用未激活、仅恢复一个已激活项、停用不恢复、过时代次拒绝及表单安装隔离。原生状态栏实际显示与已安装版重启仍待验。 [跨进程验收](MACOS-RAYCAST-API-PLAN.md#续验退出后的扩展菜单与表单恢复)
+
+维护记录：2026-12-06，LINK-02，`feat/browser-bookmark-search` 增加本地浏览器书签搜索。使用独立页面按需读取，不进入根搜索。686 项 Swift 与 81 项发布脚本测试通过，尚未安装验收；支持范围见 [浏览器书签](BROWSER-BOOKMARKS.md)。
