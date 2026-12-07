@@ -780,6 +780,35 @@ final class FileIndexTests: XCTestCase {
     }
 
 
+    func testShortContentQueryChecksPathsOnlyForTextMatches() throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let db = try FileSearchIndex(url: fixture.appendingPathComponent("index.sqlite"))
+        let root = "/offline-fixture"
+        var options = FileSearchOptions(roots: [root])
+        options.contentSearch = true
+        options.ignorePatterns = []
+        func save(_ name: String, body: String = "") throws {
+            try db.put(.init(path: root + "/" + name, name: name, volume: "/", modified: 1,
+                             directory: false, symlink: false), body: body, root: root, epoch: "fixture")
+        }
+        try db.transaction {
+            for n in 0..<256 { try save("other-\(n).txt") }
+            try save("索引-qx.txt", body: "needle")
+            try save("body.txt", body: "needle 索引 qx")
+            try save("blocked.txt", body: "needle 索引 qx")
+        }
+        for query in ["索引", "qx 索引", "needle 索引"] {
+            var checks = 0
+            let rows = try db.searchRanked(query, options: options, within: root, pathAllowed: { path, _ in
+                checks += 1
+                return !path.hasSuffix("/blocked.txt")
+            })
+            XCTAssertEqual(Set(rows.map { $0.file.name }), ["索引-qx.txt", "body.txt"])
+            XCTAssertEqual(checks, 3)
+        }
+    }
+
     func testPrelimitPolicyPreservesExplicitlyRestoredDirectories() throws {
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: fixture) }

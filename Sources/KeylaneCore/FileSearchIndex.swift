@@ -964,6 +964,8 @@ public final class FileSearchIndex {
         let words = FileSearchRules.tokens(query).map(FileSearchRules.fold)
         guard options.enabled, !words.isEmpty, query.count <= 256, !options.roots.isEmpty else { return [] }
         var conditions: [String] = []; var values: [String] = []
+        var shortContentMatches: [String] = []
+        var shortContentValues: [String] = []
         for word in words {
             if word.count >= 3 {
                 let phrase = "\"" + word.replacingOccurrences(of: "\"", with: "\"\"") + "\""
@@ -980,8 +982,8 @@ public final class FileSearchIndex {
                     let literal = "%" + word.replacingOccurrences(of: "\\", with: "\\\\")
                         .replacingOccurrences(of: "%", with: "\\%")
                         .replacingOccurrences(of: "_", with: "\\_") + "%"
-                    conditions.append("(instr(name, ?) > 0 OR (NOT EXISTS(SELECT 1 FROM file_content_queue WHERE path=files.path) AND body LIKE ? ESCAPE '\\'))")
-                    values += [word, literal]
+                    shortContentMatches.append("(instr(name, ?) > 0 OR (NOT EXISTS(SELECT 1 FROM file_content_queue WHERE path=files.path) AND body LIKE ? ESCAPE '\\'))")
+                    shortContentValues += [word, literal]
                 } else {
                     conditions.append("instr(name, ?) > 0")
                     values.append(word)
@@ -1008,14 +1010,26 @@ public final class FileSearchIndex {
                     sqlite3_result_int(context, 0); return
                 }
                 let filter = Unmanaged<QueryPathFilter>.fromOpaque(raw).takeUnretainedValue()
-                let allowed = filter.allows(String(cString: path), directory: sqlite3_value_int(arguments[1]) != 0, owner: String(cString: owner))
+                let allowed = autoreleasepool {
+                    filter.allows(String(cString: path), directory: sqlite3_value_int(arguments[1]) != 0, owner: String(cString: owner))
+                }
                 sqlite3_result_int(context, allowed ? 1 : 0)
             }, nil, nil, nil) == SQLITE_OK else { throw FileIndexError.database }
         defer {
             sqlite3_create_function_v2(db, "keylane_search_path_allowed", 3, SQLITE_UTF8, nil, nil, nil, nil, nil)
             withExtendedLifetime(pathFilter) {}
         }
-        conditions.append("keylane_search_path_allowed(path,directory,root)=1")
+        let pathAllowedSQL = "keylane_search_path_allowed(path,directory,root)"
+        if shortContentMatches.isEmpty {
+            conditions.append(pathAllowedSQL + "=1")
+        } else {
+            // SQLite can reorder AND terms. CASE guarantees that an unmatched
+            // short substring never walks ancestors or reads ignore rules.
+            // Keep FTS and indexed scope predicates outside this expression.
+            conditions.append("(CASE WHEN " + shortContentMatches.joined(separator: " AND ")
+                + " THEN " + pathAllowedSQL + " ELSE 0 END)=1")
+            values += shortContentValues
+        }
         if !options.externalVolumes { conditions.append("external=0") }
         // Root ownership is stored separately from the path: no user text becomes SQL.
         conditions.append("root IN (" + options.roots.map { _ in "?" }.joined(separator: ",") + ")"); values += options.roots
