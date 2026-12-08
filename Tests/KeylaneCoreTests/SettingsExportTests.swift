@@ -8,6 +8,7 @@ final class SettingsExportTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("dark", forKey: "appearance")
+        defaults.set("command", forKey: "doubleTap")
         defaults.set(false, forKey: "compactFavorites")
         defaults.set(false, forKey: "rootFileContentSearch")
         defaults.set(90, forKey: "launcherReturnDelay")

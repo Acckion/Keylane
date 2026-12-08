@@ -4,7 +4,7 @@ public enum SettingsExport {
     // Explicit lists keep tokens, history, paths, free-form content and grants out of the export.
     private static let strings = ["appearance", "placement", "rootSearchSensitivity", "interfaceSize",
                                   "windowMode", "applicationHotkeyAction", "navigation", "windowActivationBehavior",
-                                  "launcherEscapeBehavior", "pageNavigationKeys", "doubleTap"]
+                                  "launcherEscapeBehavior", "pageNavigationKeys"]
     private static let flags = ["rootFileContentSearch", "applicationsEnabled",
                                 "escapeClosesUtilityWindows", "hyperIncludesShift", "replaceHyperKeycaps", "hyperkey"]
 

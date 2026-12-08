@@ -29,8 +29,8 @@
 | BASE-01 | 主搜索、应用/文件/命令统一检索 | 部分实现 | 持续核对排序、收藏、备用命令、中文输入与性能；查询合并及名称准备复用待合并；整行原生点击修复已合入；同次候选枚举共享权限检查待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[细项](TODO.md) |
 | BASE-02 | 紧凑模式、展开/收起、横向页面切换 | 已实现 | 实际键盘、减少动态效果、多显示器回归 | 静止时玻璃间隙的窗口截图回归通过。前台动画节拍、固定展开视口与纵向滚动修复待合并，新版帧时间待验收；同一玻璃表面连续展开的修复待合并；窗口内空白点击保护待合并（[点击验证](LAUNCHER-CLICK-REGIONS.md)）；[交互](LAUNCHER-COMPACT-NAVIGATION.md) |
 | BASE-03 | 标准操作面板、菜单搜索与键盘导航 | 部分实现 | 所有内置及第三方入口逐项接入公共组件；默认主题与返回按钮的中性玻璃修复待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md) |
-| BASE-04 | 命令别名、热键、启用状态 | 部分实现 | 确认左右修饰键、fn、冲突、IME 与实体键盘支持边界 | [实现](../Sources/Keylane/ShortcutSettingsPreferences.swift)、[细项](TODO.md) |
-| BASE-05 | Hyper Key、双击与导航绑定 | 部分实现 | 对照物理键映射、短按及 Secure Input 行为 | 实机待验收；[历史清单](archive/FEATURES.csv) |
+| BASE-04 | 命令别名、热键、启用状态 | 部分实现 | 确认 IME 与实体键盘支持边界及命令列表悬停样式；[修饰键手势及统一唤起热键](MODIFIER-SHORTCUTS.md) 待合并 | [实现](../Sources/Keylane/ShortcutSettingsPreferences.swift)、[细项](TODO.md) |
+| BASE-05 | Hyper Key、双击与导航绑定 | 部分实现 | F1–F12 作为 Hyper Key 来源待合并，Caps Lock 灰显；核对实际键盘与 Secure Input | [手势与 Hyper Key](MODIFIER-SHORTCUTS.md) 实机待验收；[历史清单](archive/FEATURES.csv) |
 | BASE-06 | 设置全文搜索、定位到模块与命令 | 已实现 | 新增设置页持续补搜索关键词与定位锚点 | [设置入口](../Sources/Keylane/Settings.swift) |
 | BASE-07 | 共用菜单栏条目与生命周期 | 已实现 | 新模块复用登记、更新、注销和可见性设置 | 已有实机及隔离记录；[菜单栏](MENU-BAR-CALENDAR.md) |
 | BASE-08 | 主题与自定义主题导入/共享 | 待合并 | Theme Studio 三栏编辑、滚动交互预览、深浅色分配、JSON/链接导入共享已在功能分支实现；使用 Keylane 自有主题格式，完整安装版验收仍待完成 | [实现与验证](features/THEME-STUDIO.md)、[issue #196](https://github.com/Acckion/Keylane/issues/196)、[PR #220](https://github.com/Acckion/Keylane/pull/220)；已通过隔离交互、341 项 Swift 与 27 项脚本测试，本机安装与签名已核对；审查增加紧凑栏主题透明间隙与独立表面回归 |
@@ -458,3 +458,27 @@
 2026-12-08，CLIP-01（`fix/clipboard-ocr-candidate-index`，待合并）。旧库首次打开时建立 OCR 候选部分索引。隔离落盘库中 50,000 条文本和 2 个候选的查询缺页由 7,475 降至 7；普通文本插入 WAL 大小持平。日用读取峰值的来源待实机核对。
 
 维护记录：2026-12-08，BASE-02，`fix/launcher-glass-input`：#274 将玻璃移入 SwiftUI 后，空白处的滚轮可能在到达 Launcher 之前送给后方进程。展开窗增加按原生边界裁圆的低透明度输入底层，保留紧凑间隙；双进程系统事件对照验证加载中和加载完成均滚动前方结果列表。待合并，未安装。见 [点击与滚轮验证](LAUNCHER-CLICK-REGIONS.md)。
+
+维护记录：2026-12-08，BASE-04／BASE-05 新增可绑定修饰键手势、Fn 长按释放、右 Command 与右 Option Hyper Key 来源。待合并；实体键盘和听写流程仍待验收。
+
+维护记录：2026-12-08，BASE-04／BASE-05 修饰键双击按左右独立绑定，补左右 Shift 双击及同按；Caps Lock Hyper Key 灰显且不再拦截按键。待合并及实机验收。
+
+维护记录：2026-12-08，BASE-05 允许右侧 Hyper Key 与同类左右同按同时配置，在改写按键之前识别左右同按，并保持一次按压的选择直至松开。实体键盘待验收。
+
+维护记录：2026-12-08，BASE-04／BASE-05 统一纯修饰键手势及侧别键帽，加入 Fn 组合、独立 F13–F18，右侧 Hyper 来源只与普通键组合时增强。待合并及实体键盘验收。
+
+维护记录：2026-12-08，BASE-05 扩展 Hyper Key 到左右八枚修饰键，保留纯修饰键事件并处理 Shift 来源的可选 Shift 设置；待合并和实体键盘验收。
+
+维护记录：2026-12-08，BASE-04 快捷键录入空闲时轮换组合和双击示例，实际录入后才显示键帽与相关冲突；待合并。
+
+维护记录：2026-12-08，BASE-04 录入锁定后支持点击修饰键切换左／右／通用，匹配和冲突判断保留侧别；字符键保留物理键位，待合并及实体键盘验收。
+
+维护记录：2026-12-08，BASE-04 / `feat/modifier-shortcut-gestures` 移除独立的双击左侧修饰键唤起设置及监听。双击通过 Keylane 热键录制，迁移旧设置时不覆盖自定义绑定或其他命令的手势。23 项定向 Swift 回归和 81 项发布脚本测试通过，待合并及安装版验收。
+
+维护记录：2026-12-08，BASE-05 / `feat/modifier-shortcut-gestures` 改用标准 F1–F12 作为 Hyper Key 来源，停用旧的左右修饰键来源，保留灰显 Caps Lock 和普通快捷键侧别。24 项定向 Swift 回归及 81 项发布脚本测试通过，待合并及安装版验收。
+
+维护记录：2026-12-08，BASE-04 / `feat/modifier-shortcut-gestures` 放大共享命令列表列标题，快捷键控件仅在悬停或录制时显示背景，已绑定时仅悬停显示清除按钮；独立录制控件样式不变。长组合留在快捷键列内。应用编译和 16 项快捷键回归通过，安装版视觉与键鼠交互待验收。
+
+维护记录：2026-12-08，BASE-04 / `feat/modifier-shortcut-gestures` 键盘页和快捷键页中的「Keylane 热键」复用悬停样式，默认隐藏背景与清除图标，保留点击录制。「添加快捷键」沿用系统文本框的占位文字颜色。安装版视觉待验收。
+
+维护记录：2026-12-08，BASE-04／BASE-05 在 dev `d8b1fb85` 上统一整理快捷键录制、侧别手势、F1–F12 Hyper Key 及列表和独立热键的显示，作为同一 PR 待合并。80 项相关 Swift 用例及 81 项发布脚本通过。全量及实体键盘的验收状态见 PR。
