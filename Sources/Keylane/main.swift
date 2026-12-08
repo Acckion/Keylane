@@ -178,7 +178,7 @@ final class Model: ObservableObject {
     @Published var replaceHyperKeycaps = UserDefaults.standard.bool(forKey: "replaceHyperKeycaps") {
         didSet { UserDefaults.standard.set(replaceHyperKeycaps, forKey: "replaceHyperKeycaps") }
     }
-    @Published var doubleTap = UserDefaults.standard.string(forKey: "doubleTap") ?? "off"
+    @Published var hyperSource = HyperKeySource(rawValue: UserDefaults.standard.string(forKey: "hyperKeySource") ?? "") ?? .capsLock
     @Published var hyperkey = UserDefaults.standard.bool(forKey: "hyperkey")
     @Published var modifierStatus = ""
     @Published var scanStatus = "正在扫描…"
@@ -426,6 +426,14 @@ final class Model: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
+        if let legacy = defaults.string(forKey: "doubleTap") {
+            if let migrated = ShortcutValidation.migratingLauncherDoubleTap(legacy, in: bindings),
+               let data = try? JSONEncoder().encode(migrated) {
+                defaults.set(data, forKey: "shortcuts")
+                bindings = migrated
+            }
+            defaults.removeObject(forKey: "doubleTap")
+        }
         // Install the documented shelf defaults once; never replace a user's existing binding
         // or occupy a combination already configured for another Keylane command.
         if !defaults.bool(forKey: "dropShelf.shortcutsInstalled") {
@@ -596,34 +604,33 @@ final class Model: ObservableObject {
     }
 
     func updateShortcuts(_ proposed: [String: Shortcut]) throws {
+        if proposed.contains(where: { $0.value.needsEventMonitor && bindings[$0.key] != $0.value }), !AXIsProcessTrusted() {
+            requestKeyboardAccess()
+            throw ShortcutManager.Failure("修饰键手势需要辅助功能权限，授权后请重新绑定。")
+        }
         let data = try JSONEncoder().encode(proposed)
         try (NSApp.delegate as? Delegate)?.shortcuts.apply(proposed)
         bindings = proposed
         UserDefaults.standard.set(data, forKey: "shortcuts")
     }
-    func setHyperKey(_ value: Bool) {
-        if value {
-            guard requestModifierAccess(needsInputMonitoring: true) else { return }
+    func setHyperKeySource(_ value: HyperKeySource?) {
+        if let value {
+            guard value.keyCode != nil else { return }
+            guard requestHyperKeyAccess() else { return }
+            hyperSource = value
+            UserDefaults.standard.set(value.rawValue, forKey: "hyperKeySource")
         }
-        hyperkey = value
+        hyperkey = value != nil
         configureModifiers()
     }
 
-    func setDoubleTap(_ value: String) {
-        if value != "off" {
-            guard requestModifierAccess(needsInputMonitoring: false) else { return }
-        }
-        doubleTap = value
-        configureModifiers()
-    }
-
-    private func requestModifierAccess(needsInputMonitoring: Bool) -> Bool {
+    private func requestHyperKeyAccess() -> Bool {
         guard AXIsProcessTrusted() else {
             requestKeyboardAccess()
-            modifierStatus = "请先授予辅助功能权限，再启用修饰键快捷方式。"
+            modifierStatus = "请先授予辅助功能权限，再启用 Hyper Key。"
             return false
         }
-        if needsInputMonitoring && !CGPreflightListenEventAccess() && !CGRequestListenEventAccess() {
+        if !CGPreflightListenEventAccess() && !CGRequestListenEventAccess() {
             modifierStatus = "请先授予输入监控权限，再启用 Hyper Key。"
             return false
         }
@@ -632,16 +639,18 @@ final class Model: ObservableObject {
 
     func configureModifiers() {
         guard let delegate = NSApp.delegate as? Delegate else { return }
+        if hyperSource.keyCode == nil { hyperkey = false }
         if !AXIsProcessTrusted() {
-            doubleTap = "off"
             hyperkey = false
         } else if hyperkey && !CGPreflightListenEventAccess() {
             hyperkey = false
         }
-        if let issue = delegate.modifiers.configure(doubleTap: doubleTap, hyper: hyperkey, includeShift: hyperIncludesShift) {
+        if let issue = delegate.modifiers.configure(hyper: hyperkey, hyperSource: hyperSource, includeShift: hyperIncludesShift) {
             modifierStatus = issue
-        } else { modifierStatus = doubleTap == "off" && !hyperkey ? "未启用" : "已启用（需实际键盘验证）" }
-        UserDefaults.standard.set(doubleTap, forKey: "doubleTap"); UserDefaults.standard.set(hyperkey, forKey: "hyperkey")
+        } else { modifierStatus = "" }
+        delegate.shortcuts.usePreHyperKeyboardEvents(delegate.modifiers.isRemapping)
+        delegate.shortcuts.resetPreHyperKeyboard()
+        UserDefaults.standard.set(hyperkey, forKey: "hyperkey")
     }
     func requestKeyboardAccess() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
     func refreshLogin() {
@@ -1306,7 +1315,11 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if ["dictate", "dictate-to-note", "dictate-to-ai"].contains(action) { self?.model.dictation.releaseShortcut() }
         }
         do { try shortcuts.restore(model.bindings); hotkeyStatus = 0 } catch { hotkeyStatus = -1; model.error = error.localizedDescription }
-        modifiers.activate = { [weak self] in self?.show() }
+        modifiers.observePreHyperKeyboard = { [weak self] event in
+            self?.shortcuts.observePreHyperKeyboard(event)
+        }
+        modifiers.resetPreHyperKeyboard = { [weak self] in self?.shortcuts.resetPreHyperKeyboard() }
+        modifiers.remappingSuspended = { [weak self] in self?.shortcuts.gestureDispatchSuspended ?? true }
         model.configureModifiers()
         model.launcherModules?.startServices()
         model.updates.start()

@@ -7,27 +7,33 @@ struct ShortcutRecorder: View {
         case popover, inline
     }
 
+    enum Appearance { case standard, hoverOnly }
+
     let shortcut: Shortcut?
     var title = "快捷键"
     var icon: () -> AnyView = { AnyView(Image(systemName: "keyboard")) }
     var presentation: Presentation = .popover
+    var appearance: Appearance = .standard
     let changed: (Shortcut?) -> Void
     @StateObject private var map = ShortcutMapController()
     @State private var confirming: [ShortcutMapEntry]?
     @State private var checking = false
     @State private var recording = false
+    @State private var popoverVisible = false
     @State private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
     @State private var monitor: Any?
     @State private var resignObserver: NSObjectProtocol?
-    @State private var draft: Shortcut?
-    @State private var liveModifiers: [String] = []
-    @State private var keyHeld = false
+    @State private var capture = ShortcutRecordingInput()
+    @State private var pendingSingle: Task<Void, Never>?
+    @State private var conflictTarget: NSRunningApplication?
+    private var draft: Shortcut? { capture.draft }
     var body: some View {
         Group {
             switch presentation {
             case .popover:
-                recorderButton.popover(isPresented: $recording, arrowEdge: .bottom) {
-                    recordingPanel
+                recorderButton.popover(isPresented: popoverPresentation, arrowEdge: .bottom) {
+                    recordingPanel.background(ShortcutRecorderClickBoundary(onOutside: confirmOutsideClick))
                 }
             case .inline:
                 VStack(alignment: .leading, spacing: 8) {
@@ -40,8 +46,24 @@ struct ShortcutRecorder: View {
             }
         }
         .onChange(of: draft) { _, _ in confirming = nil }
+        .onChange(of: conflictCandidate) { _, candidate in
+            guard recording, !checking else { return }
+            if candidate == nil { map.stop() }
+            else { map.load(conflictTarget) }
+        }
         .onChange(of: recording) { _, active in if !active { finish() } }
         .onDisappear { finish() }
+    }
+
+    private var popoverPresentation: Binding<Bool> {
+        Binding(get: { popoverVisible }, set: { visible in
+            popoverVisible = visible
+            if !visible && recording { _ = confirmOutsideClick() }
+        })
+    }
+
+    private var showsClearButton: Bool {
+        shortcut != nil && !recording && (appearance == .standard || hovering && isEnabled)
     }
 
     private var recorderButton: some View {
@@ -54,115 +76,255 @@ struct ShortcutRecorder: View {
             .buttonStyle(.plain)
             .foregroundStyle(.primary)
             .accessibilityLabel(title)
-            .help("录制快捷键，Escape 取消")
+            .accessibilityActions {
+                if shortcut != nil && !recording && !showsClearButton && isEnabled {
+                    Button("清除快捷键") { changed(nil) }
+                }
+            }
+            .help("录制快捷键")
 
-            if shortcut != nil && !recording {
+            if showsClearButton {
                 SettingsIconButton("清除快捷键", symbol: "xmark", compact: true) { changed(nil) }
+                    .fixedSize()
+            } else if shortcut != nil && appearance == .hoverOnly {
+                // Keep the hover target and the keycap width stable when the clear action appears.
+                Color.clear.frame(width: 22, height: 22).accessibilityHidden(true)
             }
         }
         .padding(.horizontal, 7)
-        .background(.primary.opacity(hovering || recording ? 0.13 : 0.08), in: RoundedRectangle(cornerRadius: 8))
+        .background(.primary.opacity((hovering && isEnabled) || recording ? 0.13 : appearance == .standard ? 0.08 : 0),
+                    in: RoundedRectangle(cornerRadius: 8))
         .contentShape(RoundedRectangle(cornerRadius: 8))
         .onHover { hovering = $0 }
     }
+
     @ViewBuilder private var recorderLabel: some View {
-        if let shortcut { Keycaps(keys: shortcut.keycaps) }
-        else { Text("添加快捷键") }
+        if let shortcut {
+            if appearance == .hoverOnly {
+                ViewThatFits(in: .horizontal) {
+                    Keycaps(keys: shortcut.keycaps)
+                    Keycaps(keys: shortcut.keycaps, maximumPerRow: 5)
+                }
+            } else {
+                Keycaps(keys: shortcut.keycaps)
+            }
+        } else {
+            Text("添加快捷键")
+                .foregroundStyle(Color(nsColor: .placeholderTextColor))
+        }
     }
+
+    private var conflictCandidate: Shortcut? {
+        guard capture.phase == .locked, draft != shortcut, let draft, draft.isValid, draft.gesture == nil, !draft.usesFn else { return nil }
+        return draft
+    }
+
+    private var hasChange: Bool { capture.phase == .locked && draft != shortcut }
 
     private var recordingPanel: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 18) {
-                Text(draft == nil ? "按下要设置的快捷键" : "按 ⌫ 删除，或输入新的快捷键")
-                    .font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
-                if !liveModifiers.isEmpty && draft == nil {
-                    Keycaps(keys: liveModifiers).padding(10)
-                        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                }
-                if let draft {
-                    Keycaps(keys: liveModifiers.isEmpty ? draft.keycaps : liveModifiers).padding(10)
-                        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                        .help("直接按键可重新录制；下方可调整修饰键")
-                    HStack(spacing: 8) {
-                        ForEach([UInt32(4096), 2048, 512, 256], id: \.self) { mask in
-                            Button {
-                                self.draft?.modifiers ^= mask
-                            } label: {
-                                Text(mask == 4096 ? "⌃" : mask == 2048 ? "⌥" : mask == 512 ? "⇧" : "⌘")
-                                    .foregroundStyle(draft.modifiers & mask != 0 ? Color.primary : Color.secondary)
-                            }.buttonStyle(ContentActionButtonStyle())
-                        }
-                    }
-                } else if liveModifiers.isEmpty {
-                    Text("等待输入…").font(.title3).foregroundStyle(.tertiary).frame(height: 48)
-                }
-                Text("点击修饰键可继续调整").font(.caption).foregroundStyle(.secondary)
-                if let draft {
-                    ForEach(map.overlaps(draft)) { item in
-                        Text("\(item.source == .system ? "系统占用" : "应用快捷键重叠")：\(item.title)")
-                            .font(.caption).foregroundStyle(.orange)
-                    }
-                    Text(map.loading ? "正在读取快捷键…" : map.overlaps(draft).isEmpty ? "未发现已知外部冲突" : "继续绑定可能影响上述操作")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Text(map.coverage).font(.caption).foregroundStyle(.secondary)
-                if confirming != nil {
-                    Text("再次点击“仍然绑定”以确认。").font(.caption).foregroundStyle(.orange)
-                }
-            }.frame(maxWidth: .infinity).padding(28)
+            switch capture.phase {
+            case .idle:
+                ShortcutRecorderExamples()
+            case .capturing:
+                Keycaps(keys: capture.liveKeycaps)
+                    .scaleEffect(1.2)
+                    .frame(maxWidth: .infinity, minHeight: ShortcutRecorderExamples.contentHeight)
+            case .locked:
+                lockedKeys
+            }
             Divider()
-            HStack {
+            HStack(spacing: 8) {
                 icon().frame(width: 20, height: 20).accessibilityHidden(true)
                 Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                Spacer()
-                Button("取消") { finish() }.buttonStyle(.plain)
+                Spacer(minLength: 12)
+                Button(checking ? "检查中…" : confirming != nil ? "仍然绑定" : "关闭", action: confirmOrClose)
+                    .buttonStyle(.plain).disabled(checking || capture.phase == .locked && draft?.isValid == false)
                 Keycap(text: "Esc")
-                Button(checking ? "检查中…" : confirming == nil ? "完成" : "仍然绑定", action: commitDraft).buttonStyle(.plain).disabled(checking)
-                Keycap(text: "↩")
-            }.padding(16)
+                if capture.phase != .capturing || capture.singleDeadline != nil {
+                    Text("或").font(.caption).foregroundStyle(.secondary)
+                    Keycap(text: "↩")
+                }
+            }.padding(14)
         }
         .frame(width: 350)
     }
 
+    private var lockedKeys: some View {
+        VStack(spacing: 9) {
+            if let draft {
+                Text("按 ⌫ 删除").font(.callout).foregroundStyle(.secondary)
+                editableKeycaps(draft)
+                    .scaleEffect(1.2)
+                    .frame(height: 28)
+                    .contextMenu { recordingOptions }
+                if ShortcutModifierFamily.allCases.contains(where: draft.canCycleSide) {
+                    HStack(spacing: 4) {
+                        Text("点击键帽切换左、右或通用")
+                        Image(systemName: "info.circle")
+                            .help("通用可用任一侧触发；双击的两枚键帽一起切换。同一修饰键左右同时按时，侧别固定。")
+                            .accessibilityLabel("通用可用任一侧触发，左右同按的侧别固定")
+                    }.font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Text("或按下其他快捷键替换").font(.callout).foregroundStyle(.secondary)
+                }
+                if !draft.isValid {
+                    Text("请选择受支持的快捷键。").font(.caption).foregroundStyle(.orange)
+                }
+                if let candidate = conflictCandidate {
+                    ForEach(map.overlaps(candidate)) { item in
+                        Text("\(item.source == .system ? "系统占用" : "应用快捷键重叠")：\(item.title)")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                if confirming != nil {
+                    Text("再按一次 Esc 或 Enter 以确认绑定。").font(.caption).foregroundStyle(.orange)
+                }
+            } else {
+                Text("已清除快捷键").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: ShortcutRecorderExamples.contentHeight)
+        .padding(.horizontal, 24)
+    }
+
+    private func editableKeycaps(_ shortcut: Shortcut) -> some View {
+        HStack(spacing: 3) {
+            ForEach(Array(shortcut.keycaps.enumerated()), id: \.offset) { _, cap in
+                if let last = cap.last,
+                   let family = ShortcutModifierFamily.allCases.first(where: { $0.symbol == String(last) }),
+                   shortcut.canCycleSide(of: family) {
+                    Button {
+                        capture.replace(shortcut.cyclingSide(of: family))
+                    } label: {
+                        Keycap(text: cap)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(cap)，切换左右侧别")
+                } else {
+                    Keycap(text: cap)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var recordingOptions: some View {
+        if let draft, draft.gesture == nil {
+            Menu("调整修饰键") {
+                ForEach([UInt32(4096), 2048, 512, 256], id: \.self) { mask in
+                    Button {
+                        var replacement = draft
+                        replacement.modifiers ^= mask
+                        capture.replace(replacement)
+                    } label: {
+                        let name = mask == 4096 ? "Control" : mask == 2048 ? "Option" : mask == 512 ? "Shift" : "Command"
+                        if draft.modifiers & mask != 0 { Label(name, systemImage: "checkmark") }
+                        else { Text(name) }
+                    }
+                }
+            }
+        }
+        Menu("选择修饰键手势") {
+            ForEach(ModifierShortcutGesture.presets, id: \.self) { gesture in
+                Button(gesture.title) {
+                    capture.replace(Shortcut(gesture: gesture))
+                }
+            }
+        }
+    }
+
     private func start() {
         guard !recording else { return }
-        draft = shortcut
+        capture = ShortcutRecordingInput(existing: shortcut)
         confirming = nil
-        map.load(ShortcutMapController.previousApplication)
-        liveModifiers = []; keyHeld = false
+        conflictTarget = ShortcutMapController.previousApplication
         (NSApp.delegate as? Delegate)?.shortcuts.suspend(); recording = true
+        if presentation == .popover { popoverVisible = true }
         resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.willResignActiveNotification,
-                                                                 object: NSApp, queue: .main) { _ in finish() }
+                                                                 object: NSApp, queue: .main) { _ in
+            if presentation == .popover { _ = confirmOutsideClick() }
+            else { finish() }
+        }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            let physicalFn = capture.held.contains(.fn) || CGEventSource.keyState(.hidSystemState, key: PhysicalModifier.fn.rawValue)
             if event.type == .flagsChanged {
-                if !keyHeld {
-                    liveModifiers = [(NSEvent.ModifierFlags.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
-                        .compactMap { modifiers.contains($0.0) ? $0.1 : nil }
-                }
+                capture.modifiersChanged(ModifierGestureMonitor.physicalModifiers(in: event), time: event.timestamp)
+                scheduleSingleLock()
                 return event
             }
-            if event.type == .keyUp { keyHeld = false; return event }
-            keyHeld = true
-            liveModifiers = []
-            if modifiers.isEmpty {
-                if event.keyCode == 53 { finish(); return nil }
-                if event.keyCode == 36 { commitDraft(); return nil }
-                if event.keyCode == 51 || event.keyCode == 117 { draft = nil; return nil }
+            if event.type == .keyUp { capture.ordinaryKeyUp(UInt32(event.keyCode)); return event }
+            if event.isARepeat { return nil }
+            if modifiers.isEmpty && !physicalFn {
+                if event.keyCode == 53 || event.keyCode == 36 { confirmOrClose(); return nil }
+                if event.keyCode == 51 || event.keyCode == 117 {
+                    pendingSingle?.cancel()
+                    capture.replace(nil)
+                    return nil
+                }
             }
-            draft = Shortcut(event: event)
+            pendingSingle?.cancel()
+            capture.ordinaryKeyDown(Shortcut(event: event, physicalFn: physicalFn))
             return nil
         }
     }
-    private func commitDraft() {
+
+    private func scheduleSingleLock() {
+        pendingSingle?.cancel()
+        guard let deadline = capture.singleDeadline else { return }
+        pendingSingle = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(max(0, deadline - ProcessInfo.processInfo.systemUptime))) }
+            catch { return }
+            guard !Task.isCancelled, recording, capture.singleDeadline == deadline else { return }
+            capture.advance(time: deadline)
+        }
+    }
+
+    private func confirmOrClose() {
+        pendingSingle?.cancel()
+        capture.completePendingSingle()
+        if capture.phase == .capturing { finish() }
+        else { commitDraft() }
+    }
+
+    /// Return whether to consume the click while a candidate is still being
+    /// checked, so AppKit cannot dismiss the popover before the decision.
+    private func confirmOutsideClick() -> Bool {
+        guard recording else { return false }
+        guard !checking else { return true }
+        pendingSingle?.cancel()
+        capture.completePendingSingle()
+        guard capture.phase == .locked, draft?.isValid != false else { finish(); return false }
+        commitDraft(allowConflictOverride: false)
+        return recording
+    }
+
+    private func commitDraft(allowConflictOverride: Bool = true) {
         guard !checking else { return }
+        guard hasChange else { finish(); return }
         guard let value = draft else { finish(); changed(nil); return }
+        guard value.isValid else { return }
+        if value.gesture != nil || value.usesFn { finish(); changed(value); return }
         checking = true
-        map.load(map.target) {
+        map.load(conflictTarget) {
             checking = false
-            guard recording, draft == value else { confirming = nil; return }
+            guard recording, capture.phase == .locked, draft == value else {
+                confirming = nil
+                if presentation == .popover && !popoverVisible { finish() }
+                return
+            }
             let evidence = map.overlaps(value)
-            if !evidence.isEmpty && confirming != evidence { confirming = evidence; return }
+            if !evidence.isEmpty && (!allowConflictOverride || confirming != evidence) {
+                confirming = evidence
+                if presentation == .popover && !popoverVisible {
+                    if NSApp.isActive { popoverVisible = true }
+                    else {
+                        finish()
+                        (NSApp.delegate as? Delegate)?.model.error = "快捷键有冲突，未保存。请重新打开录入框确认。"
+                    }
+                }
+                return
+            }
             finish()
             changed(value)
         }
@@ -173,11 +335,13 @@ struct ShortcutRecorder: View {
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
         map.stop()
+        conflictTarget = nil
         checking = false; confirming = nil
-        draft = nil
-        liveModifiers = []; keyHeld = false
+        pendingSingle?.cancel(); pendingSingle = nil
+        capture = ShortcutRecordingInput()
         if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil
         recording = false
+        popoverVisible = false
         do { try (NSApp.delegate as? Delegate)?.shortcuts.resume() }
         catch { (NSApp.delegate as? Delegate)?.model.error = error.localizedDescription }
     }

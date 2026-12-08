@@ -20,9 +20,9 @@ struct KeyboardPreferences: View {
             ViewObservation.changes(model.$escapeClosesUtilityWindows),
             ViewObservation.changes(model.$navigation),
             ViewObservation.changes(model.$pageNavigationKeys),
-            ViewObservation.changes(model.$doubleTap),
             ViewObservation.changes(model.$modifierStatus),
             ViewObservation.changes(model.$hyperkey),
+            ViewObservation.changes(model.$hyperSource),
             ViewObservation.changes(model.$hyperIncludesShift),
             ViewObservation.changes(model.$replaceHyperKeycaps)
         ]))
@@ -69,10 +69,19 @@ struct KeyboardPreferences: View {
                 }.settingsAnchor(.keyboardPageNavigation)
             }
             SettingsGroup {
-                SettingsPicker("Hyper Key", detail: "将 Caps Lock 映射为 Control、Option 和 Command，可选加入 Shift。",
-                               selection: Binding(get: { model.hyperkey }, set: model.setHyperKey)) {
-                    Text("无").tag(false)
-                    Text("Caps Lock").tag(true)
+                SettingsRow("Hyper Key", detail: "将 F1–F12 中的一枚设为 Hyper Key。与其他键同按时附加 Control、Option 和 Command，可选加入 Shift。单独按仍发送原功能键。只识别标准功能键事件，不拦截亮度、音量等媒体键。") {
+                    let active = model.hyperkey && model.hyperSource.keyCode != nil ? model.hyperSource : nil
+                    Menu(active?.title ?? "无") {
+                        Button { model.setHyperKeySource(nil) } label: {
+                            if active == nil { Label("无", systemImage: "checkmark") } else { Text("无") }
+                        }
+                        Button(HyperKeySource.capsLock.title) {}.disabled(true)
+                        ForEach(HyperKeySource.available, id: \.self) { source in
+                            Button { model.setHyperKeySource(source) } label: {
+                                if active == source { Label(source.title, systemImage: "checkmark") } else { Text(source.title) }
+                            }
+                        }
+                    }.accessibilityLabel("Hyper Key").accessibilityValue(active?.title ?? "无")
                 }.settingsAnchor(.keyboardHyperKey)
                 Divider()
                 SettingsRow("包含 Shift（⇧）") {
@@ -84,22 +93,15 @@ struct KeyboardPreferences: View {
                     Toggle("用符号显示 Hyper Key 组合", isOn: binding(\.replaceHyperKeycaps))
                         .labelsHidden().toggleStyle(SettingsSwitchStyle())
                 }
-            }
-            SettingsGroup {
-                SettingsShortcutBindingRow(title: "Keylane 热键", shortcut: model.bindings["launcher"], symbol: "command") {
-                    model.setShortcut("launcher", value: $0)
-                }.settingsAnchor(.keyboard)
-                Divider()
-                SettingsPicker("双击左侧修饰键唤起", selection: Binding(get: { model.doubleTap }, set: model.setDoubleTap)) {
-                    Text("关闭").tag("off")
-                    Text("Command").tag("command")
-                    Text("Option").tag("option")
-                    Text("Control").tag("control")
-                    Text("Shift").tag("shift")
-                }
                 if !model.modifierStatus.isEmpty {
                     Text(model.modifierStatus).font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            SettingsGroup {
+                SettingsShortcutBindingRow(title: "Keylane 热键", shortcut: model.bindings["launcher"],
+                                           symbol: "command", appearance: .hoverOnly) {
+                    model.setShortcut("launcher", value: $0)
+                }.settingsAnchor(.keyboard)
             }
         }
     }

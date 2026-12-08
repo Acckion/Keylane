@@ -1176,7 +1176,7 @@ struct Launcher: View {
         Button("") {
             guard actionContext() == context, !SearchField.isComposing,
                   let current = shortcutActions.first(where: { $0.id == action.id }), current.enabled,
-                  current.shortcut?.key == shortcut.key, current.shortcut?.modifiers == shortcut.modifiers else { return }
+                  current.shortcut == shortcut else { return }
             if current.submenu != nil, !actions { toggleMenu(application: false) }
             activate(current, startsAtRoot: true)
         }
