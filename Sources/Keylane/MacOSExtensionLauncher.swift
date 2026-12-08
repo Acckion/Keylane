@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import KeylaneCore
+import SwiftUI
 
 @MainActor
 func withMacOSExtensionPresentation(_ delegate: Delegate?, title: String = "扩展命令", execute: () async throws -> Void) async rethrows {
@@ -104,18 +105,11 @@ extension Delegate {
             }
             guard let installation, store.launcherModules[installation.id]?.generation != installation.generation else { return }
             store.discardMetadata(installationID: installation.id)
-            let module: LauncherModule?
-            if installation.enabled {
-                module = await InstalledMacOSExtension(installation: installation, backend: backend, delegate: self).module()
-            } else {
-                module = nil
-            }
-            if let module {
-                try registry.install(module)
-            } else if store.launcherModules[installation.id]?.installed == true {
-                try registry.uninstall(.init(rawValue: "store:" + installation.id.uuidString))
-            }
-            store.launcherModules[installation.id] = (installation.generation, module != nil)
+            let adapter = InstalledMacOSExtension(installation: installation, backend: backend, delegate: self)
+            let module = await adapter.module()
+            guard let module, store.isCurrent(installation) else { return }
+            try registry.install(module)
+            store.launcherModules[installation.id] = (installation.generation, true)
         } catch {
             showLauncherFeedback("无法更新启动器中的扩展命令。", style: .failure)
         }
@@ -226,10 +220,12 @@ extension Delegate {
     }
 
     func module() async -> LauncherModule? {
+        guard let model = delegate?.model else { return nil }
+        let settingsID = ExtensionStoreController.settingsID(installation.id)
         var commands: [LauncherModule.Command] = []
         var pages: [LauncherPage] = []
         var menus: [MacOSExtensionMenuBarCommand] = []
-        for command in installation.manifest.commands where !command.disabledByDefault {
+        for command in installation.manifest.commands where installation.enabled && !command.disabledByDefault {
             guard let readiness = try? await backend.launchReadiness(installationID: installation.id, commandID: command.id),
                   readiness == .ready || readiness == .preferencesRequired else { continue }
             let subtitle: () -> String? = { [weak delegate] in
@@ -239,7 +235,7 @@ extension Delegate {
                 let menu = MacOSExtensionMenuBarCommand(installation: installation, command: command, backend: backend, delegate: delegate)
                 menus.append(menu)
                 commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
-                    detail: installation.manifest.title, symbol: "menubar.rectangle", keywords: command.keywords),
+                    detail: installation.manifest.title, symbol: "menubar.rectangle", keywords: command.keywords, settingsPage: settingsID),
                     metadataSubtitle: subtitle, execute: { _ in menu.activate(input: MacOSExtensionInvocation.input) }))
                 continue
             }
@@ -256,7 +252,7 @@ extension Delegate {
                 let names = reviewed?.argumentNames ?? []
                 commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
                     detail: command.description ?? installation.manifest.title, symbol: "puzzlepiece.extension",
-                    keywords: command.keywords), metadataSubtitle: subtitle,
+                    keywords: command.keywords, settingsPage: settingsID), metadataSubtitle: subtitle,
                     acceptsFallbackQuery: true, fallbackExecute: { query in
                         let input = MacOSReviewedCommandLifecycle.Input(fallbackText: query)
                         guard input.valid else { return false }
@@ -277,7 +273,7 @@ extension Delegate {
             let inputs = reviewed?.argumentNames ?? []
             commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
                 detail: command.description ?? installation.manifest.title, symbol: "puzzlepiece.extension",
-                keywords: command.keywords), metadataSubtitle: subtitle,
+                keywords: command.keywords, settingsPage: settingsID), metadataSubtitle: subtitle,
                 acceptsFallbackQuery: inputs.count <= 1, fallbackExecute: inputs.count > 1 ? nil : { query in
                     let input = MacOSReviewedCommandLifecycle.Input(fallbackText: query)
                     guard input.valid, inputs.isEmpty || query.utf8.count <= 256 else { return false }
@@ -292,17 +288,17 @@ extension Delegate {
                     })
                 }))
         }
-        guard !commands.isEmpty else { return nil }
+        let settings = model.extensionStore.settingsPage(for: installation, commands: commands, model: model)
         return LauncherModule(id: .init(rawValue: "store:" + installation.id.uuidString),
-            origin: .installedExtension, title: installation.manifest.title, commands: commands, pages: pages,
-            services: [.init(start: { self.startRefresh(); menus.forEach { $0.restore() } },
+            origin: .installedExtension, title: installation.manifest.title, commands: commands, pages: pages, settings: [settings],
+            services: commands.isEmpty ? [] : [.init(start: { self.startRefresh(); menus.forEach { $0.restore() } },
                              stop: { self.stopRefresh(); menus.forEach { $0.stop() } })],
             searchUpdates: delegate.map { delegate in
                 let id = installation.id
                 return [delegate.model.extensionStore.metadataUpdates.filter { $0 == id }.map { _ in () }.eraseToAnyPublisher()]
             } ?? [],
             registration: .init(isPresent: { true }, updates: Empty<Void, Never>().eraseToAnyPublisher(),
-                                generation: { self.installation.generation }))
+                                isEnabled: { self.installation.enabled }, generation: { self.installation.generation }))
     }
 
     private var periodicCommands: [RaycastExtensionManifest.Command] {

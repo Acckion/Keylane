@@ -34,6 +34,7 @@ final class SettingsWindowState: ObservableObject {
     }
 
     func extensionEnabled(for page: String) -> Binding<Bool>? {
+        if catalog.page(page)?.sidebarGroup == .installedExtension { return catalog.page(page)?.titlebar?.enabled }
         guard catalog.page(page)?.parentID == nil,
               let registry = model?.launcherModules, let id = registry.module(forSettingsPage: page) else { return nil }
         return Binding(get: { registry.isModuleEnabled(id) }, set: { [weak model] in model?.setModuleEnabled(id, $0) })
@@ -42,6 +43,7 @@ final class SettingsWindowState: ObservableObject {
     func titlebar(for page: String) -> SettingsTitlebarContribution? {
         let settingsPage = catalog.page(page)
         let contribution = settingsPage?.titlebar
+        if settingsPage?.sidebarGroup == .installedExtension { return contribution }
         guard settingsPage?.parentID == nil, let model, let registry = model.launcherModules,
               let module = registry.module(forSettingsPage: page) else { return contribution }
 

@@ -154,7 +154,7 @@
 | EXT-04 | 存储、网络、文件、系统工具和 Utilities | 部分实现 | 用公开契约和隔离运行证据缩小 partial 项 | [API 表](RAYCAST-API-COVERAGE.csv) |
 | EXT-05 | 扩展 AI / Tool API | 未实现 | 当前兼容说明列为待覆盖，单独核对授权与执行 | [API 说明](RAYCAST-API-COVERAGE.md) |
 | EXT-06 | OAuth 与依赖 OAuth 的命令 | 待确认范围 | 现有兼容目标明确列为例外，保留差异并在开发前确认范围 | [兼容目标](RAYCAST-COMPATIBILITY.md) |
-| EXT-07 | 扩展商店、发布、更新与开发工具链 | 待核对 | 分开调查本地开发、市场元数据、分发和版本更新 | [原型](EXTENSION-PROTOTYPE.md)、[开发者文档](https://developers.raycast.com) |
+| EXT-07 | 扩展商店、发布、更新与开发工具链 | 商店详情、设置入口与统一命令管理待合并 | 分开调查本地开发、市场元数据、分发和版本更新 | [原型](EXTENSION-PROTOTYPE.md)、[开发者文档](https://developers.raycast.com) |
 
 ## 同步、发行与长期范围
 
@@ -651,3 +651,5 @@
 维护记录：2026-12-08，BASE-04 / `feat/modifier-shortcut-gestures` 键盘页和快捷键页中的「Keylane 热键」复用悬停样式，默认隐藏背景与清除图标，保留点击录制。「添加快捷键」沿用系统文本框的占位文字颜色。安装版视觉待验收。
 
 维护记录：2026-12-08，BASE-04／BASE-05 在 dev `d8b1fb85` 上统一整理快捷键录制、侧别手势、F1–F12 Hyper Key 及列表和独立热键的显示，作为同一 PR 待合并。80 项相关 Swift 用例及 81 项发布脚本通过。全量及实体键盘的验收状态见 PR。
+
+维护记录：2026-12-09，EXT-01 / EXT-07，基于 #261 与 dev 的集成版。商店安装收据登记设置侧栏；扩展设置页和全局快捷键页共用命令声明。商店详情的回车和动作菜单共用主要操作，停用保留设置入口。注册表集成回归 31 项通过；ARM64 Apple Development 安装版已校验并启动，设置侧栏和商店的真实键鼠交互待验收。

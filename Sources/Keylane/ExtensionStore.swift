@@ -14,7 +14,6 @@ final class ExtensionStoreController: ObservableObject {
     @Published private(set) var selected: String?
     @Published private(set) var detail: String?
     @Published private(set) var focusedPreferences: String?
-    private var pendingPreferencesEntry = false
     private var detailSource: RaycastStoreSource?
     @Published var uuidArgument = ""
     @Published var uuidGenerationName = ""
@@ -120,12 +119,37 @@ final class ExtensionStoreController: ObservableObject {
             $0.id.uuidString == installationID && $0.generation == generation && $0.enabled
         }) else { return }
         if let commandID, !receipt.manifest.commands.contains(where: { $0.id == commandID }) { return }
-        showDetails(receipt.source.slug)
-        guard detailSource == receipt.source else { return }
-        query = ""
-        focusedPreferences = commandID ?? ""
-        pendingPreferencesEntry = model.pageID != Self.pageID
-        model.openPage(Self.pageID, origin: .menu)
+        focusedPreferences = commandID
+        model.openSettings(page: Self.settingsID(receipt.id))
+    }
+
+    static func settingsID(_ id: UUID) -> String { "store:" + id.uuidString }
+
+    func isCurrent(_ receipt: RaycastStoreInstallation) -> Bool {
+        let current = installed[receipt.source.slug]
+        return current?.id == receipt.id && current?.generation == receipt.generation && current?.enabled == receipt.enabled
+    }
+
+    @MainActor func settingsPage(for receipt: RaycastStoreInstallation, commands: [LauncherModule.Command],
+                                 model: Model) -> LauncherSettingsPage {
+        let id = Self.settingsID(receipt.id)
+        let slug = receipt.source.slug
+        let item = SettingsItem(id: id, page: id, title: receipt.manifest.title,
+                                keywords: ([slug] + commands.map { $0.declaration.title }).joined(separator: " "))
+        let toggle = Binding(get: { self.installed[slug]?.enabled == true }, set: { enabled in
+            Task { @MainActor in
+                guard self.isCurrent(receipt), enabled != receipt.enabled else { return }
+                await self.mutate(receipt.source, operation: .toggle(enabled))
+            }
+        })
+        return LauncherSettingsPage(id: id, title: receipt.manifest.title, symbol: "puzzlepiece.extension",
+            subtitle: receipt.manifest.description ?? "", order: 10000, items: [item],
+            titlebar: .init(title: "启用扩展", enabled: toggle, updates: $installed.map { $0[slug]?.enabled == true }
+                .removeDuplicates().eraseToAnyPublisher()), sidebarGroup: .installedExtension) { [weak model] in
+            guard let model else { return AnyView(EmptyView()) }
+            return AnyView(InstalledExtensionSettings(store: self, model: model, slug: slug,
+                                                      commands: commands).settingsAnchor(item))
+        }
     }
 
     func preferencesView(_ slug: String) -> AnyView? {
@@ -138,17 +162,16 @@ final class ExtensionStoreController: ObservableObject {
         }
         let callback = { Task { @MainActor in await self.refreshReadiness(slug) }; return () }
         return AnyView(VStack(alignment: .leading, spacing: 12) {
-            if !manifest.preferences.isEmpty, focusedPreferences == nil || focusedPreferences == "" {
+            if !manifest.preferences.isEmpty {
                 if let schema = try? RaycastStorePreferenceSchema(manifest: manifest) {
                     let form = ExtensionStorePreferencesView(installationID: receipt.id, generation: receipt.generation,
                         schema: schema, persistence: persistence, onSaved: callback)
                         .id(receipt.id.uuidString + "/" + String(receipt.generation) + "/global")
-                    if focusedPreferences == "" { form }
-                    else { DisclosureGroup("扩展通用配置") { form } }
+                    form
                 } else { Text("扩展配置结构无效，无法编辑。") }
             }
             ForEach(manifest.commands.filter {
-                focusedPreferences == nil ? !$0.preferences.isEmpty : focusedPreferences == $0.id
+                !$0.preferences.isEmpty
             }, id: \.id) { command in
                 if let schema = try? RaycastStorePreferenceSchema(manifest: manifest, commandID: command.id) {
                     let form = ExtensionStorePreferencesView(installationID: receipt.id, generation: receipt.generation,
@@ -306,6 +329,8 @@ final class ExtensionStoreController: ObservableObject {
         })
     }
 
+    func operationMessage(_ slug: String) -> String? { presentation.installationMessages[slug] }
+
     func isInstalled(_ slug: String) -> Bool { installed[slug] != nil }
     func installedCommandNames(_ slug: String) -> Set<String>? {
         installed[slug].map { Set($0.manifest.commands.map(\.name)) }
@@ -315,16 +340,21 @@ final class ExtensionStoreController: ObservableObject {
         RaycastStorePresentationState.catalogAdmission(source: source, supportsMacOS: metadata[source.slug]?.supportsMacOS)
     }
 
+    func canInstall(_ slug: String) -> Bool {
+        guard let source = source(slug), case .reviewed = catalogAdmission(source) else { return false }
+        return true
+    }
+
     func installationStatus(_ slug: String) -> String? {
         if let message = presentation.installationMessages[slug] { return message }
         if let receipt = installed[slug] { return receipt.enabled ? "已安装并启用" : "已安装，已停用" }
         guard let source = source(slug) else { return nil }
         switch catalogAdmission(source) {
         case .unsupportedPlatform: return "此扩展不支持 macOS。"
-        case .browseOnly: return "此版本可浏览，尚无命令或工具通过 Keylane 的兼容审核。"
+        case .browseOnly: return "暂不支持安装"
         case .reviewed(let commands, let tools):
             let parts = [commands > 0 ? "\(commands) 条命令" : nil, tools > 0 ? "\(tools) 个 AI 工具" : nil].compactMap { $0 }
-            return "固定版本中有" + parts.joined(separator: "、") + "通过兼容审核，尚未安装。"
+            return "可安装 · " + parts.joined(separator: "、")
         }
     }
 
@@ -355,37 +385,18 @@ final class ExtensionStoreController: ObservableObject {
                     values = inputs.count == 2 ? [prefix, uuid] : (uuid.isEmpty ? [] : [uuid])
                 }
                 let named = reviewed?.namedArguments(values)
-                return .init(id: "store-run-" + command.name, title: "运行：" + command.title, icon: "play",
-                      enabled: available && receipt.enabled && (inputs.isEmpty || named != nil)
+                return .init(id: "store-run-" + command.name, title: command.title, icon: "play",
+                      enabled: available && receipt.enabled && (NSApp.delegate as? Delegate)?.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: command.id)) == true
+                        && (inputs.isEmpty || named != nil)
                         && presentation.launchReady.contains(receipt.id.uuidString + "/" + command.id)) {
-                    if command.mode != .noView {
-                        let current = self.activeInstallation(commandID: command.id, id: receipt.id.uuidString,
-                                                              generation: receipt.generation)
-                        let model = (NSApp.delegate as? Delegate)?.model
-                        guard current != nil, model?.runCommand(.init(rawValue: command.id), origin: .menu, arguments: inputs.isEmpty ? [] : values) == true else {
-                            self.presentation.installationMessages[slug] = "扩展命令未能启动，请检查安装状态。"
-                            return
-                        }
-                        self.presentation.installationMessages[slug] = nil
+                    let current = self.activeInstallation(commandID: command.id, id: receipt.id.uuidString,
+                                                          generation: receipt.generation)
+                    let model = (NSApp.delegate as? Delegate)?.model
+                    guard current != nil, model?.runCommand(.init(rawValue: command.id), origin: .menu, arguments: inputs.isEmpty ? [] : values) == true else {
+                        self.presentation.installationMessages[slug] = "扩展命令未能启动，请检查安装状态。"
                         return
                     }
-                    Task { @MainActor in
-                        do {
-                            if !inputs.isEmpty, let backend = self.backend {
-                                try await withMacOSExtensionPresentation(NSApp.delegate as? Delegate) {
-                                    try await backend.launch(receipt, commandID: command.id, arguments: named ?? [:])
-                                }
-                            } else {
-                                try await withMacOSExtensionPresentation(NSApp.delegate as? Delegate) {
-                                    try await self.installer.launch(slug: slug, commandID: command.id)
-                                }
-                                if MacOSReviewedRaycastCommand.entry(forCommandID: command.id) == nil {
-                                    (NSApp.delegate as? Delegate)?.showLauncherFeedback("扩展命令已完成。", style: .success)
-                                }
-                            }
-                            self.presentation.installationMessages[slug] = nil
-                        } catch { self.presentation.installationMessages[slug] = (error as? RaycastStoreInstaller.Failure)?.errorDescription ?? "命令未能运行，请检查配置、权限或兼容性。" }
-                    }
+                    self.presentation.installationMessages[slug] = nil
                 }
             }
             let refresh: [LauncherAction] = MacOSReviewedIdentifierGeneration.upgradeAdditions(receipt).isEmpty ? [] : [
@@ -399,11 +410,15 @@ final class ExtensionStoreController: ObservableObject {
                     Task { @MainActor in await self.mutate(source, operation: .reviewedUpdate(receipt)) }
                 }
             ]
-            return commands + refresh + [
+            return commands + [.init(id: "store-settings", title: "配置扩展", icon: "gearshape", group: 1) {
+                guard self.isCurrent(receipt) else { return }
+                self.focusedPreferences = nil
+                (NSApp.delegate as? Delegate)?.model.openSettings(page: Self.settingsID(receipt.id))
+            }] + refresh + [
                 .init(id: "store-toggle", title: receipt.enabled ? "停用扩展" : "启用扩展", icon: "power", enabled: available) {
                     Task { @MainActor in await self.mutate(source, operation: .toggle(!receipt.enabled)) }
                 },
-                .init(id: "store-uninstall", title: "卸载扩展", icon: "trash", enabled: available, destructive: true) {
+                .init(id: "store-uninstall", title: "卸载扩展", icon: "trash", group: 1, enabled: available, destructive: true) {
                     Task { @MainActor in await self.mutate(source, operation: .uninstall) }
                 }
             ]
@@ -421,7 +436,7 @@ final class ExtensionStoreController: ObservableObject {
         defer { pendingInstallations.remove(source.slug) }
         let previousID = installed[source.slug]?.id
         presentation.invalidateReadiness(installationID: previousID, slug: source.slug)
-        presentation.installationMessages[source.slug] = "正在处理；尚未确认完成…"
+        presentation.installationMessages[source.slug] = "正在处理…"
         do {
             switch operation {
             case .install:
@@ -463,10 +478,9 @@ final class ExtensionStoreController: ObservableObject {
 
     func page(model: Model) -> LauncherPage {
         let width: CGFloat = 170
-        let aiConfiguration = model.aiSettings
         return LauncherPage(
             id: Self.pageID, placeholder: "搜索商店扩展…", badge: ("Store", Self.symbol),
-            contentPlacement: .underChrome, content: { AnyView(ExtensionStoreView(store: self, aiConfiguration: aiConfiguration)) },
+            contentPlacement: .underChrome, content: { AnyView(ExtensionStoreView(store: self)) },
             queryChanged: { self.setQuery($0) },
             back: { [weak model] in
                 if self.detail != nil { self.closeDetail() }
@@ -474,15 +488,11 @@ final class ExtensionStoreController: ObservableObject {
             },
             move: { self.move($0) }, submit: { self.submit() },
             returnBindings: .init(primary: .plain),
-            primaryTitle: { self.detail == nil ? "查看详情" : "查看源码" },
-            primaryEnabled: { self.detail != nil || self.selection != nil },
+            primaryTitle: { self.detail.flatMap { self.primaryAction($0)?.title } ?? "查看详情" },
+            primaryEnabled: { self.detail.map { self.primaryAction($0)?.enabled == true } ?? (self.selection != nil) },
             actions: { self.actions() },
             updates: objectWillChange.eraseToAnyPublisher(),
             enter: { _ in
-                if self.pendingPreferencesEntry {
-                    self.pendingPreferencesEntry = false
-                    return ""
-                }
                 self.closeDetail()
                 self.selected = nil
                 self.category = "all"
@@ -630,16 +640,26 @@ final class ExtensionStoreController: ObservableObject {
         closeDetail()
     }
 
+    private func primaryAction(_ slug: String) -> LauncherAction? {
+        let actions = installationActions(slug)
+        return actions.first { $0.id.hasPrefix("store-run-") && $0.enabled } ?? actions.first { $0.id == "store-install" || $0.id == "store-settings" || $0.id == "store-reconcile" }
+            ?? LauncherAction(id: "source", title: "查看源码", icon: "arrow.up.right.square") { self.openSource(slug) }
+    }
+
     private func submit() {
-        if let detail { openSource(detail) }
+        if let detail { _ = primaryAction(detail)?.invoke() }
         else if let selection { showDetails(selection) }
     }
 
-    private func openSource(_ slug: String) {
-        guard let pinned = source(slug) else { return }
+    private func sourceURL(_ slug: String) -> URL? {
+        guard let pinned = source(slug) else { return nil }
         let base = URL(string: "https://github.com/raycast/extensions/tree")!
-        NSWorkspace.shared.open(base.appendingPathComponent(pinned.revision).appendingPathComponent("extensions")
-            .appendingPathComponent(slug))
+        return base.appendingPathComponent(pinned.revision).appendingPathComponent("extensions")
+            .appendingPathComponent(slug)
+    }
+
+    private func openSource(_ slug: String) {
+        if let url = sourceURL(slug) { NSWorkspace.shared.open(url) }
     }
 
     private func actions() -> [LauncherAction] {
@@ -650,8 +670,12 @@ final class ExtensionStoreController: ObservableObject {
                                      perform: { self.showDetails(slug) }))
             }
             actions += installationActions(slug)
-            actions.append(.init(id: "source", title: "查看上游源码", icon: "arrow.up.right.square",
+            actions.append(.init(id: "source", title: "在浏览器中打开", icon: "globe", group: 2,
                                  perform: { self.openSource(slug) }))
+            actions.append(.init(id: "copy-url", title: "复制扩展链接", icon: "link", group: 2) {
+                guard let url = self.sourceURL(slug) else { return }
+                _ = ExtensionClipboardContent(text: url.absoluteString).write(to: .general)
+            })
         }
         actions.append(.init(id: "refresh", title: "刷新目录", icon: "arrow.clockwise", perform: {
             self.loadedDirectory = false
@@ -755,9 +779,45 @@ private struct ExtensionAIRequestSettings: View {
     }
 }
 
+private struct InstalledExtensionSettings: View {
+    @ObservedObject var store: ExtensionStoreController
+    let model: Model
+    let slug: String
+    let commands: [LauncherModule.Command]
+
+    var body: some View {
+        SettingsPageSections {
+            if let message = store.operationMessage(slug) { SettingsDescription(message) }
+            if !commands.isEmpty { ExtensionCommandPreferences(model: model, commands: commands) }
+            if let preferences = store.preferencesView(slug) { preferences }
+            let samples = store.diagnostics(slug)
+            if !samples.isEmpty {
+                DisclosureGroup("本机运行诊断") {
+                    ForEach(samples.indices, id: \.self) { index in
+                        let sample = samples[index]
+                        if let category = sample.exceptionCategory {
+                            Text("异常类别：\(category.rawValue)")
+                        } else if let bytes = sample.peakResidentBytes {
+                            let peak = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .memory)
+                            if let current = sample.residentBytes {
+                                let resident = ByteCountFormatter.string(fromByteCount: Int64(current), countStyle: .memory)
+                                Text("进程常驻内存 \(resident) · 峰值 \(peak)")
+                            } else {
+                                Text("进程峰值内存 \(peak)")
+                            }
+                        }
+                    }
+                }.font(.caption)
+            }
+            if let tools = store.toolAuthorizationView(slug) { tools }
+            if let declarations = store.mcpDeclarationsView(slug) { declarations }
+            if let requests = store.aiRequestAuthorizationView(slug, configuration: model.aiSettings) { requests }
+        }
+    }
+}
+
 private struct ExtensionStoreView: View {
     @ObservedObject var store: ExtensionStoreController
-    let aiConfiguration: AIConfiguration
     @State private var confirmsSetup = false
 
     var body: some View {
@@ -801,20 +861,15 @@ private struct ExtensionStoreView: View {
         let selection = store.selection(in: results)
         return SelectableResultList(selection: selection, query: store.query, firstResult: results.first,
                                     revealInitialSelection: true) {
-            Text(store.category == "all" ? "全部扩展（名称全量；详情关键词限已读取项目）" : store.category)
+            Text(store.category == "all" ? "全部扩展" : (store.category == "__installed" ? "已安装" : store.category))
                 .font(VisualStyle.sectionText).foregroundStyle(.secondary)
                 .padding(.horizontal, 9).padding(.top, 8).padding(.bottom, 7)
                 .accessibilityAddTraits(.isHeader)
-            runtimeSetup.padding(.horizontal, 9)
             if let status = store.inventoryStatus {
                 Text(status).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9)
             }
             if let status = store.status {
                 Text(status).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9).padding(.bottom, 7)
-            }
-            if store.category != "all" && store.category != "__installed" {
-                Text("显示已读取分类的扩展").font(.caption).foregroundStyle(.secondary)
-                    .padding(.horizontal, 9).padding(.bottom, 7)
             }
             if results.isEmpty {
                 Text(store.category == "__installed" ? "暂无匹配的已安装扩展" : (store.results.isEmpty && store.query.isEmpty ? "目录加载中或暂不可用" : "没有匹配的扩展")).foregroundStyle(.secondary).padding(9)
@@ -839,9 +894,10 @@ private struct ExtensionStoreView: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    if let label = store.installationStatus(slug) ?? info?.author {
-                        Label(label, systemImage: info?.supportsMacOS == false ? "exclamationmark.circle" : (store.installationStatus(slug) == nil ? "person.crop.circle" : "checkmark.seal"))
-                            .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
+                    if store.isInstalled(slug) {
+                        Label("已安装", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                    } else if let author = info?.author {
+                        Text(author).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
             }
@@ -861,15 +917,16 @@ private struct ExtensionStoreView: View {
                         Text(store.title(slug)).font(.title2.weight(.semibold))
                         if let author = info?.author { Text(author).foregroundStyle(.secondary) }
                     }
+                    Spacer()
+                    if let status = store.installationStatus(slug) {
+                        Text(status).font(.callout).foregroundStyle(.secondary)
+                    }
                 }
-                Text(store.installationStatus(slug) ?? "兼容性尚未验证；目录收录不代表已安装或可运行。")
-                    .font(.callout).foregroundStyle(.secondary)
-                if store.focusedPreferences != nil, let preferences = store.preferencesView(slug) { preferences }
-                runtimeSetup
+                if store.canInstall(slug) { runtimeSetup }
                 if let readiness = store.readinessMessages[slug] {
                     Text(readiness).font(.caption).foregroundStyle(.secondary)
                 }
-                if let reviewed = MacOSReviewedRaycastCommand.entry(forSlug: slug) {
+                if MacOSReviewedRaycastCommand.entry(forSlug: slug) != nil {
                     if store.isInstalled(slug), let label = MacOSReviewedRaycastCommand.entries.first(where: { $0.slug == slug && $0.argument != nil })?.argumentLabel {
                         TextField(slug == MacOSReviewedRaycastCommand.slug ? "输入 UUID 或 TypeID" : label,
                                   text: $store.uuidArgument)
@@ -884,35 +941,7 @@ private struct ExtensionStoreView: View {
                             TextField("UUID v5 名称", text: $store.uuidGenerationName).textFieldStyle(.roundedBorder)
                             TextField("生成数量（可选）", text: $store.uuidGenerationCount).textFieldStyle(.roundedBorder)
                         }
-                        Text("结果将复制到剪贴板。生成命令会保存此扩展自己的历史。")
-                            .font(.caption).foregroundStyle(.secondary)
                     }
-                }
-                ForEach(store.installationActions(slug)) { action in
-                    Button(action.title, systemImage: action.icon, action: action.perform).disabled(!action.enabled)
-                }
-                if store.focusedPreferences == nil, let preferences = store.preferencesView(slug) { preferences }
-                if store.focusedPreferences == nil, let tools = store.toolAuthorizationView(slug) { tools }
-                if store.focusedPreferences == nil, let declarations = store.mcpDeclarationsView(slug) { declarations }
-                if store.focusedPreferences == nil, let requests = store.aiRequestAuthorizationView(slug, configuration: aiConfiguration) { requests }
-                let samples = store.diagnostics(slug)
-                if !samples.isEmpty {
-                    DisclosureGroup("本机运行诊断") {
-                        ForEach(samples.indices, id: \.self) { index in
-                            let sample = samples[index]
-                            if let category = sample.exceptionCategory {
-                                Text("异常类别：\(category.rawValue)")
-                            } else if let bytes = sample.peakResidentBytes {
-                                let peak = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .memory)
-                                if let current = sample.residentBytes {
-                                    let resident = ByteCountFormatter.string(fromByteCount: Int64(current), countStyle: .memory)
-                                    Text("进程常驻内存 \(resident) · 峰值 \(peak)")
-                                } else {
-                                    Text("进程峰值内存 \(peak)")
-                                }
-                            }
-                        }
-                    }.font(.caption)
                 }
                 if let info {
                     if let description = info.description { Text(description).textSelection(.enabled) }
@@ -927,7 +956,7 @@ private struct ExtensionStoreView: View {
                                 if let installedCommandNames, !installedCommandNames.contains(command.name) {
                                     Text("未纳入本次安装").foregroundStyle(.secondary)
                                 }
-                                Text(command.mode).foregroundStyle(.secondary)
+
                             }
                         }
                     }

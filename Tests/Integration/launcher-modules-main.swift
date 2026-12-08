@@ -1356,3 +1356,30 @@ do {
     precondition(bStops == bStarts)
 }
 print("PASS retiring-module stop preserves another module's transient registration revocation")
+
+// The Store retains a settings-only module for a disabled installation.
+do {
+    let registry = try LauncherModuleRegistry(modules: [], preferences: extensionPreferences)
+    let id = ModuleID(rawValue: "store:fixture")
+    let command = CommandID(rawValue: "fixture:lookup")
+    let page = LauncherSettingsPage(id: id.rawValue, title: "Lookup", symbol: "gear", subtitle: "",
+                                   order: 10000, items: [], content: { AnyView(EmptyView()) })
+    func snapshot(_ enabled: Bool, _ generation: UInt64) -> LauncherModule {
+        let declaration = LauncherCommandDeclaration(id: command, title: "Lookup", detail: "", symbol: "gear",
+                                                    keywords: [], settingsPage: page.id)
+        return .init(id: id, origin: .installedExtension, commands: enabled ? [.init(declaration: declaration)] : [],
+                     settings: [page], registration: .init(isPresent: { true }, updates: Empty().eraseToAnyPublisher(),
+                                                          isEnabled: { enabled }, generation: { generation }))
+    }
+    try registry.install(snapshot(true, 1))
+    precondition(registry.shortcutCommandGroups.flatMap(\.commands).map(\.declaration.id) == [command])
+    precondition(registry.isRegisteredCommandEnabled(command))
+    try registry.install(snapshot(false, 2))
+    precondition(registry.settingsCatalog.sidebarGroups.first?.pages.map(\.id) == [page.id])
+    precondition(registry.shortcutCommandGroups.isEmpty && !registry.invoke(command, origin: .menu) { _ in })
+    try registry.install(snapshot(true, 3))
+    precondition(registry.isRegisteredCommandEnabled(command))
+    try registry.uninstall(id)
+    precondition(registry.settingsCatalog.pages.isEmpty && registry.shortcutCommandGroups.isEmpty)
+}
+print("PASS Store settings and command directory across disable, enable and uninstall")
