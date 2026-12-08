@@ -61,6 +61,7 @@ struct Launcher: View {
     @StateObject private var observation: ViewObservation
     @StateObject private var modifiers = LauncherModifiers()
     @State private var selection = LauncherResultSelection()
+    @State private var lastHighlightedRootID: CommandID?
     @State private var selectionQuery = ""
     @State private var pageRevision = 0
     @State private var presentation = LauncherPagePresentation()
@@ -202,15 +203,29 @@ struct Launcher: View {
         let compactMode = model.windowMode == "compact"
         let scale = model.interfaceScale
         let split = compactSurface && model.isCompact
+        let isRoot = model.pageID == .root && launcherVisible
+        let waiting = results.isEmpty && !model.query.isEmpty && (model.rootSearchPending ||
+            (model.searchesFilesHere && (model.fileSearch.isSearching || model.fileSearch.lastPublishedQuery != model.query)))
+        let preview = isRoot && (waiting || (compactMode && compactSurface && model.query.isEmpty))
+        let previous = preview && !model.query.isEmpty ? model.lastDisplayedRootMatch : nil
+        let displayRows = preview ? (previous?.rows ?? model.rootSuggestions) : results
+        let displayIndex: Int?
+        if preview {
+            displayIndex = previous.flatMap { prior in
+                lastHighlightedRootID.flatMap { id in prior.rows.firstIndex { $0.commandID == id } }
+            } ?? displayRows.indices.first
+        } else if isRoot && (!selectionIsCurrent || selection.id == nil), firstSelectable(results) != nil {
+            displayIndex = results.indices.first
+        } else {
+            displayIndex = selectedIndex
+        }
+        let rootRow = isRoot ? displayIndex.map { displayRows[$0] } : nil
         return ZStack(alignment: .top) {
             Group {
                 if let target = argumentTarget { argumentEditor(target) }
                 else if model.pageID == .root && launcherVisible {
-                    let preview = compactMode && ((compactSurface && model.query.isEmpty) || (!model.query.isEmpty && results.isEmpty &&
-                        (model.rootSearchPending || (model.searchesFilesHere && model.fileSearch.isSearching))))
-                    let previous = preview && !model.query.isEmpty ? model.lastDisplayedRootMatch : nil
-                    rootCommandList(preview ? (previous?.rows ?? model.rootSuggestions) : results,
-                                    selectedIndex: preview ? nil : selectedIndex, previewQuery: preview ? (previous?.query ?? "") : nil)
+                    rootCommandList(displayRows, selectedIndex: displayIndex,
+                                    previewQuery: preview ? (previous?.query ?? "") : nil)
                         .frame(height: VisualStyle.launcherExpandedHeight, alignment: .top)
                         .opacity(compactSurface ? 0 : 1)
                         .allowsHitTesting(!preview && !compactSurface)
@@ -285,7 +300,7 @@ struct Launcher: View {
             } }
             if actions || appMenu || filterOpen { Color.clear.contentShape(Rectangle()).onTapGesture { closeMenus() } }
             if resize.showsFooter {
-                footer.frame(maxHeight: .infinity, alignment: .bottom)
+                footer(rootRow: rootRow, preview: preview).frame(maxHeight: .infinity, alignment: .bottom)
                     .launcherViewportBottom(resize)
                     .launcherFrameFade(resize)
             }
@@ -383,6 +398,9 @@ struct Launcher: View {
                     Button("") { activateResult(results[index].commandID) }.keyboardShortcut(KeyEquivalent(Character(String((index + 1) % 10))), modifiers: .command).hidden().accessibilityHidden(true)
                 }
             }
+        }
+        .onChange(of: rootRow?.commandID, initial: true) { _, id in
+            if !preview { lastHighlightedRootID = id }
         }
         .onChange(of: firstSelectable(results), initial: true) { _, first in
             if selectionIsCurrent { selection.selectDefault(first) }
@@ -1074,16 +1092,16 @@ struct Launcher: View {
     private static let footerMenuWidth = LauncherActionListPanel.width
     private static let footerMinimumGap: CGFloat = 24
 
-    private var footer: some View {
+    private func footer(rootRow: Entry?, preview: Bool) -> some View {
         GlassEffectContainer(spacing: 8) {
             HStack(alignment: .bottom, spacing: 0) {
-                expandingControl(application: true)
+                expandingControl(application: true, rootRow: rootRow, preview: preview)
                 Spacer(minLength: Self.footerMinimumGap)
-                expandingControl(application: false)
+                expandingControl(application: false, rootRow: rootRow, preview: preview)
             }
         }.padding(.horizontal, VisualStyle.launcherEdgeInset).padding(.bottom, VisualStyle.launcherEdgeInset)
     }
-    private func expandingControl(application: Bool) -> some View {
+    private func expandingControl(application: Bool, rootRow: Entry?, preview: Bool) -> some View {
         let conversation = page?.contentPlacement == .conversation
         let secondary = page?.badge != nil
         let badgeTitle = page?.badgeTitle?() ?? page?.badge?.title ?? ""
@@ -1094,10 +1112,12 @@ struct Launcher: View {
             : feedback.map { LauncherFooterFeedbackLabel.width(for: $0.label) }
                 ?? (secondary ? min(420, SecondaryPageBadge.width(for: badgeTitle)) : 36)
         let showsActions = rootScriptArguments == nil && (page?.contentPlacement != .form || !rootMenuItems(applicationMenu: false).isEmpty)
-        let actionBar = LauncherFooterActionBar(title: primaryTitle,
+        let rootResults = model.pageID == .root && argumentTarget == nil && rootScriptArguments == nil
+        let actionBar = LauncherFooterActionBar(title: primaryTitle(for: rootResults ? rootRow : selectedEntry),
             keys: (page?.returnBindings.primary ?? .plain).shortcut.launcherKeycaps,
-            enabled: primaryActionEnabled, showsActions: showsActions,
-            perform: { run() }, showActions: { toggleMenu(application: false) })
+            enabled: rootResults ? rootRow.map { preview || $0.detail != "File" || !model.fileSearch.isSearching } ?? false : primaryActionEnabled,
+            acceptsPrimaryInput: !preview, showsActions: showsActions,
+            perform: { if !preview { run() } }, showActions: { toggleMenu(application: false) })
         let actionWidth = conversation ? VisualStyle.launcherControlDiameter : actionBar.width
         let rightWidth = actions ? Self.footerMenuWidth : actionWidth
         let availableApplicationWidth = VisualStyle.launcherWidth - 2 * VisualStyle.launcherEdgeInset
@@ -1393,12 +1413,12 @@ struct Launcher: View {
         return page?.primaryEnabled?() != false
     }
 
-    private var primaryTitle: String {
+    private func primaryTitle(for presentedRow: Entry?) -> String {
         if argumentTarget != nil { return "启动新实例" }
         if rootScriptArguments != nil { return "运行脚本" }
         if let snapshot = pageActionSnapshot { return snapshot.footerTitle ?? snapshot.primary.title }
         if let title = page?.primaryTitle?() { return title }
-        if let row = selectedEntry {
+        if let row = presentedRow {
             if row.isFallback { return "运行备选命令" }
             if let title = model.launcherModules?.primaryTitle(for: row) { return title }
             if row.id == "calculator" { return "复制结果" }
