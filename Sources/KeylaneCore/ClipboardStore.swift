@@ -177,6 +177,8 @@ public final class ClipboardStore {
             try exec("""
                 CREATE INDEX IF NOT EXISTS clips_replay_order
                   ON clips(pinned DESC,pin_order,max(copied,coalesce(replayed,copied)) DESC,id);
+                CREATE INDEX IF NOT EXISTS clips_pending_ocr ON clips(pinned DESC,pin_order,copied DESC,id)
+                  WHERE ocr='' AND kind IN ('image','files');
                 PRAGMA user_version=3;
                 COMMIT;
                 """)
@@ -537,16 +539,19 @@ public final class ClipboardStore {
         let order = pinned ? (try scalar("SELECT coalesce(max(pin_order),0)+1 FROM clips WHERE pinned=1")) : 0
         try write("UPDATE clips SET pinned=?,pin_order=? WHERE id=?",[.number(pinned ? 1:0),.number(Double(order)),.text(id)])
     }
+    // Keep the kind filter explicit so SQLite can select the partial index.
+    static let pendingOCRSQL = """
+        SELECT id, copied, CASE kind WHEN 'files' THEN json_extract(CAST(payload AS TEXT), '$[0].path') END
+        FROM clips
+        WHERE ocr='' AND kind IN ('image','files') AND CASE kind
+            WHEN 'image' THEN 1
+            WHEN 'files' THEN CASE WHEN json_valid(CAST(payload AS TEXT)) THEN json_array_length(CAST(payload AS TEXT))=1 ELSE 0 END
+            ELSE 0 END
+        ORDER BY pinned DESC, pin_order, copied DESC, id
+        """
+
     public func pendingOCR() throws -> [ClipboardOCRCandidate] {
-        let query = try statement("""
-            SELECT id, copied, CASE kind WHEN 'files' THEN json_extract(CAST(payload AS TEXT), '$[0].path') END
-            FROM clips
-            WHERE ocr='' AND CASE kind
-                WHEN 'image' THEN 1
-                WHEN 'files' THEN CASE WHEN json_valid(CAST(payload AS TEXT)) THEN json_array_length(CAST(payload AS TEXT))=1 ELSE 0 END
-                ELSE 0 END
-            ORDER BY pinned DESC, pin_order, copied DESC, id
-            """)
+        let query = try statement(Self.pendingOCRSQL)
         defer { sqlite3_finalize(query) }
         var result: [ClipboardOCRCandidate] = []
         while true {

@@ -32,6 +32,31 @@ final class ClipboardTests: XCTestCase {
         XCTAssertNil(try reopened.detail(id: first))
     }
 
+    func testPendingOCRSkipsUnrelatedHistoryAfterReopeningOldStore() throws {
+        let directory = directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first: String
+        do {
+            let store = try ClipboardStore(directory: directory)
+            first = try store.capture(.files([.init(path: "/fixtures/sample.png")]))
+            for i in 0..<100 { _ = try store.capture(.text("fixture-\(i)")) }
+        }
+
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(directory.appendingPathComponent("clipboard.sqlite").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "DROP INDEX clips_pending_ocr", nil, nil, nil), SQLITE_OK)
+        let reopened = try ClipboardStore(directory: directory)
+        XCTAssertEqual(try reopened.pendingOCR().map(\.id), [first])
+
+        var query: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, ClipboardStore.pendingOCRSQL, -1, &query, nil), SQLITE_OK)
+        defer { sqlite3_finalize(query) }
+        XCTAssertEqual(sqlite3_step(query), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_step(query), SQLITE_DONE)
+        XCTAssertEqual(sqlite3_stmt_status(query, SQLITE_STMTSTATUS_FULLSCAN_STEP, 0), 0)
+    }
+
     func testImageFileOCRSearchPreservesPathsAndInvalidatesStaleResults() throws {
         let directory = directory()
         defer { try? FileManager.default.removeItem(at: directory) }
