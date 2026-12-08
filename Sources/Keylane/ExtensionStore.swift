@@ -8,17 +8,21 @@ final class ExtensionStoreController: ObservableObject {
     private static let pageID = PageID(rawValue: "ExtensionStore")
     private static let symbol = "storefront"
 
-    private let catalog = RaycastPublicCatalog()
+    fileprivate let catalog = RaycastPublicCatalog()
     @Published private var index: RaycastPublicCatalog.Index?
     @Published private(set) var metadata: [String: RaycastPublicCatalog.Details] = [:]
     @Published private(set) var selected: String?
     @Published private(set) var detail: String?
     @Published private(set) var focusedPreferences: String?
     private var detailSource: RaycastStoreSource?
-    @Published var uuidArgument = ""
-    @Published var uuidGenerationName = ""
-    @Published var uuidGenerationCount = ""
-    @Published var typeIDPrefix = ""
+    private let commandFormRequests = PassthroughSubject<LauncherAction.ArgumentForm, Never>()
+    var commandForms: AnyPublisher<LauncherAction.ArgumentForm, Never> { commandFormRequests.eraseToAnyPublisher() }
+    private weak var model: Model?
+    private static let detailID = PageID(rawValue: "ExtensionStoreDetail")
+    @Published private(set) var detailIcon: NSImage?
+    fileprivate func setDetailIcon(_ image: NSImage?, slug: String) {
+        if detail == slug { detailIcon = image }
+    }
     @Published private(set) var query = ""
     @Published private(set) var category = "all"
     @Published private(set) var status: String?
@@ -368,35 +372,23 @@ final class ExtensionStoreController: ObservableObject {
         }
         if let receipt = installed[slug] {
             let commands: [LauncherAction] = receipt.manifest.commands.map { command in
-                let uuid = uuidArgument.trimmingCharacters(in: .whitespacesAndNewlines)
                 let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: command.id)
-                let inputs = reviewed?.argumentNames ?? []
-                let prefix = typeIDPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
-                let count = uuidGenerationCount.trimmingCharacters(in: .whitespacesAndNewlines)
-                var values: [String]
-                if inputs.last?.hasSuffix("ToGenerate") == true {
-                    switch inputs.first {
-                    case "name": values = [uuidGenerationName.trimmingCharacters(in: .whitespacesAndNewlines)]
-                    case "prefix": values = [prefix]
-                    default: values = []
-                    }
-                    if !count.isEmpty { values.append(count) }
-                } else {
-                    values = inputs.count == 2 ? [prefix, uuid] : (uuid.isEmpty ? [] : [uuid])
-                }
-                let named = reviewed?.namedArguments(values)
                 return .init(id: "store-run-" + command.name, title: command.title, icon: "play",
                       enabled: available && receipt.enabled && (NSApp.delegate as? Delegate)?.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: command.id)) == true
-                        && (inputs.isEmpty || named != nil)
                         && presentation.launchReady.contains(receipt.id.uuidString + "/" + command.id)) {
-                    let current = self.activeInstallation(commandID: command.id, id: receipt.id.uuidString,
-                                                          generation: receipt.generation)
-                    let model = (NSApp.delegate as? Delegate)?.model
-                    guard current != nil, model?.runCommand(.init(rawValue: command.id), origin: .menu, arguments: inputs.isEmpty ? [] : values) == true else {
-                        self.presentation.installationMessages[slug] = "扩展命令未能启动，请检查安装状态。"
-                        return
+                    let run: ([String]) -> Void = { values in
+                        guard self.isCurrent(receipt), self.model?.runCommand(.init(rawValue: command.id),
+                            origin: .menu, arguments: values) == true else {
+                            self.presentation.installationMessages[slug] = "扩展命令未能启动，请检查参数和安装状态。"
+                            return
+                        }
+                        self.presentation.installationMessages[slug] = nil
                     }
-                    self.presentation.installationMessages[slug] = nil
+                    if let reviewed, reviewed.argumentCount.lowerBound > 0 {
+                        self.commandFormRequests.send(.init(title: command.title,
+                            singleValueLabel: reviewed.argumentNames.count == 1 ? reviewed.argumentLabel : nil,
+                            argumentHint: reviewed.argumentNames.joined(separator: " "), submit: run))
+                    } else { run([]) }
                 }
             }
             let refresh: [LauncherAction] = MacOSReviewedIdentifierGeneration.upgradeAdditions(receipt).isEmpty ? [] : [
@@ -476,15 +468,15 @@ final class ExtensionStoreController: ObservableObject {
                                  destination: .page(Self.pageID), settingsPage: AppUtilitiesModule.settingsID))
     }
 
-    func page(model: Model) -> LauncherPage {
+    func pages(model: Model) -> [LauncherPage] {
+        self.model = model
         let width: CGFloat = 170
-        return LauncherPage(
+        let directory = LauncherPage(
             id: Self.pageID, placeholder: "搜索商店扩展…", badge: ("Store", Self.symbol),
             contentPlacement: .underChrome, content: { AnyView(ExtensionStoreView(store: self)) },
             queryChanged: { self.setQuery($0) },
             back: { [weak model] in
-                if self.detail != nil { self.closeDetail() }
-                else { model?.pageID = .root }
+                model?.pageID = .root
             },
             move: { self.move($0) }, submit: { self.submit() },
             returnBindings: .init(primary: .plain),
@@ -493,7 +485,10 @@ final class ExtensionStoreController: ObservableObject {
             actions: { self.actions() },
             updates: objectWillChange.eraseToAnyPublisher(),
             enter: { _ in
-                self.closeDetail()
+                if self.detail != nil {
+                    self.closeDetail()
+                    return self.query
+                }
                 self.selected = nil
                 self.category = "all"
                 self.setQuery("")
@@ -507,6 +502,16 @@ final class ExtensionStoreController: ObservableObject {
                     width: width, searchPlaceholder: "搜索分类…"))
             }
         )
+        let overview = LauncherPage(id: Self.detailID, placeholder: "", badge: ("扩展", "puzzlepiece.extension"),
+            contentPlacement: .underChrome, content: { AnyView(ExtensionStoreView(store: self, showsDetail: true)) },
+            leave: { [weak model] in
+                if model?.pageID != Self.pageID && model?.pageID != Self.detailID { self.closeDetail() }
+            }, keepsStateWhenHidden: true, parent: Self.pageID, submit: { self.submit() }, returnBindings: .init(primary: .plain),
+            actionContextTitle: { self.detail.map(self.title) }, primaryTitle: { self.detail.flatMap { self.primaryAction($0)?.title } ?? "" },
+            primaryEnabled: { self.detail.flatMap { self.primaryAction($0)?.enabled } == true }, actions: { self.actions() },
+            updates: objectWillChange.eraseToAnyPublisher(), headerInput: .backOnly,
+            badgeTitle: { self.detail.map(self.title) ?? "扩展" }, badgeArtwork: { self.detailIcon })
+        return [directory, overview]
     }
 
     @MainActor func restoreInstalled() async {
@@ -606,7 +611,9 @@ final class ExtensionStoreController: ObservableObject {
         guard let pinned = source(slug) else { return }
         selected = slug
         detailSource = pinned
+        detailIcon = nil
         detail = slug
+        model?.openPage(Self.detailID, origin: .search)
         Task { @MainActor in await self.refreshReadiness(slug) }
     }
 
@@ -622,8 +629,7 @@ final class ExtensionStoreController: ObservableObject {
         if let pinned = detailSource, pinned.revision != index?.revision { metadata.removeValue(forKey: pinned.slug) }
         detail = nil
         detailSource = nil
-        uuidArgument = ""
-        typeIDPrefix = ""
+        detailIcon = nil
     }
 
     private func setQuery(_ value: String) {
@@ -818,14 +824,15 @@ private struct InstalledExtensionSettings: View {
 
 private struct ExtensionStoreView: View {
     @ObservedObject var store: ExtensionStoreController
+    var showsDetail = false
     @State private var confirmsSetup = false
 
     var body: some View {
         Group {
-            if let slug = store.detail { details(slug) }
+            if showsDetail, let slug = store.detail { details(slug) }
             else { directory }
         }
-        .task(id: store.refresh) { await store.restoreInstalled(); await store.loadDirectory() }
+        .task(id: store.refresh) { if !showsDetail { await store.restoreInstalled(); await store.loadDirectory() } }
         .alert(store.canReplaceIncompatibleProfile ? "重新配置扩展运行？" : "启用扩展运行？",
                isPresented: $confirmsSetup) {
             Button("取消", role: .cancel) {}
@@ -906,70 +913,10 @@ private struct ExtensionStoreView: View {
     }
 
     private func details(_ slug: String) -> some View {
-        let info = store.metadata[slug]
-        let installedCommandNames = store.installedCommandNames(slug)
-        return ResultListScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    ExtensionStoreIcon(store: store, slug: slug, name: info?.icon, revision: store.revision(slug))
-                        .frame(width: 46, height: 46)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(store.title(slug)).font(.title2.weight(.semibold))
-                        if let author = info?.author { Text(author).foregroundStyle(.secondary) }
-                    }
-                    Spacer()
-                    if let status = store.installationStatus(slug) {
-                        Text(status).font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-                if store.canInstall(slug) { runtimeSetup }
-                if let readiness = store.readinessMessages[slug] {
-                    Text(readiness).font(.caption).foregroundStyle(.secondary)
-                }
-                if MacOSReviewedRaycastCommand.entry(forSlug: slug) != nil {
-                    if store.isInstalled(slug), let label = MacOSReviewedRaycastCommand.entries.first(where: { $0.slug == slug && $0.argument != nil })?.argumentLabel {
-                        TextField(slug == MacOSReviewedRaycastCommand.slug ? "输入 UUID 或 TypeID" : label,
-                                  text: $store.uuidArgument)
-                            .textFieldStyle(.roundedBorder)
-                    }
-                    if slug == MacOSReviewedRaycastCommand.slug {
-                        if store.isInstalled(slug) {
-                            TextField("TypeID 前缀或打包后缀", text: $store.typeIDPrefix)
-                                .textFieldStyle(.roundedBorder)
-                        }
-                        if installedCommandNames?.contains("generate") == true {
-                            TextField("UUID v5 名称", text: $store.uuidGenerationName).textFieldStyle(.roundedBorder)
-                            TextField("生成数量（可选）", text: $store.uuidGenerationCount).textFieldStyle(.roundedBorder)
-                        }
-                    }
-                }
-                if let info {
-                    if let description = info.description { Text(description).textSelection(.enabled) }
-                    let properties = (info.categories ?? []) + [info.license].compactMap { $0 }
-                    if !properties.isEmpty { Text(properties.joined(separator: " · ")).foregroundStyle(.secondary) }
-                    if !info.commands.isEmpty {
-                        Text("命令").font(.headline)
-                        ForEach(info.commands, id: \.name) { command in
-                            HStack {
-                                Text(command.title)
-                                Spacer()
-                                if let installedCommandNames, !installedCommandNames.contains(command.name) {
-                                    Text("未纳入本次安装").foregroundStyle(.secondary)
-                                }
+        StoreProductOverview(store: store, slug: slug) {
+            if store.canInstall(slug) { runtimeSetup }
+        }.id(slug)
 
-                            }
-                        }
-                    }
-                } else if store.unavailableDetails.contains(slug) {
-                    Text("暂时无法读取扩展详情。").foregroundStyle(.secondary)
-                } else {
-                    ProgressView().controlSize(.small)
-                }
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .task(id: store.revision(slug) + "/\(store.refresh)") { await store.loadDetails(slug) }
     }
 }
 
@@ -997,6 +944,143 @@ private struct ExtensionStoreIcon: View {
             guard let name else { return }
             let loaded = await store.icon(name, slug: slug, revision: revision)
             if !Task.isCancelled { image = loaded }
+        }
+    }
+}
+
+/// Product information owns no command draft or executable metadata.
+private struct StoreProductOverview<Setup: View>: View {
+    @ObservedObject var store: ExtensionStoreController
+    let slug: String
+    @ViewBuilder let setup: () -> Setup
+    @State private var listing: RaycastPublicCatalog.Listing?
+
+    private var info: RaycastPublicCatalog.Details? { store.metadata[slug] }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    HStack(spacing: 24) {
+                        Group {
+                            if let icon = store.detailIcon {
+                                Image(nsImage: icon).resizable().scaledToFit()
+                            } else { Image(systemName: "puzzlepiece.extension").font(.largeTitle) }
+                        }
+                        .frame(width: 59, height: 59)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        VStack(alignment: .leading, spacing: 9) {
+                            Text(store.title(slug)).font(.system(size: 25, weight: .bold))
+                            HStack(spacing: 8) {
+                                if let avatar = listing?.author.avatar {
+                                    StoreMedia(url: avatar, catalog: store.catalog, pixels: 48)
+                                        .frame(width: 18, height: 18).clipShape(Circle())
+                                }
+                                if let author = listing?.author.name ?? info?.author { Text(author) }
+                                if let count = listing?.download_count {
+                                    Label("\(count.formatted()) Installs", systemImage: "arrow.down.circle")
+                                        .padding(.leading, 14)
+                                }
+                            }.font(.system(size: 14, weight: .medium))
+                        }
+                        Spacer(minLength: 4)
+                        if let status = store.installationStatus(slug) {
+                            let installed = store.isInstalled(slug)
+                            Label(installed && status == "已安装并启用" ? "Installed" : status,
+                                  systemImage: installed ? "checkmark.circle" : "info.circle")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(installed ? Color.mint : .secondary)
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background((installed ? Color.mint : .secondary).opacity(0.1), in: Capsule())
+                        }
+                    }
+                    if let media = listing?.metadata, !media.isEmpty {
+                        let width = max(1, (geometry.size.width - 48 - 24) / 3)
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing: 12) {
+                                ForEach(Array(media.prefix(24).enumerated()), id: \.offset) { _, url in
+                                    StoreMedia(url: url, catalog: store.catalog, pixels: 768)
+                                        .frame(width: width, height: width / 1.62)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                }
+                            }
+                        }.scrollIndicators(.hidden)
+                    }
+                    HStack(alignment: .top, spacing: 18) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            sectionTitle("Description")
+                            if let description = listing?.description ?? info?.description {
+                                Text(description).textSelection(.enabled)
+                            }
+                        }.padding(.top, 12).frame(maxWidth: .infinity, alignment: .leading)
+                        Divider()
+                        VStack(alignment: .leading, spacing: 9) {
+                            if let source = store.source(slug) {
+                                sectionTitle("README")
+                                Link(destination: URL(string: "https://github.com/raycast/extensions/blob")!
+                                    .appendingPathComponent(source.revision).appendingPathComponent("extensions")
+                                    .appendingPathComponent(slug).appendingPathComponent("README.md")) {
+                                    Label { Text("Open README") } icon: { Image(systemName: "arrow.up.right") }
+                                        .labelStyle(StoreExternalLinkLabel())
+                                }.foregroundStyle(.primary)
+                            }
+                            if let date = listing?.updated_at {
+                                sectionTitle("Last update").padding(.top, 10)
+                                Text(Date(timeIntervalSince1970: date).formatted(date: .long, time: .standard))
+                            }
+                        }.frame(width: max(120, (geometry.size.width - 48) * 0.31), alignment: .leading)
+                    }.font(.system(size: 14, weight: .medium)).padding(.top, 12)
+                    setup()
+                }
+                .padding(.horizontal, 24).padding(.top, 64).padding(.bottom, 56)
+            }
+        }
+        .task(id: store.revision(slug)) {
+            await store.loadDetails(slug)
+            guard !Task.isCancelled, let author = info?.author else { return }
+            async let product = try? store.catalog.listing(slug: slug, author: author)
+            if let name = info?.icon {
+                let icon = await store.icon(name, slug: slug, revision: store.revision(slug))
+                if !Task.isCancelled { store.setDetailIcon(icon, slug: slug) }
+            }
+            let loaded = await product
+            if !Task.isCancelled { listing = loaded }
+        }
+    }
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text).font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+    }
+}
+
+private struct StoreExternalLinkLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) { configuration.title; configuration.icon.foregroundStyle(.secondary) }
+    }
+}
+
+private struct StoreMedia: View {
+    let url: URL
+    let catalog: RaycastPublicCatalog
+    let pixels: Int
+    @State private var thumbnail: CGImage?
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.primary.opacity(0.09))
+            if let thumbnail {
+                Image(decorative: thumbnail, scale: 1).resizable().scaledToFill()
+            } else { Image(systemName: "photo").foregroundStyle(.tertiary) }
+        }.clipped().task(id: url) {
+            thumbnail = nil
+            guard let data = try? await catalog.listingImage(url),
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: pixels
+                  ] as CFDictionary), !Task.isCancelled else { return }
+            thumbnail = image
         }
     }
 }

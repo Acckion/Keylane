@@ -167,6 +167,7 @@ struct LauncherPage {
     var updates: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher()
     enum HeaderInput {
         case searchField
+        case backOnly
         case custom(() -> AnyView)
         case none
     }
@@ -186,6 +187,7 @@ struct LauncherPage {
     var typeFilterWidth: CGFloat?
     var typeFilter: ((Binding<Bool>) -> AnyView)?
     var badgeTitle: (() -> String)?
+    var badgeArtwork: (() -> NSImage?)?
     var badgeActions: (() -> [LauncherAction])?
     var releasePreview: (() -> Void)?
     var actionShortcutsEnabled = false

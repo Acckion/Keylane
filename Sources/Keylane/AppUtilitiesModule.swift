@@ -87,7 +87,7 @@ enum AppUtilitiesModule {
             return AnyView(KeylaneToolPreferences(model: model, camera: camera, commands: commands))
         })
         return LauncherModule(id: .init(rawValue: settingsID), title: "Keylane 工具", symbol: "wrench.and.screwdriver",
-                              commands: commands, pages: releaseNotes.pages + [cameraPage(model: model, permission: cameraPermission), model.extensionStore.page(model: model)],
+                              commands: commands, pages: releaseNotes.pages + [cameraPage(model: model, permission: cameraPermission)] + model.extensionStore.pages(model: model),
                               settings: [settings], services: [.init(start: { [weak model] in
             capture.startObserving()
             windowCapture.startObserving()

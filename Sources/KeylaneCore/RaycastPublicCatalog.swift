@@ -96,6 +96,32 @@ public struct RaycastPublicCatalog {
         return try await decode(url, maxBytes: 262_144)
     }
 
+    /// Live display metadata only. Installation and command dispatch use the pinned source.
+    public struct Listing: Decodable {
+        public struct Author: Decodable { public let name: String; public let handle: String; public let avatar: URL? }
+        public let name: String
+        public let description: String?
+        public let author: Author
+        public let download_count: Int?
+        public let updated_at: TimeInterval?
+        public let metadata: [URL]?
+    }
+
+    public func listing(slug: String, author: String) async throws -> Listing {
+        guard Self.isSlug(slug), Self.isSlug(author) else { throw Failure.malformedIndex }
+        let url = URL(string: "https://backend.raycast.com/api/v1/extensions")!
+            .appendingPathComponent(author).appendingPathComponent(slug)
+        let listing: Listing = try await decode(url, maxBytes: 2 * 1024 * 1024)
+        guard listing.name == slug else { throw Failure.unexpectedResponse }
+        return listing
+    }
+
+    public func listingImage(_ url: URL) async throws -> Data {
+        guard url.scheme == "https", url.host == "files.raycast.com", url.port == nil,
+              url.user == nil, url.password == nil else { throw Failure.unexpectedResponse }
+        return try await download(url, maxBytes: 8 * 1024 * 1024)
+    }
+
     public func loadIcon(slug: String, revision: String, name: String) async throws -> Data {
         guard Self.isSlug(slug), Self.isRevision(revision), Self.isSlug(name),
               name.lowercased().hasSuffix(".png") else { throw Failure.malformedIndex }

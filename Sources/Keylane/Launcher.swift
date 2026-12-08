@@ -451,6 +451,15 @@ struct Launcher: View {
             updatePresentation(visible: false)
         }
         .onExitCommand { if !SearchField.isComposing { escape() } }
+        .onReceive(model.extensionStore.commandForms) { form in
+            closeMenus()
+            argumentText = ""
+            argumentTarget = .init(title: form.title, singleValueLabel: form.singleValueLabel,
+                           allowsEmptyValue: form.allowsEmptyValue, argumentHint: form.argumentHint) { values in
+                dismissArgumentEditor()
+                form.submit(values)
+            }
+        }
         .onReceive(model.launcherPageSwipes, perform: handlePageSwipe)
         .onReceive(model.activePageUpdates) { _ in
             if launcherVisible { pageRevision &+= 1 }
@@ -817,7 +826,13 @@ struct Launcher: View {
                 RootScriptArgumentBar(script: script, controller: model.scripts, submit: run)
                     .id(script.id)
             } else {
-                if model.pageID != .root {
+                if case .backOnly = page?.headerInput {
+                    Button(action: goBack) {
+                        Image(systemName: "chevron.backward").font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.secondary).frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("返回")
+                } else if model.pageID != .root {
                     LauncherBackButton(action: goBack)
                 }
                 if model.pageID == .root { Image(systemName: "magnifyingglass").font(.system(size: 19, weight: .regular)).foregroundStyle(.secondary) }
@@ -834,7 +849,7 @@ struct Launcher: View {
                                 insertEmoji: openInlineEmoji,
                                 tab: model.pageID == .root ? openQuickAI : nil)
                         .frame(height: 30)
-                case .none:
+                case .none, .backOnly:
                     Spacer(minLength: 0)
                 }
                 if model.pageID == .root, model.aiInteraction.showsRootHint, quickAIEntryEnabled {
@@ -1123,7 +1138,7 @@ struct Launcher: View {
             } else if application && secondary {
                 NativeHoverButton(title: "打开\(menuTitle)", action: { toggleMenu(application: true) }) {
                     SecondaryPageBadge(title: badgeTitle, symbol: badgeSymbol,
-                                       artwork: model.launcherModules?.module(forPage: model.pageID).flatMap(ModuleArtwork.module))
+                                       artwork: page?.badgeArtwork?() ?? model.launcherModules?.module(forPage: model.pageID).flatMap(ModuleArtwork.module))
                 }.frame(width: applicationWidth, height: 36)
             } else if application {
                 NativeHoverButton(title: "Keylane 菜单", action: { toggleMenu(application: true) }) {
