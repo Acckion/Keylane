@@ -224,6 +224,11 @@ final class LauncherCommandSearch {
         if pending != nil, pending != input { cancelPending() }
         if input.query.isEmpty { clearDisplayedMatch() }
         if let rows = cachedRows(input, registry) {
+            // A new command batch can arrive before the file provider answers the same edit.
+            // Let the presentation keep its last complete list until the file section is ready.
+            if !input.allowsFallback, let previous = lastDisplayedMatch, previous.query != input.query,
+               previous.rows.contains(where: { $0.detail == "File" }),
+               !rows.contains(where: { $0.detail == "File" }) { return [] }
             if input.page == .root, input.namespace == nil, !input.query.isEmpty,
                !rows.isEmpty || input.allowsFallback {
                 lastDisplayedMatch = (input.query, rows)

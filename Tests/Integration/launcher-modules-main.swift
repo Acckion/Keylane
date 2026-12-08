@@ -1079,6 +1079,33 @@ _ = continuity.displayResults(for: emptyInput, registry: performanceRegistry) {}
 precondition(continuity.lastDisplayedMatch == nil)
 continuity.cancelPending()
 print("PASS pending edits retain presented matches through retyping and backspace, clear on empty and accept final no-match")
+// Commands and files publish independently. A command-only intermediate batch must not erase visible files.
+do {
+    let search = LauncherCommandSearch()
+    var fileReady = true
+    let provider = LauncherModule.Provider(namespace: .prefix("mixed:"), entries: { _ in
+        var rows = [Entry(id: "mixed:command", commandID: .init(rawValue: "mixed:command"), name: "文件搜索命令", detail: "", symbol: "app")]
+        if fileReady { rows.append(Entry(id: "mixed:file", commandID: .init(rawValue: "mixed:file"), name: "文件搜索资料", detail: "File", symbol: "doc", rankingKind: .file)) }
+        return rows
+    }, resolve: { _,_ in nil })
+    let registry = try! LauncherModuleRegistry(modules: [.init(id: appOwner, providers: [provider])], preferences: extensionPreferences)
+    func display(_ query: String, complete: Bool) -> [Entry] {
+        var input = LauncherCommandSearch.Input(query: query, page: .root, aliases: [:], favorites: [], usage: [:])
+        input.allowsFallback = complete
+        _ = search.results(for: input, registry: registry)
+        return search.displayResults(for: input, registry: registry) {}
+    }
+    for (old, new) in [("文件", "文件搜索"), ("文件搜索", "文件")] {
+        fileReady = true
+        precondition(display(old, complete: true).count == 2)
+        fileReady = false
+        precondition(display(new, complete: false).isEmpty)
+        precondition(search.lastDisplayedMatch?.rows.count == 2 && search.lastDisplayedMatch?.query == old)
+        precondition(display(new, complete: true).map(\.id) == ["mixed:command"])
+        search.invalidate(module: appOwner)
+    }
+    print("PASS mixed file section survives typing and backspace until current file results finish")
+}
 var snapshotSeconds = 0.0
 _ = displaySearch.displayResults(for: performanceInput, registry: performanceRegistry, snapshotMeasured: {
     precondition(Thread.isMainThread)
