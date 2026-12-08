@@ -33,7 +33,9 @@ struct CommandSettingsAction: Identifiable {
 private enum CommandSettingsColumns {
     static let spacing: CGFloat = 10
     static let aliasWidth: CGFloat = 78
-    static let shortcutWidth: CGFloat = 112
+    // Five sided keycaps, horizontal padding and a stable clear-button slot.
+    static let shortcutWidth: CGFloat = 168
+    static let enabledWidth: CGFloat = 14
 }
 
 private struct CommandSettingsRow<Icon: View>: View {
@@ -104,14 +106,17 @@ private struct CommandSettingsRow<Icon: View>: View {
                 .onTapGesture { aliasFocused = true }
                 .accessibilityLabel("\(entry.title) 搜索别名")
                 .id(commandIdentity)
-            ShortcutRecorder(shortcut: entry.shortcut, title: entry.title, icon: { AnyView(entry.icon()) }, changed: entry.setShortcut)
+            ShortcutRecorder(shortcut: entry.shortcut, title: entry.title, icon: { AnyView(entry.icon()) },
+                             appearance: .hoverOnly, changed: entry.setShortcut)
                 .id(commandIdentity)
                 .frame(width: CommandSettingsColumns.shortcutWidth, alignment: .leading)
-            if let isEnabled = entry.isEnabled {
-                checkbox(isEnabled).disabled(entry.permission?.requesting == true)
-            } else {
-                checkbox(.constant(false)).hidden().accessibilityHidden(true)
-            }
+            Group {
+                if let isEnabled = entry.isEnabled {
+                    checkbox(isEnabled).disabled(entry.permission?.requesting == true)
+                } else {
+                    Color.clear.accessibilityHidden(true)
+                }
+            }.frame(width: CommandSettingsColumns.enabledWidth, height: CommandSettingsColumns.enabledWidth)
         }
         .frame(minHeight: SettingsRowsLayout.rowHeight)
         .disabled(!entry.available)
@@ -183,10 +188,10 @@ struct CommandSettingsList<Item, ID: Hashable, Icon: View>: View {
         if showsColumns, !items.isEmpty {
             HStack(spacing: CommandSettingsColumns.spacing) {
                 Text("名称").frame(maxWidth: .infinity, alignment: .leading)
-                Text("别名").frame(width: CommandSettingsColumns.aliasWidth, alignment: .leading)
-                Text("快捷键").frame(width: CommandSettingsColumns.shortcutWidth, alignment: .leading)
-                Color.clear.frame(width: 14, height: 1)
-            }.font(.caption).foregroundStyle(.secondary)
+                Text("别名").padding(.leading, 9).frame(width: CommandSettingsColumns.aliasWidth, alignment: .leading)
+                Text("快捷键").padding(.leading, 7).frame(width: CommandSettingsColumns.shortcutWidth, alignment: .leading)
+                Color.clear.frame(width: CommandSettingsColumns.enabledWidth, height: 1)
+            }.font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
                 .padding(.horizontal, 14).padding(.vertical, 6)
             CommandSettingsListDivider()
         }

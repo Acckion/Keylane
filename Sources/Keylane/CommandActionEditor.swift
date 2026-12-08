@@ -18,6 +18,17 @@ struct CommandActionEditor {
 
     var title: String { kind == .shortcut ? "更新快捷键" : "更新别名" }
     var height: CGFloat { kind == .shortcut ? 366 : 174 }
+
+    func shortcutMenu(model: Model, back: @escaping () -> Void) -> ShortcutRecorder.LauncherMenu {
+        let commandID = entry.commandID
+        return .init(save: { shortcut in
+            guard model.launcherModules?.canBindFromShortcutKeyboard(commandID) == true else {
+                throw ShortcutManager.Failure("该命令当前不可绑定快捷键。")
+            }
+            try model.updateShortcut(commandID.rawValue, value: shortcut)
+            model.error = ""
+        }, back: back)
+    }
 }
 
 extension Model {
@@ -79,15 +90,8 @@ struct CommandActionEditorPanel: View {
                 .padding(.horizontal, 16).padding(.vertical, 12)
             if editor.kind == .shortcut {
                 ShortcutRecorder(shortcut: model.bindings[editor.entry.commandID.rawValue], title: editor.entry.name,
-                                 icon: icon, presentation: .launcherMenu, onCancel: back) { shortcut in
-                    do {
-                        try model.updateShortcut(editor.entry.commandID.rawValue, value: shortcut)
-                        model.error = ""
-                    } catch {
-                        (NSApp.delegate as? Delegate)?.showLauncherFeedback(error.localizedDescription, style: .failure)
-                    }
-                    back()
-                }
+                                 icon: icon, presentation: .launcherMenu,
+                                 launcherMenu: editor.shortcutMenu(model: model, back: back))
             } else {
                 CommandAliasEditor(title: editor.entry.name, icon: icon(), alias: model.aliases[editor.aliasKey] ?? "",
                                    back: back) { alias in
