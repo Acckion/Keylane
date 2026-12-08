@@ -80,8 +80,20 @@ final class Model: ObservableObject {
         return progress * progress * (3 - 2 * progress)
     }
     var colorScheme: ColorScheme? { appearance == "dark" ? .dark : appearance == "light" ? .light : nil }
-    @Published var query = "" { didSet { if query != oldValue { commandSearch.cancelPending() } } }
-    @Published var pageID = PageID.root { didSet { if pageID != oldValue { commandSearch.cancelPending() } } }
+    @Published var query = "" {
+        didSet {
+            guard query != oldValue else { return }
+            commandSearch.cancelPending()
+            if query.isEmpty { commandSearch.clearDisplayedMatch() }
+        }
+    }
+    @Published var pageID = PageID.root {
+        didSet {
+            guard pageID != oldValue else { return }
+            commandSearch.cancelPending()
+            commandSearch.clearDisplayedMatch()
+        }
+    }
     let aiSettings = AIConfiguration()
     let aiInteraction = AIInteractionPreferences()
     var canAttachModuleAIContext: () -> Bool = { false }
@@ -477,6 +489,7 @@ final class Model: ObservableObject {
         refreshLogin()
         moduleActivationRevocations = launcherModules?.activationRevocations.sink { [weak self] revocation in
             guard let self else { return }
+            self.commandSearch.clearDisplayedMatch()
             if let cleanup = self.registeredPageCleanup {
                 self.leaveRegisteredPage(cleanup.page, activation: revocation.activation)
             }
@@ -799,6 +812,7 @@ final class Model: ObservableObject {
         } else { launch(url) }
     }
     var rootSearchPending: Bool { commandSearch.isPending }
+    var lastDisplayedRootMatch: (query: String, rows: [Entry])? { commandSearch.lastDisplayedMatch }
     var rootSuggestions: [Entry] { commandSearch.suggestions }
     func cancelRootDisplaySearch() {
         commandSearch.cancelPending()

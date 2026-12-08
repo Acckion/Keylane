@@ -148,8 +148,12 @@ final class LauncherCommandSearch {
     private var worker: Task<Void, Never>?
     // Presentation only. Execution and keyboard selection always use the current query.
     private var suggestionRows: [(entry: Entry, owner: ModuleID?)] = []
+    private(set) var lastDisplayedMatch: (query: String, rows: [Entry])?
+    func clearDisplayedMatch() { lastDisplayedMatch = nil }
+
     var suggestions: [Entry] { suggestionRows.map(\.entry) }
     func discardSuggestions() {
+        clearDisplayedMatch()
         suggestionRows.removeAll()
         if cached?.input.query.isEmpty == true { cached = nil }
     }
@@ -165,7 +169,7 @@ final class LauncherCommandSearch {
     func invalidate(module: ModuleID? = nil) {
         cancelPending()
         if let module { suggestionRows.removeAll { $0.owner == module || $0.owner == nil } }
-        else { suggestionRows.removeAll() }
+        else { suggestionRows.removeAll(); clearDisplayedMatch() }
         cached = nil
         if let module { state.ranked = state.ranked.filter { $0.value.owner != module } }
         else { state.ranked.removeAll(); state.input = nil }
@@ -218,7 +222,14 @@ final class LauncherCommandSearch {
                         snapshotMeasured: ((TimeInterval) -> Void)? = nil,
                         updated: @escaping () -> Void) -> [Entry] {
         if pending != nil, pending != input { cancelPending() }
-        if let rows = cachedRows(input, registry) { return rows }
+        if input.query.isEmpty { clearDisplayedMatch() }
+        if let rows = cachedRows(input, registry) {
+            if input.page == .root, input.namespace == nil, !input.query.isEmpty,
+               !rows.isEmpty || input.allowsFallback {
+                lastDisplayedMatch = (input.query, rows)
+            }
+            return rows
+        }
         guard pending == nil else { return [] }
         pending = input
         let token = generation

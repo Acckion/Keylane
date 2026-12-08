@@ -208,8 +208,9 @@ struct Launcher: View {
                 else if model.pageID == .root && launcherVisible {
                     let preview = compactMode && ((compactSurface && model.query.isEmpty) || (!model.query.isEmpty && results.isEmpty &&
                         (model.rootSearchPending || (model.searchesFilesHere && model.fileSearch.isSearching))))
-                    rootCommandList(preview ? model.rootSuggestions : results,
-                                    selectedIndex: preview ? nil : selectedIndex, preview: preview)
+                    let previous = preview && !model.query.isEmpty ? model.lastDisplayedRootMatch : nil
+                    rootCommandList(preview ? (previous?.rows ?? model.rootSuggestions) : results,
+                                    selectedIndex: preview ? nil : selectedIndex, previewQuery: preview ? (previous?.query ?? "") : nil)
                         .frame(height: VisualStyle.launcherExpandedHeight, alignment: .top)
                         .opacity(compactSurface ? 0 : 1)
                         .allowsHitTesting(!preview && !compactSurface)
@@ -905,8 +906,8 @@ struct Launcher: View {
             }
         } else if let filter = page?.typeFilter { filter(filterBinding) }
     }
-    @ViewBuilder private func rootCommandList(_ results: [Entry], selectedIndex: Int?, preview: Bool) -> some View {
-        let list = commandList(results, selectedIndex: selectedIndex, preview: preview)
+    @ViewBuilder private func rootCommandList(_ results: [Entry], selectedIndex: Int?, previewQuery: String?) -> some View {
+        let list = commandList(results, selectedIndex: selectedIndex, previewQuery: previewQuery)
         if let recorder = LauncherFrameTimingRecorder.enabled {
             list.onAppear {
                 if let now = recorder.phaseStart() { recorder.interval(.listAppeared, from: now, to: now) }
@@ -916,11 +917,12 @@ struct Launcher: View {
         }
     }
 
-    private func commandList(_ results: [Entry], selectedIndex: Int?, preview: Bool = false) -> some View {
-        SelectableResultList(selection: selectedIndex.map { results[$0].commandID },
-                             query: preview ? "" : model.query, firstResult: results.first?.commandID,
+    private func commandList(_ results: [Entry], selectedIndex: Int?, previewQuery: String? = nil) -> some View {
+        let displayedQuery = previewQuery ?? model.query
+        return SelectableResultList(selection: selectedIndex.map { results[$0].commandID },
+                             query: displayedQuery, firstResult: results.first?.commandID,
                              revealInitialSelection: true) {
-            if results.isEmpty && !preview && !showsFileResults && !model.rootSearchPending {
+            if results.isEmpty && previewQuery == nil && !showsFileResults && !model.rootSearchPending {
                 ResultDetailEmptyState(message: FileSearchLocation.typedURL(model.query) != nil
                     && model.fileSearch.lastPublishedQuery == model.query
                     ? model.fileSearchStatus : "试试应用名称、拼音或计算表达式")
@@ -935,19 +937,19 @@ struct Launcher: View {
                     if index == 0 || results[index - 1].detail != "File" { sectionHeader("文件") }
                 } else {
                     if index == 0 || results[index - 1].id == "calculator" {
-                        sectionHeader(row.isFallback ? "备选命令" : (preview || model.query.isEmpty) ? "建议" : "搜索结果")
+                        sectionHeader(row.isFallback ? "备选命令" : displayedQuery.isEmpty ? "建议" : "搜索结果")
                     }
-                    if index == 5 && model.query.isEmpty { sectionHeader("其他") }
+                    if index == 5 && displayedQuery.isEmpty { sectionHeader("其他") }
                 }
                 ResultListButton(id: row.commandID, lightweightClick: model.pageID == .root, fileDrag: fileDragSource(row), action: {
                     activateResult(row.commandID, selectOnly: showsFileResults)
                 }) {
                     if row.id == "calculator" {
-                        CalculatorResultCard(expression: model.query, result: row.name, selected: index == selectedIndex, conversionDetail: row.detail == "回车复制结果" ? nil : row.detail)
+                        CalculatorResultCard(expression: displayedQuery, result: row.name, selected: index == selectedIndex, conversionDetail: row.detail == "回车复制结果" ? nil : row.detail)
                     } else if showsFileResults {
                         fileResultRow(row, selected: index == selectedIndex)
                     } else {
-                        resultRow(row, index: index, selected: index == selectedIndex, query: preview ? "" : model.query)
+                        resultRow(row, index: index, selected: index == selectedIndex, query: displayedQuery)
                     }
                 }
                     .contextMenu {

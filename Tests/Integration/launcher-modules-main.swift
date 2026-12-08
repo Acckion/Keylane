@@ -1062,6 +1062,23 @@ precondition(previewSearch.suggestions.isEmpty)
 _ = previewSearch.results(for: emptyInput, registry: performanceRegistry)
 precondition(!previewSearch.suggestions.isEmpty)
 print("PASS warm suggestions stay out of live results and respect module invalidation and reopening")
+// Only rows actually returned for display survive a pending edit; synchronous Return is independent.
+let continuity = LauncherCommandSearch()
+_ = continuity.results(for: performanceInput, registry: performanceRegistry)
+let originalDisplay = continuity.displayResults(for: performanceInput, registry: performanceRegistry) {}
+precondition(!originalDisplay.isEmpty)
+for edit in [nextTextInput, newRankingInput, nextTextInput] {
+    precondition(continuity.displayResults(for: edit, registry: performanceRegistry) {}.isEmpty)
+    precondition(continuity.lastDisplayedMatch?.query == performanceInput.query)
+    precondition(continuity.lastDisplayedMatch?.rows.map(\.id) == originalDisplay.map(\.id))
+}
+precondition(continuity.results(for: newRankingInput, registry: performanceRegistry).isEmpty)
+_ = continuity.displayResults(for: newRankingInput, registry: performanceRegistry) {}
+precondition(continuity.lastDisplayedMatch?.rows.isEmpty == true)
+_ = continuity.displayResults(for: emptyInput, registry: performanceRegistry) {}
+precondition(continuity.lastDisplayedMatch == nil)
+continuity.cancelPending()
+print("PASS pending edits retain presented matches through retyping and backspace, clear on empty and accept final no-match")
 var snapshotSeconds = 0.0
 _ = displaySearch.displayResults(for: performanceInput, registry: performanceRegistry, snapshotMeasured: {
     precondition(Thread.isMainThread)
