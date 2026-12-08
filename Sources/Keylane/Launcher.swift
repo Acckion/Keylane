@@ -142,6 +142,7 @@ struct Launcher: View {
             ViewObservation.changes(model.$favorites),
             ViewObservation.changes(model.$favoriteOrder),
             ViewObservation.changes(model.$aliases),
+            ViewObservation.changes(model.$bindings),
             ViewObservation.changes(model.$usage),
             ViewObservation.changes(model.$excluded),
             ViewObservation.changes(model.$runningPaths),
@@ -1078,7 +1079,8 @@ struct Launcher: View {
         let open = application ? appMenu : actions
         let alignment: Alignment = application ? .bottomLeading : .bottomTrailing
         let items = open ? filteredMenu(applicationMenu: application) : []
-        let menuHeight = menuRowsHeight(items) + 87
+        let editor = application ? nil : activeCommandEditor
+        let menuHeight = editor?.height ?? menuRowsHeight(items) + 87
         return LauncherExpandingMenu(open: open,
             closedSize: CGSize(width: application ? applicationWidth : actionWidth, height: 36),
             menuSize: CGSize(width: Self.footerMenuWidth, height: menuHeight), alignment: alignment,
@@ -1120,6 +1122,9 @@ struct Launcher: View {
         } else if page == nil, !appMenu, submenuPath.isEmpty, argumentTarget == nil,
                   let entry = selectedEntry, entry.commandID.rawValue.hasPrefix("app:") {
             entryActions = model.applicationResultActions.shortcutActions(for: entry, model: model)
+        } else if page == nil, !appMenu, argumentTarget == nil, activeCommandEditor == nil,
+                  let entry = selectedEntry, let destination = model.launcherModules?.commandSettingsDestination(for: entry) {
+            entryActions = model.commandConfigurationActions(for: entry, destination: destination)
         } else if page == nil, !appMenu, submenuPath.isEmpty, argumentTarget == nil,
                   let entry = selectedEntry, entry.id == CalculatorLauncherModule.resultID.rawValue,
                   entry.detail != CalculatorLauncherModule.colorDetail {
@@ -1204,6 +1209,9 @@ struct Launcher: View {
         ]
         if model.pageID == .root, !row.commandID.rawValue.hasPrefix("app:") {
             actions.append(contentsOf: model.favoriteOrderActions(for: row.id))
+            if let destination = model.launcherModules?.commandSettingsDestination(for: row) {
+                actions.append(contentsOf: model.commandConfigurationActions(for: row, destination: destination))
+            }
         }
         if model.pageID == .root, model.usage[row.id, default: 0] > 0,
            !actions.contains(where: { $0.id == "reset-ranking" }) {
@@ -1223,8 +1231,13 @@ struct Launcher: View {
         return active
     }
 
+    private var activeCommandEditor: CommandActionEditor? {
+        guard actions, let menuContext, menuContext == currentMenuContext, !submenuPath.isEmpty else { return nil }
+        return currentSubmenu(root: rootMenuItems(applicationMenu: false))?.commandEditor
+    }
+
     private func dismissSubmenu() {
-        submenuPath.removeAll()
+        if !submenuPath.isEmpty { submenuPath.removeLast() }
         actionQuery = ""
         actionSelectionID = nil
         focusToken += 1
@@ -1255,7 +1268,8 @@ struct Launcher: View {
         let items: [MenuAction]
         if !applicationMenu, !submenuPath.isEmpty {
             let back = MenuAction(id: "back", title: "返回", icon: "chevron.left", perform: dismissSubmenu)
-            items = [back] + (currentSubmenu(root: root)?.items ?? [])
+            let children = currentSubmenu(root: root)?.items ?? []
+            items = submenuPath.first == CommandActionEditor.configureActionID ? children : [back] + children
         } else {
             items = root
         }
@@ -1287,7 +1301,17 @@ struct Launcher: View {
         LauncherActionListPanel.rowsHeight(items)
     }
 
-    private func menuPanel(applicationMenu: Bool, items: [MenuAction]) -> some View {
+    @ViewBuilder private func menuPanel(applicationMenu: Bool, items: [MenuAction]) -> some View {
+        if !applicationMenu, let editor = activeCommandEditor {
+            CommandActionEditorPanel(editor: editor, model: model, back: dismissSubmenu)
+                .id(focusToken)
+        } else {
+            actionListPanel(applicationMenu: applicationMenu, items: items)
+        }
+    }
+
+    private func actionListPanel(applicationMenu: Bool, items: [MenuAction]) -> some View {
+        let configuration = !applicationMenu && submenuPath.first == CommandActionEditor.configureActionID
         let title: String
         if applicationMenu, page?.badgeActions != nil {
             title = page?.badgeTitle?() ?? page?.badge?.title ?? ""
@@ -1297,11 +1321,12 @@ struct Launcher: View {
         } else {
             let base = page?.actionContextTitle?() ?? page?.actionTitle ?? selectedEntry?.name ?? "操作"
             let submenu = submenuPath.isEmpty ? nil : currentSubmenu(root: rootMenuItems(applicationMenu: false))
-            title = submenu.map { base + " › " + $0.title } ?? base
+            title = submenu.map { configuration ? $0.title : base + " › " + $0.title } ?? base
         }
         let focus = focusToken
         let selectedID = selectedAction(in: items)?.id
-        return LauncherActionListPanel(title: title, items: items, selectedID: selectedID,
+        return LauncherActionListPanel(title: title, back: configuration ? dismissSubmenu : nil,
+            items: items, selectedID: selectedID,
             query: Binding(get: { actionQuery }, set: { query in
                 guard actionQuery != query else { return }
                 actionQuery = query; actionSelectionID = nil

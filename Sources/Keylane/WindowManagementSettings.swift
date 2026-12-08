@@ -71,7 +71,7 @@ struct WindowManagementSettings: View {
             if !controller.actions.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     sectionTitle("自定义命令和布局")
-                    CommandSettingsList(items: controller.actions, id: \.id) { item in
+                    CommandSettingsList(items: controller.actions, id: \.id, revealID: { $0.commandID }) { item in
                         entry(id: item.commandID, title: item.name,
                               symbol: item.displaySymbol,
                               menu: [

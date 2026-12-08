@@ -25,6 +25,7 @@ struct LauncherAction: Identifiable {
     struct Submenu {
         let title: String
         let items: [LauncherAction]
+        var commandEditor: CommandActionEditor? = nil
     }
 
     struct ArgumentForm {
@@ -374,6 +375,7 @@ struct DynamicCommandSettings {
     let updates: () -> [AnyPublisher<Void, Never>]
     let commandNames: () -> [ShortcutCommandName]
     let matchingList: (_ matches: Matches?) -> ((_ showsColumns: Bool) -> AnyView)?
+    var settingsPage: String? = nil
 }
 
 struct ShortcutCommandName: Identifiable {
@@ -858,6 +860,23 @@ final class LauncherModuleRegistry {
     func page(_ id: PageID, includingInactive: Bool = false) -> LauncherPage? {
         guard let page = pages[id], includingInactive || isModuleEnabled(page.module) else { return nil }
         return page.value
+    }
+
+    func commandSettingsDestination(for entry: Entry) -> CommandSettingsDestination? {
+        let id = entry.commandID
+        guard !entry.isFallback, entry.rankingKind == .command || entry.rankingKind == .systemSetting,
+              !id.rawValue.hasPrefix("app:"),
+              let owner = moduleOwningCommand(id), isModulePresent(owner),
+              let extensionPage = registeredSettings.first(where: { $0.module == owner && $0.value.parentID == nil })?.value else { return nil }
+        let command = byID[id]?.value
+        let dynamicSettings = command == nil ? registeredShortcutGroups.first(where: { $0.id == owner })?.dynamicCommands : nil
+        let dynamic = dynamicSettings?.commandNames().first { $0.id == id.rawValue }
+        guard command?.isInternal == false || dynamic != nil else { return nil }
+        let commandPage = (command?.declaration.settingsPage ?? dynamicSettings?.settingsPage).flatMap { declared in
+            registeredSettings.first { $0.module == owner && $0.value.id == declared }?.value.id
+        } ?? extensionPage.id
+        return CommandSettingsDestination(extensionPage: extensionPage.id, commandPage: commandPage,
+                                          aliasKey: dynamic?.aliasKey ?? entry.id)
     }
 
     func moduleOwningCommand(_ id: CommandID) -> ModuleID? {

@@ -136,37 +136,69 @@ struct CommandSettingsList<Item, ID: Hashable, Icon: View>: View {
     var showsBackground = true
     var usesFixedRowHeights = true
     var disclosure: ((Item) -> CommandSettingsDisclosure?)? = nil
+    var revealID: ((Item) -> String)? = nil
     let entry: (Item) -> CommandSettingsEntry<Icon>
+    @Environment(\.settingsRevealRequest) private var revealRequest
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
 
     var body: some View {
-        if showsBackground { rows.modifier(SettingsSurface()) }
-        else { rows }
+        Group {
+            if showsBackground { rows.modifier(SettingsSurface()) }
+            else { rows }
+        }
+        .preference(key: SettingsCommandRowPresence.self, value: revealIndex.flatMap { _ in revealRequest }.map { [$0.occurrence] } ?? [])
     }
 
-    private var rows: some View {
+    private var revealIndex: Int? {
+        guard let command = revealRequest?.command else { return nil }
+        return items.firstIndex { commandID(for: $0) == command.id.rawValue }
+    }
+
+    private func commandID(for item: Item) -> String? {
+        if let revealID { return revealID(item) }
+        let identity = item[keyPath: id]
+        return (identity as? CommandID)?.rawValue ?? identity as? String
+    }
+
+    @ViewBuilder private var rows: some View {
         let lastID = items.last.map { $0[keyPath: id] }
-        return LazyVStack(spacing: 0) {
-            if showsColumns, !items.isEmpty {
-                HStack(spacing: CommandSettingsColumns.spacing) {
-                    Text("名称").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("别名").frame(width: CommandSettingsColumns.aliasWidth, alignment: .leading)
-                    Text("快捷键").frame(width: CommandSettingsColumns.shortcutWidth, alignment: .leading)
-                    Color.clear.frame(width: 14, height: 1)
-                }.font(.caption).foregroundStyle(.secondary)
-                    .padding(.horizontal, 14).padding(.vertical, 6)
-                CommandSettingsListDivider()
+        if let index = revealIndex, let request = revealRequest {
+            // Materialize the destination even when the settings page opens far above it.
+            VStack(spacing: 0) {
+                columnHeader
+                LazyVStack(spacing: 0) { regularRows(Array(items[..<index]), lastID: lastID) }
+                row(items[index], lastID: lastID).modifier(SettingsCommandReveal(request: request))
+                LazyVStack(spacing: 0) { regularRows(Array(items.dropFirst(index + 1)), lastID: lastID) }
             }
-            if items.isEmpty {
-                CommandSettingsEmptyState(message: emptyMessage)
+        } else {
+            LazyVStack(spacing: 0) {
+                columnHeader
+                if items.isEmpty { CommandSettingsEmptyState(message: emptyMessage) }
+                regularRows(items, lastID: lastID)
             }
-            if disclosure == nil, usesFixedRowHeights, items.count > 64, !voiceOverEnabled {
-                CommandSettingsViewport(items: items) { item in
-                    row(item, lastID: lastID)
-                }
-            } else {
-                ForEach(items, id: id) { row($0, lastID: lastID) }
+        }
+    }
+
+    @ViewBuilder private var columnHeader: some View {
+        if showsColumns, !items.isEmpty {
+            HStack(spacing: CommandSettingsColumns.spacing) {
+                Text("名称").frame(maxWidth: .infinity, alignment: .leading)
+                Text("别名").frame(width: CommandSettingsColumns.aliasWidth, alignment: .leading)
+                Text("快捷键").frame(width: CommandSettingsColumns.shortcutWidth, alignment: .leading)
+                Color.clear.frame(width: 14, height: 1)
+            }.font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, 14).padding(.vertical, 6)
+            CommandSettingsListDivider()
+        }
+    }
+
+    @ViewBuilder private func regularRows(_ rows: [Item], lastID: ID?) -> some View {
+        if disclosure == nil, usesFixedRowHeights, rows.count > 64, !voiceOverEnabled {
+            CommandSettingsViewport(items: rows, showsLastDivider: rows.last.map { $0[keyPath: id] } != lastID) {
+                row($0, lastID: lastID)
             }
+        } else {
+            ForEach(rows, id: id) { row($0, lastID: lastID) }
         }
     }
 
@@ -182,6 +214,7 @@ struct CommandSettingsList<Item, ID: Hashable, Icon: View>: View {
 /// Keeps the full scroll extent while instantiating only the nearby command rows.
 private struct CommandSettingsViewport<Item, Row: View>: View {
     let items: [Item]
+    let showsLastDivider: Bool
     @ViewBuilder let row: (Item) -> Row
     @Environment(\.displayScale) private var scale
     @State private var window = 0..<32
@@ -190,7 +223,7 @@ private struct CommandSettingsViewport<Item, Row: View>: View {
         let line = 1 / max(1, scale)
         let stride = SettingsRowsLayout.rowHeight + line
         let range = window.clamped(to: 0..<items.count)
-        let totalHeight = CGFloat(items.count) * stride - line
+        let totalHeight = CGFloat(items.count) * stride - (showsLastDivider ? 0 : line)
         // Nearby rows retain their slots across ordinary scrolling. When a slot
         // wraps, only its command-specific editor and recorder are replaced.
         let slotCount = max(64, range.count)
@@ -198,7 +231,7 @@ private struct CommandSettingsViewport<Item, Row: View>: View {
         VStack(spacing: 0) {
             Color.clear.frame(height: min(totalHeight, CGFloat(range.lowerBound) * stride)).accessibilityHidden(true)
             ForEach(slots, id: \.id) { slot in
-                row(items[slot.index]).frame(height: slot.index == items.count - 1 ? stride - line : stride)
+                row(items[slot.index]).frame(height: slot.index == items.count - 1 && !showsLastDivider ? stride - line : stride)
             }
             Color.clear.frame(height: max(0, totalHeight - CGFloat(range.upperBound) * stride))
                 .accessibilityHidden(true)
@@ -270,7 +303,9 @@ private struct CommandSettingsListRow<Icon: View>: View, Equatable {
             if showsDivider { CommandSettingsListDivider() }
         }
         .onChange(of: revealRequest, initial: true) { _, request in
-            if let disclosure, let item = disclosure.revealItem, request?.itemID == item.id {
+            guard let disclosure, let request else { return }
+            let identity = (commandIdentity.base as? CommandID)?.rawValue ?? commandIdentity.base as? String
+            if request.itemID == disclosure.revealItem?.id || request.command?.id.rawValue == identity && identity != nil {
                 disclosure.isExpanded.wrappedValue = true
             }
         }
@@ -289,5 +324,29 @@ extension CommandSettingsEntry {
                   isEnabled: isEnabled,
                   setShortcut: { model.setShortcut(commandID.rawValue, value: $0) },
                   icon: icon, perform: perform, help: help, menu: menu, renderRevision: renderRevision)
+    }
+}
+
+/// Some extensions expose preferences without a list for every Launcher command.
+struct ContextualCommandSettings: View {
+    let model: Model
+    let command: SettingsRevealRequest.Command
+    @StateObject private var observation: ViewObservation
+
+    init(model: Model, command: SettingsRevealRequest.Command) {
+        self.model = model
+        self.command = command
+        _observation = StateObject(wrappedValue: ViewObservation([
+            ViewObservation.changes(model.$aliases), ViewObservation.changes(model.$bindings)
+        ]))
+    }
+
+    var body: some View {
+        CommandSettingsList(items: [command.id], id: \.rawValue) { id in
+            CommandSettingsEntry(title: command.title, model: model, commandID: id, aliasKey: command.aliasKey) {
+                SettingsIcon(symbol: command.symbol, artwork: ModuleArtwork.command(id, settingsPage: command.page,
+                             moduleID: model.launcherModules?.moduleOwningCommand(id)))
+            }
+        }
     }
 }

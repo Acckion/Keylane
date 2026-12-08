@@ -21,6 +21,7 @@ final class Model: ObservableObject {
         .appendingPathComponent("Keylane/data.sqlite")
     @Published var error = ""
     @Published var settingsPage = "applications"
+    @Published private(set) var settingsCommandReveal: SettingsRevealRequest?
     @Published private(set) var applicationSettingsPath: String?
     @Published var appearance = UserDefaults.standard.string(forKey: "appearance") ?? "system" { didSet { UserDefaults.standard.set(appearance, forKey: "appearance") } }
     @Published var placement = UserDefaults.standard.string(forKey: "placement") ?? "activeScreen" { didSet { UserDefaults.standard.set(placement, forKey: "placement") } }
@@ -364,11 +365,21 @@ final class Model: ObservableObject {
         }
     }
     func openSettings(page: String? = nil) {
+        settingsCommandReveal = nil
         applicationSettingsPath = nil
         if let page { settingsPage = page }
         (NSApp.delegate as? Delegate)?.showSettings()
     }
+    func openCommandSettings(_ entry: Entry, destination: CommandSettingsDestination) {
+        applicationSettingsPath = nil
+        settingsPage = destination.commandPage
+        settingsCommandReveal = .init(command: .init(page: destination.commandPage, id: entry.commandID,
+                                                     title: entry.name, symbol: entry.symbol, aliasKey: destination.aliasKey))
+        (NSApp.delegate as? Delegate)?.showSettings()
+    }
+
     func openApplicationCommandSettings(path: String) {
+        settingsCommandReveal = nil
         applicationSettingsPath = path
         settingsPage = "applications"
         (NSApp.delegate as? Delegate)?.showSettings()
@@ -516,7 +527,11 @@ final class Model: ObservableObject {
         scanStatus = "正在扫描…"; discovery.configure(roots: roots, excluded: excluded, customDepth: applicationCustomDepth == 3 ? 3 : nil)
     }
     func addRoot() { let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; if panel.runModal() == .OK, let url = panel.url, !roots.contains(url.path) { roots.append(url.path); reloadCatalog() } }
-    func setAlias(_ id: String, value: String) { aliases[id] = value.trimmingCharacters(in: .whitespacesAndNewlines); UserDefaults.standard.set(aliases, forKey: "aliases") }
+    func setAlias(_ id: String, value: String) {
+        let alias = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        aliases[id] = alias.isEmpty ? nil : alias
+        UserDefaults.standard.set(aliases, forKey: "aliases")
+    }
     func perform(_ entry: Entry) {
         guard let fallbackQuery = entry.fallbackQuery else {
             runCommand(entry.commandID, origin: .search, usageKey: entry.id)

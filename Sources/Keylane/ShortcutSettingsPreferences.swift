@@ -9,6 +9,7 @@ extension DynamicCommandSettings {
         title: KeyPath<Item, String>,
         commandID: KeyPath<Item, String>,
         aliasKey: KeyPath<Item, String>? = nil,
+        settingsPage: String? = nil,
         updates: @escaping () -> [AnyPublisher<Void, Never>],
         entry: @escaping (Item, Model) -> CommandSettingsEntry<Icon>
     ) {
@@ -27,11 +28,12 @@ extension DynamicCommandSettings {
             guard !visible.isEmpty else { return nil }
             return { showsColumns in
                 guard let model else { return AnyView(EmptyView()) }
-                return AnyView(CommandSettingsList(items: visible, id: \.id, showsColumns: showsColumns, showsBackground: false) {
+                return AnyView(CommandSettingsList(items: visible, id: \.id, showsColumns: showsColumns, showsBackground: false,
+                                                   revealID: { $0[keyPath: commandID] }) {
                     entry($0, model)
                 })
             }
-        })
+        }, settingsPage: settingsPage)
     }
 }
 
