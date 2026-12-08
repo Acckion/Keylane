@@ -120,6 +120,7 @@ struct Launcher: View {
     @State private var actionSelectionID: String?
     @State private var menuContext: LauncherPagePresentation.ActionContext?
     @State private var focusToken = 0
+    @State private var rootQuerySelection: SearchFieldSelectionRequest?
     @State private var submenuPath: [String] = []
     @State private var argumentTarget: LauncherAction.ArgumentForm?
     @State private var argumentText = ""
@@ -710,6 +711,7 @@ struct Launcher: View {
     private func updatePresentation(visible: Bool) {
         let wasVisible = launcherVisible
         let current = model.pageID
+        if !visible || current != .root { rootQuerySelection = nil }
         if !visible || current != .root { cancelRootScriptArguments() }
         let activation = moduleActivation
         let previousActivation = presentedModuleActivation
@@ -764,6 +766,7 @@ struct Launcher: View {
             if current == .root {
                 model.query = mainSearchQuery
                 model.compactExpanded = mainSearchExpanded
+                if visible, !mainSearchQuery.isEmpty { rootQuerySelection = .init(query: mainSearchQuery) }
             } else if !isOpeningExistingDraft {
                 model.query = restoredQuery ?? ""
             }
@@ -870,7 +873,8 @@ struct Launcher: View {
                                 navigateWhileTyping: page?.navigateWhileTyping ?? false,
                                 spaceAtEnd: model.pageID == .root ? { ScriptCommandsModule.focusArguments(forAlias: $0, model: model) } : nil,
                                 insertEmoji: openInlineEmoji,
-                                tab: model.pageID == .root ? openQuickAI : nil)
+                                tab: model.pageID == .root ? openQuickAI : nil,
+                                selectionRequest: model.pageID == .root ? rootQuerySelection : nil)
                         .frame(height: 30)
                 case .none:
                     Spacer(minLength: 0)
