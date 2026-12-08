@@ -930,7 +930,7 @@ struct Launcher: View {
                     }
                     if index == 5 && model.query.isEmpty { sectionHeader("其他") }
                 }
-                ResultListButton(id: row.commandID, fileDrag: fileDragSource(row), action: {
+                ResultListButton(id: row.commandID, lightweightClick: model.pageID == .root, fileDrag: fileDragSource(row), action: {
                     activateResult(row.commandID, selectOnly: showsFileResults)
                 }) {
                     if row.id == "calculator" {

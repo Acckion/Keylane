@@ -30,11 +30,11 @@ func click(_ point: NSPoint) {
     }
     pump()
 }
-func show(scale: CGFloat) -> LauncherGlassHostView {
+func show(scale: CGFloat, lightweight: Bool) -> LauncherGlassHostView {
     let content = VStack(spacing: 0) {
         TextField("合成搜索", text: .constant("weixin")).textFieldStyle(.plain).padding(15).frame(height: 70)
         ForEach(0..<5) { index in
-            ResultListButton(id: index, disabled: index == 3,
+            ResultListButton(id: index, disabled: index == 3, lightweightClick: lightweight,
                 fileDrag: index == 2 ? .init(id: index, select: {}, prepare: { _ in counts.preparations += 1 }) : nil,
                 action: { counts.rows[index] += 1 }) {
                 ResultListRow(selected: index == 0, layout: .root) {
@@ -64,8 +64,8 @@ func show(scale: CGFloat) -> LauncherGlassHostView {
            "launcher host accepts inactive clicks without background dragging at \(scale)")
     return backing
 }
-for scale: CGFloat in [0.9, 1, 1.1] {
-    let backing = show(scale: scale)
+for (scale, lightweight): (CGFloat, Bool) in [(1, false), (0.9, true), (1, true), (1.1, true)] {
+    let backing = show(scale: scale, lightweight: lightweight)
     for index in 0..<5 {
         let marker = descendants(backing).first { $0.identifier?.rawValue == "row\(index)" }!
         let rect = marker.convert(marker.bounds, to: nil)
@@ -73,10 +73,10 @@ for scale: CGFloat in [0.9, 1, 1.1] {
         for x: CGFloat in [3, 25, 85, 180, 300, 500, 736] {
             let point = NSPoint(x: rect.minX + x * scale, y: rect.midY)
             let hit = backing.hitTest(backing.convert(point, from: nil))
-            if index < 3 {
+            if index < 3 && (!lightweight || index == 2) {
                 expect(hit is ResultFileDragView && hit?.acceptsFirstMouse(for: nil) == true && hit?.mouseDownCanMoveWindow == false,
                        "row \(index) native receiver includes x=\(x) at \(scale)")
-            } else { expect(!(hit is ResultFileDragView), "disabled row has no active native receiver") }
+            } else { expect(hit != nil && !(hit is ResultFileDragView), "command and disabled rows use no native drag receiver") }
             let before = counts.rows
             click(point)
             let expected = before.enumerated().map { $0.element + ($0.offset == index && index < 3 ? 1 : 0) }
@@ -115,7 +115,12 @@ let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
 app.postEvent(NSEvent(cgEvent: scroll)!, atStart: true)
 expect(app.nextEvent(matching: .scrollWheel, until: Date().addingTimeInterval(0.2), inMode: .default, dequeue: true) != nil,
        "fixture dequeues its own local scroll event")
-expect(backing.hitTest(backing.convert(point, from: nil)) is ResultFileDragView,
-       "scroll events retain a native receiver inside the row")
+let fileMarker = descendants(backing).first { $0.identifier?.rawValue == "row2" }!
+let fileRect = fileMarker.convert(fileMarker.bounds, to: nil)
+expect(backing.hitTest(backing.convert(.init(x: fileRect.midX, y: fileRect.midY), from: nil)) is ResultFileDragView,
+       "file row keeps its native receiver for scrolling")
+let commandHit = backing.hitTest(backing.convert(point, from: nil))
+expect(commandHit != nil && !(commandHit is ResultFileDragView),
+       "command row stays inside the launcher hit region without a native drag receiver")
 window.close()
 print("LAUNCHER_CLICK_UI_PASS: no user app opened, no global input or foreground activation")
