@@ -2,20 +2,7 @@ import AppKit
 import KeylaneCore
 import SwiftUI
 
-struct CommandSettingsDestination {
-    let extensionPage: String
-    let commandPage: String
-    let aliasKey: String
-}
-
-struct CommandActionEditor {
-    enum Kind { case shortcut, alias }
-
-    static let configureActionID = "configure-command"
-    let kind: Kind
-    let entry: Entry
-    let aliasKey: String
-
+extension CommandActionEditor {
     var title: String { kind == .shortcut ? "更新快捷键" : "更新别名" }
     var height: CGFloat { kind == .shortcut ? 366 : 174 }
 

@@ -37,16 +37,6 @@ extension DynamicCommandSettings {
     }
 }
 
-class SettingsSearchControls: ObservableObject {
-    @Published var query = ""
-    @Published var searchPresented = false
-
-    func dismissSearch() {
-        query = ""
-        searchPresented = false
-    }
-}
-
 final class ShortcutSettingsControls: SettingsSearchControls {
     @Published var category: String?
 }

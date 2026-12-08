@@ -281,6 +281,7 @@ enum BuiltinLauncherModules {
               subtitle: file.matchesContent ? "正文匹配" : nil)
     }
 
+    static let fileSearchModuleID = ModuleID(rawValue: "keylane.files")
     static let fileSearchPage = PageID(rawValue: "Files")
 
     private static func files(_ model: Model) -> LauncherModule {
@@ -344,7 +345,7 @@ enum BuiltinLauncherModules {
             }
         }, primaryTitle: { $0.rankingKind == .command ? "在 Finder 中打开位置" : nil },
         actions: { [weak model] entry in model.map { fileActions(entry, model: $0) } })
-        return .init(id: .init(rawValue: "keylane.files"), commands: [
+        return .init(id: fileSearchModuleID, commands: [
             command("file-search", "搜索文件", "Spotlight", "doc.text.magnifyingglass",
                     ["File Search", "Spotlight"], destination: .page(page), settings: "files",
                     permission: permission, acceptsFallbackQuery: true),

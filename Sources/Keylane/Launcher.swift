@@ -61,6 +61,7 @@ struct Launcher: View {
     @StateObject private var observation: ViewObservation
     @StateObject private var modifiers = LauncherModifiers()
     @State private var selection = LauncherResultSelection()
+    @State private var lastHighlightedResultID: CommandID?
     @State private var selectionQuery = ""
     @State private var pageRevision = 0
     @State private var presentation = LauncherPagePresentation()
@@ -187,8 +188,15 @@ struct Launcher: View {
         selection.selectDefault(firstSelectable(rows))
     }
 
+    private var holdingPreviousFileList: Bool {
+        guard model.pageID == .root, !model.query.isEmpty, model.searchesFilesHere,
+              model.fileSearch.isSearching || model.fileSearch.lastPublishedQuery != model.query,
+              let previous = model.lastDisplayedRootMatch else { return false }
+        return previous.query != model.query
+    }
+
     private func activateResult(_ id: CommandID, selectOnly: Bool = false) {
-        guard selectionIsCurrent, let row = rows.first(where: { $0.commandID == id }) else { return }
+        guard !holdingPreviousFileList, selectionIsCurrent, let row = rows.first(where: { $0.commandID == id }) else { return }
         if rootScriptArguments != nil { model.scripts.cancelRootArguments() }
         selection.id = id
         if !selectOnly { performRootEntry(row) }
@@ -203,16 +211,50 @@ struct Launcher: View {
         let compactMode = model.windowMode == "compact"
         let scale = model.interfaceScale
         let split = compactSurface && model.isCompact
+        let isRoot = model.pageID == .root && launcherVisible
+        let waiting = results.isEmpty && !model.query.isEmpty && (model.rootSearchPending ||
+            (model.searchesFilesHere && (model.fileSearch.isSearching || model.fileSearch.lastPublishedQuery != model.query)))
+        let preview = isRoot && (waiting || holdingPreviousFileList || (compactMode && compactSurface && model.query.isEmpty))
+        let previous = preview && !model.query.isEmpty ? model.lastDisplayedRootMatch : nil
+        let displayRows = preview ? (previous?.rows ?? model.rootSuggestions) : results
+        let showingFiles = showsFileResults && launcherVisible
+        let fileQueryPending = (isRoot || showingFiles) && model.searchesFilesHere &&
+            (model.fileSearch.isSearching || model.fileSearch.lastPublishedQuery != model.query)
+        let showingPriorFiles = showingFiles && model.fileSearch.lastPublishedQuery != model.query
+        let displayIndex: Int?
+        if preview {
+            displayIndex = previous.flatMap { prior in
+                lastHighlightedResultID.flatMap { id in prior.rows.firstIndex { $0.commandID == id } }
+            } ?? displayRows.indices.first
+        } else if (showingFiles || isRoot), fileQueryPending, selectedIndex == nil {
+            displayIndex = lastHighlightedResultID.flatMap { id in results.firstIndex { $0.commandID == id } } ?? results.indices.first
+        } else if (isRoot || showingFiles) && (!selectionIsCurrent || selection.id == nil), firstSelectable(results) != nil {
+            displayIndex = results.indices.first
+        } else {
+            displayIndex = selectedIndex
+        }
+        let rootRow = (isRoot || showingFiles) ? displayIndex.map { displayRows[$0] } : nil
         return ZStack(alignment: .top) {
             Group {
                 if let target = argumentTarget { argumentEditor(target) }
+                else if model.pageID == .root && launcherVisible {
+                    rootCommandList(displayRows, selectedIndex: displayIndex,
+                                    previewQuery: preview ? (previous?.query ?? "") : nil)
+                        .frame(height: VisualStyle.launcherExpandedHeight, alignment: .top)
+                        .opacity(compactSurface ? 0 : 1)
+                        .allowsHitTesting(!preview && !compactSurface)
+                        .accessibilityHidden(preview || compactSurface)
+                }
                 else if compactSurface { Color.clear }
                 else {
                     if showsFileResults {
                         ResultDetailLayout(hasResults: !results.isEmpty) {
-                            commandList(results, selectedIndex: selectedIndex)
+                            commandList(results, selectedIndex: displayIndex,
+                                        previewQuery: fileQueryPending ? model.fileSearch.lastPublishedQuery : nil)
+                                .allowsHitTesting(!showingPriorFiles)
+                                .accessibilityHidden(showingPriorFiles)
                         } detail: {
-                            FileSearchDetail(url: selectedIndex.map { URL(fileURLWithPath: results[$0].id) })
+                            FileSearchDetail(url: displayIndex.map { URL(fileURLWithPath: results[$0].id) })
                         } emptyState: {
                             if model.fileSearch.isSearching {
                                 Text(showsRecentFiles ? "正在载入最近使用的文件…" : "正在搜索文件…")
@@ -230,8 +272,6 @@ struct Launcher: View {
                                 }
                             }
                         }
-                    } else if model.pageID == .root {
-                        rootCommandList(results, selectedIndex: selectedIndex).frame(height: VisualStyle.launcherExpandedHeight, alignment: .top)
                     } else if let page, let content = page.content {
                         Group {
                             switch page.contentPlacement {
@@ -277,7 +317,7 @@ struct Launcher: View {
             } }
             if actions || appMenu || filterOpen { Color.clear.contentShape(Rectangle()).onTapGesture { closeMenus() } }
             if resize.showsFooter {
-                footer.frame(maxHeight: .infinity, alignment: .bottom)
+                footer(rootRow: rootRow, preview: preview || (rootRow?.detail == "File" && fileQueryPending)).frame(maxHeight: .infinity, alignment: .bottom)
                     .launcherViewportBottom(resize)
                     .launcherFrameFade(resize)
             }
@@ -371,10 +411,13 @@ struct Launcher: View {
             }
             if rootScriptArguments == nil {
                 pageMenuShortcuts
-                ForEach(0..<min(10, results.count), id: \.self) { index in
+                ForEach(0..<(preview ? 0 : min(10, results.count)), id: \.self) { index in
                     Button("") { activateResult(results[index].commandID) }.keyboardShortcut(KeyEquivalent(Character(String((index + 1) % 10))), modifiers: .command).hidden().accessibilityHidden(true)
                 }
             }
+        }
+        .onChange(of: rootRow?.commandID, initial: true) { _, id in
+            if !preview { lastHighlightedResultID = id }
         }
         .onChange(of: firstSelectable(results), initial: true) { _, first in
             if selectionIsCurrent { selection.selectDefault(first) }
@@ -897,8 +940,8 @@ struct Launcher: View {
             }
         } else if let filter = page?.typeFilter { filter(filterBinding) }
     }
-    @ViewBuilder private func rootCommandList(_ results: [Entry], selectedIndex: Int?) -> some View {
-        let list = commandList(results, selectedIndex: selectedIndex)
+    @ViewBuilder private func rootCommandList(_ results: [Entry], selectedIndex: Int?, previewQuery: String?) -> some View {
+        let list = commandList(results, selectedIndex: selectedIndex, previewQuery: previewQuery)
         if let recorder = LauncherFrameTimingRecorder.enabled {
             list.onAppear {
                 if let now = recorder.phaseStart() { recorder.interval(.listAppeared, from: now, to: now) }
@@ -908,11 +951,12 @@ struct Launcher: View {
         }
     }
 
-    private func commandList(_ results: [Entry], selectedIndex: Int?) -> some View {
-        SelectableResultList(selection: selectedIndex.map { results[$0].commandID },
-                             query: model.query, firstResult: results.first?.commandID,
+    private func commandList(_ results: [Entry], selectedIndex: Int?, previewQuery: String? = nil) -> some View {
+        let displayedQuery = previewQuery ?? model.query
+        return SelectableResultList(selection: selectedIndex.map { results[$0].commandID },
+                             query: displayedQuery, firstResult: results.first?.commandID,
                              revealInitialSelection: true) {
-            if results.isEmpty && !showsFileResults && !model.rootSearchPending {
+            if results.isEmpty && previewQuery == nil && !showsFileResults && !model.rootSearchPending {
                 ResultDetailEmptyState(message: FileSearchLocation.typedURL(model.query) != nil
                     && model.fileSearch.lastPublishedQuery == model.query
                     ? model.fileSearchStatus : "试试应用名称、拼音或计算表达式")
@@ -927,19 +971,19 @@ struct Launcher: View {
                     if index == 0 || results[index - 1].detail != "File" { sectionHeader("文件") }
                 } else {
                     if index == 0 || results[index - 1].id == "calculator" {
-                        sectionHeader(row.isFallback ? "备选命令" : model.query.isEmpty ? "建议" : "搜索结果")
+                        sectionHeader(row.isFallback ? "备选命令" : displayedQuery.isEmpty ? "建议" : "搜索结果")
                     }
-                    if index == 5 && model.query.isEmpty { sectionHeader("其他") }
+                    if index == 5 && displayedQuery.isEmpty { sectionHeader("其他") }
                 }
-                ResultListButton(id: row.commandID, fileDrag: fileDragSource(row), action: {
+                ResultListButton(id: row.commandID, lightweightClick: model.pageID == .root, fileDrag: fileDragSource(row), action: {
                     activateResult(row.commandID, selectOnly: showsFileResults)
                 }) {
                     if row.id == "calculator" {
-                        CalculatorResultCard(expression: model.query, result: row.name, selected: index == selectedIndex, conversionDetail: row.detail == "回车复制结果" ? nil : row.detail)
+                        CalculatorResultCard(expression: displayedQuery, result: row.name, selected: index == selectedIndex, conversionDetail: row.detail == "回车复制结果" ? nil : row.detail)
                     } else if showsFileResults {
-                        fileResultRow(row, selected: index == selectedIndex)
+                        fileResultRow(row, selected: index == selectedIndex, query: displayedQuery)
                     } else {
-                        resultRow(row, index: index, selected: index == selectedIndex)
+                        resultRow(row, index: index, selected: index == selectedIndex, query: displayedQuery)
                     }
                 }
                     .contextMenu {
@@ -959,20 +1003,20 @@ struct Launcher: View {
     private func fileDragSource(_ row: Entry) -> ResultFileDrag? {
         guard row.detail == "File" else { return nil }
         return ResultFileDrag(id: AnyHashable(row.commandID), select: { activateResult(row.commandID, selectOnly: true) }) { completion in
-            guard selectionIsCurrent, rows.contains(where: { $0.commandID == row.commandID }) else { completion(nil); return }
+            guard !holdingPreviousFileList, selectionIsCurrent, rows.contains(where: { $0.commandID == row.commandID }) else { completion(nil); return }
             do { completion(try model.fileSearch.prepareFileDrag(URL(fileURLWithPath: row.id))) }
             catch { model.fileActionFeedback(error.localizedDescription, style: .failure); completion(nil) }
         }
     }
     private func sectionHeader(_ title: String) -> some View { Text(title).font(VisualStyle.sectionText).foregroundStyle(.secondary).padding(.leading, 14).padding(.top, 5).padding(.bottom, 5).frame(height: 26) }
-    private func fileResultRow(_ row: Entry, selected: Bool) -> some View {
+    private func fileResultRow(_ row: Entry, selected: Bool, query: String) -> some View {
         let url = URL(fileURLWithPath: row.id)
         let isFolder = row.isDirectory
         return ResultListRow(selected: selected, height: isFolder || row.subtitle != nil ? 48 : 40) {
             WorkspaceItemIcon(path: row.id, fallbackSymbol: isFolder ? "folder" : "doc")
         } content: {
             VStack(alignment: .leading, spacing: 3) {
-                HighlightedResultText(text: row.name, query: model.query)
+                HighlightedResultText(text: row.name, query: query)
                     .font(VisualStyle.rowText).lineLimit(1).truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let subtitle = row.subtitle {
@@ -986,7 +1030,7 @@ struct Launcher: View {
             }
         }.help(url.path)
     }
-    private func resultRow(_ row: Entry, index: Int, selected: Bool) -> some View {
+    private func resultRow(_ row: Entry, index: Int, selected: Bool, query: String) -> some View {
         let recorder = LauncherFrameTimingRecorder.enabled
         let start = recorder?.phaseStart()
         defer { if let start { recorder?.interval(.rowConstruction, from: start, to: CACurrentMediaTime()) } }
@@ -1012,7 +1056,7 @@ struct Launcher: View {
             }
         } content: {
             HStack(spacing: ResultListRowLayout.root.horizontalInset) {
-                HighlightedResultText(text: row.name, query: model.query).font(VisualStyle.rowText).lineLimit(1).truncationMode(.middle)
+                HighlightedResultText(text: row.name, query: query).font(VisualStyle.rowText).lineLimit(1).truncationMode(.middle)
                 if let subtitle = row.subtitle, !subtitle.isEmpty {
                     Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -1065,16 +1109,16 @@ struct Launcher: View {
     private static let footerMenuWidth = LauncherActionListPanel.width
     private static let footerMinimumGap: CGFloat = 24
 
-    private var footer: some View {
+    private func footer(rootRow: Entry?, preview: Bool) -> some View {
         GlassEffectContainer(spacing: 8) {
             HStack(alignment: .bottom, spacing: 0) {
-                expandingControl(application: true)
+                expandingControl(application: true, rootRow: rootRow, preview: preview)
                 Spacer(minLength: Self.footerMinimumGap)
-                expandingControl(application: false)
+                expandingControl(application: false, rootRow: rootRow, preview: preview)
             }
         }.padding(.horizontal, VisualStyle.launcherEdgeInset).padding(.bottom, VisualStyle.launcherEdgeInset)
     }
-    private func expandingControl(application: Bool) -> some View {
+    private func expandingControl(application: Bool, rootRow: Entry?, preview: Bool) -> some View {
         let conversation = page?.contentPlacement == .conversation
         let secondary = page?.badge != nil
         let badgeTitle = page?.badgeTitle?() ?? page?.badge?.title ?? ""
@@ -1085,10 +1129,12 @@ struct Launcher: View {
             : feedback.map { LauncherFooterFeedbackLabel.width(for: $0.label) }
                 ?? (secondary ? min(420, SecondaryPageBadge.width(for: badgeTitle)) : 36)
         let showsActions = rootScriptArguments == nil && (page?.contentPlacement != .form || !rootMenuItems(applicationMenu: false).isEmpty)
-        let actionBar = LauncherFooterActionBar(title: primaryTitle,
+        let rootResults = (model.pageID == .root || showsFileResults) && argumentTarget == nil && rootScriptArguments == nil
+        let actionBar = LauncherFooterActionBar(title: primaryTitle(for: rootResults ? rootRow : selectedEntry),
             keys: (page?.returnBindings.primary ?? .plain).shortcut.launcherKeycaps,
-            enabled: primaryActionEnabled, showsActions: showsActions,
-            perform: { run() }, showActions: { toggleMenu(application: false) })
+            enabled: rootResults ? rootRow.map { preview || $0.detail != "File" || !model.fileSearch.isSearching } ?? false : primaryActionEnabled,
+            acceptsPrimaryInput: !preview, showsActions: showsActions,
+            perform: { if !preview { run() } }, showActions: { toggleMenu(application: false) })
         let actionWidth = conversation ? VisualStyle.launcherControlDiameter : actionBar.width
         let rightWidth = actions ? Self.footerMenuWidth : actionWidth
         let availableApplicationWidth = VisualStyle.launcherWidth - 2 * VisualStyle.launcherEdgeInset
@@ -1408,12 +1454,12 @@ struct Launcher: View {
         return page?.primaryEnabled?() != false
     }
 
-    private var primaryTitle: String {
+    private func primaryTitle(for presentedRow: Entry?) -> String {
         if argumentTarget != nil { return "启动新实例" }
         if rootScriptArguments != nil { return "运行脚本" }
         if let snapshot = pageActionSnapshot { return snapshot.footerTitle ?? snapshot.primary.title }
         if let title = page?.primaryTitle?() { return title }
-        if let row = selectedEntry {
+        if let row = presentedRow {
             if row.isFallback { return "运行备选命令" }
             if let title = model.launcherModules?.primaryTitle(for: row) { return title }
             if row.id == "calculator" { return "复制结果" }
@@ -1481,7 +1527,7 @@ struct Launcher: View {
             return
         }
         // An explicit Return may arrive before the asynchronous list. Resolve the current query only.
-        if model.pageID == .root, !actions, !appMenu, model.rootSearchPending {
+        if model.pageID == .root, !actions, !appMenu, model.rootSearchPending || holdingPreviousFileList {
             let current = model.commands
             if let row = selection.selectPendingReturnTarget(
                 in: current, query: model.query, selectionQuery: &selectionQuery, identifiedBy: \.commandID,

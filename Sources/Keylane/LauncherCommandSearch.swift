@@ -146,6 +146,17 @@ final class LauncherCommandSearch {
     private var generation: UInt64 = 0
     private var pending: Input?
     private var worker: Task<Void, Never>?
+    // Presentation only. Execution and keyboard selection always use the current query.
+    private var suggestionRows: [(entry: Entry, owner: ModuleID?)] = []
+    private(set) var lastDisplayedMatch: (query: String, rows: [Entry])?
+    func clearDisplayedMatch() { lastDisplayedMatch = nil }
+
+    var suggestions: [Entry] { suggestionRows.map(\.entry) }
+    func discardSuggestions() {
+        clearDisplayedMatch()
+        suggestionRows.removeAll()
+        if cached?.input.query.isEmpty == true { cached = nil }
+    }
     var isPending: Bool { pending != nil }
 
     func cancelPending() {
@@ -157,6 +168,8 @@ final class LauncherCommandSearch {
 
     func invalidate(module: ModuleID? = nil) {
         cancelPending()
+        if let module { suggestionRows.removeAll { $0.owner == module || $0.owner == nil } }
+        else { suggestionRows.removeAll(); clearDisplayedMatch() }
         cached = nil
         if let module { state.ranked = state.ranked.filter { $0.value.owner != module } }
         else { state.ranked.removeAll(); state.input = nil }
@@ -209,7 +222,19 @@ final class LauncherCommandSearch {
                         snapshotMeasured: ((TimeInterval) -> Void)? = nil,
                         updated: @escaping () -> Void) -> [Entry] {
         if pending != nil, pending != input { cancelPending() }
-        if let rows = cachedRows(input, registry) { return rows }
+        if input.query.isEmpty { clearDisplayedMatch() }
+        if let rows = cachedRows(input, registry) {
+            // A new command batch can arrive before the file provider answers the same edit.
+            // Let the presentation keep its last complete list until the file section is ready.
+            if !input.allowsFallback, let previous = lastDisplayedMatch, previous.query != input.query,
+               previous.rows.contains(where: { $0.detail == "File" }),
+               !rows.contains(where: { $0.detail == "File" }) { return rows }
+            if input.page == .root, input.namespace == nil, !input.query.isEmpty,
+               !rows.isEmpty || input.allowsFallback {
+                lastDisplayedMatch = (input.query, rows)
+            }
+            return rows
+        }
         guard pending == nil else { return [] }
         pending = input
         let token = generation
@@ -255,6 +280,10 @@ final class LauncherCommandSearch {
             }
         } else {
             grouped = ordered.filter { $0.rankingKind != .file } + ordered.filter { $0.rankingKind == .file }
+        }
+        if input.page == .root && input.namespace == nil && input.query.isEmpty {
+            suggestionRows = grouped.lazy.filter { $0.rankingKind != .file && !$0.isFallback }
+                .prefix(5).map { ($0, state.ranked[$0.id]?.owner) }
         }
         cached = (input, now, grouped)
         return grouped
