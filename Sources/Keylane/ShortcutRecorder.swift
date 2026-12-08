@@ -4,17 +4,54 @@ import KeylaneCore
 
 struct ShortcutRecorder: View {
     enum Presentation {
-        case popover, inline
+        case popover, inline, launcherMenu
     }
 
     enum Appearance { case standard, hoverOnly }
+
+    struct LauncherMenu {
+        var save: (Shortcut?) throws -> Void
+        var back: () -> Void
+
+        func cancel(cleanup: () -> Void) {
+            close(cleanup: cleanup)
+            back()
+        }
+
+        // A dismissed launcher is not a confirmation, even with a locked
+        // candidate or a second-step conflict confirmation on screen.
+        func close(cleanup: () -> Void) { cleanup() }
+
+        static func handleKeyDown(_ event: NSEvent, hasModifiers: Bool,
+                                  cancel: () -> Void, confirm: () -> Void,
+                                  clear: () -> Void, record: () -> Void) -> NSEvent? {
+            switch LauncherShortcutRecordingKey(key: event.keyCode, hasModifiers: hasModifiers, isRepeat: event.isARepeat) {
+            case .cancel: cancel()
+            case .confirm: confirm()
+            case .clear: clear()
+            case .record: record()
+            case .consumeRepeat: break
+            }
+            return nil // Do not deliver recording key-downs to Launcher actions.
+        }
+
+        func submit(_ draft: Shortcut?, prepare: () -> Void, finish: () -> Void, failed: (Error) -> Void) {
+            prepare()
+            do { try save(draft) }
+            catch { failed(error); return }
+            finish()
+            back()
+        }
+    }
 
     let shortcut: Shortcut?
     var title = "快捷键"
     var icon: () -> AnyView = { AnyView(Image(systemName: "keyboard")) }
     var presentation: Presentation = .popover
     var appearance: Appearance = .standard
-    let changed: (Shortcut?) -> Void
+    var launcherMenu: LauncherMenu? = nil
+    var changed: (Shortcut?) -> Void = { _ in }
+    @State private var saveError: String?
     @StateObject private var map = ShortcutMapController()
     @State private var confirming: [ShortcutMapEntry]?
     @State private var checking = false
@@ -43,16 +80,20 @@ struct ShortcutRecorder: View {
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .launcherHidden)) { _ in finish() }
+            case .launcherMenu:
+                recordingPanel
+                    .task { start() }
+                    .onReceive(NotificationCenter.default.publisher(for: .launcherHidden)) { _ in closeRecording() }
             }
         }
-        .onChange(of: draft) { _, _ in confirming = nil }
+        .onChange(of: draft) { _, _ in confirming = nil; saveError = nil }
         .onChange(of: conflictCandidate) { _, candidate in
             guard recording, !checking else { return }
             if candidate == nil { map.stop() }
             else { map.load(conflictTarget) }
         }
         .onChange(of: recording) { _, active in if !active { finish() } }
-        .onDisappear { finish() }
+        .onDisappear { closeRecording() }
     }
 
     private var popoverPresentation: Binding<Bool> {
@@ -123,31 +164,58 @@ struct ShortcutRecorder: View {
 
     private var recordingPanel: some View {
         VStack(spacing: 0) {
-            switch capture.phase {
-            case .idle:
-                ShortcutRecorderExamples()
-            case .capturing:
-                Keycaps(keys: capture.liveKeycaps)
-                    .scaleEffect(1.2)
-                    .frame(maxWidth: .infinity, minHeight: ShortcutRecorderExamples.contentHeight)
-            case .locked:
-                lockedKeys
+            if presentation == .launcherMenu {
+                ScrollView {
+                    recordingContent
+                    if let saveError {
+                        Text(saveError).font(.caption).foregroundStyle(.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16).padding(.bottom, 8)
+                            .accessibilityAddTraits(.updatesFrequently)
+                    }
+                }
+                .defaultScrollAnchor(.center, for: .alignment)
+            } else {
+                recordingContent
             }
             Divider()
             HStack(spacing: 8) {
                 icon().frame(width: 20, height: 20).accessibilityHidden(true)
                 Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                Spacer(minLength: 12)
-                Button(checking ? "检查中…" : confirming != nil ? "仍然绑定" : "关闭", action: confirmOrClose)
-                    .buttonStyle(.plain).disabled(checking || capture.phase == .locked && draft?.isValid == false)
-                Keycap(text: "Esc")
-                if capture.phase != .capturing || capture.singleDeadline != nil {
-                    Text("或").font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                if presentation == .launcherMenu {
+                    Button("返回", action: cancelLauncherEditor).buttonStyle(.plain)
+                    Keycap(text: "Esc")
+                    Button(checking ? "检查中…" : confirming != nil ? "仍然绑定" : "保存", action: confirmOrClose)
+                        .buttonStyle(.plain)
+                        .disabled(checking || (capture.phase == .capturing && capture.singleDeadline == nil)
+                                  || (capture.phase == .locked && draft?.isValid == false))
                     Keycap(text: "↩")
+                } else {
+                    Button(checking ? "检查中…" : confirming != nil ? "仍然绑定" : "关闭", action: confirmOrClose)
+                        .buttonStyle(.plain).disabled(checking || capture.phase == .locked && draft?.isValid == false)
+                    Keycap(text: "Esc")
+                    if capture.phase != .capturing || capture.singleDeadline != nil {
+                        Text("或").font(.caption).foregroundStyle(.secondary)
+                        Keycap(text: "↩")
+                    }
                 }
             }.padding(14)
         }
-        .frame(width: 350)
+        .frame(width: presentation == .launcherMenu ? LauncherActionListPanel.width : 350)
+    }
+
+    @ViewBuilder private var recordingContent: some View {
+        switch capture.phase {
+        case .idle:
+            ShortcutRecorderExamples()
+        case .capturing:
+            Keycaps(keys: capture.liveKeycaps)
+                .scaleEffect(1.2)
+                .frame(maxWidth: .infinity, minHeight: ShortcutRecorderExamples.contentHeight)
+        case .locked:
+            lockedKeys
+        }
     }
 
     private var lockedKeys: some View {
@@ -178,7 +246,7 @@ struct ShortcutRecorder: View {
                     }
                 }
                 if confirming != nil {
-                    Text("再按一次 Esc 或 Enter 以确认绑定。").font(.caption).foregroundStyle(.orange)
+                    Text(presentation == .launcherMenu ? "再按一次 Enter 以确认绑定。" : "再按一次 Esc 或 Enter 以确认绑定。").font(.caption).foregroundStyle(.orange)
                 }
             } else {
                 Text("已清除快捷键").font(.callout).foregroundStyle(.secondary)
@@ -237,13 +305,14 @@ struct ShortcutRecorder: View {
         guard !recording else { return }
         capture = ShortcutRecordingInput(existing: shortcut)
         confirming = nil
+        saveError = nil
         conflictTarget = ShortcutMapController.previousApplication
         (NSApp.delegate as? Delegate)?.shortcuts.suspend(); recording = true
         if presentation == .popover { popoverVisible = true }
         resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.willResignActiveNotification,
                                                                  object: NSApp, queue: .main) { _ in
             if presentation == .popover { _ = confirmOutsideClick() }
-            else { finish() }
+            else { closeRecording() }
         }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -254,19 +323,28 @@ struct ShortcutRecorder: View {
                 return event
             }
             if event.type == .keyUp { capture.ordinaryKeyUp(UInt32(event.keyCode)); return event }
+            let record = {
+                pendingSingle?.cancel()
+                capture.ordinaryKeyDown(Shortcut(event: event, physicalFn: physicalFn))
+            }
+            if presentation == .launcherMenu {
+                return LauncherMenu.handleKeyDown(event, hasModifiers: !modifiers.isEmpty || physicalFn,
+                                                  cancel: cancelLauncherEditor, confirm: confirmOrClose,
+                                                  clear: clearRecording, record: record)
+            }
             if event.isARepeat { return nil }
             if modifiers.isEmpty && !physicalFn {
                 if event.keyCode == 53 || event.keyCode == 36 { confirmOrClose(); return nil }
-                if event.keyCode == 51 || event.keyCode == 117 {
-                    pendingSingle?.cancel()
-                    capture.replace(nil)
-                    return nil
-                }
+                if event.keyCode == 51 || event.keyCode == 117 { clearRecording(); return nil }
             }
-            pendingSingle?.cancel()
-            capture.ordinaryKeyDown(Shortcut(event: event, physicalFn: physicalFn))
+            record()
             return nil
         }
+    }
+
+    private func clearRecording() {
+        pendingSingle?.cancel()
+        capture.replace(nil)
     }
 
     private func scheduleSingleLock() {
@@ -281,10 +359,12 @@ struct ShortcutRecorder: View {
     }
 
     private func confirmOrClose() {
+        guard presentation != .launcherMenu || !checking else { return }
         pendingSingle?.cancel()
         capture.completePendingSingle()
-        if capture.phase == .capturing { finish() }
-        else { commitDraft() }
+        if capture.phase == .capturing {
+            if presentation != .launcherMenu { finish() }
+        } else { commitDraft() }
     }
 
     /// Return whether to consume the click while a candidate is still being
@@ -301,10 +381,14 @@ struct ShortcutRecorder: View {
 
     private func commitDraft(allowConflictOverride: Bool = true) {
         guard !checking else { return }
-        guard hasChange else { finish(); return }
-        guard let value = draft else { finish(); changed(nil); return }
+        guard hasChange else {
+            if presentation == .launcherMenu { cancelLauncherEditor() }
+            else { finish() }
+            return
+        }
+        guard let value = draft else { saveDraft(nil); return }
         guard value.isValid else { return }
-        if value.gesture != nil || value.usesFn { finish(); changed(value); return }
+        if value.gesture != nil || value.usesFn { saveDraft(value); return }
         checking = true
         map.load(conflictTarget) {
             checking = false
@@ -325,12 +409,42 @@ struct ShortcutRecorder: View {
                 }
                 return
             }
-            finish()
-            changed(value)
+            saveDraft(value)
         }
     }
 
-    private func finish() {
+    private func closeRecording() {
+        if let launcherMenu { launcherMenu.close { finish() } }
+        else { finish() }
+    }
+
+    private func cancelLauncherEditor() {
+        launcherMenu?.cancel { finish() }
+    }
+
+    private func saveDraft(_ value: Shortcut?) {
+        guard let launcherMenu else {
+            finish()
+            changed(value)
+            return
+        }
+        // Re-enable registration synchronously before attempting the write.
+        // apply() only stages specs while suspended, so saving before this
+        // point could persist a key whose registration actually fails.
+        let manager = (NSApp.delegate as? Delegate)?.shortcuts
+        launcherMenu.submit(value, prepare: {
+            do { try manager?.resume() }
+            catch { (NSApp.delegate as? Delegate)?.model.error = error.localizedDescription }
+        }, finish: {
+            finish(resumeShortcuts: false)
+        }, failed: { error in
+            manager?.suspend()
+            saveError = error.localizedDescription
+            confirming = nil
+        })
+    }
+
+    private func finish(resumeShortcuts: Bool = true) {
         guard recording || monitor != nil || resignObserver != nil else { return }
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
@@ -342,7 +456,9 @@ struct ShortcutRecorder: View {
         if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil
         recording = false
         popoverVisible = false
-        do { try (NSApp.delegate as? Delegate)?.shortcuts.resume() }
-        catch { (NSApp.delegate as? Delegate)?.model.error = error.localizedDescription }
+        if resumeShortcuts {
+            do { try (NSApp.delegate as? Delegate)?.shortcuts.resume() }
+            catch { (NSApp.delegate as? Delegate)?.model.error = error.localizedDescription }
+        }
     }
 }

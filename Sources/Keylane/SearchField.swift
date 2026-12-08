@@ -1,6 +1,16 @@
 import AppKit
 import SwiftUI
 
+struct SearchFieldSelectionRequest {
+    let id = UUID()
+    let query: String
+
+    func selection(for current: String, focused: Bool, composing: Bool) -> TextSelection? {
+        guard focused, !composing, !current.isEmpty, current.utf16.elementsEqual(query.utf16) else { return nil }
+        return TextSelection(range: current.startIndex..<current.endIndex)
+    }
+}
+
 /// Standard SwiftUI text input owns the field editor and IME lifecycle.
 /// Never copy model text into an active NSTextField or select its text on every render.
 struct SearchField: View {
@@ -19,12 +29,13 @@ struct SearchField: View {
     var spaceAtEnd: ((String) -> Bool)? = nil
     var insertEmoji: ((NSRange) -> Bool)? = nil
     var tab: ((String) -> Bool)? = nil
-    var selectAllToken: UUID? = nil
+    var selectionRequest: SearchFieldSelectionRequest? = nil
     @State private var tabMonitor: Any?
     @State private var appliedSelectionToken: UUID?
+    @State private var selection: TextSelection?
     @FocusState private var focused: Bool
     var body: some View {
-        TextField(placeholder, text: $text)
+        TextField(placeholder, text: $text, selection: $selection)
             .textFieldStyle(.plain)
             .font(.system(size: compact ? 14 : 19))
             // The native editor draws the standard-size line one point higher while focused.
@@ -74,25 +85,20 @@ struct SearchField: View {
                 if let tabMonitor { NSEvent.removeMonitor(tabMonitor) }
                 tabMonitor = nil
             }
-            .task(id: "\(focusToken):\(wantsFocus):\(selectAllToken?.uuidString ?? "")") {
-                let restored = text
+            .task(id: "\(focusToken):\(wantsFocus):\(selectionRequest?.id.uuidString ?? "")") {
                 await Task.yield()
                 guard !Task.isCancelled else { return }
+                let composing = selectionRequest != nil && Self.isComposing
                 focused = wantsFocus
-                guard let selectAllToken, appliedSelectionToken != selectAllToken,
-                      wantsFocus, !restored.isEmpty else { return }
-                appliedSelectionToken = selectAllToken
-                // SwiftUI can replace or update the field editor after the page changes.
-                for _ in 0..<6 {
-                    await Task.yield()
-                    guard !Task.isCancelled, focused, text == restored, !Self.isComposing else { return }
-                    if let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
-                       editor.isFieldEditor, editor.string == restored {
-                        editor.setSelectedRange(NSRange(location: 0, length: restored.utf16.count))
-                        return
-                    }
-                    try? await Task.sleep(for: .milliseconds(8))
-                }
+                guard let selectionRequest, appliedSelectionToken != selectionRequest.id else { return }
+                appliedSelectionToken = selectionRequest.id
+                guard wantsFocus else { return }
+                // Only the binding owned by this field can change its selection.
+                await Task.yield()
+                guard !Task.isCancelled,
+                      let range = selectionRequest.selection(for: text, focused: focused,
+                                                             composing: composing || Self.isComposing) else { return }
+                selection = range
             }
     }
     private func updateTabMonitor() {

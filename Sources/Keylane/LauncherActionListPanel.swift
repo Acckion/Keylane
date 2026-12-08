@@ -5,6 +5,7 @@ import SwiftUI
 struct LauncherActionListPanel: View {
     static let width: CGFloat = 345
     let title: String
+    var back: (() -> Void)? = nil
     let items: [LauncherAction]
     let selectedID: String?
     @Binding var query: String
@@ -25,7 +26,7 @@ struct LauncherActionListPanel: View {
         return min(320, CGFloat(items.count * 39 + breaks * 9))
     }
     var body: some View {
-        LauncherActionMenuPanel(title: title) {
+        LauncherActionMenuPanel(title: title, back: back) {
             if items.isEmpty {
                 Text("没有匹配的操作").font(.caption).foregroundStyle(.secondary).padding(16)
             } else {

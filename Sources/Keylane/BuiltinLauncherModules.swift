@@ -125,7 +125,7 @@ enum BuiltinLauncherModules {
                                  openedFromHotkeys = true
                                  model?.openPage(ShortcutKeyboardPage.pageID, origin: .menu)
                              })
-                         }) {
+                         }, commandRevealSearch: category) {
                              ShortcutSettingsPreferences(model: $0, selection: category)
                          },
                          settingsPage(model, "menu-bar", "菜单栏", "menubar.rectangle", "选择各模块在菜单栏中显示的项目。", 70) {
@@ -281,6 +281,7 @@ enum BuiltinLauncherModules {
               subtitle: file.matchesContent ? "正文匹配" : nil)
     }
 
+    static let fileSearchModuleID = ModuleID(rawValue: "keylane.files")
     static let fileSearchPage = PageID(rawValue: "Files")
 
     private static func files(_ model: Model) -> LauncherModule {
@@ -344,7 +345,7 @@ enum BuiltinLauncherModules {
             }
         }, primaryTitle: { $0.rankingKind == .command ? "在 Finder 中打开位置" : nil },
         actions: { [weak model] entry in model.map { fileActions(entry, model: $0) } })
-        return .init(id: .init(rawValue: "keylane.files"), commands: [
+        return .init(id: fileSearchModuleID, commands: [
             command("file-search", "搜索文件", "Spotlight", "doc.text.magnifyingglass",
                     ["File Search", "Spotlight"], destination: .page(page), settings: "files",
                     permission: permission, acceptsFallbackQuery: true),
@@ -632,9 +633,10 @@ enum BuiltinLauncherModules {
 
     private static func settingsPage<Content: View>(_ model: Model, _ id: String, _ title: String, _ symbol: String,
                                      _ subtitle: String, _ order: Int, titlebar: SettingsTitlebarContribution? = nil,
-                                     trailingToolbar: (() -> AnyView)? = nil, loading: AnyPublisher<Bool, Never>? = nil,
+                                     trailingToolbar: (() -> AnyView)? = nil, commandRevealSearch: SettingsSearchControls? = nil,
+                                     loading: AnyPublisher<Bool, Never>? = nil,
                                      content: @escaping (Model) -> Content) -> LauncherSettingsPage {
-        .init(id: id, title: title, symbol: symbol, subtitle: subtitle, order: order, items: SettingsItem.all.filter { $0.page == id } + (id == "general" ? [ThemeModule.settingsItem] : []), titlebar: titlebar, trailingToolbar: trailingToolbar, loading: loading) { [weak model] in
+        .init(id: id, title: title, symbol: symbol, subtitle: subtitle, order: order, items: SettingsItem.all.filter { $0.page == id } + (id == "general" ? [ThemeModule.settingsItem] : []), titlebar: titlebar, trailingToolbar: trailingToolbar, commandRevealSearch: commandRevealSearch, loading: loading) { [weak model] in
             guard let model else { return AnyView(EmptyView()) }
             return AnyView(content(model))
         }

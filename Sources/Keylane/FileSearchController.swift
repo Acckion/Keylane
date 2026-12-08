@@ -1068,6 +1068,7 @@ final class FileSearchController: ObservableObject {
             let truncated = ordered.count >= 200
             DispatchQueue.main.async {
                 guard let self, !latest.isCancelled, self.mergeVersion == ticket, self.currentQuery == query else { return }
+                guard resolved || !best.isEmpty else { return }
                 var rows = best
                 if self.lastPublishedQuery == query {
                     let byID = Dictionary(uniqueKeysWithValues: best.map { ($0.id, $0) })

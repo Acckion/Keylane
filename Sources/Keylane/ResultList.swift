@@ -95,6 +95,7 @@ struct ResultListButton<ID: Hashable, Label: View>: View {
     @Environment(\.isEnabled) private var isEnabled
     let id: ID
     var disabled = false
+    var lightweightClick = false
     var fileDrag: ResultFileDrag? = nil
     let action: () -> Void
     @ViewBuilder let label: () -> Label
@@ -105,9 +106,10 @@ struct ResultListButton<ID: Hashable, Label: View>: View {
                 .contentShape(.interaction, Rectangle())
         }
             .buttonStyle(.plain)
+            .allowsWindowActivationEvents(lightweightClick ? true : nil)
             .disabled(disabled)
             .overlay {
-                if !disabled && isEnabled {
+                if !disabled && isEnabled && (!lightweightClick || fileDrag != nil) {
                     // The native receiver owns the entire row, including empty
                     // space. It also accepts the first click in an inactive panel.
                     ResultFileDragSurface(source: fileDrag, click: action).accessibilityHidden(true)
