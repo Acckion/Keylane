@@ -141,7 +141,8 @@ struct CommandSettingsList<Item, ID: Hashable, Icon: View>: View {
     var showsBackground = true
     var usesFixedRowHeights = true
     var disclosure: ((Item) -> CommandSettingsDisclosure?)? = nil
-    var revealID: ((Item) -> String)? = nil
+    /// Required when the row identity is not the Launcher command ID.
+    var revealCommandID: KeyPath<Item, String>? = nil
     let entry: (Item) -> CommandSettingsEntry<Icon>
     @Environment(\.settingsRevealRequest) private var revealRequest
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
@@ -160,7 +161,7 @@ struct CommandSettingsList<Item, ID: Hashable, Icon: View>: View {
     }
 
     private func commandID(for item: Item) -> String? {
-        if let revealID { return revealID(item) }
+        if let revealCommandID { return item[keyPath: revealCommandID] }
         let identity = item[keyPath: id]
         return (identity as? CommandID)?.rawValue ?? identity as? String
     }
@@ -220,7 +221,9 @@ struct CommandSettingsList<Item, ID: Hashable, Icon: View>: View {
 
     @ViewBuilder private func row(_ item: Item, lastID: ID?) -> some View {
         let identity = item[keyPath: id]
-        let row = CommandSettingsListRow(entry: entry(item), commandIdentity: AnyHashable(identity), showsDivider: identity != lastID, disclosure: disclosure?(item))
+        let row = CommandSettingsListRow(entry: entry(item), commandIdentity: AnyHashable(identity),
+                                         revealCommandID: commandID(for: item), showsDivider: identity != lastID,
+                                         disclosure: disclosure?(item))
         if let item = row.disclosure?.revealItem { row.settingsAnchor(item) }
         else if disclosure == nil, row.entry.renderRevision != nil { row.equatable() }
         else { row }
@@ -284,13 +287,14 @@ struct CommandSettingsEmptyState: View {
 private struct CommandSettingsListRow<Icon: View>: View, Equatable {
     let entry: CommandSettingsEntry<Icon>
     let commandIdentity: AnyHashable
+    let revealCommandID: String?
     let showsDivider: Bool
     @Environment(\.settingsRevealRequest) private var revealRequest
     let disclosure: CommandSettingsDisclosure?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         guard let revision = lhs.entry.renderRevision else { return false }
-        return lhs.commandIdentity == rhs.commandIdentity && revision == rhs.entry.renderRevision && lhs.showsDivider == rhs.showsDivider
+        return lhs.commandIdentity == rhs.commandIdentity && lhs.revealCommandID == rhs.revealCommandID && revision == rhs.entry.renderRevision && lhs.showsDivider == rhs.showsDivider
     }
 
     var body: some View {
@@ -319,8 +323,8 @@ private struct CommandSettingsListRow<Icon: View>: View, Equatable {
         }
         .onChange(of: revealRequest, initial: true) { _, request in
             guard let disclosure, let request else { return }
-            let identity = (commandIdentity.base as? CommandID)?.rawValue ?? commandIdentity.base as? String
-            if request.itemID == disclosure.revealItem?.id || request.command?.id.rawValue == identity && identity != nil {
+            if request.itemID == disclosure.revealItem?.id
+                || (revealCommandID != nil && request.command?.id.rawValue == revealCommandID) {
                 disclosure.isExpanded.wrappedValue = true
             }
         }

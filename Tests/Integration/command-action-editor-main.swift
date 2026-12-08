@@ -134,15 +134,19 @@ private final class RevealFixtureState: ObservableObject {
     var mountedRows = Set<String>()
 }
 private struct HiddenRevealFixture: View {
+    struct Row: Identifiable {
+        let id = UUID()
+        let commandID: String
+    }
     @ObservedObject var state: RevealFixtureState
-    let rows = (0..<180).map { "synthetic.row.\($0)" }
+    let rows = (0..<180).map { Row(commandID: "synthetic.row.\($0)") }
 
     var body: some View {
         ScrollView {
-            CommandSettingsList(items: rows, id: \.self, showsColumns: true) { id in
-                CommandSettingsEntry(title: id, alias: .constant(""), shortcut: nil,
+            CommandSettingsList(items: rows, id: \.id, showsColumns: true, revealCommandID: \.commandID) { row in
+                CommandSettingsEntry(title: row.commandID, alias: .constant(""), shortcut: nil,
                                      isEnabled: .constant(true), setShortcut: { _ in }) {
-                    Color.clear.onAppear { state.mountedRows.insert(id) }
+                    Color.clear.onAppear { state.mountedRows.insert(row.commandID) }
                 }
             }
             .environment(\.settingsRevealRequest, state.target)
@@ -175,7 +179,7 @@ let farRow = SettingsRevealRequest.Command(page: "synthetic", id: .init(rawValue
 driveHiddenReveal(.init(command: farRow))
 precondition(hiddenRevealState.mountedRows.contains(farRow.id.rawValue))
 driveHiddenReveal(.init(command: farRow))
-print("PASS hidden native list materializes a distant row and acknowledges each reveal for highlighting")
+print("PASS hidden native UUID list locates by its distinct command ID and acknowledges each reveal")
 
 private struct HiddenPageRevealFixture: View {
     @ObservedObject var state: RevealFixtureState
@@ -222,3 +226,89 @@ hiddenPageState.target = absent
 driveHiddenPage { pageFallbacks.contains(absent.occurrence) }
 precondition(pageFallbacks == [absent.occurrence])
 print("PASS original lazy list mounts a distant row and actual settings container only shows fallback for an absent row")
+
+private final class QuicklinkRevealEvidence {
+    var rows = Set<UUID>()
+    var fallbacks = Set<UUID>()
+}
+private struct HiddenQuicklinkRevealFixture: View {
+    @ObservedObject var state: SettingsWindowState
+    let page: LauncherSettingsPage
+    let evidence: QuicklinkRevealEvidence
+
+    var body: some View {
+        SettingsPageContainer(pageID: page.id, title: "", symbol: "link", subtitle: "",
+                              target: state.commandReveal?.command?.page == page.id ? state.commandReveal : nil,
+                              showsHeader: false, headerScrolledAway: .constant(false),
+                              commandFallback: { request in
+            AnyView(Text("unexpected fallback").onAppear { evidence.fallbacks.insert(request.occurrence) })
+        }, content: page.content)
+        .onPreferenceChange(SettingsCommandRowPresence.self) { evidence.rows = $0 }
+        .frame(width: 680, height: 270)
+    }
+}
+
+try fixtureModel.quicklinks.save(.init(id: "quicklink:review-target", title: "Target Link", template: "https://example.invalid/target"))
+try fixtureModel.quicklinks.save(.init(id: "quicklink:review-unrelated", title: "Unrelated Link", template: "https://example.invalid/unrelated"))
+let linkID = CommandID(rawValue: "quicklink:review-target")
+let linkEntry = Entry(id: linkID.rawValue, commandID: linkID, name: "Target Link", detail: "", symbol: "link")
+let linkDestination = registry.commandSettingsDestination(for: linkEntry)!
+precondition(linkDestination.commandPage == "links")
+let linksPage = registry.settingsCatalog.page(linkDestination.commandPage)!
+let linksSearch = linksPage.commandRevealSearch!
+private let linkWindowState = SettingsWindowState(model: fixtureModel)
+private let linkEvidence = QuicklinkRevealEvidence()
+private let linkHost = NSHostingView(rootView: HiddenQuicklinkRevealFixture(state: linkWindowState,
+                                                                          page: linksPage, evidence: linkEvidence))
+hiddenRevealWindow.contentView = linkHost
+func driveLinkUI(_ predicate: () -> Bool) {
+    let deadline = Date.now.addingTimeInterval(2)
+    while Date.now < deadline && !predicate() {
+        linkHost.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date.now.addingTimeInterval(0.03))
+    }
+    precondition(!hiddenRevealWindow.isVisible && !hiddenRevealWindow.isKeyWindow && predicate())
+}
+func excludeTargetLink() {
+    linksSearch.query = "Unrelated"
+    precondition(fixtureModel.quicklinks.library.search(linksSearch.query).map(\.id) == ["quicklink:review-unrelated"])
+}
+func revealTargetLink() -> SettingsRevealRequest {
+    let items = fixtureModel.commandConfigurationActions(for: linkEntry, destination: linkDestination)
+    precondition(items.first { $0.id == CommandActionEditor.configureActionID }!.submenu!.items
+        .first { $0.id == "open-command-settings" }!.invoke())
+    let request = fixtureModel.settingsCommandReveal!
+    precondition(linksSearch.query.isEmpty && request.command?.id == linkID)
+    driveLinkUI { linkEvidence.rows.contains(request.occurrence) }
+    precondition(!linkEvidence.fallbacks.contains(request.occurrence))
+    return request
+}
+
+fixtureModel.openSettings(page: "links")
+excludeTargetLink()
+let sameLink = revealTargetLink()
+excludeTargetLink()
+precondition(fixtureModel.settingsCommandReveal == nil)
+driveLinkUI { !linkEvidence.rows.contains(sameLink.occurrence) }
+let repeatedLink = revealTargetLink()
+precondition(sameLink.occurrence != repeatedLink.occurrence)
+excludeTargetLink()
+fixtureModel.openSettings(page: "keylane.system")
+systemSearch.query = "Bluetooth"
+let crossPageLink = revealTargetLink()
+precondition(crossPageLink.occurrence != repeatedLink.occurrence && systemSearch.query == "Bluetooth")
+precondition(linkEvidence.fallbacks.isEmpty)
+print("PASS actual Quicklinks rows survive excluded-filter same-page, repeated and cross-page reveals; new user search resumes without fallback")
+
+
+let manageLinksID = CommandID(rawValue: "manage-quicklinks")
+let manageLinks = Entry(id: manageLinksID.rawValue, commandID: manageLinksID, name: "Manage Quicklinks", detail: "", symbol: "link")
+let manageLinksDestination = registry.commandSettingsDestination(for: manageLinks)!
+let manageLinksAction = fixtureModel.commandConfigurationActions(for: manageLinks, destination: manageLinksDestination)
+    .first { $0.id == CommandActionEditor.configureActionID }!.submenu!.items
+    .first { $0.id == "open-command-settings" }!
+precondition(manageLinksAction.invoke())
+let manageReveal = fixtureModel.settingsCommandReveal!
+driveLinkUI { linkEvidence.fallbacks.contains(manageReveal.occurrence) }
+precondition(!linkEvidence.rows.contains(manageReveal.occurrence))
+print("PASS Quicklinks management command with no native list row still receives the contextual fallback")

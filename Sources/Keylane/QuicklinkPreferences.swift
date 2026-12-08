@@ -7,11 +7,12 @@ struct QuicklinkPreferences: View {
     @StateObject private var observation: ViewObservation
     @State private var pendingRemoval: Quicklink?
     @State private var failure: String?
-    @State private var filter = ""
+    @ObservedObject var search: SettingsSearchControls
 
-    init(model: Model, controller: QuicklinksController) {
+    init(model: Model, controller: QuicklinksController, search: SettingsSearchControls) {
         self.model = model
         self.controller = controller
+        self.search = search
         _observation = StateObject(wrappedValue: ViewObservation([
             ViewObservation.changes(model.$aliases), ViewObservation.changes(model.$bindings),
             ViewObservation.changes(model.$disabledCommands)
@@ -36,7 +37,7 @@ struct QuicklinkPreferences: View {
                 SettingsSectionTitle(title: "快捷链接")
                 SettingsGroup {
                     HStack {
-                        SettingsSearchField(text: $filter, placeholder: "查找快捷链接…")
+                        SettingsSearchField(text: $search.query, placeholder: "查找快捷链接…")
                         if let legacy = controller.legacyTemplate,
                            !controller.links.contains(where: { $0.template == legacy }) {
                             Button("恢复旧链接…") {
@@ -82,7 +83,7 @@ struct QuicklinkPreferences: View {
     }
 
     private var filtered: [Quicklink] {
-        controller.library.search(filter, aliases: model.aliases)
+        controller.library.search(search.query, aliases: model.aliases)
     }
 }
 

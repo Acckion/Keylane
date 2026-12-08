@@ -29,7 +29,7 @@ extension DynamicCommandSettings {
             return { showsColumns in
                 guard let model else { return AnyView(EmptyView()) }
                 return AnyView(CommandSettingsList(items: visible, id: \.id, showsColumns: showsColumns, showsBackground: false,
-                                                   revealID: { $0[keyPath: commandID] }) {
+                                                   revealCommandID: commandID) {
                     entry($0, model)
                 })
             }

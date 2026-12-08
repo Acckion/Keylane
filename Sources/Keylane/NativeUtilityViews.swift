@@ -77,7 +77,7 @@ struct SystemShortcutsPreferences: View {
     }
 
     private func shortcutList(_ shortcuts: [SystemShortcut]) -> some View {
-        CommandSettingsList(items: shortcuts, id: \.id, emptyMessage: "没有匹配的快捷指令", revealID: { $0.commandID }) {
+        CommandSettingsList(items: shortcuts, id: \.id, emptyMessage: "没有匹配的快捷指令", revealCommandID: \.commandID) {
             $0.commandSettingsEntry(model: model, controller: controller)
         }
     }

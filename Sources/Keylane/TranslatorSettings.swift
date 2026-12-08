@@ -81,7 +81,7 @@ struct TranslatorSettings: View {
                 SettingsActionRow(title: "创建翻译命令", actionTitle: "创建命令") { editing = TranslateCommand() }
             }
             if !controller.preferences.commands.isEmpty {
-                CommandSettingsList(items: controller.preferences.commands, id: \.id, revealID: { $0.commandID }) { item in
+                CommandSettingsList(items: controller.preferences.commands, id: \.id, revealCommandID: \.commandID) { item in
                     customEntry(item)
                 }
             }

@@ -21,7 +21,10 @@ final class Model: ObservableObject {
         .appendingPathComponent("Keylane/data.sqlite")
     @Published var error = ""
     @Published var settingsPage = "applications"
-    @Published private(set) var settingsCommandReveal: SettingsRevealRequest?
+    @Published private(set) var settingsCommandReveal: SettingsRevealRequest? {
+        didSet { if settingsCommandReveal == nil { commandRevealSearchChanges = nil } }
+    }
+    private var commandRevealSearchChanges: AnyCancellable?
     @Published private(set) var applicationSettingsPath: String?
     @Published var appearance = UserDefaults.standard.string(forKey: "appearance") ?? "system" { didSet { UserDefaults.standard.set(appearance, forKey: "appearance") } }
     @Published var placement = UserDefaults.standard.string(forKey: "placement") ?? "activeScreen" { didSet { UserDefaults.standard.set(placement, forKey: "placement") } }
@@ -374,11 +377,21 @@ final class Model: ObservableObject {
     func openCommandSettings(_ entry: Entry, destination: CommandSettingsDestination) {
         // Clear only this destination's filter before publishing the reveal,
         // including when the page is already active or the same row is revealed again.
-        launcherModules?.settingsCatalog.page(destination.commandPage)?.commandRevealSearch?.dismissSearch()
+        commandRevealSearchChanges = nil
+        let search = launcherModules?.settingsCatalog.page(destination.commandPage)?.commandRevealSearch
+        search?.dismissSearch()
         applicationSettingsPath = nil
         settingsPage = destination.commandPage
-        settingsCommandReveal = .init(command: .init(page: destination.commandPage, id: entry.commandID,
-                                                     title: entry.name, symbol: entry.symbol, aliasKey: destination.aliasKey))
+        let request = SettingsRevealRequest(command: .init(page: destination.commandPage, id: entry.commandID,
+            title: entry.name, symbol: entry.symbol, aliasKey: destination.aliasKey))
+        settingsCommandReveal = request
+        commandRevealSearchChanges = search?.$query.dropFirst().sink { [weak self] query in
+            // New user search ends this reveal; a previously visible row must
+            // not turn into a fallback merely because it no longer matches.
+            guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  self?.settingsCommandReveal?.occurrence == request.occurrence else { return }
+            self?.settingsCommandReveal = nil
+        }
         (NSApp.delegate as? Delegate)?.showSettings()
     }
 
