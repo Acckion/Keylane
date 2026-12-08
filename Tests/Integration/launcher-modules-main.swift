@@ -1099,9 +1099,28 @@ do {
         fileReady = true
         precondition(display(old, complete: true).count == 2)
         fileReady = false
-        precondition(display(new, complete: false).isEmpty)
+        let current = display(new, complete: false)
+        precondition(!search.isPending && current.map(\.id) == ["mixed:command"])
+        var selection = LauncherResultSelection(id: .init(rawValue: "mixed:file"))
+        var selectionQuery = new
+        func pressReturn() -> String? {
+            selection.selectPendingReturnTarget(in: current, query: new, selectionQuery: &selectionQuery,
+                identifiedBy: \.commandID, canActivate: { $0.detail != "File" })?.id
+        }
+        precondition(pressReturn() == nil)
+        selection.id = .init(rawValue: "obsolete-command")
+        precondition(pressReturn() == nil)
+        selectionQuery = old
+        precondition(pressReturn() == "mixed:command" && selectionQuery == new)
         precondition(search.lastDisplayedMatch?.rows.count == 2 && search.lastDisplayedMatch?.query == old)
         precondition(display(new, complete: true).map(\.id) == ["mixed:command"])
+        search.invalidate(module: appOwner)
+        fileReady = true
+        let finished = display(new, complete: true)
+        selection.id = .init(rawValue: "mixed:file")
+        let file = selection.selectPendingReturnTarget(in: finished, query: new, selectionQuery: &selectionQuery,
+            identifiedBy: \.commandID, canActivate: { _ in fileReady })
+        precondition(search.lastDisplayedMatch?.query == new && file?.id == "mixed:file")
         search.invalidate(module: appOwner)
     }
     print("PASS mixed file section survives typing and backspace until current file results finish")

@@ -228,7 +228,7 @@ final class LauncherCommandSearch {
             // Let the presentation keep its last complete list until the file section is ready.
             if !input.allowsFallback, let previous = lastDisplayedMatch, previous.query != input.query,
                previous.rows.contains(where: { $0.detail == "File" }),
-               !rows.contains(where: { $0.detail == "File" }) { return [] }
+               !rows.contains(where: { $0.detail == "File" }) { return rows }
             if input.page == .root, input.namespace == nil, !input.query.isEmpty,
                !rows.isEmpty || input.allowsFallback {
                 lastDisplayedMatch = (input.query, rows)

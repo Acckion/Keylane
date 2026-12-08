@@ -187,8 +187,15 @@ struct Launcher: View {
         selection.selectDefault(firstSelectable(rows))
     }
 
+    private var holdingPreviousFileList: Bool {
+        guard model.pageID == .root, !model.query.isEmpty, model.searchesFilesHere,
+              model.fileSearch.isSearching || model.fileSearch.lastPublishedQuery != model.query,
+              let previous = model.lastDisplayedRootMatch else { return false }
+        return previous.query != model.query
+    }
+
     private func activateResult(_ id: CommandID, selectOnly: Bool = false) {
-        guard selectionIsCurrent, let row = rows.first(where: { $0.commandID == id }) else { return }
+        guard !holdingPreviousFileList, selectionIsCurrent, let row = rows.first(where: { $0.commandID == id }) else { return }
         if rootScriptArguments != nil { model.scripts.cancelRootArguments() }
         selection.id = id
         if !selectOnly { performRootEntry(row) }
@@ -206,7 +213,7 @@ struct Launcher: View {
         let isRoot = model.pageID == .root && launcherVisible
         let waiting = results.isEmpty && !model.query.isEmpty && (model.rootSearchPending ||
             (model.searchesFilesHere && (model.fileSearch.isSearching || model.fileSearch.lastPublishedQuery != model.query)))
-        let preview = isRoot && (waiting || (compactMode && compactSurface && model.query.isEmpty))
+        let preview = isRoot && (waiting || holdingPreviousFileList || (compactMode && compactSurface && model.query.isEmpty))
         let previous = preview && !model.query.isEmpty ? model.lastDisplayedRootMatch : nil
         let displayRows = preview ? (previous?.rows ?? model.rootSuggestions) : results
         let showingFiles = showsFileResults && launcherVisible
@@ -403,7 +410,7 @@ struct Launcher: View {
             }
             if rootScriptArguments == nil {
                 pageMenuShortcuts
-                ForEach(0..<min(10, results.count), id: \.self) { index in
+                ForEach(0..<(preview ? 0 : min(10, results.count)), id: \.self) { index in
                     Button("") { activateResult(results[index].commandID) }.keyboardShortcut(KeyEquivalent(Character(String((index + 1) % 10))), modifiers: .command).hidden().accessibilityHidden(true)
                 }
             }
@@ -995,7 +1002,7 @@ struct Launcher: View {
     private func fileDragSource(_ row: Entry) -> ResultFileDrag? {
         guard row.detail == "File" else { return nil }
         return ResultFileDrag(id: AnyHashable(row.commandID), select: { activateResult(row.commandID, selectOnly: true) }) { completion in
-            guard selectionIsCurrent, rows.contains(where: { $0.commandID == row.commandID }) else { completion(nil); return }
+            guard !holdingPreviousFileList, selectionIsCurrent, rows.contains(where: { $0.commandID == row.commandID }) else { completion(nil); return }
             do { completion(try model.fileSearch.prepareFileDrag(URL(fileURLWithPath: row.id))) }
             catch { model.fileActionFeedback(error.localizedDescription, style: .failure); completion(nil) }
         }
@@ -1495,7 +1502,7 @@ struct Launcher: View {
             return
         }
         // An explicit Return may arrive before the asynchronous list. Resolve the current query only.
-        if model.pageID == .root, !actions, !appMenu, model.rootSearchPending {
+        if model.pageID == .root, !actions, !appMenu, model.rootSearchPending || holdingPreviousFileList {
             let current = model.commands
             if let row = selection.selectPendingReturnTarget(
                 in: current, query: model.query, selectionQuery: &selectionQuery, identifiedBy: \.commandID,
