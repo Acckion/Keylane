@@ -215,7 +215,6 @@ struct Launcher: View {
                         .opacity(compactSurface ? 0 : 1)
                         .allowsHitTesting(!preview && !compactSurface)
                         .accessibilityHidden(preview || compactSurface)
-                        .disabled(preview)
                 }
                 else if compactSurface { Color.clear }
                 else {
