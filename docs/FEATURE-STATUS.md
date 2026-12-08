@@ -52,7 +52,7 @@
 | FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复和正文队列拆分已合入，查询调度待合并，安装版长期能耗待复验 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/file-search) |
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
 | FILE-02-a | 文件列表拖出复制（文件搜索、剪贴板、下载） | 已实现，待合并 | 原生手势和临时文件隔离验证；安装版拖到 Finder 待验收 | [实现与验证](LIST-FILE-DRAG.md) |
-| CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | 真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
+| CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | OCR 候选查询优化待合并；真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
 | SHOT-01 | 截图/录屏管理、OCR、搜索与文件动作 | 部分实现 | 局部事件入架修复待合并；截图列表单项更新性能优化待合并；跨应用分享、粘贴、云盘和权限验收 | [截图](SCREENSHOTS.md)、[Raycast](https://manual.raycast.com/screenshots) |
 | SHOT-02 | 截图捕获入口 | 已实现 | 核对不同捕获方式、快捷键及输出选择 | [截图](SCREENSHOTS.md) |
 | SHOT-03 | 截图标注与图片编辑 | 待核对 | 原长期计划保留，先确认编辑器现状和工具清单 | [原计划](archive/FEATURES.csv) |
@@ -450,5 +450,7 @@
 维护记录：2026-12-07，FILE-01：启动器不可见时合并索引触发的结果刷新，重新可见时查询当前索引。覆盖新增、删除及取消查询。安装版长期能耗待复测。
 
 2026-12-08，SHOT-01（`fix/screenshot-incremental-list`，待合并）。截图记录在读取元数据时缓存标准路径，单项变更只增删受影响的路径键。隔离的 2,048 项图库中，两轮各新增和删除 30 次，优化前主线程更新 P95 为 37–50 ms；优化后新增 P95 低于 0.08 ms，删除低于 0.28 ms。真实文件事件验证覆盖新增、移出、原子改名、同名重建、隐藏和恢复目录。日用动画帧率待验收。
+
+2026-12-08，CLIP-01（`fix/clipboard-ocr-candidate-index`，待合并）。旧库首次打开时建立 OCR 候选部分索引。隔离落盘库中 50,000 条文本和 2 个候选的查询缺页由 7,475 降至 7；普通文本插入 WAL 大小持平。日用读取峰值的来源待实机核对。
 
 维护记录：2026-12-08，BASE-02，`fix/launcher-glass-input`：#274 将玻璃移入 SwiftUI 后，空白处的滚轮可能在到达 Launcher 之前送给后方进程。展开窗增加按原生边界裁圆的低透明度输入底层，保留紧凑间隙；双进程系统事件对照验证加载中和加载完成均滚动前方结果列表。待合并，未安装。见 [点击与滚轮验证](LAUNCHER-CLICK-REGIONS.md)。
