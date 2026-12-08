@@ -37,14 +37,18 @@ struct SettingsCommandRowPresence: PreferenceKey {
 
 struct SettingsCommandReveal: ViewModifier {
     let request: SettingsRevealRequest
-    @Environment(\.settingsCommandDidScroll) private var didScroll
+    @Environment(\.settingsCommandScroll) private var scroll
     @Environment(\.highlightedSettingsCommand) private var highlightedCommand
 
     func body(content: Content) -> some View {
         content
             .background(Color.accentColor.opacity(highlightedCommand == request.occurrence ? 0.19 : 0),
                         in: RoundedRectangle(cornerRadius: 8))
-            .background(SettingsCommandScrollAnchor(occurrence: request.occurrence) { didScroll?.perform($0) })
+            .background {
+                if let scroll, scroll.occurrence == request.occurrence {
+                    SettingsCommandScrollAnchor(handler: scroll, kind: .row)
+                }
+            }
     }
 }
 
@@ -55,54 +59,97 @@ struct SettingsCommandEstimatedAnchor: View {
     let index: Int
     let rowHeight: CGFloat
     @Environment(\.displayScale) private var scale
+    @Environment(\.settingsCommandScroll) private var scroll
 
     var body: some View {
-        let stride = rowHeight + 1 / max(1, scale)
-        SettingsCommandScrollAnchor(occurrence: request.occurrence) { _ in }
-            .frame(width: 1, height: rowHeight)
-            .offset(y: CGFloat(index) * stride)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        if let scroll, scroll.occurrence == request.occurrence {
+            let stride = rowHeight + 1 / max(1, scale)
+            SettingsCommandScrollAnchor(handler: scroll, kind: .estimate)
+                .frame(width: 1, height: rowHeight)
+                .offset(y: CGFloat(index) * stride)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// The container owns consumption across recycled native anchors.
+final class SettingsCommandScrollSession {
+    enum AnchorKind { case estimate, row }
+
+    private(set) var occurrence: UUID?
+    private var estimated = false
+    private var completed = false
+
+    func begin(_ occurrence: UUID?) {
+        guard self.occurrence != occurrence else { return }
+        self.occurrence = occurrence
+        estimated = false
+        completed = false
+    }
+
+    func allows(_ request: UUID, kind: AnchorKind) -> Bool {
+        occurrence == request && !completed && (kind == .row || !estimated)
+    }
+
+    @discardableResult
+    func accept(_ request: UUID, kind: AnchorKind) -> Bool {
+        guard allows(request, kind: kind) else { return false }
+        switch kind {
+        case .estimate: estimated = true
+        case .row: completed = true
+        }
+        return true
+    }
+}
+
+struct SettingsCommandScrollHandler: Equatable {
+    let occurrence: UUID
+    let session: SettingsCommandScrollSession
+    let didScroll: (UUID) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.occurrence == rhs.occurrence && lhs.session === rhs.session
     }
 }
 
 /// Use the laid-out row in the native scroll view. A SwiftUI ID inside a lazy
 /// list can be unavailable when the page is first opened.
 private struct SettingsCommandScrollAnchor: NSViewRepresentable {
-    let occurrence: UUID
-    let didScroll: (UUID) -> Void
+    let handler: SettingsCommandScrollHandler
+    let kind: SettingsCommandScrollSession.AnchorKind
 
     func makeNSView(context: Context) -> AnchorView { AnchorView() }
 
     func updateNSView(_ view: AnchorView, context: Context) {
-        view.didScroll = didScroll
-        if view.occurrence != occurrence {
-            view.occurrence = occurrence
-            view.schedule()
-        }
+        let changed = view.handler != handler || view.kind != kind
+        view.handler = handler
+        view.kind = kind
+        if changed { view.schedule() }
     }
 
     final class AnchorView: NSView {
-        var occurrence: UUID?
-        var didScroll: ((UUID) -> Void)?
+        var handler: SettingsCommandScrollHandler?
+        var kind: SettingsCommandScrollSession.AnchorKind = .row
         private var pending: UUID?
-        private var completed: UUID?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); schedule() }
         override func layout() { super.layout(); schedule() }
 
         func schedule() {
-            guard let occurrence, occurrence != completed, occurrence != pending, window != nil else { return }
-            pending = occurrence
-            DispatchQueue.main.async { [weak self] in self?.scroll(occurrence) }
+            guard let handler, handler.occurrence != pending, window != nil,
+                  handler.session.allows(handler.occurrence, kind: kind) else { return }
+            pending = handler.occurrence
+            DispatchQueue.main.async { [weak self] in self?.scroll(handler) }
         }
 
-        private func scroll(_ request: UUID) {
+        private func scroll(_ queued: SettingsCommandScrollHandler) {
+            let request = queued.occurrence
             guard pending == request else { return }
             pending = nil
-            guard occurrence == request, window != nil, bounds.height > 0,
-                  let scrollView = enclosingScrollView else { return }
+            guard handler == queued, queued.session.allows(request, kind: kind),
+                  window != nil, bounds.height > 0, let scrollView = enclosingScrollView else { return }
             let clip = scrollView.contentView
             let row = convert(bounds, to: clip)
             guard row.height > 0, clip.bounds.height > 0 else { return }
@@ -113,24 +160,17 @@ private struct SettingsCommandScrollAnchor: NSViewRepresentable {
             scrollView.reflectScrolledClipView(clip)
 
             let visible = convert(bounds, to: clip).intersection(clip.bounds)
-            guard !visible.isNull, visible.height >= min(row.height, clip.bounds.height) - 1 else { return }
-            completed = request
-            didScroll?(request)
+            guard !visible.isNull, visible.height >= min(row.height, clip.bounds.height) - 1,
+                  queued.session.accept(request, kind: kind) else { return }
+            if kind == .row { handler?.didScroll(request) }
         }
     }
-}
-
-struct SettingsCommandScrollHandler: Equatable {
-    let occurrence: UUID
-    let perform: (UUID) -> Void
-
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.occurrence == rhs.occurrence }
 }
 
 extension EnvironmentValues {
     @Entry var settingsRevealRequest: SettingsRevealRequest? = nil
     @Entry var highlightedSettingsCommand: UUID? = nil
-    @Entry var settingsCommandDidScroll: SettingsCommandScrollHandler? = nil
+    @Entry var settingsCommandScroll: SettingsCommandScrollHandler? = nil
 }
 
 /// Owns the scrolling and navigation chrome for every settings destination.
@@ -168,7 +208,27 @@ struct SettingsPageContainer<Content: View>: View {
         self.commandFallback = commandFallback
     }
 
+    @State private var scrollSession = SettingsCommandScrollSession()
+    @State private var armedCommand: UUID?
     @State private var scrolledCommand: UUID?
+
+    private var commandOccurrence: UUID? { target?.command == nil ? nil : target?.occurrence }
+
+    private var scrollHandler: SettingsCommandScrollHandler? {
+        guard let armedCommand, armedCommand == commandOccurrence else { return nil }
+        return SettingsCommandScrollHandler(occurrence: armedCommand, session: scrollSession) { occurrence in
+            if scrollSession.occurrence == occurrence { scrolledCommand = occurrence }
+        }
+    }
+
+    private func armScroll(_ occurrence: UUID?) {
+        guard scrollSession.occurrence != occurrence || armedCommand != occurrence else { return }
+        scrollSession.begin(occurrence)
+        armedCommand = occurrence
+        scrolledCommand = nil
+        highlightedCommand = nil
+        resolvedCommand = nil
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -190,11 +250,7 @@ struct SettingsPageContainer<Content: View>: View {
                         content().environment(\.settingsRevealRequest, target).id(pageID)
                     }
                     .environment(\.highlightedSettingsCommand, highlightedCommand)
-                    .environment(\.settingsCommandDidScroll, target.map { request in
-                        SettingsCommandScrollHandler(occurrence: request.occurrence) { occurrence in
-                            if request.occurrence == occurrence { scrolledCommand = occurrence }
-                        }
-                    })
+                    .environment(\.settingsCommandScroll, scrollHandler)
                     .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 30)
                     .frame(maxWidth: 820).frame(maxWidth: .infinity)
                 }
@@ -205,6 +261,9 @@ struct SettingsPageContainer<Content: View>: View {
                 if target?.command == nil { proxy.scrollTo(Anchor.top, anchor: .top) }
             }
             .onPreferenceChange(SettingsCommandRowPresence.self) { availableCommandRows = $0 }
+            .onAppear { armScroll(commandOccurrence) }
+            .onDisappear { armScroll(nil) }
+            .onChange(of: commandOccurrence, initial: true) { _, occurrence in armScroll(occurrence) }
             .onChange(of: target, initial: true) { _, value in
                 if let value, value.command == nil { proxy.scrollTo(value.itemID, anchor: .center) }
             }
@@ -212,14 +271,16 @@ struct SettingsPageContainer<Content: View>: View {
                 guard let target, target.command != nil else { return }
                 // Let the extension register its existing rows before showing the contextual fallback.
                 try? await Task.sleep(for: .milliseconds(150))
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, scrollSession.occurrence == target.occurrence else { return }
                 resolvedCommand = target.occurrence
             }
             .task(id: scrolledCommand) {
-                guard let scrolledCommand else { return }
+                guard let scrolledCommand, scrollSession.occurrence == scrolledCommand else { return }
                 highlightedCommand = scrolledCommand
                 try? await Task.sleep(for: .seconds(3))
-                if !Task.isCancelled { highlightedCommand = nil }
+                if !Task.isCancelled, scrollSession.occurrence == scrolledCommand, highlightedCommand == scrolledCommand {
+                    highlightedCommand = nil
+                }
             }
         }
     }

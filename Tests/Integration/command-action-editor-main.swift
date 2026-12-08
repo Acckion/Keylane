@@ -133,6 +133,22 @@ private final class RevealFixtureState: ObservableObject {
     var acknowledged = Set<UUID>()
     var mountedRows = Set<String>()
 }
+private struct RevealRowProbe: View {
+    let id: String
+    let state: RevealFixtureState
+    @Environment(\.highlightedSettingsCommand) private var highlight
+
+    var body: some View {
+        Color.clear
+            .onAppear { state.mountedRows.insert(id) }
+            .onDisappear { state.mountedRows.remove(id) }
+            .onChange(of: highlight, initial: true) { _, occurrence in
+                if let occurrence, state.target?.command?.id.rawValue == id {
+                    state.acknowledged.insert(occurrence)
+                }
+            }
+    }
+}
 private struct HiddenRevealFixture: View {
     struct Row: Identifiable {
         let id = UUID()
@@ -142,17 +158,14 @@ private struct HiddenRevealFixture: View {
     let rows = (0..<180).map { Row(commandID: "synthetic.row.\($0)") }
 
     var body: some View {
-        ScrollView {
+        SettingsPageContainer(pageID: "synthetic", title: "", symbol: "gearshape", subtitle: "",
+                              target: state.target, showsHeader: false, headerScrolledAway: .constant(false)) {
             CommandSettingsList(items: rows, id: \.id, showsColumns: true, revealCommandID: \.commandID) { row in
                 CommandSettingsEntry(title: row.commandID, alias: .constant(""), shortcut: nil,
                                      isEnabled: .constant(true), setShortcut: { _ in }) {
-                    Color.clear.onAppear { state.mountedRows.insert(row.commandID) }
+                    RevealRowProbe(id: row.commandID, state: state).id(row.commandID)
                 }
             }
-            .environment(\.settingsRevealRequest, state.target)
-            .environment(\.settingsCommandDidScroll, state.target.map { request in
-                SettingsCommandScrollHandler(occurrence: request.occurrence) { state.acknowledged.insert($0) }
-            })
         }
         .frame(width: 680, height: 270)
     }
@@ -162,24 +175,80 @@ private let hiddenRevealHost = NSHostingView(rootView: HiddenRevealFixture(state
 let hiddenRevealWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 270),
                                   styleMask: [.borderless], backing: .buffered, defer: true)
 hiddenRevealWindow.contentView = hiddenRevealHost
-func driveHiddenReveal(_ request: SettingsRevealRequest) {
+private func pulseHiddenReveal(seconds: TimeInterval = 0.04) {
     precondition(!hiddenRevealWindow.isVisible && !hiddenRevealWindow.isKeyWindow)
-    hiddenRevealState.target = request
+    hiddenRevealHost.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date.now.addingTimeInterval(seconds))
+}
+private func awaitHiddenReveal(_ description: String, until ready: () -> Bool) {
     let deadline = Date.now.addingTimeInterval(2)
-    while Date.now < deadline && !hiddenRevealState.acknowledged.contains(request.occurrence) {
-        hiddenRevealHost.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date.now.addingTimeInterval(0.03))
+    while Date.now < deadline && !ready() { pulseHiddenReveal() }
+    precondition(ready(), description)
+}
+private func nativeScrollView(in view: NSView) -> NSScrollView? {
+    if let view = view as? NSScrollView { return view }
+    for child in view.subviews {
+        if let scroll = nativeScrollView(in: child) { return scroll }
     }
-    precondition(!hiddenRevealWindow.isVisible && !hiddenRevealWindow.isKeyWindow)
-    precondition(hiddenRevealState.acknowledged.contains(request.occurrence),
-                 "The real virtualized row must become visible before it can request highlight")
+    return nil
+}
+private func scrollHiddenList(_ scroll: NSScrollView, to y: CGFloat) -> CGFloat {
+    let clip = scroll.contentView
+    var proposed = clip.bounds
+    proposed.origin.y = y
+    let origin = clip.constrainBoundsRect(proposed).origin
+    clip.scroll(to: origin)
+    scroll.reflectScrolledClipView(clip)
+    return origin.y
+}
+private func driveHiddenReveal(_ request: SettingsRevealRequest) {
+    hiddenRevealState.target = request
+    awaitHiddenReveal("The real virtualized row must become visible before highlighting") {
+        hiddenRevealState.acknowledged.contains(request.occurrence)
+    }
 }
 let farRow = SettingsRevealRequest.Command(page: "synthetic", id: .init(rawValue: "synthetic.row.158"),
                                            title: "far row", symbol: "gearshape", aliasKey: "synthetic")
-driveHiddenReveal(.init(command: farRow))
+let firstFarReveal = SettingsRevealRequest(command: farRow)
+driveHiddenReveal(firstFarReveal)
 precondition(hiddenRevealState.mountedRows.contains(farRow.id.rawValue))
-driveHiddenReveal(.init(command: farRow))
-print("PASS hidden native UUID list locates by its distinct command ID and acknowledges each reveal")
+let hiddenScroll = nativeScrollView(in: hiddenRevealHost)!
+let centeredOrigin = hiddenScroll.contentView.bounds.origin.y
+precondition(centeredOrigin > 1_000)
+print("PASS container highlights the actual distant UUID row after its initial scroll")
+
+_ = scrollHiddenList(hiddenScroll, to: 0)
+awaitHiddenReveal("Target must recycle outside overscan") { !hiddenRevealState.mountedRows.contains(farRow.id.rawValue) }
+pulseHiddenReveal(seconds: 3.15) // The highlight timer has expired before the row returns.
+let edgeOrigin = scrollHiddenList(hiddenScroll, to: centeredOrigin + hiddenScroll.contentView.bounds.height * 0.35)
+awaitHiddenReveal("Recycled target must mount near the edge") { hiddenRevealState.mountedRows.contains(farRow.id.rawValue) }
+pulseHiddenReveal(seconds: 0.2)
+precondition(abs(hiddenScroll.contentView.bounds.origin.y - edgeOrigin) < 1.5,
+             "Recycled row recentered the already completed occurrence")
+print("PASS scrolling back to the edge after recycling does not jump")
+
+let secondFarReveal = SettingsRevealRequest(command: farRow)
+driveHiddenReveal(secondFarReveal)
+precondition(abs(hiddenScroll.contentView.bounds.origin.y - centeredOrigin) < 1.5)
+print("PASS a new occurrence for the same command centers and highlights again")
+
+let superseded = SettingsRevealRequest(command: farRow)
+let latestRow = SettingsRevealRequest.Command(page: "synthetic", id: .init(rawValue: "synthetic.row.42"),
+                                              title: "latest row", symbol: "gearshape", aliasKey: "latest")
+let latest = SettingsRevealRequest(command: latestRow)
+hiddenRevealState.target = superseded
+driveHiddenReveal(latest)
+pulseHiddenReveal(seconds: 0.2)
+precondition(!hiddenRevealState.acknowledged.contains(superseded.occurrence))
+precondition(hiddenScroll.contentView.bounds.origin.y < centeredOrigin - 1_000)
+let session = SettingsCommandScrollSession()
+session.begin(superseded.occurrence)
+precondition(session.accept(superseded.occurrence, kind: .estimate))
+session.begin(latest.occurrence)
+precondition(!session.allows(superseded.occurrence, kind: .row) && !session.accept(superseded.occurrence, kind: .row))
+precondition(session.accept(latest.occurrence, kind: .row))
+precondition(!session.allows(latest.occurrence, kind: .estimate) && !session.allows(latest.occurrence, kind: .row))
+print("PASS stale anchors cannot preempt the current request and neither anchor can scroll after its row completes")
 
 private struct HiddenPageRevealFixture: View {
     @ObservedObject var state: RevealFixtureState
