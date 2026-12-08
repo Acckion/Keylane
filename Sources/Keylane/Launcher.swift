@@ -1458,8 +1458,12 @@ struct Launcher: View {
         // An explicit Return may arrive before the asynchronous list. Resolve the current query only.
         if model.pageID == .root, !actions, !appMenu, model.rootSearchPending {
             let current = model.commands
-            let row = selection.pendingReturnTarget(in: current, selectionIsCurrent: selectionIsCurrent, identifiedBy: \.commandID)
-            if let row, row.detail != "File" || !model.fileSearch.isSearching { performRootEntry(row) }
+            if let row = selection.selectPendingReturnTarget(
+                in: current, query: model.query, selectionQuery: &selectionQuery, identifiedBy: \.commandID,
+                canActivate: { $0.detail != "File" || !model.fileSearch.isSearching }
+            ) {
+                performRootEntry(row)
+            }
             return
         }
         if (showsFileResults || selectedEntry?.detail == "File"), model.fileSearch.isSearching { return }

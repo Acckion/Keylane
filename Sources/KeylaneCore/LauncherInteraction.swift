@@ -46,10 +46,20 @@ public struct LauncherResultSelection {
         return results.firstIndex { $0[keyPath: key] == id }
     }
 
-    package func pendingReturnTarget<Item>(in results: [Item], selectionIsCurrent: Bool,
-                                         identifiedBy key: KeyPath<Item, CommandID>) -> Item? {
-        guard selectionIsCurrent, let id else { return results.first }
-        return results.first { $0[keyPath: key] == id }
+    package mutating func selectPendingReturnTarget<Item>(
+        in results: [Item], query: String, selectionQuery: inout String,
+        identifiedBy key: KeyPath<Item, CommandID>, canActivate: (Item) -> Bool
+    ) -> Item? {
+        let target: Item?
+        if selectionQuery == query, let id {
+            target = results.first { $0[keyPath: key] == id }
+        } else {
+            target = results.first
+        }
+        guard let target, canActivate(target) else { return nil }
+        selectionQuery = query
+        id = target[keyPath: key]
+        return target
     }
 
     public mutating func move<Item>(by delta: Int, in results: [Item], identifiedBy key: KeyPath<Item, CommandID>) {
