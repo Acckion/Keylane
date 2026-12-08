@@ -29,7 +29,7 @@ enum LauncherGlassMaterial {
 
 /// Keep clicks in the launcher, even when the hosting view is hit over empty
 /// content. Window dragging is handled by LauncherPanel's explicit top strip.
-final class LauncherHostingView<Content: View>: NSHostingView<Content> {
+class LauncherHostingView<Content: View>: NSHostingView<Content> {
     override func scrollWheel(with event: NSEvent) {
         if !LauncherScrollRouting.route(event, from: self) { super.scrollWheel(with: event) }
     }
@@ -74,6 +74,13 @@ final class LauncherGlassView: NSGlassEffectView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
+/// WindowServer needs ordinary backing pixels to target wheel events over
+/// the expanded SwiftUI glass. The glass itself is composited separately.
+final class LauncherInputBacking: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func accessibilityIsIgnored() -> Bool { true }
+}
+
 /// Overlay content may be clipped, but the material's optical rim must not be
 /// clipped by an enclosing layer. Compact and expanded Launcher share this host.
 final class LauncherGlassHostView: NSView {
@@ -82,6 +89,7 @@ final class LauncherGlassHostView: NSView {
     }
     lazy var glass = LauncherGlassView(frame: .zero)
     private let contentClip = NSView()
+    private let inputBacking = LauncherInputBacking()
     private let includesGlass: Bool
     private let canvasWidth: NSLayoutConstraint?
     private let canvasHeight: NSLayoutConstraint?
@@ -99,7 +107,15 @@ final class LauncherGlassHostView: NSView {
         contentClip.layer?.cornerRadius = cornerRadius(canvasWidth: canvasSize?.width)
         contentClip.layer?.cornerCurve = .continuous
         contentClip.layer?.masksToBounds = true
-        if includesGlass { addSubview(glass) }
+        if includesGlass {
+            addSubview(glass)
+        } else {
+            inputBacking.wantsLayer = true
+            inputBacking.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.025).cgColor
+            inputBacking.layer?.cornerCurve = .continuous
+            inputBacking.isHidden = true
+            addSubview(inputBacking)
+        }
         addSubview(contentClip)
         contentClip.addSubview(content)
         for child in subviews {
@@ -128,6 +144,27 @@ final class LauncherGlassHostView: NSView {
                 content.bottomAnchor.constraint(equalTo: contentClip.bottomAnchor)
             ])
         }
+        updateInputBacking(canvasWidth: canvasSize?.width)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateInputBacking(canvasWidth: canvasWidth?.constant)
+    }
+
+    private func updateInputBacking(canvasWidth: CGFloat?) {
+        guard !includesGlass else { return }
+        let radius = cornerRadius(canvasWidth: canvasWidth)
+        // Compact controls are separate capsules. Keep the gaps clear until the
+        // actual native window grows (the resize timeline merges them first).
+        let hidden = bounds.height <= radius * 2 + 0.5
+        if inputBacking.isHidden != hidden { inputBacking.isHidden = hidden }
+        if inputBacking.layer?.cornerRadius != radius {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            inputBacking.layer?.cornerRadius = radius
+            CATransaction.commit()
+        }
     }
 
     private func cornerRadius(canvasWidth: CGFloat?) -> CGFloat {
@@ -139,6 +176,7 @@ final class LauncherGlassHostView: NSView {
     func setCanvasSize(_ size: NSSize) {
         if canvasWidth?.constant != size.width {
             contentClip.layer?.cornerRadius = cornerRadius(canvasWidth: size.width)
+            updateInputBacking(canvasWidth: size.width)
         }
         if let canvasWidth, canvasWidth.constant != size.width { canvasWidth.constant = size.width }
         if let canvasHeight, canvasHeight.constant != size.height { canvasHeight.constant = size.height }

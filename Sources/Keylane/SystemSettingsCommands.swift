@@ -4,14 +4,24 @@ import SwiftUI
 
 enum SystemSettingsCommands {
     static func provider(model: Model) -> LauncherModule.Provider {
-        LauncherModule.Provider(namespace: .prefix("system-setting:"), entries: { input in
+        // Localized row metadata is identical across queries. Only favorite visibility is query-specific.
+        var localizedRows: (chinese: Bool, rows: [Entry])?
+        return LauncherModule.Provider(namespace: .prefix("system-setting:"), entries: { input in
             let hasQuery = !SystemSettingsCatalog.pageQuery(input.query).isEmpty
-            return SystemSettingsCatalog.pages.compactMap { page in
-                guard hasQuery || input.favorites.contains(page.id) else { return nil }
-                return Entry(id: page.id, commandID: .init(rawValue: page.id), name: page.title(),
-                             detail: SystemSettingsCatalog.resultKind, symbol: page.symbol, aliases: page.searchNames,
-                             rankingKind: .systemSetting)
+            if !hasQuery && input.favorites.isEmpty { return [] }
+            let languages = Locale.preferredLanguages
+            let chinese = SystemSettingsCatalog.prefersChinese(languages)
+            let rows: [Entry]
+            if let cached = localizedRows, cached.chinese == chinese { rows = cached.rows }
+            else {
+                rows = SystemSettingsCatalog.pages.map { page in
+                    Entry(id: page.id, commandID: .init(rawValue: page.id), name: page.title(languages: languages),
+                          detail: SystemSettingsCatalog.resultKind, symbol: page.symbol, aliases: page.searchNames,
+                          rankingKind: .systemSetting)
+                }
+                localizedRows = (chinese, rows)
             }
+            return hasQuery ? rows : rows.filter { input.favorites.contains($0.id) }
         }, resolve: { [weak model] id, _ in
             guard let page = SystemSettingsCatalog.pages.first(where: { $0.id == id.rawValue }) else { return nil }
             return { [weak model] in
