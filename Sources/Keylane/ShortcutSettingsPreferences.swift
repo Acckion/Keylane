@@ -260,7 +260,8 @@ struct ShortcutSettingsPreferences: View {
     @ViewBuilder private func commandList(_ content: GroupContent) -> some View {
         if let binding = content.binding {
             SettingsGroup {
-                SettingsShortcutBindingRow(title: binding.title, shortcut: model.bindings[binding.id], symbol: binding.symbol) {
+                SettingsShortcutBindingRow(title: binding.title, shortcut: model.bindings[binding.id],
+                                           symbol: binding.symbol, appearance: .hoverOnly) {
                     model.setShortcut(binding.id, value: $0)
                 }
             }

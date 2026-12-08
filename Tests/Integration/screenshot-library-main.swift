@@ -534,6 +534,8 @@ struct ScreenshotLibraryCheck {
         try await Task.sleep(for: .milliseconds(350))
         try writeImage(renamed)
         try await wait("same-name replacement delivered") { received.count == 3 }
+        try require(library.aiContextItems.filter { $0.catalogPath == renamed.standardizedFileURL.path }.count == 1,
+                    "Replacing a deleted screenshot must leave exactly one catalog entry")
         let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: staging) }

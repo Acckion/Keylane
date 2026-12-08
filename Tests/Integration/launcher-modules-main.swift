@@ -362,10 +362,11 @@ print("PASS explicit dictionary result outranks matching commands")
 let permissionSuite = "org.keylane.permission-activation-test." + UUID().uuidString
 let permissionDefaults = UserDefaults(suiteName: permissionSuite)!
 defer { permissionDefaults.removePersistentDomain(forName: permissionSuite) }
+var passiveChecks = 0
 var systemGrant = false
 var requests = 0
 var permissionResponse: ((Bool) -> Void)?
-let permission = PermissionFeature("enabled", authorization: .init(check: { systemGrant }, request: {
+let permission = PermissionFeature("enabled", authorization: .init(check: { passiveChecks += 1; return systemGrant }, request: {
     requests += 1
     permissionResponse = $0
 }, guidance: "Fixture permission"), defaults: permissionDefaults)
@@ -404,9 +405,54 @@ permissionResponse?(true)
 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 precondition(permission.enabled && requests == 2 && opened == 1)
 precondition(gated.candidates(for: permissionInput).map(\.commandID) == [gatedID])
+// A static command and a dynamic group share an OS permission.
+let sharedIDs = (0..<64).map { CommandID(rawValue: "shared-access:\($0)") }
+let sharedPermissionCatalog = try LauncherModuleRegistry(modules: [
+    .init(id: .init(rawValue: "fixture.shared-access"), commands: [
+        .init(declaration: .init(id: gatedID, title: "Static", detail: "", symbol: "lock", keywords: []),
+              permission: permission, execute: { _ in })
+    ], providers: [.init(namespace: .prefix("shared-access:"), entries: { _ in
+        sharedIDs.map { Entry(id: $0.rawValue, commandID: $0, name: "Dynamic", detail: "", symbol: "lock") }
+    }, resolve: { _, _ in nil }, permission: { _ in permission })])
+])
+let checksBefore = passiveChecks
+precondition(sharedPermissionCatalog.candidates(for: permissionInput).map(\.commandID) == [gatedID] + sharedIDs)
+precondition(passiveChecks - checksBefore == 1)
 systemGrant = false
+let revokedChecks = passiveChecks
+precondition(sharedPermissionCatalog.candidates(for: permissionInput).isEmpty && passiveChecks - revokedChecks == 1)
+precondition(sharedPermissionCatalog.resolve(gatedID, origin: .search, navigate: { _ in }) == nil)
+print("PASS shared permission: 65 candidate rows, one passive check per enumeration, immediate revocation at execution")
 permission.recheck()
 precondition(gated.resolve(gatedID, origin: .shortcut, navigate: { _ in }) == nil && !permission.enabled)
+// Reuse only the presentation result. A revoked authorization must still stop selection/hotkeys immediately.
+let expensiveKey = "expensive-scope"
+permissionDefaults.set(true, forKey: expensiveKey)
+var liveGrant = true
+var scopeChecks = 0
+let costly = PermissionFeature(expensiveKey, authorization: .init(check: { scopeChecks += 1; return liveGrant },
+    request: { $0(false) }, guidance: "fixture", reuseForSearch: true), defaults: permissionDefaults, observeImmediately: false)
+precondition(costly.availableForSearch(at: 1) && costly.availableForSearch(at: 5.9) && scopeChecks == 1)
+precondition(costly.availableForSearch(at: 6) && scopeChecks == 2)
+let item = CommandID(rawValue: "scope-probe-command")
+var ranScopeCommand = false
+let scopeRegistry = try LauncherModuleRegistry(modules: [.init(id: .init(rawValue: "scope-probe"), commands: [
+    .init(declaration: .init(id: item, title: "Scope", detail: "", symbol: "folder", keywords: []),
+          permission: costly, execute: { _ in ranScopeCommand = true })
+])], preferences: permissionDefaults)
+precondition(scopeRegistry.candidates(for: permissionInput).count == 1)
+let enumerated = scopeChecks
+precondition(scopeRegistry.candidates(for: emptyPermissionInput).count == 1 && scopeChecks == enumerated)
+liveGrant = false
+precondition(!scopeRegistry.invoke(item, origin: .shortcut, navigate: { _ in }) && !ranScopeCommand)
+precondition(scopeRegistry.candidates(for: permissionInput).isEmpty)
+liveGrant = true
+costly.activate { precondition($0) }
+precondition(scopeRegistry.candidates(for: permissionInput).count == 1)
+costly.stopObserving()
+liveGrant = false
+precondition(scopeRegistry.candidates(for: permissionInput).isEmpty)
+print("PASS display permission reuse, expiry, revocation before invoke, and lifecycle reset")
 print("PASS disabled permission commands hidden; authorization and revocation update availability")
 
 let registeredModuleID = ModuleID(rawValue: "fixture.registered")
@@ -988,6 +1034,50 @@ newRankingInput = .init(query: "Other", page: .root, aliases: [:], favorites: []
 precondition(performanceSearch.results(for: newRankingInput, registry: performanceRegistry).isEmpty)
 precondition(performanceSearch.diagnostics.scored == 2000)
 print("PASS global invalidation and query changes discard scoped scores")
+
+// Drive the same asynchronous entry point as the visible launcher with interleaved edits.
+let displaySearch = LauncherCommandSearch()
+var displayed = 0
+let beforeDisplay = ProcessInfo.processInfo.systemUptime
+precondition(displaySearch.displayResults(for: performanceInput, registry: performanceRegistry) {
+    preconditionFailure("Obsolete query published after clearing")
+}.isEmpty)
+let emptyInput = LauncherCommandSearch.Input(query: "", page: .root, aliases: [:], favorites: [], usage: [:])
+_ = displaySearch.displayResults(for: emptyInput, registry: performanceRegistry) {
+    preconditionFailure("Cleared query published after retyping")
+}
+var snapshotSeconds = 0.0
+_ = displaySearch.displayResults(for: performanceInput, registry: performanceRegistry, snapshotMeasured: {
+    precondition(Thread.isMainThread)
+    snapshotSeconds = $0
+}) { displayed += 1 }
+let submittedIn = ProcessInfo.processInfo.systemUptime - beforeDisplay
+let deadline = Date().addingTimeInterval(10)
+while displayed == 0 && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.002)) }
+precondition(displayed == 1 && !displaySearch.isPending && snapshotSeconds > 0)
+let visibleOrder = displaySearch.displayResults(for: performanceInput, registry: performanceRegistry) { preconditionFailure() }
+precondition(visibleOrder.map(\.id) == LauncherCommandSearch().results(for: performanceInput, registry: performanceRegistry).map(\.id))
+displaySearch.invalidate(module: appOwner)
+_ = displaySearch.displayResults(for: performanceInput, registry: performanceRegistry) { preconditionFailure("Invalidated module published") }
+appAvailable = false
+displaySearch.invalidate(module: appOwner)
+precondition(displaySearch.results(for: performanceInput, registry: performanceRegistry).isEmpty)
+appAvailable = true
+RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+// Queue the edit before the worker can publish back to main. A prior worker must not replace its successor.
+let overlapSearch = LauncherCommandSearch()
+var replacementReady = false
+_ = overlapSearch.displayResults(for: performanceInput, registry: performanceRegistry, snapshotMeasured: { _ in
+    DispatchQueue.main.async {
+        _ = overlapSearch.displayResults(for: nextTextInput, registry: performanceRegistry) { replacementReady = true }
+    }
+}) { preconditionFailure("In-flight obsolete result was published") }
+let overlapDeadline = Date().addingTimeInterval(10)
+while !replacementReady && Date() < overlapDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.002)) }
+precondition(replacementReady && !overlapSearch.isPending)
+precondition(overlapSearch.displayResults(for: nextTextInput, registry: performanceRegistry) { preconditionFailure() }.map(\.id)
+    == LauncherCommandSearch().results(for: nextTextInput, registry: performanceRegistry).map(\.id))
+print("PASS display ordering, cancellation, module invalidation; submit_ms=\(submittedIn * 1000) snapshot_ms=\(snapshotSeconds * 1000)")
 
 // Menu and primary invocation share one definition; refresh derives from live state.
 var actionReady = false

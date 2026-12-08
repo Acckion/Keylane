@@ -27,6 +27,7 @@ struct PermissionsPreferences: View {
             ViewObservation.changes(model.contacts.$error),
             ViewObservation.changes(model.clipboard.$accessMessage),
             ViewObservation.changes(model.$modifierStatus),
+            ViewObservation.changes(model.$bindings),
             ViewObservation.changes(model.fileSearch.$options.map(\.roots).removeDuplicates()),
             ViewObservation.changes(model.fileSearch.$inaccessible)
         ]))
@@ -41,14 +42,18 @@ struct PermissionsPreferences: View {
                     if !accessibilityAllowed { model.requestKeyboardAccess() }
                     openPrivacy("Accessibility")
                 }.settingsAnchor(.accessibilityPermission)
-                if showsAdditionalPermissions && (model.doubleTap != "off" || model.hyperkey) {
+                if showsAdditionalPermissions && (model.hyperkey || model.bindings.values.contains { $0.needsEventMonitor }) {
                     Divider()
                     SettingsActionRow(title: "修饰键快捷方式", detail: model.modifierStatus, actionTitle: "重新启用") {
                         model.configureModifiers()
+                        if let shortcuts = (NSApp.delegate as? Delegate)?.shortcuts {
+                            do { try shortcuts.retryModifierGestures() }
+                            catch { model.modifierStatus = error.localizedDescription }
+                        }
                     }
                 }
                 Divider()
-                permissionRow("输入监控", detail: "用于 Caps Lock Hyperkey 的键盘事件监听。",
+                permissionRow("输入监控", detail: "用于 Hyper Key 的键盘事件监听。",
                               status: inputMonitoringAllowed ? "已允许" : "未允许",
                               actionTitle: inputMonitoringAllowed ? "管理…" : "申请…") {
                     if !inputMonitoringAllowed { _ = CGRequestListenEventAccess() }

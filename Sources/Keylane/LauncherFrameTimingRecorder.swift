@@ -2,10 +2,40 @@ import Dispatch
 import Foundation
 import OSLog
 import QuartzCore
+import SwiftUI
 import KeylaneCore
 
 /// Activated only by an explicit diagnostic launch argument.
 final class LauncherFrameTimingRecorder {
+    static let enabled = CommandLine.arguments.contains("--launcher-frame-timing") ? LauncherFrameTimingRecorder() : nil
+
+    enum Phase: String {
+        case commands, commandSnapshot, resultsReady, queryDispatch, hostingLayout, listAppeared, nativeResize, callbackGap, firstCallback, layoutSameSize, layoutNewSize, rowConstruction
+    }
+
+    private struct Interval {
+        let phase: Phase
+        let start: Double
+        let end: Double
+        let id: UInt64
+    }
+    private var intervals: [Interval] = []
+    private var discardedIntervals = 0
+    private var awaitingGeometry = false
+    private var previousCallback: Double?
+    private var beganAt: Double = 0
+
+    func phaseStart() -> Double? {
+        guard current != nil || awaitingGeometry else { return nil }
+        return CACurrentMediaTime()
+    }
+
+    func interval(_ phase: Phase, from start: Double, to end: Double) {
+        guard end - start >= 0.001 || phase == .firstCallback || phase == .listAppeared || phase == .resultsReady else { return }
+        guard intervals.count < 512 else { discardedIntervals += 1; return }
+        intervals.append(.init(phase: phase, start: start - origin, end: end - origin, id: current?.id ?? 0))
+    }
+
     private struct Transition: Sendable {
         let id: UInt64
         let expands: Bool
@@ -23,6 +53,7 @@ final class LauncherFrameTimingRecorder {
     private var nextID: UInt64 = 0
 
     func request(source: String) {
+        awaitingGeometry = true
         ordering.append(.request(source: source, active: current?.id), at: CACurrentMediaTime() - origin)
         if current == nil { scheduleReport() }
     }
@@ -30,6 +61,9 @@ final class LauncherFrameTimingRecorder {
     func begin(expands: Bool) -> UInt64 {
         report?.cancel()
         report = nil
+        awaitingGeometry = false
+        previousCallback = nil
+        beganAt = CACurrentMediaTime()
         nextID &+= 1
         current = Transition(id: nextID, expands: expands)
         ordering.append(.begin(id: nextID, expands: expands), at: CACurrentMediaTime() - origin)
@@ -44,6 +78,11 @@ final class LauncherFrameTimingRecorder {
             if current == nil { scheduleReport() }
         }
         if current?.id == id {
+            if let previousCallback {
+                if entry - previousCallback >= 0.024 { interval(.callbackGap, from: previousCallback, to: entry) }
+            } else { interval(.firstCallback, from: beganAt, to: entry) }
+            previousCallback = entry
+            if let resizeStart, let resizeReturn { interval(.nativeResize, from: resizeStart, to: resizeReturn) }
             current?.timing.record(entry: entry, expectedStep: expectedStep, nativeCost: cost)
         }
     }
@@ -70,9 +109,18 @@ final class LauncherFrameTimingRecorder {
         report = nil
         let finished = pending
         pending.removeAll(keepingCapacity: true)
+        awaitingGeometry = false
+        let spans = intervals
+        let dropped = discardedIntervals
+        intervals = []
+        discardedIntervals = 0
         let trace = ordering
         ordering = LauncherFrameOrdering()
         Self.reporting.async {
+            for span in spans {
+                Self.log.notice("phase=\(span.phase.rawValue, privacy: .public) id=\(span.id, privacy: .public) start_ms=\(span.start * 1000, privacy: .public) end_ms=\(span.end * 1000, privacy: .public)")
+            }
+            if dropped > 0 { Self.log.notice("phase_overflow=\(dropped, privacy: .public)") }
             for entry in trace.chronologicalEntries {
                 let ms = entry.at * 1000
                 switch entry.event {
@@ -94,6 +142,24 @@ final class LauncherFrameTimingRecorder {
                 let direction = transition.expands ? "expand" : "collapse"
                 Self.log.notice("id=\(transition.id, privacy: .public) transition=\(direction, privacy: .public) completed=\(transition.completed, privacy: .public) callbacks=\(s.callbacks, privacy: .public) gaps=\(s.gaps, privacy: .public) late_gaps=\(s.lateGaps, privacy: .public) max_gap_ms=\(s.maxGapMS, privacy: .public) native_resize_calls=\(s.resizeCalls, privacy: .public) native_resize_p95_ms=\(s.resizeP95MS, privacy: .public) native_resize_max_ms=\(s.resizeMaxMS, privacy: .public) truncated=\(s.truncated, privacy: .public)")
             }
+        }
+    }
+}
+
+/// Installed only on diagnostic launches. Measures synchronous SwiftUI layout including nested search work.
+final class TimedLauncherHostingView: LauncherHostingView<Launcher> {
+    private var lastLayoutSize: CGSize?
+    override func layout() {
+        let size = bounds.size
+        let changed = size != lastLayoutSize
+        lastLayoutSize = size
+        let recorder = LauncherFrameTimingRecorder.enabled
+        let start = recorder?.phaseStart()
+        super.layout()
+        if let start {
+            let end = CACurrentMediaTime()
+            recorder?.interval(.hostingLayout, from: start, to: end)
+            recorder?.interval(changed ? .layoutNewSize : .layoutSameSize, from: start, to: end)
         }
     }
 }

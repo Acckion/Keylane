@@ -48,7 +48,6 @@ final class LauncherCommandSearch {
         var allowsFallback = true
     }
     private var cached: (input: Input, date: Date, results: [Entry])?
-    private var preparedNames: [String: SearchRanker.Name] = [:]
 
     struct Diagnostics {
         var prepared = 0
@@ -67,97 +66,187 @@ final class LauncherCommandSearch {
             entry.rankingKind == other.rankingKind && entry.matchScore == other.matchScore
         }
     }
-    private var ranked: [String: Ranked] = [:]
-    private var rankingInput: Input?
-    private var rankingDate = Date.distantPast
+    private struct RankingState {
+        var ranked: [String: Ranked] = [:]
+        var input: Input?
+        var date = Date.distantPast
+        var preparedNames: [String: SearchRanker.Name] = [:]
+        var diagnostics = Diagnostics()
+
+        mutating func rank(_ candidates: [Entry], owners: [CommandID: ModuleID], for input: Input, now: Date, cancellable: Bool = false) -> [Entry] {
+            diagnostics = Diagnostics()
+            if self.input != input || now.timeIntervalSince(date) >= 60 {
+                ranked.removeAll()
+                self.input = input
+                date = now
+            }
+            let rank = LauncherSearchRanking(query: input.query, aliases: input.aliases,
+                                             favorites: input.favorites, usage: input.usage, sensitivity: input.sensitivity,
+                                             history: input.history, now: now)
+            // Keep the names from the last nonempty query, including catalogs larger than NSCache.
+            var currentNames: [String: SearchRanker.Name] = [:]
+            func prepare(_ name: String) -> SearchRanker.Name {
+                if let prepared = currentNames[name] { return prepared }
+                let prepared: SearchRanker.Name
+                if let cached = preparedNames[name] { prepared = cached }
+                else { diagnostics.prepared += 1; prepared = SearchRanker.prepareName(name) }
+                currentNames[name] = prepared
+                return prepared
+            }
+            var nextRanked: [String: Ranked] = [:]
+            var matches: [(Entry, SearchResultRank)] = []
+            for entry in candidates {
+                if cancellable && Task.isCancelled { return [] }
+                let score: SearchResultRank?
+                if let previous = ranked[entry.id], previous.matches(entry) {
+                    diagnostics.reused += 1
+                    // Reused ranks still own prepared names needed by the next
+                    // query. A one-module refresh must not evict the other modules.
+                    if !input.query.isEmpty {
+                        for name in [entry.name] + entry.aliases + [input.aliases[entry.id] ?? ""] {
+                            if let prepared = preparedNames[name] { currentNames[name] = prepared }
+                        }
+                    }
+                    score = previous.rank
+                } else {
+                    diagnostics.scored += 1
+                    if let explicit = entry.matchScore {
+                        score = rank.explicitResult(id: entry.id, title: entry.name, score: explicit)
+                    } else {
+                        score = rank.match(id: entry.id, title: entry.name, names: entry.aliases,
+                                           kind: entry.rankingKind, prepareName: prepare)
+                    }
+                }
+                nextRanked[entry.id] = Ranked(entry: entry, owner: owners[entry.commandID], rank: score)
+                if let score { matches.append((entry, score)) }
+            }
+            matches.sort { $0.1.precedes($1.1) }
+            let results = matches.map(\.0)
+            ranked = nextRanked
+
+            // On the home screen, the user's order applies to the favorite slots.
+            var ordered = results
+            if input.query.isEmpty {
+                let positions = results.indices.filter { input.favorites.contains(results[$0].id) }
+                let byID = Dictionary(results.filter { input.favorites.contains($0.id) }.map { ($0.id, $0) },
+                                      uniquingKeysWith: { first, _ in first })
+                let favorites = input.favoriteOrder.compactMap { byID[$0] }
+                if positions.count == favorites.count {
+                    for (position, favorite) in zip(positions, favorites) { ordered[position] = favorite }
+                }
+            }
+
+            if !currentNames.isEmpty { preparedNames = currentNames }
+            return ordered
+        }
+    }
+
+    private var state = RankingState()
     private var registryIdentity: ObjectIdentifier?
+    private var generation: UInt64 = 0
+    private var pending: Input?
+    private var worker: Task<Void, Never>?
+    var isPending: Bool { pending != nil }
+
+    func cancelPending() {
+        generation &+= 1
+        worker?.cancel()
+        worker = nil
+        pending = nil
+    }
 
     func invalidate(module: ModuleID? = nil) {
+        cancelPending()
         cached = nil
-        if let module { ranked = ranked.filter { $0.value.owner != module } }
-        else { ranked.removeAll(); rankingInput = nil }
+        if let module { state.ranked = state.ranked.filter { $0.value.owner != module } }
+        else { state.ranked.removeAll(); state.input = nil }
     }
 
     func releasePreparedNames() {
         invalidate()
-        preparedNames.removeAll()
+        state.preparedNames.removeAll()
+    }
+
+    private func cachedRows(_ input: Input, _ registry: LauncherModuleRegistry) -> [Entry]? {
+        if registryIdentity != ObjectIdentifier(registry) {
+            invalidate()
+            registryIdentity = ObjectIdentifier(registry)
+        }
+        if let cached, cached.input == input, Date.now.timeIntervalSince(cached.date) < 60 {
+            return cached.results
+        }
+        return nil
+    }
+
+    /// Providers consult live AppKit and module state. Only immutable rows and ranking state leave the UI thread.
+    private func snapshot(_ input: Input, _ registry: LauncherModuleRegistry) -> ([Entry], [CommandID: ModuleID]) {
+        var rows: [Entry] = []
+        var owners: [CommandID: ModuleID] = [:]
+        registry.enumerateCandidates(for: input) { entry, owner in
+            rows.append(entry)
+            owners[entry.commandID] = owner
+        }
+        return (rows, owners)
     }
 
     func results(for input: Input, registry: LauncherModuleRegistry) -> [Entry] {
         let start = ProcessInfo.processInfo.systemUptime
-        diagnostics = Diagnostics()
         defer { diagnostics.duration = ProcessInfo.processInfo.systemUptime - start }
-        let now = Date.now
-        if registryIdentity != ObjectIdentifier(registry) {
-            invalidate(); registryIdentity = ObjectIdentifier(registry)
-        }
-        if let cached, cached.input == input, now.timeIntervalSince(cached.date) < 60 {
+        if let rows = cachedRows(input, registry) {
+            diagnostics = Diagnostics()
             diagnostics.cacheHit = true
-            return cached.results
+            return rows
         }
-        if rankingInput != input || now.timeIntervalSince(rankingDate) >= 60 {
-            ranked.removeAll(); rankingInput = input; rankingDate = now
-        }
+        if pending == input { cancelPending() }
+        let (rows, owners) = snapshot(input, registry)
+        let now = Date.now
+        let ranked = state.rank(rows, owners: owners, for: input, now: now)
+        diagnostics = state.diagnostics
+        return finish(ranked, input, now) { registry.fallbackCatalog() }
+    }
 
-        let candidates = registry.candidates(for: input)
-        let rank = LauncherSearchRanking(query: input.query, aliases: input.aliases,
-                                         favorites: input.favorites, usage: input.usage, sensitivity: input.sensitivity,
-                                         history: input.history, now: now)
-        // Keep the names from the last nonempty query, including catalogs larger than NSCache.
-        var currentNames: [String: SearchRanker.Name] = [:]
-        func prepare(_ name: String) -> SearchRanker.Name {
-            if let prepared = currentNames[name] { return prepared }
-            let prepared: SearchRanker.Name
-            if let cached = preparedNames[name] { prepared = cached }
-            else { diagnostics.prepared += 1; prepared = SearchRanker.prepareName(name) }
-            currentNames[name] = prepared
-            return prepared
-        }
-        var nextRanked: [String: Ranked] = [:]
-        let results = candidates.compactMap { entry -> (Entry, SearchResultRank)? in
-            let score: SearchResultRank?
-            if let previous = ranked[entry.id], previous.matches(entry) {
-                diagnostics.reused += 1
-                // Reused ranks still own prepared names needed by the next
-                // query. A one-module refresh must not evict the other modules.
-                if !input.query.isEmpty {
-                    for name in [entry.name] + entry.aliases + [input.aliases[entry.id] ?? ""] {
-                        if let prepared = preparedNames[name] { currentNames[name] = prepared }
-                    }
-                }
-                score = previous.rank
-            } else {
-                diagnostics.scored += 1
-                if let explicit = entry.matchScore {
-                    score = rank.explicitResult(id: entry.id, title: entry.name, score: explicit)
-                } else {
-                    score = rank.match(id: entry.id, title: entry.name, names: entry.aliases,
-                                       kind: entry.rankingKind, prepareName: prepare)
+    func displayResults(for input: Input, registry: LauncherModuleRegistry,
+                        snapshotMeasured: ((TimeInterval) -> Void)? = nil,
+                        updated: @escaping () -> Void) -> [Entry] {
+        if pending != nil, pending != input { cancelPending() }
+        if let rows = cachedRows(input, registry) { return rows }
+        guard pending == nil else { return [] }
+        pending = input
+        let token = generation
+        DispatchQueue.main.async { [weak self, weak registry] in
+            guard let self, let registry, self.generation == token else { return }
+            let start = snapshotMeasured.map { _ in ProcessInfo.processInfo.systemUptime }
+            let (rows, owners) = self.snapshot(input, registry)
+            if let start { snapshotMeasured?(ProcessInfo.processInfo.systemUptime - start) }
+            guard self.generation == token else { return }
+            let previous = self.state
+            let now = Date.now
+            self.worker = Task.detached(priority: .userInitiated) { [weak self, weak registry] in
+                guard !Task.isCancelled else { return }
+                var next = previous
+                let ranked = next.rank(rows, owners: owners, for: input, now: now, cancellable: true)
+                guard !Task.isCancelled else { return }
+                let finished = next
+                await MainActor.run { [weak self, weak registry] in
+                    guard let self, let registry, self.generation == token else { return }
+                    self.state = finished
+                    _ = self.finish(ranked, input, now) { registry.fallbackCatalog() }
+                    self.pending = nil
+                    self.worker = nil
+                    updated()
                 }
             }
-            nextRanked[entry.id] = Ranked(entry: entry, owner: registry.moduleOwningCommand(entry.commandID), rank: score)
-            return score.map { (entry, $0) }
-        }.sorted { $0.1.precedes($1.1) }.map(\.0)
-        ranked = nextRanked
-
-        // On the home screen, the user's order applies to the favorite slots.
-        var ordered = results
-        if input.query.isEmpty {
-            let positions = results.indices.filter { input.favorites.contains(results[$0].id) }
-            let byID = Dictionary(results.filter { input.favorites.contains($0.id) }.map { ($0.id, $0) },
-                                  uniquingKeysWith: { first, _ in first })
-            let favorites = input.favoriteOrder.compactMap { byID[$0] }
-            if positions.count == favorites.count {
-                for (position, favorite) in zip(positions, favorites) { ordered[position] = favorite }
-            }
         }
+        return []
+    }
 
+    private func finish(_ ordered: [Entry], _ input: Input, _ now: Date, fallback: () -> [Entry]) -> [Entry] {
         // File rows form one section, retaining their rank within the section.
         let grouped: [Entry]
         if ordered.isEmpty, input.page == .root, input.namespace == nil, input.allowsFallback,
            input.fallbackOrder.custom?.isEmpty != true,
            !input.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let catalog = registry.fallbackCatalog()
+            let catalog = fallback()
             let byID = Dictionary(catalog.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             grouped = input.fallbackOrder.ids(in: catalog).compactMap { id in
                 guard var entry = byID[id] else { return nil }
@@ -167,9 +256,7 @@ final class LauncherCommandSearch {
         } else {
             grouped = ordered.filter { $0.rankingKind != .file } + ordered.filter { $0.rankingKind == .file }
         }
-        if !currentNames.isEmpty { preparedNames = currentNames }
         cached = (input, now, grouped)
         return grouped
     }
-
 }

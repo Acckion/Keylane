@@ -26,11 +26,11 @@
 
 | 编号 | 能力 | 实现状态 | 剩余差异与下一步 | 验收与证据 |
 | --- | --- | --- | --- | --- |
-| BASE-01 | 主搜索、应用/文件/命令统一检索 | 部分实现 | 持续核对排序、收藏、备用命令、中文输入与性能；查询合并及名称准备复用待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[细项](TODO.md) |
-| BASE-02 | 紧凑模式、展开/收起、横向页面切换 | 已实现 | 实际键盘、减少动态效果、多显示器回归 | 静止时玻璃间隙的窗口截图回归通过。前台动画节拍、固定展开视口与纵向滚动修复待合并，新版帧时间待验收；同一玻璃表面连续展开的修复待合并；[交互](LAUNCHER-COMPACT-NAVIGATION.md) |
+| BASE-01 | 主搜索、应用/文件/命令统一检索 | 部分实现 | 持续核对排序、收藏、备用命令、中文输入与性能；查询合并及名称准备复用待合并；整行原生点击修复已合入；同次候选枚举共享权限检查待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[细项](TODO.md) |
+| BASE-02 | 紧凑模式、展开/收起、横向页面切换 | 已实现 | 实际键盘、减少动态效果、多显示器回归 | 静止时玻璃间隙的窗口截图回归通过。前台动画节拍、固定展开视口与纵向滚动修复待合并，新版帧时间待验收；同一玻璃表面连续展开的修复待合并；窗口内空白点击保护待合并（[点击验证](LAUNCHER-CLICK-REGIONS.md)）；[交互](LAUNCHER-COMPACT-NAVIGATION.md) |
 | BASE-03 | 标准操作面板、菜单搜索与键盘导航 | 部分实现 | 所有内置及第三方入口逐项接入公共组件；默认主题与返回按钮的中性玻璃修复待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md) |
-| BASE-04 | 命令别名、热键、启用状态 | 部分实现 | 确认左右修饰键、fn、冲突、IME 与实体键盘支持边界 | [实现](../Sources/Keylane/ShortcutSettingsPreferences.swift)、[细项](TODO.md) |
-| BASE-05 | Hyper Key、双击与导航绑定 | 部分实现 | 对照物理键映射、短按及 Secure Input 行为 | 实机待验收；[历史清单](archive/FEATURES.csv) |
+| BASE-04 | 命令别名、热键、启用状态 | 部分实现 | 确认 IME 与实体键盘支持边界及命令列表悬停样式；[修饰键手势及统一唤起热键](MODIFIER-SHORTCUTS.md) 待合并 | [实现](../Sources/Keylane/ShortcutSettingsPreferences.swift)、[细项](TODO.md) |
+| BASE-05 | Hyper Key、双击与导航绑定 | 部分实现 | F1–F12 作为 Hyper Key 来源待合并，Caps Lock 灰显；核对实际键盘与 Secure Input | [手势与 Hyper Key](MODIFIER-SHORTCUTS.md) 实机待验收；[历史清单](archive/FEATURES.csv) |
 | BASE-06 | 设置全文搜索、定位到模块与命令 | 已实现 | 新增设置页持续补搜索关键词与定位锚点 | [设置入口](../Sources/Keylane/Settings.swift) |
 | BASE-07 | 共用菜单栏条目与生命周期 | 已实现 | 新模块复用登记、更新、注销和可见性设置 | 已有实机及隔离记录；[菜单栏](MENU-BAR-CALENDAR.md) |
 | BASE-08 | 主题与自定义主题导入/共享 | 待合并 | Theme Studio 三栏编辑、滚动交互预览、深浅色分配、JSON/链接导入共享已在功能分支实现；使用 Keylane 自有主题格式，完整安装版验收仍待完成 | [实现与验证](features/THEME-STUDIO.md)、[issue #196](https://github.com/Acckion/Keylane/issues/196)、[PR #220](https://github.com/Acckion/Keylane/pull/220)；已通过隔离交互、341 项 Swift 与 27 项脚本测试，本机安装与签名已核对；审查增加紧凑栏主题透明间隙与独立表面回归 |
@@ -47,13 +47,13 @@
 | APP-01 | 应用发现、拼音搜索、收藏及刷新 | 部分实现 | 新安装更新及共享实时监听修复待合并；外置/网络卷、扫描深度和失效路径继续验收 | [应用生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/applications) |
 | APP-02 | 应用正常退出、卸载与残留预览 | 部分实现 | 应用差异、拒绝权限及残留范围逐项验收 | [卸载](UNINSTALL-PREVIEW.md) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
-| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；按卷启动恢复已合入 #247，动态元数据调度待合并；浅层增量写入去重、回放压缩、空历史扩窗和检查点归属修复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[增量写入](INDEX-INCREMENTAL-WRITES.md)、[启动恢复](FILE-INDEX-RESTART.md)、[Raycast](https://manual.raycast.com/file-search) |
+| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；按卷启动恢复已合入 #247，短词查询提速已合入 #285；动态元数据调度、遮挡时延后刷新文件结果待合并；浅层增量写入去重、回放压缩、空历史扩窗和检查点归属修复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[增量写入](INDEX-INCREMENTAL-WRITES.md)、[启动恢复](FILE-INDEX-RESTART.md)、[Raycast](https://manual.raycast.com/file-search) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 无待退出应用时不再定时唤醒（待合并，AppKit 夹具）；各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
 | FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复和正文队列拆分已合入，查询调度待合并，安装版长期能耗待复验 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/file-search) |
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
 | FILE-02-a | 文件列表拖出复制（文件搜索、剪贴板、下载） | 已实现，待合并 | 原生手势和临时文件隔离验证；安装版拖到 Finder 待验收 | [实现与验证](LIST-FILE-DRAG.md) |
-| CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | 真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
-| SHOT-01 | 截图/录屏管理、OCR、搜索与文件动作 | 部分实现 | 局部事件入架修复待合并；跨应用分享、粘贴、云盘和权限验收 | [截图](SCREENSHOTS.md)、[Raycast](https://manual.raycast.com/screenshots) |
+| CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | OCR 候选查询优化待合并；真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
+| SHOT-01 | 截图/录屏管理、OCR、搜索与文件动作 | 部分实现 | 局部事件入架修复待合并；截图列表单项更新性能优化待合并；跨应用分享、粘贴、云盘和权限验收 | [截图](SCREENSHOTS.md)、[Raycast](https://manual.raycast.com/screenshots) |
 | SHOT-02 | 截图捕获入口 | 已实现 | 核对不同捕获方式、快捷键及输出选择 | [截图](SCREENSHOTS.md) |
 | SHOT-03 | 截图标注与图片编辑 | 待核对 | 原长期计划保留，先确认编辑器现状和工具清单 | [原计划](archive/FEATURES.csv) |
 | SHOT-04 | 屏幕区域长截图 | 待合并 | 手动滚动自动识别与自动滚动已接入；#281 修复前台目标、控制条及导出恢复；固定栏须避开，安装版权限与跨应用验收待完成 | [滚动截图](SCROLLING-SCREENSHOTS.md) |
@@ -605,3 +605,49 @@
 维护记录：2026-12-06，LINK-02，`feat/browser-bookmark-search` 增加本地浏览器书签搜索。使用独立页面按需读取，不进入根搜索。686 项 Swift 与 81 项发布脚本测试通过，尚未安装验收；支持范围见 [浏览器书签](BROWSER-BOOKMARKS.md)。
 
 维护记录：2026-12-07，LINK-02／EXT-01-a，草稿 #261 同步含 #284 的 `dev f1f4fa37`。核对书签搜索与签名 Safari 预览的单次登记及独立路由。合成文件验证同名书签刷新保留目标、重开后身份稳定、Safari 文件拒读不影响 Chrome；修正 Foundation 包装的拒读原因。38 项定向 Swift 和 3 项 Safari 模拟通过；未访问真实浏览器或验证安装版。 [集成记录](MACOS-RAYCAST-API-PLAN.md#续验与书签搜索集成)
+
+维护记录：2026-12-06，BASE-01 / BASE-02，`fix/launcher-click-regions`：启用结果行在图标、文字、右侧空白及属性栏使用同一原生点击层，展开窗口空白有无动作接收目标；保留禁用、右键、滚动和文件拖动行为，紧凑透明间隙不加矩形层。676 项 Swift、80 项脚本检查、247 条后台原生断言及既有文件拖动合成检查通过；Release 和 Apple Development 签名 DMG 只读校验通过。修复待合并，未安装、未操作真实应用／用户前台。见 [点击验证](LAUNCHER-CLICK-REGIONS.md)。
+
+维护记录：2026-12-07，BASE-01 / BASE-02，PR #282 窗内滚轮补修：原生行、SwiftUI 宿主和外层裁剪宿主明确投递到本窗口的滚动视图；空载／边界不外传，保留惯性阶段并防止回传递归。加载前／中／后、三档缩放共 66 条投递探针与既有 247 条点击断言通过；690 项 Swift、81 项发布检查、文件拖动／下载隔离用例及最终开发签名 DMG 只读校验通过。投递探针不等于真实列表位移或 WindowServer 验收，未安装。见 [点击与滚轮验证](LAUNCHER-CLICK-REGIONS.md)。
+
+维护记录：2026-12-07，FILE-01（fix/file-query-match-first，待合并）。文件搜索先检查短词是否匹配文件名或正文，再对候选检查路径。16,384 条合成记录中命中同一条，路径检查从 16,384 次降至 1 次。真实控制器的隔离测试覆盖换词取消和结束等待；日用安装版仍待复验。
+
+维护记录：2026-12-07，FILE-01（fix/file-query-match-first，待合并）。独立文件搜索先显示短词文件名命中，再补充正文。索引读连接可复用最近一次双字符查询的文本候选（最多 4,096 个行号），范围、数据库变化与取消受约束，路径规则每次重新核对。控制器隔离测试覆盖两次「进程」查询间清空输入、先出文件名及最终正文命中。
+
+维护记录：2026-12-07，FILE-01（fix/file-query-match-first，待合并）。双字符检索在同一读快照中完成文件名排名，再按修改时间从非空正文中补足可见结果；同时间戳保留既有路径排序与候选上限。5,000 个命中项的夹具对照原查询，覆盖权限过滤、旧文件名优先和并列分数。文件名预览与最终结果的发布分别核验。
+
+维护记录：2026-12-07，FILE-01：启动器不可见时合并索引触发的结果刷新，重新可见时查询当前索引。覆盖新增、删除及取消查询。安装版长期能耗待复测。
+
+2026-12-08，SHOT-01（`fix/screenshot-incremental-list`，待合并）。截图记录在读取元数据时缓存标准路径，单项变更只增删受影响的路径键。隔离的 2,048 项图库中，两轮各新增和删除 30 次，优化前主线程更新 P95 为 37–50 ms；优化后新增 P95 低于 0.08 ms，删除低于 0.28 ms。真实文件事件验证覆盖新增、移出、原子改名、同名重建、隐藏和恢复目录。日用动画帧率待验收。
+
+维护记录：2026-12-08，BASE-01 / BASE-02（`fix/launcher-search-permission-checks`）。紧凑展开期间的主线程样本同时包含根搜索候选枚举与界面布局。此分支仅在一次候选枚举中复用同一权限对象的被动检查；每次新枚举和命令执行仍核对当前授权。隔离用例覆盖共享同一权限的静态、动态候选和撤权。修复后的日用展开回调与实际呈现帧率待验收。
+
+维护记录：2026-12-08，BASE-01、BASE-02（待合并）。根搜索在主线程收集候选，后台匹配、排序并按当前查询发布；显示候选时短时复用已声明的权限状态及本地化系统设置条目，执行命令时重新核对权限。可选计时记录候选收集和窗口布局。实机首次结果提前，展开长帧仍在调查。
+
+2026-12-08，CLIP-01（`fix/clipboard-ocr-candidate-index`，待合并）。旧库首次打开时建立 OCR 候选部分索引。隔离落盘库中 50,000 条文本和 2 个候选的查询缺页由 7,475 降至 7；普通文本插入 WAL 大小持平。日用读取峰值的来源待实机核对。
+
+维护记录：2026-12-08，BASE-02，`fix/launcher-glass-input`：#274 将玻璃移入 SwiftUI 后，空白处的滚轮可能在到达 Launcher 之前送给后方进程。展开窗增加按原生边界裁圆的低透明度输入底层，保留紧凑间隙；双进程系统事件对照验证加载中和加载完成均滚动前方结果列表。待合并，未安装。见 [点击与滚轮验证](LAUNCHER-CLICK-REGIONS.md)。
+
+维护记录：2026-12-08，BASE-04／BASE-05 新增可绑定修饰键手势、Fn 长按释放、右 Command 与右 Option Hyper Key 来源。待合并；实体键盘和听写流程仍待验收。
+
+维护记录：2026-12-08，BASE-04／BASE-05 修饰键双击按左右独立绑定，补左右 Shift 双击及同按；Caps Lock Hyper Key 灰显且不再拦截按键。待合并及实机验收。
+
+维护记录：2026-12-08，BASE-05 允许右侧 Hyper Key 与同类左右同按同时配置，在改写按键之前识别左右同按，并保持一次按压的选择直至松开。实体键盘待验收。
+
+维护记录：2026-12-08，BASE-04／BASE-05 统一纯修饰键手势及侧别键帽，加入 Fn 组合、独立 F13–F18，右侧 Hyper 来源只与普通键组合时增强。待合并及实体键盘验收。
+
+维护记录：2026-12-08，BASE-05 扩展 Hyper Key 到左右八枚修饰键，保留纯修饰键事件并处理 Shift 来源的可选 Shift 设置；待合并和实体键盘验收。
+
+维护记录：2026-12-08，BASE-04 快捷键录入空闲时轮换组合和双击示例，实际录入后才显示键帽与相关冲突；待合并。
+
+维护记录：2026-12-08，BASE-04 录入锁定后支持点击修饰键切换左／右／通用，匹配和冲突判断保留侧别；字符键保留物理键位，待合并及实体键盘验收。
+
+维护记录：2026-12-08，BASE-04 / `feat/modifier-shortcut-gestures` 移除独立的双击左侧修饰键唤起设置及监听。双击通过 Keylane 热键录制，迁移旧设置时不覆盖自定义绑定或其他命令的手势。23 项定向 Swift 回归和 81 项发布脚本测试通过，待合并及安装版验收。
+
+维护记录：2026-12-08，BASE-05 / `feat/modifier-shortcut-gestures` 改用标准 F1–F12 作为 Hyper Key 来源，停用旧的左右修饰键来源，保留灰显 Caps Lock 和普通快捷键侧别。24 项定向 Swift 回归及 81 项发布脚本测试通过，待合并及安装版验收。
+
+维护记录：2026-12-08，BASE-04 / `feat/modifier-shortcut-gestures` 放大共享命令列表列标题，快捷键控件仅在悬停或录制时显示背景，已绑定时仅悬停显示清除按钮；独立录制控件样式不变。长组合留在快捷键列内。应用编译和 16 项快捷键回归通过，安装版视觉与键鼠交互待验收。
+
+维护记录：2026-12-08，BASE-04 / `feat/modifier-shortcut-gestures` 键盘页和快捷键页中的「Keylane 热键」复用悬停样式，默认隐藏背景与清除图标，保留点击录制。「添加快捷键」沿用系统文本框的占位文字颜色。安装版视觉待验收。
+
+维护记录：2026-12-08，BASE-04／BASE-05 在 dev `d8b1fb85` 上统一整理快捷键录制、侧别手势、F1–F12 Hyper Key 及列表和独立热键的显示，作为同一 PR 待合并。80 项相关 Swift 用例及 81 项发布脚本通过。全量及实体键盘的验收状态见 PR。

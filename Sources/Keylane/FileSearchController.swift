@@ -125,6 +125,8 @@ final class FileSearchController: ObservableObject {
     private var includesQueryContents = true
     private var standalone = true
     private var showPathItself = false
+    private var queryResultsVisible = true
+    private var indexRefreshDeferred = false
     private var hasQuery = false
     private var recentPaths: [String]
     private var recentOpenDates: [String: Date]
@@ -132,6 +134,7 @@ final class FileSearchController: ObservableObject {
     private var recentlyRemoved = Set<String>()
     private var preparedRecents: (roots: [String], expires: ContinuousClock.Instant, files: [RecentlyUsedFile])?
     private var usePreparedRecents = false
+    private var queryStartedAt = 0.0
     private var localQueryResolved = false
     private var didStart = false
     private var restoringIndex = false
@@ -665,6 +668,7 @@ final class FileSearchController: ObservableObject {
         options = Self.defaults
     }
     func cancel() {
+        indexRefreshDeferred = false
         cancelMerge()
         let wasSearching = hasQuery
         hasQuery = false
@@ -680,6 +684,7 @@ final class FileSearchController: ObservableObject {
     func search(_ text: String, includeContents: Bool = true, standalone: Bool = true, showPathItself: Bool = false) {
         let scopeChanged = includesQueryContents != includeContents || self.standalone != standalone
         let changed = !hasQuery || currentQuery != text || scopeChanged || self.showPathItself != showPathItself
+        if changed { indexRefreshDeferred = false }
         hasQuery = true
         currentQuery = text
         includesQueryContents = includeContents
@@ -704,6 +709,7 @@ final class FileSearchController: ObservableObject {
         }
         if !didStart && !restoringIndex { startInitialIndex() }
         guard changed else { return }
+        queryStartedAt = ProcessInfo.processInfo.systemUptime
         stopSearchJobs()
         isSearching = true
         if scopeChanged { emit([], "正在搜索…") }
@@ -927,6 +933,26 @@ final class FileSearchController: ObservableObject {
             }
         }
     }
+    func setQueryResultsVisible(_ visible: Bool) {
+        queryResultsVisible = visible
+        if visible && indexRefreshDeferred {
+            indexRefreshDeferred = false
+            refreshIndexedResults()
+        }
+    }
+
+    // Index maintenance continues while the launcher is covered. Only the
+    // presentation query can wait until its results are visible again.
+    private func refreshIndexedResults() {
+        guard hasQuery, !queryIsBlank else { return }
+        guard queryResultsVisible else {
+            indexRefreshDeferred = true
+            return
+        }
+        if FileSearchLocation.typedURL(currentQuery) == nil { refreshQuery() }
+        else { reloadSearch() }
+    }
+
     private func refreshQuery(delay: Double = 0) {
         guard isRunning, options.enabled, !queryIsBlank else { return }
         pendingQuery?.cancel()
@@ -939,6 +965,8 @@ final class FileSearchController: ObservableObject {
         // match from cached body text while an unverified baseline is rebuilding.
         config.contentSearch = config.contentSearch && includesQueryContents && !reconcilingUnprovedStartup
         let queryOptions = config
+        let showNamesFirst = standalone && isSearching && !localQueryResolved && config.contentSearch
+            && FileSearchRules.tokens(text).allSatisfy { FileSearchRules.fold($0).count < 3 }
         let excluded = options.excludedPaths + automaticExclusions.map(\.path)
         let restoredPaths = restored
         let work = DispatchWorkItem { [weak self] in
@@ -951,14 +979,39 @@ final class FileSearchController: ObservableObject {
                 guard !cancellation.cancelled, !latest.isCancelled else { return }
                 do {
                     var locations = FileSearchLocation(options: queryOptions, automaticExclusions: excluded, restored: restoredPaths)
+                    let databaseStart = ProcessInfo.processInfo.systemUptime
+                    let preview: ([RankedFile]) -> Void = { names in
+                        guard showNamesFirst else { return }
+                        if !names.isEmpty {
+                            DispatchQueue.main.async {
+                                guard self.queryVersion == ticket, !cancellation.cancelled, !latest.isCancelled,
+                                      !self.localQueryResolved else { return }
+                                self.localResults = names
+                                self.publish()
+                            }
+                        }
+                        #if KEYLANE_FILE_EVENT_TESTING
+                        self.testBeforeShortContentSearch?()
+                        #endif
+                    }
+                    let words = FileSearchRules.tokens(text)
+                    if showNamesFirst, !(words.count == 1 && FileSearchRules.fold(words[0]).count == 2) {
+                        var namesOnly = queryOptions
+                        namesOnly.contentSearch = false
+                        preview(try self.readDB?.searchRanked(text, options: namesOnly, excluded: excluded,
+                            pathAllowed: { locations.includesSavedResult(at: $0, directory: $1) },
+                            isCancelled: { cancellation.cancelled || latest.isCancelled }) ?? [])
+                    }
                     let result = try self.readDB?.searchRanked(text, options: queryOptions, excluded: excluded,
                         pathAllowed: { locations.includesSavedResult(at: $0, directory: $1) },
+                        onNameMatches: preview,
                         isCancelled: { cancellation.cancelled || latest.isCancelled }) ?? []
+                    let databaseMS = Int((ProcessInfo.processInfo.systemUptime - databaseStart) * 1000)
                     DispatchQueue.main.async {
                         guard self.queryVersion == ticket, !cancellation.cancelled, !latest.isCancelled else { return }
                         self.localResults = result
                         self.localQueryResolved = true
-                        self.publish()
+                        self.publish(databaseMS: databaseMS)
                     }
                 } catch {
                     DispatchQueue.main.async {
@@ -985,12 +1038,13 @@ final class FileSearchController: ObservableObject {
         mergeVersion += 1
     }
 
-    private func publish() {
+    private func publish(databaseMS: Int? = nil) {
         guard isRunning, options.enabled, !queryIsBlank else { return }
         let ticket = mergeVersion
         let query = currentQuery
         let config = authorizedOptions
         let exclusions = config.excludedPaths + automaticExclusions.map(\.path)
+        let resolved = localQueryResolved
         let local = localResults
         let removed = recentlyRemoved
         let system = config.useIgnoreFiles ? [] : spotlightResults
@@ -1039,7 +1093,14 @@ final class FileSearchController: ObservableObject {
                     status = "请检查搜索范围、忽略规则或文件夹授权。"
                 }
                 self.emit(rows, status)
-                if self.isSearching && self.localQueryResolved { self.isSearching = false }
+                if self.isSearching && resolved {
+                    self.isSearching = false
+                    if let databaseMS, self.standalone {
+                        let elapsed = Int((ProcessInfo.processInfo.systemUptime - self.queryStartedAt) * 1000)
+                        Logger(subsystem: "org.keylane.launcher", category: "file-search-timing")
+                            .debug("completed total_ms=\(elapsed) database_ms=\(databaseMS) rows=\(rows.count)")
+                    }
+                }
             }
         }
     }
@@ -1085,7 +1146,7 @@ final class FileSearchController: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self, !token.cancelled else { return }
             self.pendingContentRefresh = nil
-            if self.hasQuery, !self.queryIsBlank, self.includesQueryContents { self.refreshQuery() }
+            if self.hasQuery, !self.queryIsBlank, self.includesQueryContents { self.refreshIndexedResults() }
         }
         pendingContentRefresh = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
@@ -1862,7 +1923,7 @@ final class FileSearchController: ObservableObject {
                                 self.pendingContentDrain?.cancel(); self.pendingContentDrain = nil
                                 self.drainContent()
                                 if self.lastPublished.isEmpty && !self.queryIsBlank && FileSearchLocation.typedURL(self.currentQuery) == nil
-                                    && !self.isSearching { self.refreshQuery() }
+                                    && !self.isSearching { self.refreshIndexedResults() }
                             } }
                         }
                     }
@@ -1952,10 +2013,7 @@ final class FileSearchController: ObservableObject {
                         self.saveAutomatic()
                     }
                     self.indexStatus = denied.isEmpty ? "索引已更新" : "部分目录无法访问，请重新授权搜索范围。"
-                    if self.hasQuery, !self.queryIsBlank {
-                        if FileSearchLocation.typedURL(self.currentQuery) == nil { self.refreshQuery() }
-                        else { self.reloadSearch() }
-                    }
+                    self.refreshIndexedResults()
                     self.scheduleRefresh()
                     self.saveIdleRecoveryPoint()
                     // Newly staged work must wake a queue waiting on an older
@@ -2150,7 +2208,7 @@ final class FileSearchController: ObservableObject {
             flush()
             DispatchQueue.main.async {
                 guard self.scanSession === session, !session.token.cancelled else { return }
-                if self.hasQuery, !self.queryIsBlank, FileSearchLocation.typedURL(self.currentQuery) == nil { self.refreshQuery() }
+                if self.hasQuery, !self.queryIsBlank, FileSearchLocation.typedURL(self.currentQuery) == nil { self.refreshIndexedResults() }
                 self.pendingContentDrain?.cancel(); self.pendingContentDrain = nil
                 self.drainContent()
             }
@@ -2503,6 +2561,7 @@ final class FileSearchController: ObservableObject {
     var testDidDecideLivePatch: (([String], Set<String>) -> Void)?
     var testBeforeClassifyingEvents: (() -> Void)?
     var testPendingRepairPaths: Set<String> { pendingRepairPaths }
+    var testBeforeShortContentSearch: (() -> Void)?
     var testBeforeLocalQuery: ((String) -> Void)?
     var testBeforeScanDirectory: ((String) -> Void)?
     var testBeforeEnumeratingDirectory: ((String) -> Void)?
@@ -2511,7 +2570,7 @@ final class FileSearchController: ObservableObject {
     var testBeforeCommitMetadata: ((String) -> Void)?
     var testEventsIdle: Bool { !processingEvents && pendingEvents.isEmpty && pendingRefresh == nil && !indexing }
     var testQueryDiagnostics: LatestWorkQueue.Diagnostics { queryWork.diagnostics }
-    func testRefreshQuery() { refreshQuery() }
+    func testRefreshQuery() { refreshIndexedResults() }
     var testHasNativeFileWatcher: Bool { watch != nil && watchLifetime != nil }
     var testEventPipelineIdle: Bool {
         !indexing && !processingEvents && !localBacklogPending && pendingEvents.isEmpty && pendingRefresh == nil && dirtyPaths.isEmpty

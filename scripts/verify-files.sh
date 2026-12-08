@@ -43,5 +43,5 @@ else
     build_core "$core_directory"
 fi
 cp "${KEYLANE_FILE_TEST_SOURCE:-Tests/Integration/files-main.swift}" "$task_directory/main.swift"
-swiftc "$swift_optimization" -package-name Keylane -D KEYLANE_FILE_EVENT_TESTING -swift-version 5 -target "$target" -I "$core_directory" -L "$core_directory" -lKeylaneCore -lsqlite3 -Xlinker -rpath -Xlinker "$core_directory" Sources/Keylane/ResultFileDrag.swift Sources/Keylane/AIFileToolIndexSource.swift Sources/Keylane/FileSearchController.swift "$task_directory/main.swift" -o "$task_directory/verify"
+swiftc "$swift_optimization" -package-name Keylane -D KEYLANE_FILE_EVENT_TESTING -swift-version 5 -target "$target" -I "$core_directory" -L "$core_directory" -lKeylaneCore -lsqlite3 -Xlinker -rpath -Xlinker "$core_directory" Sources/Keylane/LauncherScrollRouting.swift Sources/Keylane/ResultFileDrag.swift Sources/Keylane/AIFileToolIndexSource.swift Sources/Keylane/FileSearchController.swift "$task_directory/main.swift" -o "$task_directory/verify"
 "$task_directory/verify"

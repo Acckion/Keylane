@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import OSLog
 import SwiftUI
 import KeylaneCore
 
@@ -1081,23 +1082,67 @@ final class LauncherModuleRegistry {
     }
 
     func candidates(for input: LauncherCommandSearch.Input) -> [Entry] {
-        commands.compactMap { owned in
+        var entries: [Entry] = []
+        enumerateCandidates(for: input) { entry, _ in entries.append(entry) }
+        return entries
+    }
+
+    private static let profilesCandidates = CommandLine.arguments.contains("--launcher-candidate-profile")
+    private static let profileLog = Logger(subsystem: "org.keylane.launcher", category: "candidate-profile")
+
+    func enumerateCandidates(for input: LauncherCommandSearch.Input, visit: (Entry, ModuleID) -> Void) {
+        // A permission can guard many commands. Share its passive OS check only
+        // during this synchronous enumeration. Execution always verifies again.
+        var permissions: [ObjectIdentifier: (feature: PermissionFeature, available: Bool)] = [:]
+        func available(_ feature: PermissionFeature?) -> Bool {
+            guard let feature else { return true }
+            let key = ObjectIdentifier(feature)
+            if let cached = permissions[key] { return cached.available }
+            let allowed = feature.availableForSearch()
+            permissions[key] = (feature, allowed)
+            return allowed
+        }
+        let profile = Self.profilesCandidates
+        var costs: [ModuleID: (declared: Double, generation: Double, filtering: Double)] = [:]
+        defer {
+            if profile {
+                let totals = costs.sorted { $0.value.declared + $0.value.generation + $0.value.filtering > $1.value.declared + $1.value.generation + $1.value.filtering }
+                for (module, cost) in totals.prefix(6) {
+                    let label = module.rawValue.hasPrefix("keylane.") ? module.rawValue : "extension"
+                    Self.profileLog.notice("module=\(label, privacy: .public) declared_ms=\(cost.declared * 1000, privacy: .public) rows_ms=\(cost.generation * 1000, privacy: .public) filter_ms=\(cost.filtering * 1000, privacy: .public)")
+                }
+            }
+        }
+        for owned in commands {
+            let start = profile ? CACurrentMediaTime() : 0
+            defer { if profile { costs[owned.module, default: (0, 0, 0)].declared += CACurrentMediaTime() - start } }
             let command = owned.value
             let item = command.declaration
             guard !command.isInternal, input.namespace?.contains(item.id) != false,
-                  isCommandEnabled(owned),
-                  command.permission?.available != false else { return nil }
+                  isCommandEnabled(owned), available(command.permission) else { continue }
             var entry = Entry(id: item.id.rawValue, commandID: item.id, name: item.title,
                               detail: command.detail?() ?? item.detail, symbol: item.symbol, aliases: item.keywords)
             entry.subtitle = command.metadataSubtitle?()
-            return entry
-        } + providers.flatMap { owned in
+            visit(entry, owned.module)
+        }
+        for owned in providers {
             let provider = owned.value
-            guard isModuleEnabled(owned.module), input.namespace?.overlaps(provider.namespace) != false else { return [Entry]() }
-            return provider.entries(input).filter { entry in
+            guard isModuleEnabled(owned.module), input.namespace?.overlaps(provider.namespace) != false else { continue }
+            let start = profile ? CACurrentMediaTime() : 0
+            let entries = provider.entries(input)
+            let generated = profile ? CACurrentMediaTime() : 0
+            defer {
+                if profile {
+                    costs[owned.module, default: (0, 0, 0)].generation += generated - start
+                    costs[owned.module, default: (0, 0, 0)].filtering += CACurrentMediaTime() - generated
+                }
+            }
+            for entry in entries {
                 let id = entry.commandID
-                return provider.namespace.contains(id) && input.namespace?.contains(id) != false &&
-                    isCommandEnabled(id, in: owned.module) && provider.available(id) && provider.permission(id)?.available != false
+                guard provider.namespace.contains(id), input.namespace?.contains(id) != false,
+                      isCommandEnabled(id, in: owned.module), provider.available(id),
+                      available(provider.permission(id)) else { continue }
+                visit(entry, owned.module)
             }
         }
     }
