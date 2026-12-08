@@ -29,7 +29,7 @@ enum LauncherGlassMaterial {
 
 /// Keep clicks in the launcher, even when the hosting view is hit over empty
 /// content. Window dragging is handled by LauncherPanel's explicit top strip.
-final class LauncherHostingView<Content: View>: NSHostingView<Content> {
+class LauncherHostingView<Content: View>: NSHostingView<Content> {
     override func scrollWheel(with event: NSEvent) {
         if !LauncherScrollRouting.route(event, from: self) { super.scrollWheel(with: event) }
     }

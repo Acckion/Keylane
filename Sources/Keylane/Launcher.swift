@@ -159,7 +159,7 @@ struct Launcher: View {
 
     private var rows: [Entry] {
         if showsFileResults { return model.fileEntries(ofType: fileType) }
-        return model.pageID == .root ? model.commands : []
+        return model.pageID == .root && launcherVisible ? model.displayedRootCommands : []
     }
     private var selectionIsCurrent: Bool {
         presentation.page == model.pageID && selectionQuery == model.query
@@ -230,7 +230,7 @@ struct Launcher: View {
                             }
                         }
                     } else if model.pageID == .root {
-                        commandList(results, selectedIndex: selectedIndex).frame(height: VisualStyle.launcherExpandedHeight, alignment: .top)
+                        rootCommandList(results, selectedIndex: selectedIndex).frame(height: VisualStyle.launcherExpandedHeight, alignment: .top)
                     } else if let page, let content = page.content {
                         Group {
                             switch page.contentPlacement {
@@ -457,7 +457,7 @@ struct Launcher: View {
         .onReceive(model.launcherModules?.registrationUpdates ?? Empty().eraseToAnyPublisher()) { _ in
             if presentedModuleActivation != nil || moduleActivation != nil { pageRevision &+= 1 }
         }
-        .onReceive(model.rootSearchUpdates) { _ in
+        .onReceive(model.rootSearchUpdates.merge(with: model.rootDisplayResultsReady)) { _ in
             if launcherVisible && model.pageID == .root { pageRevision &+= 1 }
         }
         .onReceive(model.launcherModules?.presentationUpdates ?? Empty().eraseToAnyPublisher()) { _ in
@@ -477,6 +477,7 @@ struct Launcher: View {
             cancelRootScriptArguments()
         }
         .onReceive(NotificationCenter.default.publisher(for: .launcherHidden)) { _ in
+            model.cancelRootDisplaySearch()
             clearPageSwipe()
             swipeFiles = nil
             swipeClips = nil
@@ -750,6 +751,9 @@ struct Launcher: View {
 
     private func refreshActiveQuery() {
         guard dispatchedQuery != model.query else { return }
+        let recorder = LauncherFrameTimingRecorder.enabled
+        let start = recorder?.phaseStart()
+        defer { if let start { recorder?.interval(.queryDispatch, from: start, to: CACurrentMediaTime()) } }
         dispatchedQuery = model.query
         if let page { page.queryChanged(model.query) }
         else if model.pageID == .root { model.searchFiles() }
@@ -892,11 +896,22 @@ struct Launcher: View {
             }
         } else if let filter = page?.typeFilter { filter(filterBinding) }
     }
+    @ViewBuilder private func rootCommandList(_ results: [Entry], selectedIndex: Int?) -> some View {
+        let list = commandList(results, selectedIndex: selectedIndex)
+        if let recorder = LauncherFrameTimingRecorder.enabled {
+            list.onAppear {
+                if let now = recorder.phaseStart() { recorder.interval(.listAppeared, from: now, to: now) }
+            }
+        } else {
+            list
+        }
+    }
+
     private func commandList(_ results: [Entry], selectedIndex: Int?) -> some View {
         SelectableResultList(selection: selectedIndex.map { results[$0].commandID },
                              query: model.query, firstResult: results.first?.commandID,
                              revealInitialSelection: true) {
-            if results.isEmpty && !showsFileResults {
+            if results.isEmpty && !showsFileResults && !model.rootSearchPending {
                 ResultDetailEmptyState(message: FileSearchLocation.typedURL(model.query) != nil
                     && model.fileSearch.lastPublishedQuery == model.query
                     ? model.fileSearchStatus : "试试应用名称、拼音或计算表达式")
@@ -971,7 +986,10 @@ struct Launcher: View {
         }.help(url.path)
     }
     private func resultRow(_ row: Entry, index: Int, selected: Bool) -> some View {
-        ResultListRow(selected: selected, layout: .root) {
+        let recorder = LauncherFrameTimingRecorder.enabled
+        let start = recorder?.phaseStart()
+        defer { if let start { recorder?.interval(.rowConstruction, from: start, to: CACurrentMediaTime()) } }
+        return ResultListRow(selected: selected, layout: .root) {
             Group {
                 if let artwork = model.launcherModules?.artwork(for: row) { artwork }
                 else if row.id.hasSuffix(".app") || row.detail == "File" {
@@ -1435,6 +1453,13 @@ struct Launcher: View {
         guard presentation.page == model.pageID, !SearchField.isComposing else { return }
         if rootScriptArguments != nil || argumentTarget != nil {
             performPrimaryAction()
+            return
+        }
+        // An explicit Return may arrive before the asynchronous list. Resolve the current query only.
+        if model.pageID == .root, !actions, !appMenu, model.rootSearchPending {
+            let current = model.commands
+            let row = selectionIndex(in: current).map { current[$0] } ?? current.first
+            if let row, row.detail != "File" || !model.fileSearch.isSearching { performRootEntry(row) }
             return
         }
         if (showsFileResults || selectedEntry?.detail == "File"), model.fileSearch.isSearching { return }

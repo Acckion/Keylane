@@ -291,7 +291,7 @@ enum BuiltinLauncherModules {
                 controller.addScope()
                 complete(controller.hasAuthorizedScope)
             },
-            guidance: "请通过启用开关选择可访问的文件夹。文件搜索只会扫描你授权的范围。"
+            guidance: "请通过启用开关选择可访问的文件夹。文件搜索只会扫描你授权的范围。", reuseForSearch: true
         ), observeImmediately: false)
         var permissionChanges: AnyCancellable?
         func start(reconcile: Bool) {
@@ -356,8 +356,8 @@ enum BuiltinLauncherModules {
                 model.fileAI.present(model.fileResults.map(\.url))
             }),
             command("ask-finder", "询问 Finder", "AI", "sparkles", ["Ask Finder"], settings: "files",
-                    available: { [weak model] in model.map { $0.fileSearch.options.enabled && $0.aiSettings.isAvailable && $0.finderAutomation.available && $0.fileAI.commandsEnabled["ask-finder"] != false } ?? false },
-                    settingsEnabled: model.fileAI.commandEnabledBinding("ask-finder"), execute: { [weak model] origin in
+                    available: { [weak model] in model.map { $0.fileSearch.options.enabled && $0.aiSettings.isAvailable && $0.fileAI.commandsEnabled["ask-finder"] != false } ?? false },
+                    permission: model.finderAutomation, settingsEnabled: model.fileAI.commandEnabledBinding("ask-finder"), execute: { [weak model] origin in
                 if origin == .shortcut { (NSApp.delegate as? Delegate)?.hideLauncher() }
                 model?.fileAI.presentFinder()
             })

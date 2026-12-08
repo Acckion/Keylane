@@ -80,8 +80,8 @@ final class Model: ObservableObject {
         return progress * progress * (3 - 2 * progress)
     }
     var colorScheme: ColorScheme? { appearance == "dark" ? .dark : appearance == "light" ? .light : nil }
-    @Published var query = ""
-    @Published var pageID = PageID.root
+    @Published var query = "" { didSet { if query != oldValue { commandSearch.cancelPending() } } }
+    @Published var pageID = PageID.root { didSet { if pageID != oldValue { commandSearch.cancelPending() } } }
     let aiSettings = AIConfiguration()
     let aiInteraction = AIInteractionPreferences()
     var canAttachModuleAIContext: () -> Bool = { false }
@@ -115,6 +115,7 @@ final class Model: ObservableObject {
     private var moduleSearchChanges: AnyCancellable?
     private var moduleActivationRevocations: AnyCancellable?
     private var registeredPageCleanup: (page: PageID, activation: LauncherModuleRegistry.Activation, session: LauncherPageSession)?
+    let rootDisplayResultsReady = PassthroughSubject<Void, Never>()
     let rootSearchUpdates = PassthroughSubject<Void, Never>()
     let clipboard = ClipboardController(startTimer: false, presentationActive: false, startStorage: false)
     let screenshots = ScreenshotLibrary()
@@ -788,13 +789,22 @@ final class Model: ObservableObject {
             running.hide()
         } else { launch(url) }
     }
+    var rootSearchPending: Bool { commandSearch.isPending }
+    func cancelRootDisplaySearch() { commandSearch.cancelPending() }
+    var displayedRootCommands: [Entry] {
+        commands(in: nil, query: query, page: pageID, forDisplay: true)
+    }
+
     var commands: [Entry] { commands(in: nil) }
 
     func commands(in namespace: LauncherCommandNamespace?) -> [Entry] {
         commands(in: namespace, query: query, page: pageID)
     }
 
-    func commands(in namespace: LauncherCommandNamespace?, query: String, page: PageID) -> [Entry] {
+    func commands(in namespace: LauncherCommandNamespace?, query: String, page: PageID, forDisplay: Bool = false) -> [Entry] {
+        let recorder = LauncherFrameTimingRecorder.enabled
+        let start = recorder?.phaseStart()
+        defer { if let start { recorder?.interval(.commands, from: start, to: CACurrentMediaTime()) } }
         guard let launcherModules else { return [] }
         let input = LauncherCommandSearch.Input(query: query, page: page,
                                                 aliases: aliases, favorites: favorites, usage: usage,
@@ -803,6 +813,17 @@ final class Model: ObservableObject {
                                                 fallbackOrder: fallbackCommandOrder,
                                                 allowsFallback: !searchesFilesHere ||
                                                     (!fileSearch.isSearching && fileSearch.lastPublishedQuery == query))
+        if forDisplay {
+            let measured: ((TimeInterval) -> Void)? = recorder.map { recorder in
+                { duration in
+                    if let end = recorder.phaseStart() { recorder.interval(.commandSnapshot, from: end - duration, to: end) }
+                }
+            }
+            return commandSearch.displayResults(for: input, registry: launcherModules, snapshotMeasured: measured) { [weak self] in
+                if let end = recorder?.phaseStart() { recorder?.interval(.resultsReady, from: end, to: end) }
+                self?.rootDisplayResultsReady.send()
+            }
+        }
         return commandSearch.results(for: input, registry: launcherModules)
     }
 }
@@ -1132,8 +1153,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var geometrySubscription: AnyCancellable?
     private var dragGuides: LauncherDragGuides?
     private var resizeLink: CADisplayLink?
-    private let frameTiming = CommandLine.arguments.contains("--launcher-frame-timing")
-        ? LauncherFrameTimingRecorder() : nil
+    private let frameTiming = LauncherFrameTimingRecorder.enabled
     private var resizeTarget: NSRect?
     private var launcherHiddenAt: TimeInterval?
     private var idleMemoryTrim: DispatchWorkItem?
@@ -1191,7 +1211,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.hasShadow = false
         window.level = FloatingWindowVisibility.panelLevel; window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isMovableByWindowBackground = true
-        let hosting = LauncherHostingView(rootView: Launcher(model: model))
+        let root = Launcher(model: model)
+        let hosting = frameTiming == nil ? LauncherHostingView(rootView: root) : TimedLauncherHostingView(rootView: root)
         // The panel owns the viewport, including fractional interface scales.
         hosting.sizingOptions = []
         let backing = LauncherGlassHostView(content: hosting, canvasSize: model.launcherCanvasSize, includesGlass: false)
@@ -1289,6 +1310,15 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.configureModifiers()
         model.launcherModules?.startServices()
         model.updates.start()
+        if CommandLine.arguments.contains("--candidate-fixture-input") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                guard let registry = self?.model.launcherModules else { return }
+                for query in ["a", "", "a", "", "a"] {
+                    let input = LauncherCommandSearch.Input(query: query, page: .root, aliases: [:], favorites: [], usage: [:])
+                    registry.enumerateCandidates(for: input) { _, _ in }
+                }
+            }
+        }
         if onboarding.isComplete { show() }
         else { showOnboarding() }
     }

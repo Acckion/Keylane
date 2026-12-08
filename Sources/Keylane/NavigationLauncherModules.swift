@@ -141,7 +141,8 @@ enum NavigationLauncherModules {
                 library.chooseFolders()
                 complete(library.hasAuthorizedScope)
             },
-            guidance: "截图搜索需要至少一个可访问的文件夹。请打开启用开关，选择或重新授权截图文件夹。"
+            guidance: "截图搜索需要至少一个可访问的文件夹。请打开启用开关，选择或重新授权截图文件夹。",
+            reuseForSearch: true
         ), observeImmediately: false)
         var permissionChanges: AnyCancellable?
         let commands = ScreenshotCommand.allCases.map { command in
