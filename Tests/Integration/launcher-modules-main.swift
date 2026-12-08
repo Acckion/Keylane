@@ -362,10 +362,11 @@ print("PASS explicit dictionary result outranks matching commands")
 let permissionSuite = "org.keylane.permission-activation-test." + UUID().uuidString
 let permissionDefaults = UserDefaults(suiteName: permissionSuite)!
 defer { permissionDefaults.removePersistentDomain(forName: permissionSuite) }
+var passiveChecks = 0
 var systemGrant = false
 var requests = 0
 var permissionResponse: ((Bool) -> Void)?
-let permission = PermissionFeature("enabled", authorization: .init(check: { systemGrant }, request: {
+let permission = PermissionFeature("enabled", authorization: .init(check: { passiveChecks += 1; return systemGrant }, request: {
     requests += 1
     permissionResponse = $0
 }, guidance: "Fixture permission"), defaults: permissionDefaults)
@@ -404,7 +405,24 @@ permissionResponse?(true)
 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 precondition(permission.enabled && requests == 2 && opened == 1)
 precondition(gated.candidates(for: permissionInput).map(\.commandID) == [gatedID])
+// A static command and a dynamic group share an OS permission.
+let sharedIDs = (0..<64).map { CommandID(rawValue: "shared-access:\($0)") }
+let sharedPermissionCatalog = try LauncherModuleRegistry(modules: [
+    .init(id: .init(rawValue: "fixture.shared-access"), commands: [
+        .init(declaration: .init(id: gatedID, title: "Static", detail: "", symbol: "lock", keywords: []),
+              permission: permission, execute: { _ in })
+    ], providers: [.init(namespace: .prefix("shared-access:"), entries: { _ in
+        sharedIDs.map { Entry(id: $0.rawValue, commandID: $0, name: "Dynamic", detail: "", symbol: "lock") }
+    }, resolve: { _, _ in nil }, permission: { _ in permission })])
+])
+let checksBefore = passiveChecks
+precondition(sharedPermissionCatalog.candidates(for: permissionInput).map(\.commandID) == [gatedID] + sharedIDs)
+precondition(passiveChecks - checksBefore == 1)
 systemGrant = false
+let revokedChecks = passiveChecks
+precondition(sharedPermissionCatalog.candidates(for: permissionInput).isEmpty && passiveChecks - revokedChecks == 1)
+precondition(sharedPermissionCatalog.resolve(gatedID, origin: .search, navigate: { _ in }) == nil)
+print("PASS shared permission: 65 candidate rows, one passive check per enumeration, immediate revocation at execution")
 permission.recheck()
 precondition(gated.resolve(gatedID, origin: .shortcut, navigate: { _ in }) == nil && !permission.enabled)
 print("PASS disabled permission commands hidden; authorization and revocation update availability")
