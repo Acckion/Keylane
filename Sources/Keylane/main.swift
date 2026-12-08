@@ -385,14 +385,25 @@ final class Model: ObservableObject {
         let request = SettingsRevealRequest(command: .init(page: destination.commandPage, id: entry.commandID,
             title: entry.name, symbol: entry.symbol, aliasKey: destination.aliasKey))
         settingsCommandReveal = request
-        commandRevealSearchChanges = search?.$query.dropFirst().sink { [weak self] query in
-            // New user search ends this reveal; a previously visible row must
-            // not turn into a fallback merely because it no longer matches.
-            guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  self?.settingsCommandReveal?.occurrence == request.occurrence else { return }
-            self?.settingsCommandReveal = nil
+        if let search {
+            let textChanges = search.$query.dropFirst().filter {
+                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }.map { _ in () }.eraseToAnyPublisher()
+            let categoryChanges = (search as? ShortcutSettingsControls)?.$category
+                .removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher()
+                ?? Empty<Void, Never>().eraseToAnyPublisher()
+            commandRevealSearchChanges = Publishers.Merge(textChanges, categoryChanges).sink { [weak self] in
+                // New user filtering ends this reveal at the source, before a
+                // deferred view update could accidentally cancel the next one.
+                self?.dismissCommandSettingsReveal(request.occurrence)
+            }
         }
         (NSApp.delegate as? Delegate)?.showSettings()
+    }
+
+    func dismissCommandSettingsReveal(_ occurrence: UUID) {
+        guard settingsCommandReveal?.occurrence == occurrence else { return }
+        settingsCommandReveal = nil
     }
 
     func openApplicationCommandSettings(path: String) {

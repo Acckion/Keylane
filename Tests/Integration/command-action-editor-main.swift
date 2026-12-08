@@ -312,3 +312,107 @@ let manageReveal = fixtureModel.settingsCommandReveal!
 driveLinkUI { linkEvidence.fallbacks.contains(manageReveal.occurrence) }
 precondition(!linkEvidence.rows.contains(manageReveal.occurrence))
 print("PASS Quicklinks management command with no native list row still receives the contextual fallback")
+
+private struct HiddenHotkeyRevealFixture: View {
+    @ObservedObject var state: SettingsWindowState
+    let content: () -> AnyView
+    let evidence: QuicklinkRevealEvidence
+
+    var body: some View {
+        SettingsPageContainer(pageID: "hotkeys", title: "", symbol: "command", subtitle: "",
+                              target: state.commandReveal?.command?.page == "hotkeys" ? state.commandReveal : nil,
+                              showsHeader: false, headerScrolledAway: .constant(false), commandFallback: { request in
+            AnyView(Text("hotkey fallback").onAppear { evidence.fallbacks.insert(request.occurrence) })
+        }, content: content)
+        .onPreferenceChange(SettingsCommandRowPresence.self) { evidence.rows = $0 }
+        .frame(width: 680, height: 270)
+    }
+}
+
+let keyboardCommandID = CommandID(rawValue: "show-shortcut-keyboard")
+let keyboardEntry = Entry(id: keyboardCommandID.rawValue, commandID: keyboardCommandID,
+                          name: "显示键盘快捷键", detail: "", symbol: "keyboard")
+let keyboardDestination = registry.commandSettingsDestination(for: keyboardEntry)!
+precondition(keyboardDestination.commandPage == "hotkeys")
+let hotkeysPage = registry.settingsCatalog.page("hotkeys")!
+let hotkeysSearch = hotkeysPage.commandRevealSearch as! ShortcutSettingsControls
+let hostGroupID = "keylane.host"
+let systemGroupID = SystemActionsModule.id.rawValue
+let hiddenGroupsKey = "hiddenShortcutSettingsGroups"
+fixtureModel.openSettings(page: "hotkeys")
+private let hotkeyWindowState = SettingsWindowState(model: fixtureModel)
+private let hotkeyEvidence = QuicklinkRevealEvidence()
+private func hotkeyHosting(_ content: @escaping () -> AnyView) -> NSHostingView<HiddenHotkeyRevealFixture> {
+    let host = NSHostingView(rootView: HiddenHotkeyRevealFixture(state: hotkeyWindowState, content: content, evidence: hotkeyEvidence))
+    hiddenRevealWindow.contentView = host
+    return host
+}
+private func driveHotkeys(_ host: NSHostingView<HiddenHotkeyRevealFixture>, _ scenario: String,
+                          until predicate: () -> Bool) {
+    let deadline = Date.now.addingTimeInterval(2)
+    while Date.now < deadline && !predicate() {
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date.now.addingTimeInterval(0.03))
+    }
+    precondition(!hiddenRevealWindow.isVisible && !hiddenRevealWindow.isKeyWindow && predicate(), "Hotkey reveal did not resolve: \(scenario); rows \(hotkeyEvidence.rows); fallbacks \(hotkeyEvidence.fallbacks); target \(String(describing: fixtureModel.settingsCommandReveal))")
+}
+private func openKeyboardSettings(_ host: NSHostingView<HiddenHotkeyRevealFixture>, _ scenario: String) -> SettingsRevealRequest {
+    let items = fixtureModel.commandConfigurationActions(for: keyboardEntry, destination: keyboardDestination)
+    precondition(items.first { $0.id == CommandActionEditor.configureActionID }!.submenu!.items
+        .first { $0.id == "open-command-settings" }!.invoke())
+    let request = fixtureModel.settingsCommandReveal!
+    precondition(request.command?.id == keyboardCommandID && hotkeysSearch.query.isEmpty)
+    driveHotkeys(host, scenario) { hotkeyEvidence.rows.contains(request.occurrence) }
+    precondition(!hotkeyEvidence.fallbacks.contains(request.occurrence))
+    return request
+}
+
+private let initialHotkeyHost = hotkeyHosting(hotkeysPage.content)
+let initiallyFolded = ShortcutSettingsGroupDisclosure()
+precondition(!initiallyFolded.isExpanded(hostGroupID, searching: false) && initiallyFolded.isExpanded(systemGroupID, searching: false))
+let firstKeyboardReveal = openKeyboardSettings(initialHotkeyHost, "initial or repeat")
+let repeatedKeyboardReveal = openKeyboardSettings(initialHotkeyHost, "initial or repeat")
+precondition(firstKeyboardReveal.occurrence != repeatedKeyboardReveal.occurrence)
+fixtureModel.dismissCommandSettingsReveal(firstKeyboardReveal.occurrence)
+precondition(fixtureModel.settingsCommandReveal == repeatedKeyboardReveal)
+print("PASS actual hotkeys page exposes the initially folded Keylane group on each reveal")
+
+fixtureModel.openSettings(page: "hotkeys")
+var foldedByUser = ShortcutSettingsGroupDisclosure()
+foldedByUser.setExpanded(true, for: hostGroupID, searching: false)
+foldedByUser.setExpanded(false, for: hostGroupID, searching: false)
+foldedByUser.setExpanded(false, for: systemGroupID, searching: false)
+precondition(!foldedByUser.isExpanded(hostGroupID, searching: false) && !foldedByUser.isExpanded(systemGroupID, searching: false))
+private let manualHotkeyHost = hotkeyHosting {
+    AnyView(ShortcutSettingsPreferences(model: fixtureModel, selection: hotkeysSearch, disclosure: foldedByUser))
+}
+let manualFoldReveal = openKeyboardSettings(manualHotkeyHost, "manually folded or hidden")
+fixtureModel.dismissCommandSettingsReveal(manualFoldReveal.occurrence)
+driveHotkeys(manualHotkeyHost, "ordinary dismissal or missing row") { !hotkeyEvidence.rows.contains(manualFoldReveal.occurrence) }
+precondition(hotkeyEvidence.fallbacks.isEmpty)
+print("PASS manually collapsed group can reveal its native row and dismissal does not generate fallback")
+
+UserDefaults.standard.set(hostGroupID, forKey: hiddenGroupsKey)
+hotkeysSearch.category = systemGroupID
+hotkeysSearch.query = "a-filter-that-excludes-keyboard"
+hotkeysSearch.searchPresented = true
+let hiddenKeyboardReveal = openKeyboardSettings(manualHotkeyHost, "manually folded or hidden")
+precondition(hotkeysSearch.category == systemGroupID && !hotkeysSearch.searchPresented)
+precondition(UserDefaults.standard.string(forKey: hiddenGroupsKey) == hostGroupID)
+hotkeysSearch.query = "ordinary new search"
+precondition(fixtureModel.settingsCommandReveal == nil)
+driveHotkeys(manualHotkeyHost, "ordinary dismissal or missing row") { !hotkeyEvidence.rows.contains(hiddenKeyboardReveal.occurrence) }
+let whileHiddenAgain = openKeyboardSettings(manualHotkeyHost, "manually folded or hidden")
+precondition(whileHiddenAgain.occurrence != hiddenKeyboardReveal.occurrence && hotkeyEvidence.fallbacks.isEmpty)
+fixtureModel.openSettings(page: "hotkeys")
+precondition(UserDefaults.standard.string(forKey: hiddenGroupsKey) == hostGroupID)
+print("PASS hidden group and category are bypassed only during reveal; toolbar text clears and ordinary search resumes")
+
+let missingHotkeyID = CommandID(rawValue: "fixture.no-hotkey-row")
+let missingHotkey = Entry(id: missingHotkeyID.rawValue, commandID: missingHotkeyID, name: "Missing", detail: "", symbol: "command")
+fixtureModel.openCommandSettings(missingHotkey, destination: .init(extensionPage: "general", commandPage: "hotkeys",
+                                                                    aliasKey: missingHotkeyID.rawValue))
+let missingHotkeyReveal = fixtureModel.settingsCommandReveal!
+driveHotkeys(manualHotkeyHost, "ordinary dismissal or missing row") { hotkeyEvidence.fallbacks.contains(missingHotkeyReveal.occurrence) }
+precondition(!hotkeyEvidence.rows.contains(missingHotkeyReveal.occurrence))
+print("PASS only genuinely missing hotkey command takes the contextual fallback")
