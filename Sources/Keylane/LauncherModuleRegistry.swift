@@ -1069,12 +1069,23 @@ final class LauncherModuleRegistry {
     }
 
     func candidates(for input: LauncherCommandSearch.Input) -> [Entry] {
-        commands.compactMap { owned in
+        // A permission can guard many commands. Share its passive OS check only
+        // during this synchronous enumeration. Execution always verifies again.
+        var permissions: [ObjectIdentifier: (feature: PermissionFeature, available: Bool)] = [:]
+        func available(_ feature: PermissionFeature?) -> Bool {
+            guard let feature else { return true }
+            let key = ObjectIdentifier(feature)
+            if let cached = permissions[key] { return cached.available }
+            let allowed = feature.available
+            permissions[key] = (feature, allowed)
+            return allowed
+        }
+        return commands.compactMap { owned in
             let command = owned.value
             let item = command.declaration
             guard !command.isInternal, input.namespace?.contains(item.id) != false,
                   isCommandEnabled(owned),
-                  command.permission?.available != false else { return nil }
+                  available(command.permission) else { return nil }
             return Entry(id: item.id.rawValue, commandID: item.id, name: item.title,
                          detail: command.detail?() ?? item.detail, symbol: item.symbol, aliases: item.keywords)
         } + providers.flatMap { owned in
@@ -1083,7 +1094,7 @@ final class LauncherModuleRegistry {
             return provider.entries(input).filter { entry in
                 let id = entry.commandID
                 return provider.namespace.contains(id) && input.namespace?.contains(id) != false &&
-                    isCommandEnabled(id, in: owned.module) && provider.available(id) && provider.permission(id)?.available != false
+                    isCommandEnabled(id, in: owned.module) && provider.available(id) && available(provider.permission(id))
             }
         }
     }
