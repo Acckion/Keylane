@@ -98,3 +98,21 @@ public struct ShortcutRecordingInput {
         phase = .locked
     }
 }
+
+
+// Shared keyboard disposition for the Launcher editor, before command actions
+// can see the event. Settings recorders retain their existing key semantics.
+public enum LauncherShortcutRecordingKey: Equatable {
+    case cancel, confirm, clear, record, consumeRepeat
+
+    public init(key: UInt16, hasModifiers: Bool, isRepeat: Bool) {
+        if isRepeat { self = .consumeRepeat; return }
+        guard !hasModifiers else { self = .record; return }
+        switch key {
+        case 53: self = .cancel
+        case 36, 76: self = .confirm
+        case 51, 117: self = .clear
+        default: self = .record
+        }
+    }
+}

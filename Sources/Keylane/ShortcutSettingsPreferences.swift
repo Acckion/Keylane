@@ -9,6 +9,7 @@ extension DynamicCommandSettings {
         title: KeyPath<Item, String>,
         commandID: KeyPath<Item, String>,
         aliasKey: KeyPath<Item, String>? = nil,
+        settingsPage: String? = nil,
         updates: @escaping () -> [AnyPublisher<Void, Never>],
         entry: @escaping (Item, Model) -> CommandSettingsEntry<Icon>
     ) {
@@ -27,11 +28,12 @@ extension DynamicCommandSettings {
             guard !visible.isEmpty else { return nil }
             return { showsColumns in
                 guard let model else { return AnyView(EmptyView()) }
-                return AnyView(CommandSettingsList(items: visible, id: \.id, showsColumns: showsColumns, showsBackground: false) {
+                return AnyView(CommandSettingsList(items: visible, id: \.id, showsColumns: showsColumns, showsBackground: false,
+                                                   revealCommandID: commandID) {
                     entry($0, model)
                 })
             }
-        })
+        }, settingsPage: settingsPage)
     }
 }
 
@@ -161,17 +163,38 @@ struct ShortcutSettingsCategoryFilter: View {
     }
 }
 
+/// Ordinary folding state belongs to this page, not to a reveal occurrence.
+struct ShortcutSettingsGroupDisclosure {
+    private(set) var expanded: Set<String> = [SystemActionsModule.id.rawValue]
+    private(set) var collapsedWhileSearching: Set<String> = []
+
+    func isExpanded(_ id: String, searching: Bool) -> Bool {
+        searching ? !collapsedWhileSearching.contains(id) : expanded.contains(id)
+    }
+
+    mutating func setExpanded(_ value: Bool, for id: String, searching: Bool) {
+        if searching {
+            if value { collapsedWhileSearching.remove(id) } else { collapsedWhileSearching.insert(id) }
+        } else {
+            if value { expanded.insert(id) } else { expanded.remove(id) }
+        }
+    }
+
+    mutating func searchChanged() { collapsedWhileSearching.removeAll() }
+}
+
 struct ShortcutSettingsPreferences: View {
     let model: Model
     @StateObject private var observation: ViewObservation
     @AppStorage("hiddenShortcutSettingsGroups") private var hiddenGroupIDs = ""
-    @State private var expanded: Set<String> = [SystemActionsModule.id.rawValue]
+    @Environment(\.settingsRevealRequest) private var revealRequest
+    @State private var disclosure: ShortcutSettingsGroupDisclosure
     @ObservedObject var selection: ShortcutSettingsControls
-    @State private var collapsedWhileSearching: Set<String> = []
 
-    init(model: Model, selection: ShortcutSettingsControls) {
+    init(model: Model, selection: ShortcutSettingsControls, disclosure: ShortcutSettingsGroupDisclosure = .init()) {
         self.model = model
         self.selection = selection
+        _disclosure = State(initialValue: disclosure)
         _observation = StateObject(wrappedValue: ViewObservation([
             ViewObservation.changes(model.$aliases),
             ViewObservation.changes(model.$bindings),
@@ -183,22 +206,42 @@ struct ShortcutSettingsPreferences: View {
     private var hiddenGroups: Set<String> { Set(hiddenGroupIDs.split(separator: "\n").map(String.init)) }
     private var search: String { selection.query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    private func owningGroup(in groups: [ShortcutCommandGroup]) -> ModuleID? {
+        guard let command = revealRequest?.command, command.page == "hotkeys" else { return nil }
+        let commandID = command.id
+        return groups.first { group in
+            if group.binding?.id == commandID.rawValue || group.commands.contains(where: { $0.declaration.id == commandID }) {
+                return true
+            }
+            return model.launcherModules?.moduleOwningCommand(commandID) == group.id
+                && group.dynamicCommands?.commandNames().contains(where: { $0.id == commandID.rawValue }) == true
+        }?.id
+    }
+
     var body: some View {
         let searchTerm = search
         let hidden = hiddenGroups
+        let groups = self.groups
+        let revealGroup = owningGroup(in: groups)
         let visibleGroups = groups.compactMap { group -> VisibleGroup? in
             let id = group.id.rawValue
-            guard !hidden.contains(id), selection.category == nil || selection.category == id else { return nil }
-            let isExpanded = searchTerm.isEmpty ? expanded.contains(id) : !collapsedWhileSearching.contains(id)
-            let content = isExpanded || !searchTerm.isEmpty ? matchingContent(for: group, query: searchTerm) : nil
-            guard searchTerm.isEmpty || content != nil else { return nil }
-            return VisibleGroup(group: group, isExpanded: isExpanded, content: content)
+            let occurrence = group.id == revealGroup ? revealRequest?.occurrence : nil
+            guard occurrence != nil || (!hidden.contains(id) && (selection.category == nil || selection.category == id)) else {
+                return nil
+            }
+            // Expose the real row in the same render pass that consumes the
+            // reveal. Do not write expansion, category or hidden preferences.
+            let isExpanded = occurrence != nil || disclosure.isExpanded(id, searching: !searchTerm.isEmpty)
+            let query = occurrence != nil ? "" : searchTerm
+            let content = isExpanded || !query.isEmpty ? matchingContent(for: group, query: query) : nil
+            guard query.isEmpty || content != nil else { return nil }
+            return VisibleGroup(group: group, isExpanded: isExpanded, content: content, revealOccurrence: occurrence)
         }
         return SettingsPageSections {
             ForEach(visibleGroups, id: \.group.id) { visible in
                 groupCard(visible)
             }
-            if groups.allSatisfy({ hidden.contains($0.id.rawValue) }) {
+            if visibleGroups.isEmpty, groups.allSatisfy({ hidden.contains($0.id.rawValue) }) {
                 ContentUnavailableView("所有分组已隐藏", systemImage: "keyboard")
             } else if !searchTerm.isEmpty, visibleGroups.isEmpty {
                 ContentUnavailableView.search(text: searchTerm)
@@ -211,14 +254,16 @@ struct ShortcutSettingsPreferences: View {
                 .accessibilityHidden(true)
         }
         .settingsAnchor(.hotkeys)
-        .onAppear { if let id = selection.category { expanded.insert(id) } }
-        .onChange(of: selection.category) { _, id in if let id { expanded.insert(id) } }
+        .onAppear { if let id = selection.category { disclosure.setExpanded(true, for: id, searching: false) } }
+        .onChange(of: selection.category) { _, id in
+            if let id { disclosure.setExpanded(true, for: id, searching: false) }
+        }
         .onChange(of: groups.map(\.id)) { _, ids in
             if let category = selection.category, !ids.contains(ModuleID(rawValue: category)) {
                 selection.category = nil
             }
         }
-        .onChange(of: search) { _, _ in collapsedWhileSearching.removeAll() }
+        .onChange(of: search) { _, _ in disclosure.searchChanged() }
     }
 
     private func setHidden(_ id: String, _ hidden: Bool) {
@@ -234,6 +279,7 @@ struct ShortcutSettingsPreferences: View {
         let group: ShortcutCommandGroup
         let isExpanded: Bool
         let content: GroupContent?
+        let revealOccurrence: UUID?
     }
 
     private struct GroupContent {
@@ -259,11 +305,17 @@ struct ShortcutSettingsPreferences: View {
 
     @ViewBuilder private func commandList(_ content: GroupContent) -> some View {
         if let binding = content.binding {
-            SettingsGroup {
+            let row = SettingsGroup {
                 SettingsShortcutBindingRow(title: binding.title, shortcut: model.bindings[binding.id],
                                            symbol: binding.symbol, appearance: .hoverOnly) {
                     model.setShortcut(binding.id, value: $0)
                 }
+            }
+            if let request = revealRequest, request.command?.id.rawValue == binding.id {
+                row.modifier(SettingsCommandReveal(request: request))
+                    .preference(key: SettingsCommandRowPresence.self, value: [request.occurrence])
+            } else {
+                row
             }
         }
         if !content.commands.isEmpty {
@@ -285,12 +337,8 @@ struct ShortcutSettingsPreferences: View {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     Button {
-                        if search.isEmpty {
-                            if isExpanded { expanded.remove(id) } else { expanded.insert(id) }
-                        } else {
-                            if isExpanded { collapsedWhileSearching.insert(id) }
-                            else { collapsedWhileSearching.remove(id) }
-                        }
+                        disclosure.setExpanded(!isExpanded, for: id, searching: !search.isEmpty)
+                        if let occurrence = visible.revealOccurrence { model.dismissCommandSettingsReveal(occurrence) }
                     } label: {
                         HStack(spacing: 8) {
                             SettingsIcon(symbol: group.symbol, size: 18, artwork: ModuleArtwork.module(group.id))
@@ -301,7 +349,10 @@ struct ShortcutSettingsPreferences: View {
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
                         .accessibilityValue(isExpanded ? "已展开" : "已折叠")
-                    SettingsIconButton("隐藏\(group.title)分组", symbol: "minus", compact: true) { setHidden(id, true) }
+                    SettingsIconButton("隐藏\(group.title)分组", symbol: "minus", compact: true) {
+                        setHidden(id, true)
+                        if let occurrence = visible.revealOccurrence { model.dismissCommandSettingsReveal(occurrence) }
+                    }
                 }.padding(.horizontal, 14).frame(minHeight: SettingsRowsLayout.rowHeight)
                 if isExpanded {
                     if let content = visible.content { commandList(content) }
