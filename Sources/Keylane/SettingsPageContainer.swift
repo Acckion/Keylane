@@ -15,6 +15,10 @@ struct SettingsRevealRequest: Equatable {
     let command: Command?
     let occurrence = UUID()
 
+    func needsContextualFallback(knownRows: Set<UUID>) -> Bool {
+        command != nil && !knownRows.contains(occurrence)
+    }
+
     init(command: Command) {
         self.itemID = "launcher-command:" + command.id.rawValue
         self.command = command
@@ -41,6 +45,24 @@ struct SettingsCommandReveal: ViewModifier {
             .background(Color.accentColor.opacity(highlightedCommand == request.occurrence ? 0.19 : 0),
                         in: RoundedRectangle(cornerRadius: 8))
             .background(SettingsCommandScrollAnchor(occurrence: request.occurrence) { didScroll?.perform($0) })
+    }
+}
+
+/// Move the existing fixed-height viewport near a virtualized target so it
+/// mounts the real row. Only the real row can acknowledge and highlight it.
+struct SettingsCommandEstimatedAnchor: View {
+    let request: SettingsRevealRequest
+    let index: Int
+    let rowHeight: CGFloat
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        let stride = rowHeight + 1 / max(1, scale)
+        SettingsCommandScrollAnchor(occurrence: request.occurrence) { _ in }
+            .frame(width: 1, height: rowHeight)
+            .offset(y: CGFloat(index) * stride)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
@@ -160,8 +182,8 @@ struct SettingsPageContainer<Content: View>: View {
                                     $0.frame(in: .scrollView).maxY <= 0
                                 } action: { headerScrolledAway = $0 }
                         }
-                        if let target, target.command != nil, resolvedCommand == target.occurrence,
-                           !availableCommandRows.contains(target.occurrence), let commandFallback {
+                        if let target, resolvedCommand == target.occurrence,
+                           target.needsContextualFallback(knownRows: availableCommandRows), let commandFallback {
                             commandFallback(target)
                                 .modifier(SettingsCommandReveal(request: target))
                         }

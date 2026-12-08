@@ -29,7 +29,7 @@
 | BASE-01 | 主搜索、应用/文件/命令统一检索 | 部分实现 | 持续核对排序、收藏、备用命令、中文输入与性能；查询合并及名称准备复用待合并；整行原生点击修复已合入；同次候选枚举共享权限检查待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[细项](TODO.md) |
 | BASE-02 | 紧凑模式、展开/收起、横向页面切换 | 已实现 | 实际键盘、减少动态效果、多显示器回归 | 静止时玻璃间隙的窗口截图回归通过。前台动画节拍、固定展开视口与纵向滚动修复待合并，新版帧时间待验收；同一玻璃表面连续展开的修复待合并；窗口内空白点击保护待合并（[点击验证](LAUNCHER-CLICK-REGIONS.md)）；[交互](LAUNCHER-COMPACT-NAVIGATION.md) |
 | BASE-03 | 标准操作面板、菜单搜索与键盘导航 | 部分实现 | 所有内置及第三方入口逐项接入公共组件；默认主题与返回按钮的中性玻璃修复待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md) |
-| BASE-04 | 命令别名、热键、启用状态 | 部分实现 | [通用录制器](MODIFIER-SHORTCUTS.md) 已合入 #293；Launcher「编辑命令」可改别名及快捷键并定位设置（#292 待合并），待验收实体键盘、IME、设置滚动与高亮 | [命令设置](../Sources/Keylane/ShortcutSettingsPreferences.swift)、[Launcher 编辑器](../Sources/Keylane/CommandActionEditor.swift)、[无窗口回归](../scripts/verify-command-action-editor.sh) |
+| BASE-04 | 命令别名、热键、启用状态 | 部分实现 | [通用录制器](MODIFIER-SHORTCUTS.md) 已合入 #293；Launcher「编辑命令」可改别名及快捷键并定位设置（#292 待合并），待验收实体键盘、IME、可见高亮及安装版共用列表外观 | [命令设置](../Sources/Keylane/ShortcutSettingsPreferences.swift)、[Launcher 编辑器](../Sources/Keylane/CommandActionEditor.swift)、[隔离回归](../scripts/verify-command-action-editor.sh) |
 | BASE-05 | Hyper Key、双击与导航绑定 | 部分实现 | F1–F12 作为 Hyper Key 来源待合并，Caps Lock 灰显；核对实际键盘与 Secure Input | [手势与 Hyper Key](MODIFIER-SHORTCUTS.md) 实机待验收；[历史清单](archive/FEATURES.csv) |
 | BASE-06 | 设置全文搜索、定位到模块与命令 | 已实现 | 新增设置页持续补搜索关键词与定位锚点 | [设置入口](../Sources/Keylane/Settings.swift) |
 | BASE-07 | 共用菜单栏条目与生命周期 | 已实现 | 新模块复用登记、更新、注销和可见性设置 | 已有实机及隔离记录；[菜单栏](MENU-BAR-CALENDAR.md) |
@@ -485,3 +485,6 @@
 
 
 维护记录：2026-12-08，BASE-04 / [PR #292](https://github.com/Acckion/Keylane/pull/292) 维护者集成以贡献者头 `fb6335f5` 和已合入 #293 的 dev `5a223a4f` 为父提交，保留原贡献者提交、菜单及设置定位。Launcher 复用新版录制器：Enter／保存明确提交，Esc／返回取消，关闭不触发保存或冲突复确认。保存失败保留草稿并显示错误，既有设置页语义不变。34 项定向 Swift、81 项发行脚本和 6 组无窗口合成回归通过（包括录制按键不下发、取消与关闭、真实模型保存、失败反馈、Fn 与右侧草稿、设置页面和行请求）。未验收真实键盘派发、原生滚动及可见高亮、IME、VoiceOver 或安装版。
+
+
+维护记录：2026-12-08，BASE-04 / [PR #292](https://github.com/Acckion/Keylane/pull/292) 复审修复由 `4f8687d5` 快进追加。打开命令设置前仅清理目标页的工具栏搜索，覆盖 System 的 Bluetooth → Wi-Fi 同页、跨页、重复定位，普通导航不清搜索。撤掉固定高度列表的拆分布局；与 dev 比对，列宽、行高、分隔线及固定虚拟化实现完全相同。固定长列表用不占布局空间的锚点滚到真实行，可变行高只在指定定位时预先挂载目标，真实行滚入后才回报高亮。11 组隔离回归通过（含 180 项固定列表、140 项可变列表、重复滚入和真实缺行回退），另有 34 项 Swift 和 81 项发行脚本通过。隐藏窗口从未显示或获得焦点。共享列表仍有定位逻辑变更，不能代替安装版对照；保留审查 4841955697，待授权在隔离图形会话安装后对照应用程序、快捷指令、截图的行高、对齐和分隔线。

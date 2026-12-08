@@ -165,45 +165,56 @@ struct CommandSettingsList<Item, ID: Hashable, Icon: View>: View {
         return (identity as? CommandID)?.rawValue ?? identity as? String
     }
 
-    @ViewBuilder private var rows: some View {
+    private var rows: some View {
         let lastID = items.last.map { $0[keyPath: id] }
-        if let index = revealIndex, let request = revealRequest {
-            // Materialize the destination even when the settings page opens far above it.
-            VStack(spacing: 0) {
-                columnHeader
-                LazyVStack(spacing: 0) { regularRows(Array(items[..<index]), lastID: lastID) }
-                row(items[index], lastID: lastID).modifier(SettingsCommandReveal(request: request))
-                LazyVStack(spacing: 0) { regularRows(Array(items.dropFirst(index + 1)), lastID: lastID) }
+        return LazyVStack(spacing: 0) {
+            if showsColumns, !items.isEmpty {
+                HStack(spacing: CommandSettingsColumns.spacing) {
+                    Text("名称").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("别名").padding(.leading, 9).frame(width: CommandSettingsColumns.aliasWidth, alignment: .leading)
+                    Text("快捷键").padding(.leading, 7).frame(width: CommandSettingsColumns.shortcutWidth, alignment: .leading)
+                    Color.clear.frame(width: CommandSettingsColumns.enabledWidth, height: 1)
+                }.font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                CommandSettingsListDivider()
             }
-        } else {
-            LazyVStack(spacing: 0) {
-                columnHeader
-                if items.isEmpty { CommandSettingsEmptyState(message: emptyMessage) }
-                regularRows(items, lastID: lastID)
+            if items.isEmpty {
+                CommandSettingsEmptyState(message: emptyMessage)
+            }
+            if disclosure == nil, usesFixedRowHeights, items.count > 64, !voiceOverEnabled {
+                CommandSettingsViewport(items: items) { item in
+                    revealableRow(item, lastID: lastID)
+                }
+                .background(alignment: .topLeading) {
+                    if let index = revealIndex, let request = revealRequest {
+                        SettingsCommandEstimatedAnchor(request: request, index: index, rowHeight: SettingsRowsLayout.rowHeight)
+                    }
+                }
+            } else if let index = revealIndex {
+                // Variable-height lazy rows have no reliable estimated offset.
+                // Mount only the requested row eagerly; peers stay lazy, and
+                // the ordinary no-reveal path and fixed viewport are unchanged.
+                VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(items[..<index], id: id) { row($0, lastID: lastID) }
+                    }
+                    revealableRow(items[index], lastID: lastID)
+                    LazyVStack(spacing: 0) {
+                        ForEach(items.dropFirst(index + 1), id: id) { row($0, lastID: lastID) }
+                    }
+                }
+            } else {
+                ForEach(items, id: id) { row($0, lastID: lastID) }
             }
         }
     }
 
-    @ViewBuilder private var columnHeader: some View {
-        if showsColumns, !items.isEmpty {
-            HStack(spacing: CommandSettingsColumns.spacing) {
-                Text("名称").frame(maxWidth: .infinity, alignment: .leading)
-                Text("别名").padding(.leading, 9).frame(width: CommandSettingsColumns.aliasWidth, alignment: .leading)
-                Text("快捷键").padding(.leading, 7).frame(width: CommandSettingsColumns.shortcutWidth, alignment: .leading)
-                Color.clear.frame(width: CommandSettingsColumns.enabledWidth, height: 1)
-            }.font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
-                .padding(.horizontal, 14).padding(.vertical, 6)
-            CommandSettingsListDivider()
-        }
-    }
-
-    @ViewBuilder private func regularRows(_ rows: [Item], lastID: ID?) -> some View {
-        if disclosure == nil, usesFixedRowHeights, rows.count > 64, !voiceOverEnabled {
-            CommandSettingsViewport(items: rows, showsLastDivider: rows.last.map { $0[keyPath: id] } != lastID) {
-                row($0, lastID: lastID)
-            }
+    @ViewBuilder private func revealableRow(_ item: Item, lastID: ID?) -> some View {
+        if let request = revealRequest, let command = request.command, commandID(for: item) == command.id.rawValue {
+            row(item, lastID: lastID)
+                .modifier(SettingsCommandReveal(request: request))
         } else {
-            ForEach(rows, id: id) { row($0, lastID: lastID) }
+            row(item, lastID: lastID)
         }
     }
 
@@ -219,7 +230,6 @@ struct CommandSettingsList<Item, ID: Hashable, Icon: View>: View {
 /// Keeps the full scroll extent while instantiating only the nearby command rows.
 private struct CommandSettingsViewport<Item, Row: View>: View {
     let items: [Item]
-    let showsLastDivider: Bool
     @ViewBuilder let row: (Item) -> Row
     @Environment(\.displayScale) private var scale
     @State private var window = 0..<32
@@ -228,7 +238,7 @@ private struct CommandSettingsViewport<Item, Row: View>: View {
         let line = 1 / max(1, scale)
         let stride = SettingsRowsLayout.rowHeight + line
         let range = window.clamped(to: 0..<items.count)
-        let totalHeight = CGFloat(items.count) * stride - (showsLastDivider ? 0 : line)
+        let totalHeight = CGFloat(items.count) * stride - line
         // Nearby rows retain their slots across ordinary scrolling. When a slot
         // wraps, only its command-specific editor and recorder are replaced.
         let slotCount = max(64, range.count)
@@ -236,7 +246,7 @@ private struct CommandSettingsViewport<Item, Row: View>: View {
         VStack(spacing: 0) {
             Color.clear.frame(height: min(totalHeight, CGFloat(range.lowerBound) * stride)).accessibilityHidden(true)
             ForEach(slots, id: \.id) { slot in
-                row(items[slot.index]).frame(height: slot.index == items.count - 1 && !showsLastDivider ? stride - line : stride)
+                row(items[slot.index]).frame(height: slot.index == items.count - 1 ? stride - line : stride)
             }
             Color.clear.frame(height: max(0, totalHeight - CGFloat(range.upperBound) * stride))
                 .accessibilityHidden(true)

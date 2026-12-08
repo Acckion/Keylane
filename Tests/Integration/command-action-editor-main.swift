@@ -75,3 +75,150 @@ precondition(reveal.command?.id == id && reveal.command?.aliasKey == destination
 precondition(reveal.itemID == "launcher-command:dictionary")
 precondition(application.windows.isEmpty, "Fixture must not create or present a window")
 print("PASS menu action routes to the exact Settings page and row without opening a window")
+
+let wifiID = CommandID(rawValue: "system-setting:wifi")
+let wifi = Entry(id: wifiID.rawValue, commandID: wifiID, name: "Wi-Fi", detail: "",
+                 symbol: "wifi", rankingKind: .systemSetting)
+let wifiDestination = registry.commandSettingsDestination(for: wifi)!
+let settingsCatalog = registry.settingsCatalog
+let systemSearch = settingsCatalog.page(wifiDestination.commandPage)!.commandRevealSearch!
+let shortcutsSearch = settingsCatalog.page("shortcuts")!.commandRevealSearch!
+func visibleSystemSettings() -> [String] {
+    SystemCommandPreferences.visibleSettings(query: systemSearch.query, aliases: fixtureModel.aliases).map(\.id)
+}
+func applyBluetoothFilter() {
+    systemSearch.query = "Bluetooth"
+    systemSearch.searchPresented = true
+    precondition(visibleSystemSettings().contains("system-setting:bluetooth") && !visibleSystemSettings().contains(wifiID.rawValue))
+}
+func openWiFiViaMenu() -> SettingsRevealRequest {
+    let items = fixtureModel.commandConfigurationActions(for: wifi, destination: wifiDestination)
+    let actions = items.first { $0.id == CommandActionEditor.configureActionID }!.submenu!.items
+    precondition(actions.first { $0.id == "open-command-settings" }!.invoke())
+    let target = fixtureModel.settingsCommandReveal!
+    precondition(fixtureModel.settingsPage == wifiDestination.commandPage && target.command?.id == wifiID)
+    precondition(systemSearch.query.isEmpty && !systemSearch.searchPresented && visibleSystemSettings().contains(wifiID.rawValue))
+    return target
+}
+
+fixtureModel.openSettings(page: wifiDestination.commandPage)
+applyBluetoothFilter()
+shortcutsSearch.query = "unrelated shortcut filter"
+shortcutsSearch.searchPresented = true
+let samePageWiFi = openWiFiViaMenu()
+precondition(shortcutsSearch.query == "unrelated shortcut filter" && shortcutsSearch.searchPresented)
+print("PASS same-page Wi-Fi reveal resets System toolbar search and preserves a different page's filter")
+
+applyBluetoothFilter()
+fixtureModel.openSettings(page: "shortcuts")
+fixtureModel.openSettings(page: wifiDestination.commandPage)
+precondition(fixtureModel.settingsCommandReveal == nil && systemSearch.query == "Bluetooth")
+fixtureModel.openSettings(page: "shortcuts")
+let crossPageWiFi = openWiFiViaMenu()
+precondition(crossPageWiFi.occurrence != samePageWiFi.occurrence)
+applyBluetoothFilter()
+let repeatedWiFi = openWiFiViaMenu()
+precondition(repeatedWiFi.occurrence != crossPageWiFi.occurrence)
+print("PASS cross-page and repeated Wi-Fi reveals clear filters; ordinary navigation retains them")
+
+precondition(!repeatedWiFi.needsContextualFallback(knownRows: [repeatedWiFi.occurrence]))
+precondition(reveal.needsContextualFallback(knownRows: [repeatedWiFi.occurrence]))
+precondition(!SettingsRevealRequest(itemID: "ordinary-settings").needsContextualFallback(knownRows: []))
+print("PASS real-row presence suppresses the fallback and only a missing command row requests it")
+
+// Native layout only. Never order the window onto a display, make it key,
+// activate the app or inject mouse/keyboard events. The rows are synthetic.
+private final class RevealFixtureState: ObservableObject {
+    @Published var target: SettingsRevealRequest?
+    var acknowledged = Set<UUID>()
+    var mountedRows = Set<String>()
+}
+private struct HiddenRevealFixture: View {
+    @ObservedObject var state: RevealFixtureState
+    let rows = (0..<180).map { "synthetic.row.\($0)" }
+
+    var body: some View {
+        ScrollView {
+            CommandSettingsList(items: rows, id: \.self, showsColumns: true) { id in
+                CommandSettingsEntry(title: id, alias: .constant(""), shortcut: nil,
+                                     isEnabled: .constant(true), setShortcut: { _ in }) {
+                    Color.clear.onAppear { state.mountedRows.insert(id) }
+                }
+            }
+            .environment(\.settingsRevealRequest, state.target)
+            .environment(\.settingsCommandDidScroll, state.target.map { request in
+                SettingsCommandScrollHandler(occurrence: request.occurrence) { state.acknowledged.insert($0) }
+            })
+        }
+        .frame(width: 680, height: 270)
+    }
+}
+private let hiddenRevealState = RevealFixtureState()
+private let hiddenRevealHost = NSHostingView(rootView: HiddenRevealFixture(state: hiddenRevealState))
+let hiddenRevealWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 270),
+                                  styleMask: [.borderless], backing: .buffered, defer: true)
+hiddenRevealWindow.contentView = hiddenRevealHost
+func driveHiddenReveal(_ request: SettingsRevealRequest) {
+    precondition(!hiddenRevealWindow.isVisible && !hiddenRevealWindow.isKeyWindow)
+    hiddenRevealState.target = request
+    let deadline = Date.now.addingTimeInterval(2)
+    while Date.now < deadline && !hiddenRevealState.acknowledged.contains(request.occurrence) {
+        hiddenRevealHost.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date.now.addingTimeInterval(0.03))
+    }
+    precondition(!hiddenRevealWindow.isVisible && !hiddenRevealWindow.isKeyWindow)
+    precondition(hiddenRevealState.acknowledged.contains(request.occurrence),
+                 "The real virtualized row must become visible before it can request highlight")
+}
+let farRow = SettingsRevealRequest.Command(page: "synthetic", id: .init(rawValue: "synthetic.row.158"),
+                                           title: "far row", symbol: "gearshape", aliasKey: "synthetic")
+driveHiddenReveal(.init(command: farRow))
+precondition(hiddenRevealState.mountedRows.contains(farRow.id.rawValue))
+driveHiddenReveal(.init(command: farRow))
+print("PASS hidden native list materializes a distant row and acknowledges each reveal for highlighting")
+
+private struct HiddenPageRevealFixture: View {
+    @ObservedObject var state: RevealFixtureState
+    let rows = (0..<140).map { "synthetic.row.\($0)" }
+    let onFallback: (UUID) -> Void
+
+    var body: some View {
+        SettingsPageContainer(pageID: "synthetic", title: "", symbol: "gearshape", subtitle: "",
+                              target: state.target, showsHeader: false, headerScrolledAway: .constant(false),
+                              commandFallback: { request in
+            AnyView(Text("fallback").onAppear { onFallback(request.occurrence) })
+        }) {
+            CommandSettingsList(items: rows, id: \.self, usesFixedRowHeights: false) { id in
+                CommandSettingsEntry(title: id, alias: .constant(""), shortcut: nil,
+                                     isEnabled: .constant(true), setShortcut: { _ in }) {
+                    Color.clear.onAppear { state.mountedRows.insert(id) }
+                }
+            }
+        }
+        .frame(width: 680, height: 270)
+    }
+}
+private let hiddenPageState = RevealFixtureState()
+private var pageFallbacks = Set<UUID>()
+private let hiddenPageHost = NSHostingView(rootView: HiddenPageRevealFixture(state: hiddenPageState) { pageFallbacks.insert($0) })
+hiddenRevealWindow.contentView = hiddenPageHost
+private func driveHiddenPage(until completed: () -> Bool) {
+    let deadline = Date.now.addingTimeInterval(2)
+    while Date.now < deadline && !completed() {
+        hiddenPageHost.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date.now.addingTimeInterval(0.03))
+    }
+    precondition(!hiddenRevealWindow.isVisible && !hiddenRevealWindow.isKeyWindow)
+}
+let lazyRow = SettingsRevealRequest.Command(page: "synthetic", id: .init(rawValue: "synthetic.row.128"),
+                                            title: "lazy row", symbol: "gearshape", aliasKey: "synthetic")
+let lazyRequest = SettingsRevealRequest(command: lazyRow)
+hiddenPageState.target = lazyRequest
+driveHiddenPage { hiddenPageState.mountedRows.contains(lazyRow.id.rawValue) }
+precondition(hiddenPageState.mountedRows.contains(lazyRow.id.rawValue) && !pageFallbacks.contains(lazyRequest.occurrence))
+let absent = SettingsRevealRequest(command: .init(page: "synthetic", id: .init(rawValue: "absent"),
+                                                  title: "absent", symbol: "gearshape", aliasKey: "absent"))
+hiddenPageState.target = absent
+driveHiddenPage { pageFallbacks.contains(absent.occurrence) }
+precondition(pageFallbacks == [absent.occurrence])
+print("PASS original lazy list mounts a distant row and actual settings container only shows fallback for an absent row")

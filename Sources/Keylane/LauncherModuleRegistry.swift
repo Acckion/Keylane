@@ -223,6 +223,7 @@ struct LauncherSettingsPage: Identifiable {
     var titlebar: SettingsTitlebarContribution?
     var trailingToolbar: (() -> AnyView)?
     var toolbarMenu: SettingsToolbarMenu?
+    var commandRevealSearch: SettingsSearchControls?
     var centeredHeader = false
     var guideURL: URL? = nil
     var sidebarGroup: LauncherModuleOrigin? = nil

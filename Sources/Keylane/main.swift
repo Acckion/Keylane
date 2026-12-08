@@ -372,6 +372,9 @@ final class Model: ObservableObject {
         (NSApp.delegate as? Delegate)?.showSettings()
     }
     func openCommandSettings(_ entry: Entry, destination: CommandSettingsDestination) {
+        // Clear only this destination's filter before publishing the reveal,
+        // including when the page is already active or the same row is revealed again.
+        launcherModules?.settingsCatalog.page(destination.commandPage)?.commandRevealSearch?.dismissSearch()
         applicationSettingsPath = nil
         settingsPage = destination.commandPage
         settingsCommandReveal = .init(command: .init(page: destination.commandPage, id: entry.commandID,
