@@ -64,17 +64,22 @@ struct SystemCommandPreferences: View {
         ]))
     }
 
+    static func matches(_ query: String, id: String, names: [String], aliases: [String: String]) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty || names.contains { $0.localizedCaseInsensitiveContains(term) }
+            || aliases[id]?.localizedCaseInsensitiveContains(term) == true
+    }
+
+    static func visibleSettings(query: String, aliases: [String: String]) -> [SystemSettingsPage] {
+        SystemSettingsCatalog.pages.filter { matches(query, id: $0.id, names: $0.searchNames, aliases: aliases) }
+    }
+
     var body: some View {
-        let query = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        func matches(_ id: String, names: [String]) -> Bool {
-            query.isEmpty || names.contains { $0.localizedCaseInsensitiveContains(query) }
-                || model.aliases[id]?.localizedCaseInsensitiveContains(query) == true
-        }
         let actions = commands.filter { command in
             let declaration = command.declaration
-            return matches(declaration.id.rawValue, names: declaration.keywords)
+            return Self.matches(search.query, id: declaration.id.rawValue, names: declaration.keywords, aliases: model.aliases)
         }
-        let settings = SystemSettingsCatalog.pages.filter { matches($0.id, names: $0.searchNames) }
+        let settings = Self.visibleSettings(query: search.query, aliases: model.aliases)
         return SettingsPageSections {
             VStack(alignment: .leading, spacing: 8) {
                 SettingsSectionTitle(title: actionsItem.title).settingsAnchor(actionsItem)
