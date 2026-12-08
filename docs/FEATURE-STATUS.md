@@ -47,13 +47,13 @@
 | APP-01 | 应用发现、拼音搜索、收藏及刷新 | 部分实现 | 新安装更新及共享实时监听修复待合并；外置/网络卷、扫描深度和失效路径继续验收 | [应用生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/applications) |
 | APP-02 | 应用正常退出、卸载与残留预览 | 部分实现 | 应用差异、拒绝权限及残留范围逐项验收 | [卸载](UNINSTALL-PREVIEW.md) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
-| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；按卷启动恢复已合入 #247，动态元数据调度待合并；浅层增量写入去重、回放压缩、空历史扩窗和检查点归属修复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[增量写入](INDEX-INCREMENTAL-WRITES.md)、[启动恢复](FILE-INDEX-RESTART.md)、[Raycast](https://manual.raycast.com/file-search) |
+| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；按卷启动恢复已合入 #247，短词查询提速已合入 #285；动态元数据调度、遮挡时延后刷新文件结果待合并；浅层增量写入去重、回放压缩、空历史扩窗和检查点归属修复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[增量写入](INDEX-INCREMENTAL-WRITES.md)、[启动恢复](FILE-INDEX-RESTART.md)、[Raycast](https://manual.raycast.com/file-search) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 无待退出应用时不再定时唤醒（待合并，AppKit 夹具）；各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
 | FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复和正文队列拆分已合入，查询调度待合并，安装版长期能耗待复验 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/file-search) |
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
 | FILE-02-a | 文件列表拖出复制（文件搜索、剪贴板、下载） | 已实现，待合并 | 原生手势和临时文件隔离验证；安装版拖到 Finder 待验收 | [实现与验证](LIST-FILE-DRAG.md) |
 | CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | 真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
-| SHOT-01 | 截图/录屏管理、OCR、搜索与文件动作 | 部分实现 | 局部事件入架修复待合并；跨应用分享、粘贴、云盘和权限验收 | [截图](SCREENSHOTS.md)、[Raycast](https://manual.raycast.com/screenshots) |
+| SHOT-01 | 截图/录屏管理、OCR、搜索与文件动作 | 部分实现 | 局部事件入架修复待合并；截图列表单项更新性能优化待合并；跨应用分享、粘贴、云盘和权限验收 | [截图](SCREENSHOTS.md)、[Raycast](https://manual.raycast.com/screenshots) |
 | SHOT-02 | 截图捕获入口 | 已实现 | 核对不同捕获方式、快捷键及输出选择 | [截图](SCREENSHOTS.md) |
 | SHOT-03 | 截图标注与图片编辑 | 待核对 | 原长期计划保留，先确认编辑器现状和工具清单 | [原计划](archive/FEATURES.csv) |
 | SHOT-04 | 屏幕区域长截图 | 待合并 | 手动滚动自动识别与自动滚动已接入；#281 修复前台目标、控制条及导出恢复；固定栏须避开，安装版权限与跨应用验收待完成 | [滚动截图](SCROLLING-SCREENSHOTS.md) |
@@ -440,3 +440,13 @@
 维护记录：2026-12-06，LINK-02，`feat/browser-bookmark-search` 增加本地浏览器书签搜索。使用独立页面按需读取，不进入根搜索。686 项 Swift 与 81 项发布脚本测试通过，尚未安装验收；支持范围见 [浏览器书签](BROWSER-BOOKMARKS.md)。
 
 维护记录：2026-12-07，BASE-01 / BASE-02，PR #282 窗内滚轮补修：原生行、SwiftUI 宿主和外层裁剪宿主明确投递到本窗口的滚动视图；空载／边界不外传，保留惯性阶段并防止回传递归。加载前／中／后、三档缩放共 66 条投递探针与既有 247 条点击断言通过；690 项 Swift、81 项发布检查、文件拖动／下载隔离用例及最终开发签名 DMG 只读校验通过。投递探针不等于真实列表位移或 WindowServer 验收，未安装。见 [点击与滚轮验证](LAUNCHER-CLICK-REGIONS.md)。
+
+维护记录：2026-12-07，FILE-01（fix/file-query-match-first，待合并）。文件搜索先检查短词是否匹配文件名或正文，再对候选检查路径。16,384 条合成记录中命中同一条，路径检查从 16,384 次降至 1 次。真实控制器的隔离测试覆盖换词取消和结束等待；日用安装版仍待复验。
+
+维护记录：2026-12-07，FILE-01（fix/file-query-match-first，待合并）。独立文件搜索先显示短词文件名命中，再补充正文。索引读连接可复用最近一次双字符查询的文本候选（最多 4,096 个行号），范围、数据库变化与取消受约束，路径规则每次重新核对。控制器隔离测试覆盖两次「进程」查询间清空输入、先出文件名及最终正文命中。
+
+维护记录：2026-12-07，FILE-01（fix/file-query-match-first，待合并）。双字符检索在同一读快照中完成文件名排名，再按修改时间从非空正文中补足可见结果；同时间戳保留既有路径排序与候选上限。5,000 个命中项的夹具对照原查询，覆盖权限过滤、旧文件名优先和并列分数。文件名预览与最终结果的发布分别核验。
+
+维护记录：2026-12-07，FILE-01：启动器不可见时合并索引触发的结果刷新，重新可见时查询当前索引。覆盖新增、删除及取消查询。安装版长期能耗待复测。
+
+2026-12-08，SHOT-01（`fix/screenshot-incremental-list`，待合并）。截图记录在读取元数据时缓存标准路径，单项变更只增删受影响的路径键。隔离的 2,048 项图库中，两轮各新增和删除 30 次，优化前主线程更新 P95 为 37–50 ms；优化后新增 P95 低于 0.08 ms，删除低于 0.28 ms。真实文件事件验证覆盖新增、移出、原子改名、同名重建、隐藏和恢复目录。日用动画帧率待验收。

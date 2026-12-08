@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 public struct ScreenshotMedia: Identifiable, Hashable, Sendable {
     public enum Kind: String, Sendable { case image, movie }
     public let url: URL
+    public let catalogPath: String
     public let date: Date
     public let modified: Date
     public let size: Int
@@ -20,6 +21,18 @@ public struct ScreenshotMedia: Identifiable, Hashable, Sendable {
     }
 
     public internal(set) var identity: Identity? = nil
+    init(url: URL, date: Date, modified: Date, size: Int, kind: Kind, needsCloudAccess: Bool,
+         identity: Identity? = nil, catalogPath: String? = nil) {
+        self.url = url
+        self.catalogPath = catalogPath ?? url.standardizedFileURL.path
+        self.date = date
+        self.modified = modified
+        self.size = size
+        self.kind = kind
+        self.needsCloudAccess = needsCloudAccess
+        self.identity = identity
+    }
+
     public var id: String { url.path }
     public var name: String { url.lastPathComponent }
 
@@ -84,16 +97,17 @@ public enum ScreenshotCatalog {
                 if values.isHidden == true { continue }
                 guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
                 guard let kind = mediaKind(url) else { continue }
-                guard seen.insert(url.standardizedFileURL.path).inserted else { continue }
+                let catalogPath = url.standardizedFileURL.path
+                guard seen.insert(catalogPath).inserted else { continue }
                 if !includeAllMedia && !isSystemCapture(url) { continue }
-                items.append(makeMedia(url, kind: kind, values: values))
+                items.append(makeMedia(url, catalogPath: catalogPath, kind: kind, values: values))
             }
         }
         return ScreenshotScan(items: items.sorted(by: { $0.precedes($1) }), inaccessibleFolders: unreadable.count,
                               hiddenDirectories: hiddenDirectories, visitedDirectories: visitedDirectories)
     }
 
-    private static func makeMedia(_ url: URL, kind: ScreenshotMedia.Kind, values: URLResourceValues) -> ScreenshotMedia {
+    private static func makeMedia(_ url: URL, catalogPath: String, kind: ScreenshotMedia.Kind, values: URLResourceValues) -> ScreenshotMedia {
         let modified = values.contentModificationDate ?? .distantPast
         let identity: ScreenshotMedia.Identity?
         if let volume = values.volumeIdentifier as? Data, let file = values.fileResourceIdentifier as? Data {
@@ -101,7 +115,7 @@ public enum ScreenshotCatalog {
         } else { identity = nil }
         return .init(url: url, date: values.creationDate ?? modified, modified: modified,
                      size: values.fileSize ?? 0, kind: kind, needsCloudAccess: needsCloudAccess(url, values: values),
-                     identity: identity)
+                     identity: identity, catalogPath: catalogPath)
     }
 
     /// Metadata-only admission on a bounded set of changed paths. It never enumerates
@@ -148,7 +162,7 @@ public enum ScreenshotCatalog {
                   let kind = mediaKind(url) else { return nil }
             let systemCapture = isSystemCapture(url)
             guard includeAllMedia || systemCapture else { return nil }
-            let item = makeMedia(url, kind: kind, values: values)
+            let item = makeMedia(url, catalogPath: url.path, kind: kind, values: values)
             if systemCapture, !item.needsCloudAccess, IncomingFiles.isCompleteName(url) {
                 incoming.append(.init(url: url, modified: item.modified, size: Int64(item.size)))
             }
