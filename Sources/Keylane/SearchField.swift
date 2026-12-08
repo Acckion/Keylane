@@ -19,7 +19,9 @@ struct SearchField: View {
     var spaceAtEnd: ((String) -> Bool)? = nil
     var insertEmoji: ((NSRange) -> Bool)? = nil
     var tab: ((String) -> Bool)? = nil
+    var selectAllToken: UUID? = nil
     @State private var tabMonitor: Any?
+    @State private var appliedSelectionToken: UUID?
     @FocusState private var focused: Bool
     var body: some View {
         TextField(placeholder, text: $text)
@@ -72,10 +74,25 @@ struct SearchField: View {
                 if let tabMonitor { NSEvent.removeMonitor(tabMonitor) }
                 tabMonitor = nil
             }
-            .task(id: "\(focusToken):\(wantsFocus)") {
+            .task(id: "\(focusToken):\(wantsFocus):\(selectAllToken?.uuidString ?? "")") {
+                let restored = text
                 await Task.yield()
                 guard !Task.isCancelled else { return }
                 focused = wantsFocus
+                guard let selectAllToken, appliedSelectionToken != selectAllToken,
+                      wantsFocus, !restored.isEmpty else { return }
+                appliedSelectionToken = selectAllToken
+                // SwiftUI can replace or update the field editor after the page changes.
+                for _ in 0..<6 {
+                    await Task.yield()
+                    guard !Task.isCancelled, focused, text == restored, !Self.isComposing else { return }
+                    if let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+                       editor.isFieldEditor, editor.string == restored {
+                        editor.setSelectedRange(NSRange(location: 0, length: restored.utf16.count))
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(8))
+                }
             }
     }
     private func updateTabMonitor() {
