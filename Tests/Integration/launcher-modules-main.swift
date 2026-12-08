@@ -1046,6 +1046,22 @@ let emptyInput = LauncherCommandSearch.Input(query: "", page: .root, aliases: [:
 _ = displaySearch.displayResults(for: emptyInput, registry: performanceRegistry) {
     preconditionFailure("Cleared query published after retyping")
 }
+let previewSearch = LauncherCommandSearch()
+let suggestions = previewSearch.results(for: emptyInput, registry: performanceRegistry)
+precondition(previewSearch.suggestions.map(\.id) == Array(suggestions.prefix(5)).map(\.id))
+precondition(previewSearch.displayResults(for: newRankingInput, registry: performanceRegistry) { }.isEmpty)
+precondition(!previewSearch.suggestions.isEmpty && previewSearch.isPending)
+precondition(previewSearch.results(for: newRankingInput, registry: performanceRegistry).isEmpty)
+previewSearch.invalidate(module: fileOwner)
+precondition(!previewSearch.suggestions.isEmpty)
+previewSearch.invalidate(module: appOwner)
+precondition(previewSearch.suggestions.isEmpty)
+_ = previewSearch.results(for: emptyInput, registry: performanceRegistry)
+previewSearch.discardSuggestions()
+precondition(previewSearch.suggestions.isEmpty)
+_ = previewSearch.results(for: emptyInput, registry: performanceRegistry)
+precondition(!previewSearch.suggestions.isEmpty)
+print("PASS warm suggestions stay out of live results and respect module invalidation and reopening")
 var snapshotSeconds = 0.0
 _ = displaySearch.displayResults(for: performanceInput, registry: performanceRegistry, snapshotMeasured: {
     precondition(Thread.isMainThread)

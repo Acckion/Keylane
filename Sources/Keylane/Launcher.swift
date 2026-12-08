@@ -205,6 +205,17 @@ struct Launcher: View {
         return ZStack(alignment: .top) {
             Group {
                 if let target = argumentTarget { argumentEditor(target) }
+                else if model.pageID == .root && launcherVisible {
+                    let preview = compactMode && ((compactSurface && model.query.isEmpty) || (!model.query.isEmpty && results.isEmpty &&
+                        (model.rootSearchPending || (model.searchesFilesHere && model.fileSearch.isSearching))))
+                    rootCommandList(preview ? model.rootSuggestions : results,
+                                    selectedIndex: preview ? nil : selectedIndex, preview: preview)
+                        .frame(height: VisualStyle.launcherExpandedHeight, alignment: .top)
+                        .opacity(compactSurface ? 0 : 1)
+                        .allowsHitTesting(!preview && !compactSurface)
+                        .accessibilityHidden(preview || compactSurface)
+                        .disabled(preview)
+                }
                 else if compactSurface { Color.clear }
                 else {
                     if showsFileResults {
@@ -229,8 +240,6 @@ struct Launcher: View {
                                 }
                             }
                         }
-                    } else if model.pageID == .root {
-                        rootCommandList(results, selectedIndex: selectedIndex).frame(height: VisualStyle.launcherExpandedHeight, alignment: .top)
                     } else if let page, let content = page.content {
                         Group {
                             switch page.contentPlacement {
@@ -896,8 +905,8 @@ struct Launcher: View {
             }
         } else if let filter = page?.typeFilter { filter(filterBinding) }
     }
-    @ViewBuilder private func rootCommandList(_ results: [Entry], selectedIndex: Int?) -> some View {
-        let list = commandList(results, selectedIndex: selectedIndex)
+    @ViewBuilder private func rootCommandList(_ results: [Entry], selectedIndex: Int?, preview: Bool) -> some View {
+        let list = commandList(results, selectedIndex: selectedIndex, preview: preview)
         if let recorder = LauncherFrameTimingRecorder.enabled {
             list.onAppear {
                 if let now = recorder.phaseStart() { recorder.interval(.listAppeared, from: now, to: now) }
@@ -907,11 +916,11 @@ struct Launcher: View {
         }
     }
 
-    private func commandList(_ results: [Entry], selectedIndex: Int?) -> some View {
+    private func commandList(_ results: [Entry], selectedIndex: Int?, preview: Bool = false) -> some View {
         SelectableResultList(selection: selectedIndex.map { results[$0].commandID },
-                             query: model.query, firstResult: results.first?.commandID,
+                             query: preview ? "" : model.query, firstResult: results.first?.commandID,
                              revealInitialSelection: true) {
-            if results.isEmpty && !showsFileResults && !model.rootSearchPending {
+            if results.isEmpty && !preview && !showsFileResults && !model.rootSearchPending {
                 ResultDetailEmptyState(message: FileSearchLocation.typedURL(model.query) != nil
                     && model.fileSearch.lastPublishedQuery == model.query
                     ? model.fileSearchStatus : "试试应用名称、拼音或计算表达式")
@@ -926,7 +935,7 @@ struct Launcher: View {
                     if index == 0 || results[index - 1].detail != "File" { sectionHeader("文件") }
                 } else {
                     if index == 0 || results[index - 1].id == "calculator" {
-                        sectionHeader(row.isFallback ? "备选命令" : model.query.isEmpty ? "建议" : "搜索结果")
+                        sectionHeader(row.isFallback ? "备选命令" : (preview || model.query.isEmpty) ? "建议" : "搜索结果")
                     }
                     if index == 5 && model.query.isEmpty { sectionHeader("其他") }
                 }
@@ -938,7 +947,7 @@ struct Launcher: View {
                     } else if showsFileResults {
                         fileResultRow(row, selected: index == selectedIndex)
                     } else {
-                        resultRow(row, index: index, selected: index == selectedIndex)
+                        resultRow(row, index: index, selected: index == selectedIndex, query: preview ? "" : model.query)
                     }
                 }
                     .contextMenu {
@@ -985,7 +994,7 @@ struct Launcher: View {
             }
         }.help(url.path)
     }
-    private func resultRow(_ row: Entry, index: Int, selected: Bool) -> some View {
+    private func resultRow(_ row: Entry, index: Int, selected: Bool, query: String) -> some View {
         let recorder = LauncherFrameTimingRecorder.enabled
         let start = recorder?.phaseStart()
         defer { if let start { recorder?.interval(.rowConstruction, from: start, to: CACurrentMediaTime()) } }
@@ -1011,7 +1020,7 @@ struct Launcher: View {
             }
         } content: {
             HStack(spacing: ResultListRowLayout.root.horizontalInset) {
-                HighlightedResultText(text: row.name, query: model.query).font(VisualStyle.rowText).lineLimit(1).truncationMode(.middle)
+                HighlightedResultText(text: row.name, query: query).font(VisualStyle.rowText).lineLimit(1).truncationMode(.middle)
                 if let subtitle = row.subtitle, !subtitle.isEmpty {
                     Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                 }

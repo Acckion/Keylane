@@ -469,7 +469,7 @@ final class Model: ObservableObject {
             guard let self else { return }
             if self.fileResults != files { self.fileResults = files }
             else if self.pageID == .root {
-                self.commandSearch.invalidate()
+                self.commandSearch.invalidate(module: BuiltinLauncherModules.fileSearchModuleID)
                 self.rootSearchUpdates.send()
             }
             if self.fileSearchStatus != status { self.fileSearchStatus = status }
@@ -799,7 +799,11 @@ final class Model: ObservableObject {
         } else { launch(url) }
     }
     var rootSearchPending: Bool { commandSearch.isPending }
-    func cancelRootDisplaySearch() { commandSearch.cancelPending() }
+    var rootSuggestions: [Entry] { commandSearch.suggestions }
+    func cancelRootDisplaySearch() {
+        commandSearch.cancelPending()
+        commandSearch.discardSuggestions()
+    }
     var displayedRootCommands: [Entry] {
         commands(in: nil, query: query, page: pageID, forDisplay: true)
     }
