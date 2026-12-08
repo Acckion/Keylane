@@ -84,6 +84,25 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(selection.id, inserted)
     }
 
+    func testPendingReturnRespectsSelectionWhileCurrentQueryIsRefreshed() {
+        let first = CommandID(rawValue: "first")
+        let picked = CommandID(rawValue: "picked")
+        let next = CommandID(rawValue: "next")
+        var selection = LauncherResultSelection()
+        func target(_ results: [CommandID], current: Bool = true) -> CommandID? {
+            selection.pendingReturnTarget(in: results, selectionIsCurrent: current, identifiedBy: \.self)
+        }
+
+        XCTAssertNil(target([]))
+        XCTAssertEqual(target([first, picked]), first)
+        selection.id = picked
+        XCTAssertEqual(target([next, first, picked]), picked)
+        XCTAssertNil(target([next, first]))
+        XCTAssertEqual(selection.id, picked)
+        XCTAssertEqual(target([next, picked], current: false), next)
+        XCTAssertNil(target([], current: false))
+    }
+
     func testEscapeBehaviorDependsOnPageAndPreference() {
         let detail = PageID(rawValue: "release-note-detail")
         XCTAssertTrue(LauncherEscapeBehavior.backOrClose.returnsToParent(from: detail))

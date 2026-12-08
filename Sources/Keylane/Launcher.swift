@@ -1458,7 +1458,7 @@ struct Launcher: View {
         // An explicit Return may arrive before the asynchronous list. Resolve the current query only.
         if model.pageID == .root, !actions, !appMenu, model.rootSearchPending {
             let current = model.commands
-            let row = selectionIndex(in: current).map { current[$0] } ?? current.first
+            let row = selection.pendingReturnTarget(in: current, selectionIsCurrent: selectionIsCurrent, identifiedBy: \.commandID)
             if let row, row.detail != "File" || !model.fileSearch.isSearching { performRootEntry(row) }
             return
         }
