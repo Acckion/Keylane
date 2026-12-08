@@ -485,3 +485,156 @@ let missingHotkeyReveal = fixtureModel.settingsCommandReveal!
 driveHotkeys(manualHotkeyHost, "ordinary dismissal or missing row") { hotkeyEvidence.fallbacks.contains(missingHotkeyReveal.occurrence) }
 precondition(!hotkeyEvidence.rows.contains(missingHotkeyReveal.occurrence))
 print("PASS only genuinely missing hotkey command takes the contextual fallback")
+
+private final class FolderFixtureState: ObservableObject {
+    @Published var target: SettingsRevealRequest?
+    @Published var showsPage = true
+    var rows = Set<UUID>()
+    var pending = Set<UUID>()
+    var fallbacks = Set<UUID>()
+}
+private struct FolderRevealFixture: View {
+    @ObservedObject var state: FolderFixtureState
+    let controller: SystemShortcutsController
+    let search = SettingsSearchControls()
+    var body: some View {
+        if state.showsPage { settingsPage }
+    }
+    private var settingsPage: some View {
+        SettingsPageContainer(pageID: "shortcuts", title: "", symbol: "bolt", subtitle: "",
+                              target: state.target, showsHeader: false, headerScrolledAway: .constant(false),
+                              commandFallback: { request in
+            AnyView(Text("folder fallback").onAppear { state.fallbacks.insert(request.occurrence) })
+        }, content: { AnyView(SystemShortcutsPreferences(model: fixtureModel, controller: controller, search: search)) })
+        .onPreferenceChange(SettingsCommandRowPresence.self) { state.rows = $0 }
+        .onPreferenceChange(SettingsCommandRowPending.self) { state.pending = $0 }
+        .frame(width: 680, height: 270)
+    }
+}
+private func runFolderScenario(_ mode: String) throws {
+    let root = fixtureHome.appendingPathComponent(mode)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let executable = root.appendingPathComponent("shortcuts")
+    let script = """
+        #!/bin/sh
+        cd "$(dirname "$0")" || exit 2
+        case "$2" in
+        --folders)
+          touch started
+          while [ ! -f ready ]; do sleep .03; done
+          [ ! -f failed ] || exit 1
+          cat folders
+          ;;
+        --folder-name) cat "$3" ;;
+        *) cat entries ;;
+        esac
+        """
+    try script.write(to: executable, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    func write(_ name: String, _ value: String = "") throws {
+        try value.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    }
+    let ids = (0..<180).map { String(format: "00000000-0000-4000-8000-%012d", $0) }
+    let lines = ids.enumerated().map { String(format: "Command %03d", $0.offset) + " (\($0.element))\n" }
+    let row = 158
+    try write("entries", lines.joined())
+    let firstFolder = "00000000-0000-4000-8000-000000001001"
+    let otherFolder = "00000000-0000-4000-8000-000000001002"
+    try write("folders", mode == "empty" ? "" : "First (\(firstFolder))\nOther (\(otherFolder))\n")
+    let firstGroup = (row - 36)...row
+    try write(firstFolder, lines[firstGroup].joined())
+    try write(otherFolder, lines.enumerated().filter { !firstGroup.contains($0.offset) }.map(\.element).joined())
+    if mode == "failure" { try write("failed") }
+
+    let controller = SystemShortcutsController(loadsIcons: false, executable: executable,
+                                               folderRefreshTimeout: mode == "timeout" ? 1.5 : 8)
+    let state = FolderFixtureState()
+    func request() -> SettingsRevealRequest {
+        SettingsRevealRequest(command: .init(page: "shortcuts", id: .init(rawValue: "shortcut:\(ids[row])"),
+                                             title: "Command 158", symbol: "bolt", aliasKey: "fixture"))
+    }
+    var current = request()
+    state.target = current
+    func attach() -> NSHostingView<FolderRevealFixture> {
+        let host = NSHostingView(rootView: FolderRevealFixture(state: state, controller: controller))
+        hiddenRevealWindow.contentView = host
+        return host
+    }
+    let host = attach()
+    func wait(_ label: String, seconds: Double = 5, for predicate: () -> Bool) {
+        let deadline = Date.now.addingTimeInterval(seconds)
+        while !predicate(), Date.now < deadline {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date.now.addingTimeInterval(0.03))
+        }
+        precondition(predicate(), "\(mode): \(label); y \(scrollY()), target \(current.occurrence), rows \(state.rows), pending \(state.pending), fallbacks \(state.fallbacks)")
+        precondition(!hiddenRevealWindow.isVisible && !hiddenRevealWindow.isKeyWindow)
+    }
+    func findScrollView(_ view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView { return scroll }
+        return view.subviews.lazy.compactMap { findScrollView($0) }.first
+    }
+    func scrollY() -> CGFloat { findScrollView(host)?.contentView.bounds.minY ?? 0 }
+    wait("provisional list loads") {
+        FileManager.default.fileExists(atPath: root.appendingPathComponent("started").path)
+            && controller.entries.count == lines.count
+    }
+    RunLoop.main.run(until: Date.now.addingTimeInterval(0.25))
+    precondition(controller.folderLayout == .awaitingFirstResult && scrollY() < 300
+                 && state.pending.contains(current.occurrence) && state.fallbacks.isEmpty, "\(mode) consumed provisional flat layout")
+    if mode == "cancel" {
+        state.target = nil
+        state.showsPage = false
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date.now.addingTimeInterval(0.15))
+        try write("ready")
+        RunLoop.main.run(until: Date.now.addingTimeInterval(0.15))
+        precondition(controller.folderLayout == .awaitingFirstResult && state.fallbacks.isEmpty)
+        current = request()
+        state.target = current
+        state.showsPage = true
+    } else if mode != "timeout" {
+        try write("ready")
+    }
+    let staysFlat = ["timeout", "failure", "empty"].contains(mode)
+    wait("real row is located after settling") {
+        !state.pending.contains(current.occurrence) && state.rows.contains(current.occurrence)
+            && (staysFlat ? scrollY() > 3000 : (700..<2000).contains(scrollY()))
+    }
+    if mode == "timeout" || mode == "failure" {
+        precondition(controller.folderLayout == .settled(nil) && scrollY() > 3000)
+        try write("ready")
+        RunLoop.main.run(until: Date.now.addingTimeInterval(0.2))
+        precondition(controller.folderLayout == .settled(nil))
+    } else if mode == "empty" {
+        precondition(controller.folderLayout == .settled([]) && scrollY() > 3000)
+    }
+    if mode == "grouped" {
+        let scroll = findScrollView(host)!
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 2200))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        RunLoop.main.run(until: Date.now.addingTimeInterval(0.2))
+        precondition(abs(scrollY() - 2200) < 120, "ordinary user scroll did not remain in place: \(scrollY())")
+        let lastFolder = "00000000-0000-4000-8000-000000001003"
+        try write("folders", "Other (\(otherFolder))\nZlast (\(lastFolder))\n")
+        try write(otherFolder, lines.enumerated().filter { $0.offset != row }.map(\.element).joined())
+        try write(lastFolder, lines[row])
+        controller.refreshFolders()
+        wait("periodic regroup") {
+            guard case .settled(let folders?) = controller.folderLayout else { return false }
+            return folders.last?.name == "Zlast"
+        }
+        RunLoop.main.run(until: Date.now.addingTimeInterval(0.2))
+        precondition(scrollY() < 3500, "regrouping stole scroll: \(scrollY())")
+        current = request()
+        state.target = current
+        wait("new request recenters the regrouped target") { state.rows.contains(current.occurrence) && scrollY() > 3500 }
+    }
+    precondition(state.fallbacks.isEmpty, "\(mode) showed fallback despite native row")
+    hiddenRevealWindow.contentView = NSView()
+    print("PASS 180 native shortcuts, initial folder layout: \(mode)")
+}
+
+for mode in ["grouped", "empty", "failure", "timeout", "cancel"] {
+    try runFolderScenario(mode)
+}

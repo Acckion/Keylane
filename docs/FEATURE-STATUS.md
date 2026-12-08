@@ -29,7 +29,7 @@
 | BASE-01 | 主搜索、应用/文件/命令统一检索 | 部分实现 | 持续核对排序、收藏、备用命令、中文输入与性能；查询合并及名称准备复用待合并；整行原生点击修复已合入；同次候选枚举共享权限检查待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[细项](TODO.md) |
 | BASE-02 | 紧凑模式、展开/收起、横向页面切换 | 已实现 | 实际键盘、减少动态效果、多显示器回归 | 静止时玻璃间隙的窗口截图回归通过。前台动画节拍、固定展开视口与纵向滚动修复待合并，新版帧时间待验收；同一玻璃表面连续展开的修复待合并；窗口内空白点击保护待合并（[点击验证](LAUNCHER-CLICK-REGIONS.md)）；[交互](LAUNCHER-COMPACT-NAVIGATION.md) |
 | BASE-03 | 标准操作面板、菜单搜索与键盘导航 | 部分实现 | 所有内置及第三方入口逐项接入公共组件；默认主题与返回按钮的中性玻璃修复待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md) |
-| BASE-04 | 命令别名、热键、启用状态 | 部分实现 | [通用录制器](MODIFIER-SHORTCUTS.md) 已合入 #293；Launcher「编辑命令」可改别名及快捷键并定位设置（#292 待合并），待验收实体键盘、IME、可见高亮及安装版共用列表外观 | [命令设置](../Sources/Keylane/ShortcutSettingsPreferences.swift)、[Launcher 编辑器](../Sources/Keylane/CommandActionEditor.swift)、[隔离回归](../scripts/verify-command-action-editor.sh) |
+| BASE-04 | 命令别名、热键、启用状态 | 部分实现 | [通用录制器](MODIFIER-SHORTCUTS.md) 已合入 #293；Launcher「编辑命令」可改别名及快捷键并定位设置（#292 待合并），待验收实体键盘、IME、可见高亮及安装版快捷指令首次分组定位 | [命令设置](../Sources/Keylane/ShortcutSettingsPreferences.swift)、[Launcher 编辑器](../Sources/Keylane/CommandActionEditor.swift)、[隔离回归](../scripts/verify-command-action-editor.sh) |
 | BASE-05 | Hyper Key、双击与导航绑定 | 部分实现 | F1–F12 作为 Hyper Key 来源待合并，Caps Lock 灰显；核对实际键盘与 Secure Input | [手势与 Hyper Key](MODIFIER-SHORTCUTS.md) 实机待验收；[历史清单](archive/FEATURES.csv) |
 | BASE-06 | 设置全文搜索、定位到模块与命令 | 已实现 | 新增设置页持续补搜索关键词与定位锚点 | [设置入口](../Sources/Keylane/Settings.swift) |
 | BASE-07 | 共用菜单栏条目与生命周期 | 已实现 | 新模块复用登记、更新、注销和可见性设置 | 已有实机及隔离记录；[菜单栏](MENU-BAR-CALENDAR.md) |
@@ -500,3 +500,9 @@
 维护记录：2026-12-08，BASE-04 / [PR #292](https://github.com/Acckion/Keylane/pull/292) 复审 4842881880：定位滚动的消费状态由设置容器持有，以每次请求的 occurrence 划分。估算锚点单次移动，真实行滚入并确认后，两种锚点都不能再滚动同一请求。更换、取消或离开目标时废弃旧的排队滚动、高亮及回退回调；同一命令的新请求仍正常居中和高亮。临时披露、结束搜索过滤和真实缺行回退语义保留。
 
 验证：36 项定向 Swift、81 项发行脚本及 20 组隔离集成通过。180 行隐藏原生列表回归实际滚动并确认首次高亮、目标出 overscan 后被回收、高亮到期后从边缘滚回不跳、新请求再次居中和过期请求不压新请求，同时复验折叠分组与搜索退出。用户此前在 `641de2e3` 通过应用程序、快捷指令和截图的手动对照，本轮未签名、安装或操作前台。最新头仅需相应安装对照和本轮滚动复验，审查 4841955697 在覆盖最新变更前继续开放。
+
+维护记录：2026-12-08，BASE-04 / [PR #292](https://github.com/Acckion/Keylane/pull/292) 复审 4843118135。快捷指令首次读取文件夹时照常显示平铺列表，Launcher 定位等待最终分组再滚动或判定缺行。读取失败或达到时限即允许按平铺列表定位，离页取消读取，重新进入可重试。后续刷新不会重新消费已完成的定位。目标在远处的小分组时，先滚动到分组中的估算位置，实际行滚入后才确认本次定位。
+
+验证：25 组隔离集成通过，其中 5 组使用同一批 180 条合成快捷指令，覆盖首次分组前不滚动、目标大幅移位、后续分组刷新不抢手动滚动、末尾单条分组的新请求、无分组、读取失败、超时和离页取消后重进。隐藏窗口未显示或获得焦点。
+
+安装版边界：Acckion 已关闭旧审查 4841955697。此前三页对照仅针对 `641de2e3`。本轮未签名、安装或操作前台。新版只需补验快捷指令页冷启动时从 Launcher 定位分组后的远处命令，以及用户手动滚动后等待下一次刷新不跳回。

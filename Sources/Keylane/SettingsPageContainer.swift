@@ -35,6 +35,13 @@ struct SettingsCommandRowPresence: PreferenceKey {
     static func reduce(value: inout Set<UUID>, nextValue: () -> Set<UUID>) { value.formUnion(nextValue()) }
 }
 
+/// An asynchronous page can announce that it is still choosing its real
+/// command rows, independently of whether provisional rows are shown.
+struct SettingsCommandRowPending: PreferenceKey {
+    static let defaultValue: Set<UUID> = []
+    static func reduce(value: inout Set<UUID>, nextValue: () -> Set<UUID>) { value.formUnion(nextValue()) }
+}
+
 struct SettingsCommandReveal: ViewModifier {
     let request: SettingsRevealRequest
     @Environment(\.settingsCommandScroll) private var scroll
@@ -187,6 +194,7 @@ struct SettingsPageContainer<Content: View>: View {
     let centeredHeader: Bool
     var commandFallback: ((SettingsRevealRequest) -> AnyView)?
     @State private var availableCommandRows: Set<UUID> = []
+    @State private var pendingCommandRows: Set<UUID> = []
     @State private var resolvedCommand: UUID?
     @State private var highlightedCommand: UUID?
     @ViewBuilder let content: () -> Content
@@ -242,7 +250,7 @@ struct SettingsPageContainer<Content: View>: View {
                                     $0.frame(in: .scrollView).maxY <= 0
                                 } action: { headerScrolledAway = $0 }
                         }
-                        if let target, resolvedCommand == target.occurrence,
+                        if let target, resolvedCommand == target.occurrence, !pendingCommandRows.contains(target.occurrence),
                            target.needsContextualFallback(knownRows: availableCommandRows), let commandFallback {
                             commandFallback(target)
                                 .modifier(SettingsCommandReveal(request: target))
@@ -261,6 +269,7 @@ struct SettingsPageContainer<Content: View>: View {
                 if target?.command == nil { proxy.scrollTo(Anchor.top, anchor: .top) }
             }
             .onPreferenceChange(SettingsCommandRowPresence.self) { availableCommandRows = $0 }
+            .onPreferenceChange(SettingsCommandRowPending.self) { pendingCommandRows = $0 }
             .onAppear { armScroll(commandOccurrence) }
             .onDisappear { armScroll(nil) }
             .onChange(of: commandOccurrence, initial: true) { _, occurrence in armScroll(occurrence) }
