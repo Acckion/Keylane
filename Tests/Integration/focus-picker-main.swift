@@ -536,6 +536,29 @@ expect(boundary() != nil, "calendar duration can reopen")
 escape()
 expect(boundary() == nil && calendar.draft.end.timeIntervalSince(calendar.draft.start) == 90 * 60,
        "calendar duration Escape leaves the draft intact")
+var accepted = 0
+var cancelled = 0
+show(LauncherConfirmationContent(title: "删除测试记录？", message: "仅用于离屏测试。",
+    cancelTitle: "取消", acceptTitle: "删除", destructive: true, emphasizesAccept: true,
+    cancel: { cancelled += 1 }, accept: { accepted += 1 }) {
+    Image(systemName: "exclamationmark.circle")
+} details: {
+    EmptyView()
+}
+.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+.padding(.top, 90).padding(.leading, 200))
+key(36, "\r")
+expect(accepted == 0 && cancelled == 0, "bare Return does not approve or reject the shared confirmation")
+try capture("launcher-confirmation")
+var feedbackPrimary = 0
+var feedbackSecondary = 0
+show(LauncherFeedbackCard(title: "任务已完成", kind: .message(.success), message: "固定样板。",
+    primary: .init(title: "重试", perform: { feedbackPrimary += 1 }),
+    secondary: .init(title: "关闭", perform: { feedbackSecondary += 1 }))
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .padding(.top, 90).padding(.leading, 200))
+expect(feedbackPrimary == 0 && feedbackSecondary == 0, "presenting feedback does not invoke either action")
+try capture("launcher-feedback")
 window.close(); registry.shutdown(); defaults.removePersistentDomain(forName: suite)
 try? FileManager.default.removeItem(at: directory)
 print("FOCUS_PICKER_UI_PASS")

@@ -23,6 +23,71 @@ enum ToastStyle {
     }
 }
 
+/// Shared content only. Presentation lifetime and actions are owned by each host.
+struct LauncherFeedbackTitle: View {
+    enum Kind {
+        case message(ToastStyle)
+        case progress
+    }
+
+    let title: String
+    let kind: Kind
+    var compact = false
+
+    var body: some View {
+        HStack(spacing: compact ? 10 : 8) {
+            Group {
+                switch kind {
+                case .progress:
+                    ProgressView().controlSize(.small)
+                case .message(let style):
+                    if let symbol = style.symbol {
+                        Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(style.color)
+                    }
+                }
+            }.accessibilityHidden(true)
+            Text(title)
+                .font(compact ? .system(size: 14, weight: .medium) : .headline)
+                .lineLimit(compact ? 3 : nil)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct LauncherFeedbackCard: View {
+    struct Action {
+        let title: String
+        let perform: () -> Void
+    }
+    let title: String
+    let kind: LauncherFeedbackTitle.Kind
+    let message: String?
+    var primary: Action? = nil
+    var secondary: Action? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LauncherFeedbackTitle(title: title, kind: kind)
+            if let message, !message.isEmpty { Text(message).foregroundStyle(.secondary) }
+            if primary != nil || secondary != nil {
+                ViewThatFits(in: .horizontal) {
+                    HStack { actions }
+                    VStack(alignment: .leading) { actions }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: 360, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder private var actions: some View {
+        if let primary { Button(primary.title, action: primary.perform) }
+        if let secondary { Button(secondary.title, action: secondary.perform) }
+    }
+}
+
 /// A short feedback message in a floating capsule.
 struct ToastBubble: View {
     let message: String
@@ -41,17 +106,7 @@ struct ToastBubble: View {
             .buttonStyle(.plain)
             .accessibilityLabel("关闭提示")
 
-            if let symbol = style.symbol {
-                Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(style.color)
-                    .accessibilityHidden(true)
-            }
-
-            Text(message)
-                .font(.system(size: 14, weight: .medium))
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
+            LauncherFeedbackTitle(title: message, kind: .message(style), compact: true)
         }
         .padding(.leading, 9)
         .padding(.trailing, 18)

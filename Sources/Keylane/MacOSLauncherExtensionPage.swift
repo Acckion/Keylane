@@ -933,22 +933,20 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 } else if let frame = state.frame {
                     if let confirmation = frame.detail.confirmation {
                         reading {
-                            VStack(alignment: .leading, spacing: 8) {
+                            LauncherConfirmationContent(title: confirmation.title, message: confirmation.message,
+                                cancelTitle: confirmation.cancelTitle ?? "取消", acceptTitle: confirmation.acceptTitle,
+                                destructive: confirmation.destructive == true, emphasizesAccept: true,
+                                cancel: { state.answerConfirmation(false, frame: frame) },
+                                accept: { state.confirmationAction(confirmation, frame: frame).invoke() }) {
                                 if let icon = confirmation.icon {
-                                    ExtensionPageIcon(artwork: icon, access: state.artwork, cache: state.images, fallback: "exclamationmark.circle", size: 32)
+                                    ExtensionPageIcon(artwork: icon, access: state.artwork, cache: state.images, fallback: "exclamationmark.circle", size: 24)
                                 }
-                                Text(confirmation.title).font(.headline)
-                                if let message = confirmation.message { Text(message).foregroundStyle(.secondary) }
+                            } details: {
                                 if confirmation.rememberUserChoice == true {
                                     Toggle("不再显示此确认", isOn: $state.rememberConfirmation).toggleStyle(.checkbox)
                                 }
-                                HStack {
-                                    Button(confirmation.cancelTitle ?? "取消") { state.answerConfirmation(false, frame: frame) }
-                                    Button(confirmation.acceptTitle, role: confirmation.destructive == true ? .destructive : nil) {
-                                        state.confirmationAction(confirmation, frame: frame).invoke()
-                                    }.buttonStyle(.borderedProminent)
-                                }
-                            }.accessibilityAddTraits(.isModal)
+                            }
+                            .accessibilityAddTraits(.isModal)
                         }
                     } else if let form = frame.detail.form {
                         MacOSLauncherExtensionForm(form: form, values: state.draft,
@@ -1178,23 +1176,19 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
 
         private func toastView(_ toast: Snapshot.Toast, frame: Frame) -> some View {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    if toast.style == .animated { ProgressView().controlSize(.small) }
-                    if toast.style == .success { Image(systemName: "checkmark.circle").foregroundStyle(.green) }
-                    if toast.style == .failure { Image(systemName: "exclamationmark.circle").foregroundStyle(.red) }
-                    Text(toast.title).font(.headline)
+            let kind: LauncherFeedbackTitle.Kind = switch toast.style {
+            case .animated: .progress
+            case .success: .message(.success)
+            case .failure: .message(.failure)
+            case nil: .message(.neutral)
+            }
+            func action(_ candidate: Snapshot.Action?) -> LauncherFeedbackCard.Action? {
+                candidate.map { item in
+                    .init(title: item.title, perform: { state.send(.toastAction(item.id), frame: frame) })
                 }
-                if let message = toast.message { Text(message).foregroundStyle(.secondary) }
-                HStack {
-                    if let primary = toast.primary {
-                        Button(primary.title) { state.send(.toastAction(primary.id), frame: frame) }
-                    }
-                    if let secondary = toast.secondary {
-                        Button(secondary.title) { state.send(.toastAction(secondary.id), frame: frame) }
-                    }
-                }
-            }.padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            }
+            return LauncherFeedbackCard(title: toast.title, kind: kind, message: toast.message,
+                                        primary: action(toast.primary), secondary: action(toast.secondary))
         }
     }
 }
