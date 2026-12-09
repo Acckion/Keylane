@@ -28,7 +28,7 @@
 | --- | --- | --- | --- | --- |
 | BASE-01 | 主搜索、应用/文件/命令统一检索 | 部分实现 | 持续核对排序、收藏、备用命令、中文输入与性能；查询合并及名称准备复用待合并；整行原生点击修复已合入；候选权限复用与后台排序已合入；普通命令行轻量点击、紧凑模式首屏建议预加载待合并，日用交互待验收 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[细项](TODO.md) |
 | BASE-02 | 紧凑模式、展开/收起、横向页面切换 | 已实现 | 实际键盘、减少动态效果、多显示器回归 | 静止时玻璃间隙的窗口截图回归通过。前台动画节拍、固定展开视口与纵向滚动修复待合并，新版帧时间待验收；同一玻璃表面连续展开的修复待合并；窗口内空白点击保护待合并（[点击验证](LAUNCHER-CLICK-REGIONS.md)）；[交互](LAUNCHER-COMPACT-NAVIGATION.md) |
-| BASE-03 | 标准操作面板、菜单搜索与键盘导航 | 部分实现 | 所有内置及第三方入口逐项接入公共组件；默认主题与返回按钮的中性玻璃修复待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md) |
+| BASE-03 | 标准操作面板、菜单搜索与键盘导航 | 部分实现 | 所有内置及第三方入口逐项接入公共组件；默认主题与返回按钮的中性玻璃修复待合并；表单菜单扩大和首次菜单外点击只收起菜单的修复待合并 | 已有验证记录；[架构](LAUNCHER-ARCHITECTURE.md) |
 | BASE-04 | 命令别名、热键、启用状态 | 部分实现 | [通用录制器](MODIFIER-SHORTCUTS.md) 已合入 #293；Launcher「编辑命令」可改别名及快捷键并定位设置（#292 待合并），待验收实体键盘、IME、可见高亮及安装版快捷指令首次分组定位 | [命令设置](../Sources/Keylane/ShortcutSettingsPreferences.swift)、[Launcher 编辑器](../Sources/Keylane/CommandActionEditor.swift)、[隔离回归](../scripts/verify-command-action-editor.sh) |
 | BASE-05 | Hyper Key、双击与导航绑定 | 部分实现 | F1–F12 作为 Hyper Key 来源待合并，Caps Lock 灰显；核对实际键盘与 Secure Input | [手势与 Hyper Key](MODIFIER-SHORTCUTS.md) 实机待验收；[历史清单](archive/FEATURES.csv) |
 | BASE-06 | 设置全文搜索、定位到模块与命令 | 已实现 | 新增设置页持续补搜索关键词与定位锚点 | [设置入口](../Sources/Keylane/Settings.swift) |
@@ -81,7 +81,7 @@
 | WIN-01 | 切换窗口、搜索当前应用菜单 | 部分实现 | 全屏、多显示器、Spaces 与不可访问菜单 | [导航](NAVIGATION.md)、[Raycast](https://manual.raycast.com/navigation) |
 | WIN-02 | 分屏、跨屏、网格、间距和恢复 | 部分实现 | 实体多显示器、窗口最小尺寸和系统差异 | [窗口管理](WINDOW-MANAGEMENT.md)、[Raycast](https://manual.raycast.com/window-management) |
 | WIN-03 | 自定义窗口命令、布局编辑及保存 | 部分实现 | 应用匹配、启动参数、恢复及布局导入格式对照 | [窗口管理](WINDOW-MANAGEMENT.md) |
-| FOCUS-01 | 专注会话、应用/网站分类与临时放行 | 部分实现 | 浏览器真实权限、版本兼容及恢复记录实机验收 | [Focus](FOCUS.md)、[Raycast](https://manual.raycast.com/focus) |
+| FOCUS-01 | 专注会话、应用/网站分类与临时放行 | 部分实现 | 菜单六行可见、共享搜索与菜单外点击修复待合并，安装版待验收；浏览器真实权限、版本兼容及恢复记录实机验收 | [Focus](FOCUS.md)、[Raycast](https://manual.raycast.com/focus) |
 | FOCUS-02 | 系统专注过滤条件联动 | 部分实现 | 设置中的入口与真实系统触发待验证 | [Focus](FOCUS.md) |
 | FOCUS-03 | Focus 的 AI、Shortcuts 动作和 deeplink | 未实现 | 模块说明明确尚未接入，逐项定义入口与确认行为 | [Focus 边界](FOCUS.md) |
 | GAME-01 | Games | 待核对 | 先列出参考游戏与命令，再决定实施批次 | [Raycast Games](https://manual.raycast.com/games) |
@@ -546,3 +546,9 @@
 同步记录：PR #295 合入 dev `46b710cf`，保留 #292 菜单编辑、#294 当前查询回车与结果展示延迟及两侧记录。返回后的全选改由 Launcher 搜索框自己的选区绑定执行，校验原查询未被新输入替换，并跳过未聚焦或正在组字的情况。无窗口定向检查覆盖完整 Unicode 选区、失焦、IME、快速改词及空查询，720 项 Swift、81 项发行脚本测试通过。Esc 策略及点击返回共用导航入口已核对。未操作前台、未签名或安装，真实交互仍待验收。
 
 维护记录：2026-12-09，FILE-01 / #283 在 #279 合入 dev（8a643010）后完成组合复验。6 项按卷恢复测试通过；独立进程使用真实文件系统事件和临时数据库验证重启恢复、无效游标回退及同路径替换。未测日用索引的能耗变化。
+
+维护记录：2026-12-05，FOCUS-01 / BASE-03，`fix/focus-picker-interaction`：表单菜单使用整个 Launcher 内容区布局，标准窗口显示六行并保留搜索；点击菜单外的空白、返回或底部按钮首次只收起菜单，不触发按钮、不隐藏 Launcher。图标、时长和模式共用宿主；原生隔离夹具覆盖焦点、草稿、Esc、左右键及 90%/100%/110% 缩放，680 项 Swift 与 80 项发布脚本检查通过。Release 与 Apple Development 签名 DMG（含系统专注元数据）只读校验通过。修复待合并，未安装，真实日用窗口仍待验收。
+
+维护记录：2026-12-05，FOCUS-01 / BASE-03，PR #278 审查补修：目标菜单外点／Esc 归还行内输入焦点且不因恢复焦点立即展开；公共菜单选择后重置实际高亮，并约束缩短后的列表索引。32 项定向测试、后台原生 UI 夹具及共享边界透传回归通过，详见 [Focus](FOCUS.md)。仍为草稿待合并，未操作用户前台、安装或重新打包。
+
+维护记录：2026-12-09，FOCUS-01 / BASE-03，PR #278 重置高亮时同步滚动首行，覆盖长列表连续回车、短列表缩减、鼠标与共享单选。同步 dev 并保留 #295。见 [Focus](FOCUS.md)。
