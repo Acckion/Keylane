@@ -94,6 +94,15 @@ if mode == nil {
     print("PASS independent processes recover, reject an impossible cursor and isolate a replaced peer")
     try successfulChild("cursor-loss")
     try successfulChild("proof-next-restart")
+    for root in roots {
+        let prior = try db.volumeRecovery(root: root)!.point
+        let invalid = FileIndexVolumeHistory.Checkpoint(identity: prior.identity, configuration: prior.configuration,
+            eventID: prior.eventID + 10_000_000, anchors: prior.anchors)
+        let scan = try db.beginVolumeRecovery(root: root)!
+        let saved = try db.completeVolumeRecovery(scan, record: .init(point: invalid), whileCurrent: { true })
+        precondition(saved)
+    }
+    try successfulChild("all-invalid")
 } else {
     let controller = FileSearchController(directory: store, preferences: prefs, defaultOptions: options, startImmediately: false)
     if mode == "baseline" {
@@ -102,12 +111,28 @@ if mode == nil {
         // Recreate after saving the fixture scopes, without relying on live preference notifications.
         let db = try FileSearchIndex(url: dbURL)
         let initial = FileSearchController(directory: store, preferences: prefs)
+        try eventually("Cold database did not open") { !initial.testRestoringIndex }
+        precondition(!initial.indexing && initial.testFullIndexScans == 0 && initial.testEventEmitter() == nil)
+        precondition(initial.testQueryDiagnostics.submitted == 0)
+        initial.search("ordinary-fixture", standalone: false)
+        initial.search("ordinary-fixture", standalone: false)
         try eventually("Initial native baseline did not save both independent cursors") {
             try initial.testFullIndexScans == 1 && !initial.indexing &&
                 db.volumeRecovery(root: first.path) != nil && db.volumeRecovery(root: second.path) != nil
         }
         initial.stopRuntime()
         print("PASS first process seeded scopes from real device history")
+    } else if mode == "all-invalid" {
+        controller.startRuntime()
+        try eventually("Invalid cursors did not settle") { !controller.testRestoringIndex }
+        precondition(controller.testFullIndexScans == 0 && controller.testEventEmitter() == nil)
+        precondition(controller.testQueryDiagnostics.submitted == 0 && !controller.indexing)
+        controller.search("ordinary-fixture", standalone: false)
+        try eventually("Rejected history needs a fresh baseline") {
+            controller.testFullIndexScans == 1 && !controller.indexing && !controller.testRestoringIndex
+        }
+        controller.stopRuntime()
+        print("PASS all invalid volume cursors defer a single baseline until the first query")
     } else if mode == "proof-next-restart" {
         let db = try FileSearchIndex(url: dbURL)
         let initiallyA = try db.volumeRecovery(root: first.path)
@@ -136,7 +161,7 @@ if mode == nil {
         let db = try FileSearchIndex(url: dbURL)
         controller.startRuntime()
         try eventually("Startup recovery did not complete without a search") { scans > 0 && !controller.indexing }
-        precondition(controller.lastPublishedQuery.isEmpty)
+        precondition(controller.lastPublishedQuery.isEmpty && controller.testQueryDiagnostics.submitted == 0)
         precondition(controller.testFullIndexScans == 0, "Replay unexpectedly performed a full crawl")
         let paths = lock.withLock { traversed }
         precondition(!paths.contains(first.path), "Known history still enumerated all 1000 sibling files")

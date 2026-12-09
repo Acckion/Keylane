@@ -211,6 +211,7 @@ final class FileSearchController: ObservableObject {
         runtime = token
         restoringIndex = true
         resolveGrants()
+        let startupRoots = usesNativeVolumeRecovery ? authorizedRoots : []
         let historyDomain = durableHistoryDomain
         reconcilingUnprovedStartup = historyDomain == nil && options.enabled && !indexPaused && watchEnabled && !authorizedRoots.isEmpty
         writer.async { [weak self] in
@@ -221,6 +222,10 @@ final class FileSearchController: ObservableObject {
                 // production host watcher has no proved restart history.
                 if historyDomain == nil { try self.writeDB?.invalidateRecoveryPoint() }
                 let recovery = historyDomain == nil ? nil : try self.writeDB?.recoveryPoint()
+                // A stored record only permits probing. Replay must still prove its witness.
+                let canProbe = startupRoots.count <= 16 && startupRoots.contains { root in
+                    (try? self.writeDB?.volumeRecovery(root: root)) != nil
+                }
                 try self.reader.sync {
                     guard !token.cancelled else { return }
                     self.readDB = try FileSearchIndex(url: self.databaseURL)
@@ -229,7 +234,7 @@ final class FileSearchController: ObservableObject {
                 DispatchQueue.main.async {
                     guard !token.cancelled else { return }
                     self.restoringIndex = false
-                    self.restoreIndex(recovery, historyDomain: historyDomain)
+                    self.restoreIndex(recovery, historyDomain: historyDomain, canProbe: canProbe)
                     if !self.queryIsBlank { self.reloadSearch() }
                 }
             } catch {
@@ -291,7 +296,7 @@ final class FileSearchController: ObservableObject {
         return nil
     }
 
-    private func restoreIndex(_ recovery: FileSearchIndex.RecoveryPoint?, historyDomain: UUID?) {
+    private func restoreIndex(_ recovery: FileSearchIndex.RecoveryPoint?, historyDomain: UUID?, canProbe: Bool = false) {
         guard !didStart, isRunning, options.enabled, !indexPaused, watchEnabled, !authorizedRoots.isEmpty else {
             if !didStart { reconcilingUnprovedStartup = false }
             return
@@ -300,7 +305,7 @@ final class FileSearchController: ObservableObject {
         // are ready, even if no search window opens. The existing startup
         // generation also prevents the first query from starting a second replay.
         if usesNativeVolumeRecovery {
-            startInitialIndex()
+            if canProbe { startInitialIndex(backgroundProbe: true) }
             return
         }
         guard let historyDomain, historyDomain == durableHistoryDomain else { return }
@@ -1338,7 +1343,7 @@ final class FileSearchController: ObservableObject {
         return watchEnabled && durableHistoryDomain == nil
     }
 
-    private func startInitialIndex() {
+    private func startInitialIndex(backgroundProbe: Bool = false) {
         guard usesNativeVolumeRecovery, !indexPaused, !authorizedRoots.isEmpty else { startIndex(); return }
         let snapshot = eventConfiguration
         let token = cancellation
@@ -1351,7 +1356,10 @@ final class FileSearchController: ObservableObject {
         // The ordinary host stream overlaps the short device-history reads;
         // an event that lands after HistoryDone still enters the live inbox.
         startWatch()
-        guard let watcher = watchLifetime else { startIndex(reason: "volume-live-unavailable"); return }
+        guard let watcher = watchLifetime else {
+            if !backgroundProbe { startIndex(reason: "volume-live-unavailable") }
+            return
+        }
         restoringIndex = true
         indexStatus = "正在恢复文件变化…"
         eventQueue.async { [weak self] in
@@ -1422,6 +1430,20 @@ final class FileSearchController: ObservableObject {
                 recursive.formUnion(retries)
                 seeds[root] = .init(volume: volume, eventID: high, anchors: plan.anchors.anchors, prior: prior)
                 replayed += 1
+            }
+            // A corrupt, stale or unwitnessed record must not turn an idle
+            // launch into a full crawl. A query may have arrived during replay.
+            if backgroundProbe && replayed == 0 {
+                DispatchQueue.main.async {
+                    guard self.cancellation === token, !token.cancelled, self.watchLifetime === watcher, !watcher.cancelled else { return }
+                    self.stopWatch()
+                    self.restoringIndex = false
+                    self.indexStatus = "等待首次文件搜索"
+                    if self.hasQuery && !self.queryIsBlank && FileSearchLocation.typedURL(self.currentQuery) == nil {
+                        self.startInitialIndex()
+                    }
+                }
+                return
             }
             let fallback = eligible.filter { seeds[$0.key] == nil }
             if !fallback.isEmpty {
@@ -2432,6 +2454,7 @@ final class FileSearchController: ObservableObject {
     #if KEYLANE_FILE_EVENT_TESTING
     // Feed loss/wrap flags deterministically through the production event pipeline.
     var testScanCompleted: ((Bool, Int) -> Void)?
+    var testRestoringIndex: Bool { restoringIndex }
     var testDisableVolumeRecovery = false
     var testStartupReplayPageSize = 8_192
     var testRoutineLibraryPath: String?
