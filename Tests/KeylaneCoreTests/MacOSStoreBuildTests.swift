@@ -100,6 +100,15 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
             ("unreadablename/slugify", batch18And19Revision, "1.104.25", [
                 (["slugify"], .noView, clipboardTransformGrants),
             ]),
+            ("erics118/change-case", batch18And19Revision, "1.104.25", [
+                (["convert-alternating-case", "convert-camel-case", "convert-capital-case", "convert-constant-case",
+                  "convert-dot-case", "convert-header-case", "convert-kebab-case", "convert-kebab-upper-case",
+                  "convert-lower-case", "convert-lower-first", "convert-no-case", "convert-pascal-case",
+                  "convert-pascal-snake-case", "convert-path-case", "convert-random-case", "convert-sentence-case",
+                  "convert-snake-case", "convert-swap-case", "convert-title-case", "convert-upper-case",
+                  "convert-upper-first"], .noView, clipboardTransformGrants.union(
+                    ["desktop.selection.transform", "clipboard.paste", "preferences.read", "navigation.popToRoot"])),
+            ]),
         ]
         var allExpectedIDs = Set<String>()
         for cohort in cohorts {

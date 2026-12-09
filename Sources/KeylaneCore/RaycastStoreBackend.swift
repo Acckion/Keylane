@@ -73,11 +73,22 @@ public struct RaycastStoreInstallation: Sendable {
     public let enabled: Bool
     public let pendingOperation: Bool
     package let tools: [Tool]
+    package let enabledDefaultOffCommands: Set<String>
+
+    package func allowsCommand(_ command: RaycastExtensionManifest.Command) -> Bool {
+        enabled && (!command.disabledByDefault ||
+            (MacOSReviewedChangeCase.permitsOptIn(command, source: source) && enabledDefaultOffCommands.contains(command.id)))
+    }
+
+    package func canOptIn(_ command: RaycastExtensionManifest.Command) -> Bool {
+        MacOSReviewedChangeCase.permitsOptIn(command, source: source)
+    }
     package let reviewedAICommands: Set<String>
     package let aiRequestAuthorizations: [String: AIRequestAuthorization]
     init(id: UUID, source: RaycastStoreSource, generation: UInt64,
          manifest: RaycastExtensionManifest, enabled: Bool, pendingOperation: Bool = false, tools: [Tool] = [],
-         reviewedAICommands: Set<String> = [], aiRequestAuthorizations: [String: AIRequestAuthorization] = [:]) {
+         reviewedAICommands: Set<String> = [], aiRequestAuthorizations: [String: AIRequestAuthorization] = [:],
+         enabledDefaultOffCommands: Set<String> = []) {
         self.id = id
         self.source = source
         self.generation = generation
@@ -85,6 +96,7 @@ public struct RaycastStoreInstallation: Sendable {
         self.enabled = enabled
         self.pendingOperation = pendingOperation
         self.tools = tools
+        self.enabledDefaultOffCommands = enabledDefaultOffCommands
         self.reviewedAICommands = reviewedAICommands
         self.aiRequestAuthorizations = aiRequestAuthorizations
     }

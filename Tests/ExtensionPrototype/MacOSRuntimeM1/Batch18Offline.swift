@@ -13,6 +13,22 @@ import Foundation
         func revoke(installationID: UUID, before generation: UInt64) async throws {}
     }
 
+    final class Anchor: RaycastStoreRegistryAnchor, @unchecked Sendable {
+        private let lock = NSLock()
+        private var digest: String?
+        func verify(expectedDigest: String?) throws {
+            try lock.withLock {
+                guard digest == expectedDigest else { throw RaycastStoreDiskRegistry.Failure.anchor }
+            }
+        }
+        func advance(previousDigest: String?, to nextDigest: String) throws {
+            try lock.withLock {
+                guard digest == previousDigest else { throw RaycastStoreDiskRegistry.Failure.anchor }
+                digest = nextDigest
+            }
+        }
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         let slug = args[1]
@@ -48,6 +64,11 @@ import Foundation
                 dependencies: package.metadata.dependencies ?? [:], supportedRuntimeAPIVersions: versions, target: .macOSArm64)
             precondition(unprojected.packages.contains { $0.name == "@raycast/utils" })
         case MacOSReviewedBatch19.slugify: expected = ["slugify"]
+        case MacOSReviewedChangeCase.slug:
+            expected = Set(MacOSReviewedChangeCase.entries.compactMap { $0.commandID.split(separator: "/").last.map(String.init) })
+            precondition(expected.count == 21 && !expected.contains("change-case"))
+            precondition(manifest.commands.allSatisfy(\.disabledByDefault))
+            precondition(Set(staging.archives.map(\.name)) == ["change-case", "swap-case", "title-case"])
         default: expected = ["generate"]
         }
         precondition(Set(manifest.commands.map(\.name)) == expected)
@@ -105,10 +126,60 @@ import Foundation
             _ = try seal.verify(bytes: tampered, source: source, installationID: id)
             fatalError("Tampered receipt accepted")
         } catch {}
-        let registry = try RaycastStoreDiskRegistry(root: output.appendingPathComponent("registry"), trust: Trust(seal: seal))
+        let registryRoot = output.appendingPathComponent("registry")
+        let anchor = slug == MacOSReviewedChangeCase.slug ? Anchor() : nil
+        let registry = try RaycastStoreDiskRegistry(root: registryRoot, trust: Trust(seal: seal), anchor: anchor)
         let candidate = try await registry.prepare(bytes: sealed.bytes, expectedDigest: sealed.digest, source: source,
             grantedCapabilities: capabilities, installationID: id)
         let installed = try await registry.activate(candidate)
+        if let anchor {
+            let command = installed.manifest.commands.first { $0.name == "convert-upper-case" }!
+            let sibling = installed.manifest.commands.first { $0.name == "convert-camel-case" }!
+            precondition(installed.manifest.commands.allSatisfy { !installed.allowsCommand($0) })
+            for id in [command.id, sibling.id] {
+                do {
+                    try await registry.validate(installationID: installed.id, generation: installed.generation, commandID: id, capabilities: [])
+                    fatalError("Default-off command ran")
+                } catch RaycastStoreDiskRegistry.Failure.inactive {}
+            }
+            let enabled = try await registry.setDefaultOffCommand(installed, commandID: command.id, enabled: true)
+            precondition(enabled.generation > installed.generation && enabled.allowsCommand(command) && !enabled.allowsCommand(sibling))
+            let reopened = try RaycastStoreDiskRegistry(root: registryRoot, trust: Trust(seal: seal), anchor: anchor)
+            let receipts = try await reopened.installations()
+            let restored = receipts[0]
+            precondition(restored.id == enabled.id && restored.allowsCommand(command) && !restored.allowsCommand(sibling))
+            let launch = try await reopened.validate(installationID: restored.id, generation: restored.generation,
+                commandID: command.id, capabilities: grants[command.id]!)
+            let launched = try seal.open(launch, installation: restored, commandID: command.id)
+            precondition(launched.bytes == artifact.commands.first { $0.path == command.entry }?.body)
+            // A rejected update should not revoke the live receipt or remove another opt-in.
+            do {
+                _ = try await reopened.setDefaultOffCommand(installed, commandID: sibling.id, enabled: true)
+                fatalError("Stale toggle accepted")
+            } catch RaycastStoreDiskRegistry.Failure.stale {}
+            let disabled = try await reopened.setDefaultOffCommand(restored, commandID: command.id, enabled: false)
+            do {
+                try await reopened.validate(installationID: restored.id, generation: restored.generation, commandID: command.id, capabilities: [])
+                fatalError("Old enabled generation ran")
+            } catch RaycastStoreDiskRegistry.Failure.stale {}
+            do {
+                try await reopened.validate(installationID: disabled.id, generation: disabled.generation, commandID: command.id, capabilities: [])
+                fatalError("Disabled command ran")
+            } catch RaycastStoreDiskRegistry.Failure.inactive {}
+            let restarted = try RaycastStoreDiskRegistry(root: registryRoot, trust: Trust(seal: seal), anchor: anchor)
+            let afterDisable = try await restarted.installations()[0]
+            precondition(afterDisable.enabled && !afterDisable.allowsCommand(command) && !afterDisable.allowsCommand(sibling))
+            try await restarted.uninstall(installationID: afterDisable.id, expectedGeneration: afterDisable.generation)
+            let remaining = try await restarted.installations()
+            precondition(remaining.isEmpty)
+            // The disposable runtime harness tests built bundles, not native UI events.
+            for command in installed.manifest.commands {
+                let built = artifact.commands.first { $0.path == command.entry }!
+                try built.body.write(to: output.appendingPathComponent(command.name + ".js"))
+            }
+            print("PASS Change Case: 21 built/sealed commands, default off, one opt-in, reopen, stale generation, disable and uninstall")
+            return
+        }
         for command in installed.manifest.commands {
             let launch = try await registry.validate(installationID: installed.id, generation: installed.generation,
                 commandID: command.id, capabilities: grants[command.id]!)

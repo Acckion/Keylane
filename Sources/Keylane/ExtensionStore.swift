@@ -46,11 +46,11 @@ final class ExtensionStoreController: ObservableObject {
             : "extensionStore.activeMacOSProfile"
     }
     var canConfigure: Bool { runtimeConfiguration?.runHelperSHA256 != nil && !configuring && !backendReady }
-    @Published private var pendingInstallations: Set<String> = []
+    @Published fileprivate private(set) var pendingInstallations: Set<String> = []
     @Published private(set) var inventoryStatus: String?
     @Published private var presentation = RaycastStorePresentationState()
     var readinessMessages: [String: String] { presentation.readinessMessages }
-    @Published private var installed: [String: RaycastStoreInstallation] = [:]
+    @Published fileprivate private(set) var installed: [String: RaycastStoreInstallation] = [:]
     private typealias MCPDeclaration = MacOSReviewedDesktopAction.Creation.MCPServerDeclaration
     private struct SavedMCPDeclaration: Codable, Identifiable {
         let id: UUID
@@ -87,7 +87,7 @@ final class ExtensionStoreController: ObservableObject {
         installed.values.first { installation in
             installation.enabled && (id == nil || id == installation.id.uuidString) &&
               (generation == nil || generation == installation.generation) &&
-              installation.manifest.commands.contains { $0.id == commandID && !$0.disabledByDefault }
+              installation.manifest.commands.contains { $0.id == commandID && installation.allowsCommand($0) }
         }
     }
 
@@ -154,6 +154,21 @@ final class ExtensionStoreController: ObservableObject {
             return AnyView(InstalledExtensionSettings(store: self, model: model, slug: slug,
                                                       commands: commands).settingsAnchor(item))
         }
+    }
+
+    @MainActor func defaultOffBinding(_ receipt: RaycastStoreInstallation,
+                                       command: RaycastExtensionManifest.Command) -> Binding<Bool> {
+        let slug = receipt.source.slug
+        return Binding(get: {
+            guard let current = self.installed[slug], current.id == receipt.id else { return false }
+            return current.enabledDefaultOffCommands.contains(command.id)
+        }, set: { value in
+            Task { @MainActor in
+                guard let current = self.installed[slug], current.id == receipt.id, current.enabled,
+                      current.canOptIn(command), current.enabledDefaultOffCommands.contains(command.id) != value else { return }
+                await self.mutate(current.source, operation: .toggleCommand(current, command.id, value))
+            }
+        })
     }
 
     func preferencesView(_ slug: String) -> AnyView? {
@@ -425,7 +440,10 @@ final class ExtensionStoreController: ObservableObject {
         }]
     }
 
-    private enum Mutation { case install, reviewedUpdate(RaycastStoreInstallation), toggle(Bool), uninstall, reconcile }
+    private enum Mutation {
+        case install, reviewedUpdate(RaycastStoreInstallation), toggle(Bool), uninstall, reconcile
+        case toggleCommand(RaycastStoreInstallation, String, Bool)
+    }
 
     @MainActor private func mutate(_ source: RaycastStoreSource, operation: Mutation) async {
         guard pendingInstallations.insert(source.slug).inserted else { return }
@@ -442,6 +460,8 @@ final class ExtensionStoreController: ObservableObject {
                 _ = try await installer.prepareAndInstall(source)
             case .reviewedUpdate(let receipt): _ = try await installer.prepareAndUpdate(source, replacing: receipt)
             case .toggle(let enabled): try await installer.setEnabled(slug: source.slug, enabled: enabled)
+            case .toggleCommand(let receipt, let id, let enabled):
+                try await installer.setDefaultOffCommand(receipt, commandID: id, enabled: enabled)
             case .uninstall: try await installer.uninstall(slug: source.slug)
             case .reconcile: try await installer.reconcile(slug: source.slug)
             }
@@ -545,6 +565,7 @@ final class ExtensionStoreController: ObservableObject {
         for command in receipt.manifest.commands {
             let key = receipt.id.uuidString + "/" + command.id
             presentation.launchReady.remove(key)
+            guard receipt.allowsCommand(command) else { continue }
             let state = try? await installer.launchReadiness(slug: slug, commandID: command.id)
             if state == .ready, installed[slug]?.id == receipt.id, installed[slug]?.generation == receipt.generation, installed[slug]?.enabled == true { presentation.launchReady.insert(key) }
             else {
@@ -869,10 +890,28 @@ private struct InstalledExtensionSettings: View {
     let slug: String
     let commands: [LauncherModule.Command]
 
+    private var commandRows: [LauncherModule.Command] {
+        guard let receipt = store.installed[slug] else { return commands }
+        let registered = Dictionary(uniqueKeysWithValues: commands.map { ($0.declaration.id.rawValue, $0) })
+        return receipt.manifest.commands.compactMap { command -> LauncherModule.Command? in
+            guard receipt.canOptIn(command) else { return registered[command.id] }
+            var row = registered[command.id] ?? LauncherModule.Command(
+                declaration: .init(id: .init(rawValue: command.id), title: command.title,
+                                   detail: command.description ?? receipt.manifest.title, symbol: "puzzlepiece.extension",
+                                   keywords: command.keywords, settingsPage: ExtensionStoreController.settingsID(receipt.id)))
+            row.settingsEnabled = store.defaultOffBinding(receipt, command: command)
+            return row
+        }
+    }
+
     var body: some View {
         SettingsPageSections {
             if let message = store.operationMessage(slug) { SettingsDescription(message) }
-            if !commands.isEmpty { ExtensionCommandPreferences(model: model, commands: commands) }
+            let settingsCommands = commandRows
+            if !settingsCommands.isEmpty {
+                ExtensionCommandPreferences(model: model, commands: settingsCommands)
+                    .disabled(store.installed[slug]?.enabled != true || store.pendingInstallations.contains(slug))
+            }
             if let preferences = store.preferencesView(slug) { preferences }
             let samples = store.diagnostics(slug)
             if !samples.isEmpty {

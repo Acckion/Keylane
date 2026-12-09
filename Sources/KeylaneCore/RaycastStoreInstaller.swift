@@ -187,6 +187,25 @@ public actor RaycastStoreInstaller {
         states[slug] = .installed(updated)
     }
 
+    package func setDefaultOffCommand(_ expected: RaycastStoreInstallation, commandID: String, enabled: Bool) async throws {
+        let slug = expected.source.slug
+        let (backend, installed) = try beginMutation(slug)
+        defer { active.remove(slug) }
+        guard let backend = backend as? RaycastStoreInstallCoordinator, installed.id == expected.id,
+              installed.generation == expected.generation, installed.enabled,
+              let command = installed.manifest.commands.first(where: { $0.id == commandID }), installed.canOptIn(command)
+        else { throw Failure.notInstalled }
+        let updated: RaycastStoreInstallation
+        do { updated = try await backend.setDefaultOffCommand(installed, commandID: commandID, enabled: enabled) }
+        catch { markUnresolved(slug); throw Failure.operationOutcomeUnknown }
+        guard updated.id == installed.id, updated.source == installed.source, updated.enabled,
+              updated.generation >= installed.generation, updated.allowsCommand(command) == enabled else {
+            markUnresolved(slug); throw Failure.invalidReceipt
+        }
+        installations[slug] = updated
+        states[slug] = .installed(updated)
+    }
+
     public func uninstall(slug: String) async throws {
         let (backend, installed) = try beginMutation(slug)
         defer { active.remove(slug) }

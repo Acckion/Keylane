@@ -149,7 +149,7 @@ package enum MacOSReviewedRaycastCommand {
               revision: MacOSReviewedIdentifierGeneration.revision,
               apiVersion: "1.93.2", commandID: MacOSReviewedIdentifierHistory.commandID,
               argument: nil, capabilities: ["view.render", "clipboard.write", "storage.request"])
-    ] + MacOSReviewedUnixTimestamp.entries + MacOSReviewedBatch18.entries + MacOSReviewedBatch19.entries
+    ] + MacOSReviewedUnixTimestamp.entries + MacOSReviewedBatch18.entries + MacOSReviewedBatch19.entries + MacOSReviewedChangeCase.entries
 
     package static let slug = entries[0].slug
     package static let revision = entries[0].revision
@@ -198,6 +198,7 @@ package enum MacOSReviewedRaycastCommand {
         if [MacOSReviewedBatch18.dice, MacOSReviewedBatch18.dates].contains(entry.slug) {
             return try MacOSReviewedBatch18.snapshot(for: source)
         }
+        if entry.slug == MacOSReviewedChangeCase.slug { return try MacOSReviewedChangeCase.snapshot(for: source) }
         if [MacOSReviewedBatch19.base64, MacOSReviewedBatch19.slugify].contains(entry.slug) {
             return try MacOSReviewedBatch19.snapshot(for: source)
         }
@@ -503,6 +504,10 @@ package enum MacOSReviewedRaycastCommand {
         }
         let reviewedNames = Set(reviewedIDs.compactMap { $0.split(separator: "/").last.map(String.init) })
         object["commands"] = commands.filter { ($0["name"] as? String).map(reviewedNames.contains) == true }
+        if entry.slug == MacOSReviewedChangeCase.slug {
+            guard try MacOSReviewedChangeCase.snapshot(for: source).files.first(where: { $0.path == "package.json" })?.verifies(data) == true
+            else { throw RaycastStoreArtifactSeal.Failure.integrity }
+        }
         if entry.slug == MacOSReviewedBatch19.base64 {
             guard try MacOSReviewedBatch19.snapshot(for: source).files.first(where: { $0.path == "package.json" })?.verifies(data) == true
             else { throw RaycastStoreArtifactSeal.Failure.integrity }
@@ -527,6 +532,7 @@ package enum MacOSReviewedRaycastCommand {
         guard Set(verified.commands.map(\.id)) == reviewedIDs,
               verified.commands.allSatisfy({ command in
                   guard let review = reviewedByID[command.id], review.mode == command.mode else { return false }
+                  if review.slug == MacOSReviewedChangeCase.slug { return MacOSReviewedChangeCase.supports(command) }
                   if let generator = MacOSReviewedIdentifierGeneration.command(command.id) {
                       let contract = generator.arguments
                       return command.arguments.map(\.name) == contract.names &&

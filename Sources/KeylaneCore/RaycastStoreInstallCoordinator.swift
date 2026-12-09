@@ -231,6 +231,11 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         return try await registry.setEnabled(installationID: installationID, expectedGeneration: receipt.generation, enabled: enabled)
     }
 
+    func setDefaultOffCommand(_ installation: RaycastStoreInstallation, commandID: String, enabled: Bool) async throws
+        -> RaycastStoreInstallation {
+        try await registry.setDefaultOffCommand(installation, commandID: commandID, enabled: enabled)
+    }
+
     public func uninstall(installationID: UUID) async throws {
         let receipt = try await installation(id: installationID)
         try await registry.uninstall(installationID: installationID, expectedGeneration: receipt.generation)

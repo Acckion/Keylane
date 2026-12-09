@@ -240,7 +240,7 @@ extension Delegate {
         var commands: [LauncherModule.Command] = []
         var pages: [LauncherPage] = []
         var menus: [MacOSExtensionMenuBarCommand] = []
-        for command in installation.manifest.commands where installation.enabled && !command.disabledByDefault {
+        for command in installation.manifest.commands where installation.allowsCommand(command) {
             guard let readiness = try? await backend.launchReadiness(installationID: installation.id, commandID: command.id),
                   readiness == .ready || readiness == .preferencesRequired else { continue }
             let subtitle: () -> String? = { [weak delegate] in
@@ -290,7 +290,9 @@ extension Delegate {
             commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
                 detail: command.description ?? installation.manifest.title, symbol: "puzzlepiece.extension",
                 keywords: command.keywords, settingsPage: settingsID), metadataSubtitle: subtitle,
-                acceptsFallbackQuery: allowsFallbackInput, fallbackExecute: !allowsFallbackInput ? nil : { query in
+                settingsEnabled: installation.canOptIn(command) ? model.extensionStore.defaultOffBinding(installation, command: command) : nil,
+                acceptsFallbackQuery: allowsFallbackInput && !command.disabledByDefault,
+                fallbackExecute: !allowsFallbackInput || command.disabledByDefault ? nil : { query in
                     let input = MacOSReviewedCommandLifecycle.Input(fallbackText: query)
                     guard input.valid, inputs.isEmpty || query.utf8.count <= 256 else { return false }
                     self.run(command.id, arguments: inputs.first.map { [$0: query] } ?? [:], input: input)
