@@ -109,9 +109,18 @@ public struct FileIndexVolumeHistory: Equatable, Sendable {
         return volumes.filter { root, volume in
             guard let path = physical[root] else { return false }
             let mountedPath = (volume.mount == "/" ? "" : volume.mount) + "/" + volume.identity.relativePath
-            guard !mountPaths.contains(where: { beneath($0, root) || beneath($0, path) || beneath($0, mountedPath) }) else {
-                return false
+            // Mounts are reported using either the configured path or a
+            // physical/device-relative spelling. Translate back to the scanner's
+            // path domain before applying the exact same ownership boundary.
+            let aliases = Set([root, path, mountedPath])
+            let ownsNestedMount = mountPaths.contains { mountPath in
+                aliases.contains { alias in
+                    guard beneath(mountPath, alias) else { return false }
+                    let configuredMount = root + mountPath.dropFirst(alias.count)
+                    return ownsIndexPath(configuredMount, root: root, skippedLibrary: skippedLibrary)
+                }
             }
+            guard !ownsNestedMount else { return false }
             return !roots.contains { other in
                 guard other != root else { return false }
                 if beneath(other, root) { return !libraryBoundary(other, root) }

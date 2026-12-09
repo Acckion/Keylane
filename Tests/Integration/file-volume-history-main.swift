@@ -43,7 +43,12 @@ struct HistoryCheck {
                     "Overlapping ordinary paths were certified independently")
         try require(FileIndexVolumeHistory.eligibleRoots([fixture], skippedLibrary: fakeLibrary).isEmpty,
                     "Root enclosing an actual foreign mount was certified by one journal")
-        print("PASS explicit Library boundary, ordinary nested exclusions, and a real mounted subtree")
+        let excludedMount = URL(fileURLWithPath: b).deletingLastPathComponent().path
+        try require(FileIndexVolumeHistory.eligibleRoots([fixture], skippedLibrary: excludedMount)[fixture] != nil,
+                    "A real mount under the skipped Library disqualified its parent from replay")
+        try require(FileIndexVolumeHistory.eligibleRoots([fixture], skippedLibrary: excludedMount + "-neighbor").isEmpty,
+                    "A real mount outside the exact Library boundary was allowed")
+        print("PASS explicit Library boundary, ordinary overlaps, and the same real mount inside and outside the scan scope")
         let other = FileIndexVolumeHistory(authorizedRoot: b)
         if let other {
             try require(first.identity.historyUUID != other.identity.historyUUID, "Image reused the Data volume history domain")
