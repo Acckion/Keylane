@@ -1875,17 +1875,23 @@ for mode in ["key-valid-model-forbidden", "error", "forbidden", "bad"] {
 var spoofedRouter = openRouter
 spoofedRouter.endpoint = "https://example.invalid/api/v1"
 precondition(spoofedRouter.keyVerificationURL == nil)
-FixtureProtocol.mode = "ok"
-var fallbackVerified = false
-var verificationFallback = second
-verificationFallback.mode = .complete
-Task {
-    try! await keyRuntime.verifyAPIKey(connection: verificationFallback, readKey: { _ in "fixture-key" })
-    fallbackVerified = true
+var restrictedProvider = AIProviderPreset.all.first { $0.id == "openai" }!.connection
+restrictedProvider.model = "unavailable/preset"
+for mode in ["ok", "error", "bad"] {
+    FixtureProtocol.mode = mode
+    let before = FixtureProtocol.requests.count
+    var verified: Bool?
+    Task {
+        do { try await keyRuntime.verifyAPIKey(connection: restrictedProvider, readKey: { _ in "fixture-key" }); verified = true }
+        catch { verified = false }
+    }
+    wait("Model-restricted provider verification " + mode) { verified != nil }
+    precondition(verified == (mode == "ok"))
+    let added = Array(FixtureProtocol.requests.dropFirst(before))
+    precondition(added.count == 1 && added[0].url == restrictedProvider.modelsURL)
+    precondition(added[0].httpMethod == "GET" && added[0].httpBody == nil)
 }
-wait("Other provider verification retained") { fallbackVerified }
-precondition(FixtureProtocol.requests.last?.httpMethod == "POST")
-print("PASS OpenRouter key validation: authenticated zero-credit key with inaccessible model accepted without generation; 401, 403 and malformed response rejected; other providers unchanged")
+print("PASS API Key setup verifies OpenRouter credentials and other provider catalogs without generating messages")
 
 // Reject duplicate incoming identities before any Keychain access; recover legacy duplicates without a trap.
 let collisionPrefs = UserDefaults(suiteName: suite + ".collisions")!
@@ -2508,15 +2514,17 @@ precondition(catalogConfiguration.state.connections.first { $0.id == visionModel
 // Expiry refreshes in the service. A denied or empty response keeps the last valid catalog.
 let validCatalogState = catalogConfiguration.state
 FixtureProtocol.mode = "error"
-let beforeDeniedCatalog = FixtureProtocol.requests.count
 catalogClock.addTimeInterval(AIProviderCatalogSync.cacheLifetime + 1)
 Task { @MainActor in catalogSync!.refresh() }
-wait("Expired cache refreshes in background") { FixtureProtocol.requests.count > beforeDeniedCatalog }
-RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+wait("Expired cache refresh records its failure") {
+    catalogConfiguration.catalogSyncStatus[catalogOwner.catalogIdentity]?.hasPrefix("同步失败") == true
+}
 precondition(catalogConfiguration.state == validCatalogState)
 FixtureProtocol.mode = "catalog-empty"
 Task { @MainActor in catalogSync!.refresh(force: true) }
-RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+wait("Empty catalog refresh completes") {
+    catalogConfiguration.catalogSyncStatus[catalogOwner.catalogIdentity]?.hasPrefix("目录未返回模型") == true
+}
 precondition(catalogConfiguration.state == validCatalogState)
 // The periodic refresh recovers from a temporary failure without a manual retry.
 FixtureProtocol.mode = "catalog-large"

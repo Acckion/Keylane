@@ -1,6 +1,6 @@
 # AI 提供商目录同步
 
-添加 API Key 时选择提供商并验证 Key。保存后由 `AIConfiguration.refreshModelCatalogs` 请求同步。应用完成启动后由宿主启动 `AIProviderCatalogSync`；目录服务监听已保存连接，首次或新增连接自动发现，无需进入设置或展开菜单。关闭 AI 时取消目录请求。
+添加 API Key 时选择提供商并检查访问。OpenRouter 使用凭据接口，其他预设使用模型目录接口。目录可访问不代表 Key 有生成权限。保存后由 `AIConfiguration.refreshModelCatalogs` 请求同步。应用完成启动后由宿主启动 `AIProviderCatalogSync`；目录服务监听已保存连接，首次或新增连接自动发现，无需进入设置或展开菜单。关闭 AI 时取消目录请求。
 
 ## 缓存与公共入口
 
