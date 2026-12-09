@@ -23,6 +23,7 @@ public struct FileSearchOptions: Codable, Equatable {
             home + "/Library/CloudStorage",
         ])
         options.enabled = false
+        options.contentSearch = true
         // These defaults suggest CloudStorage explicitly. A blanket ignore
         // would otherwise silently discard its children even after authorization.
         options.ignorePatterns.removeAll { $0 == "**/Library/CloudStorage/**" }
@@ -48,6 +49,14 @@ public struct FileSearchOptions: Codable, Equatable {
 }
 public enum FileSearchRules {
     private static let globCache: NSCache<NSString, NSRegularExpression> = { let value = NSCache<NSString, NSRegularExpression>(); value.countLimit = 512; return value }()
+    public static func allowsAutomaticContent(_ query: String) -> Bool {
+        let meaningful = query.unicodeScalars.filter { $0.properties.isAlphabetic || $0.properties.numericType != nil }
+        if meaningful.count >= 3 { return true }
+        guard meaningful.count == 2 else { return false }
+        return String(meaningful).range(of: #"[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]"#,
+                                        options: .regularExpression) != nil
+    }
+
     public static func rank(_ name: String, query: String) -> Int {
         ranker(for: query)(name)
     }
@@ -92,7 +101,7 @@ public enum FileSearchRules {
     public static func glob(_ pattern: String, matches path: String, directory: Bool = false) -> Bool {
         guard let glob = compileGlob(pattern, directory: directory) else { return false }
         let path = directory ? path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/" : path
-        let subject = glob.basename ? URL(fileURLWithPath: path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).lastPathComponent : path
+        let subject = glob.basename ? (path as NSString).lastPathComponent : path
         return glob.regex.firstMatch(in: subject, range: NSRange(subject.startIndex..., in: subject)) != nil
     }
 
