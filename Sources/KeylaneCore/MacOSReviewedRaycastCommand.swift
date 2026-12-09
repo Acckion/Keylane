@@ -149,7 +149,7 @@ package enum MacOSReviewedRaycastCommand {
               revision: MacOSReviewedIdentifierGeneration.revision,
               apiVersion: "1.93.2", commandID: MacOSReviewedIdentifierHistory.commandID,
               argument: nil, capabilities: ["view.render", "clipboard.write", "storage.request"])
-    ] + MacOSReviewedUnixTimestamp.entries + MacOSReviewedBatch18.entries + MacOSReviewedBatch19.entries + MacOSReviewedChangeCase.entries + [MacOSReviewedMarkdownPlainText.entry, MacOSReviewedJSONFormat.entry, MacOSReviewedJSONFormat.clipboard]
+    ] + MacOSReviewedUnixTimestamp.entries + MacOSReviewedBatch18.entries + MacOSReviewedBatch19.entries + MacOSReviewedChangeCase.entries + [MacOSReviewedMarkdownPlainText.entry, MacOSReviewedJSONFormat.entry, MacOSReviewedJSONFormat.clipboard, MacOSReviewedJSONFormat.selection]
 
     package static let slug = entries[0].slug
     package static let revision = entries[0].revision
@@ -517,14 +517,16 @@ package enum MacOSReviewedRaycastCommand {
         if entry.slug == MacOSReviewedJSONFormat.slug {
             guard try MacOSReviewedJSONFormat.snapshot(for: source).files.first(where: { $0.path == "package.json" })?.verifies(data) == true
             else { throw RaycastStoreArtifactSeal.Failure.integrity }
-            // The string form keeps its previous empty schema. Only the command
-            // that can write back receives the indentation and opt-in paste settings.
-            let clipboardPreferences = preferences.filter {
+            // The string form keeps its previous empty schema. Only the transforms
+            // receive indentation and opt-in paste settings.
+            let transformPreferences = preferences.filter {
                 guard let name = $0["name"] as? String else { return false }
                 return ["indent", "autopaste"].contains(name)
             }
-            for index in selectedCommands.indices where selectedCommands[index]["name"] as? String == "formatClipboard" {
-                selectedCommands[index]["preferences"] = clipboardPreferences
+            for index in selectedCommands.indices {
+                guard let name = selectedCommands[index]["name"] as? String,
+                      name == "formatClipboard" || name == "formatSelection" else { continue }
+                selectedCommands[index]["preferences"] = transformPreferences
             }
             preferences.removeAll()
         }

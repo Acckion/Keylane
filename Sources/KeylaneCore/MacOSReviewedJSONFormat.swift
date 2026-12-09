@@ -11,7 +11,11 @@ enum MacOSReviewedJSONFormat {
     static let clipboard = MacOSReviewedRaycastCommand.Entry(slug: slug, revision: revision, apiVersion: sdk,
         commandID: "extension:raycast:destiner/json-format/formatClipboard", argument: nil,
         capabilities: ["clipboard.text.read", "clipboard.write", "clipboard.paste", "preferences.read", "navigation.close", "feedback.toast"])
+    static let selection = MacOSReviewedRaycastCommand.Entry(slug: slug, revision: revision, apiVersion: sdk,
+        commandID: "extension:raycast:destiner/json-format/formatSelection", argument: nil,
+        capabilities: ["desktop.selection.transform", "clipboard.write", "clipboard.paste", "preferences.read", "navigation.close", "feedback.toast"])
     private static let clipboardPath = "src/formatClipboard.tsx"
+    private static let selectionPath = "src/formatSelection.tsx"
     static let beautifierPath = "js/lib/beautify.js"
     private static let beautifierDigest = "sha512-9/KXeZUKKJwqCXUdBxFJ3vPh467OCckSBmYDwSK/EtV090K+iMJ7zx2S3HLVDIWFQdqMIsZWbnaGiba18aWhaA=="
 
@@ -63,24 +67,36 @@ enum MacOSReviewedJSONFormat {
 
     static func buildFiles(_ files: [MacOSExtensionBuild.File], entries: [String],
                            source: RaycastStoreSource) throws -> [MacOSExtensionBuild.File] {
-        guard source.slug == slug, source.revision == revision, entries.contains(clipboardPath) else { return files }
+        guard source.slug == slug, source.revision == revision else { return files }
+        let selected = Set(entries).intersection([clipboardPath, selectionPath])
+        guard !selected.isEmpty else { return files }
         let pin = try snapshot(for: source)
-        guard let original = files.first(where: { $0.path == clipboardPath }),
-              pin.files.first(where: { $0.path == clipboardPath })?.verifies(original.body) == true
-        else { throw RaycastStoreArtifactSeal.Failure.integrity }
+        guard selected.allSatisfy({ path in
+            guard let file = files.first(where: { $0.path == path }) else { return false }
+            return pin.files.first(where: { $0.path == path })?.verifies(file.body) == true
+        }) else { throw RaycastStoreArtifactSeal.Failure.integrity }
         // Do not import upstream utils.ts: its JavaScript object fallback evaluates input.
-        return files.map { $0.path == clipboardPath ? .init(path: $0.path, body: Data(clipboardSource.utf8)) : $0 }
+        return files.map {
+            guard selected.contains($0.path) else { return $0 }
+            return .init(path: $0.path, body: Data(commandSource(fromSelection: $0.path == selectionPath).utf8))
+        }
     }
 
-    private static let clipboardSource = #"""
-    import { Clipboard, getPreferenceValues, closeMainWindow, showToast, Toast } from "@raycast/api";
+    private static func commandSource(fromSelection: Bool) -> String {
+        formatSource + "\n" + (fromSelection
+            ? #"export default () => formatReviewedJSON(getSelectedText, "Selection Does Not Contain Valid JSON");"#
+            : #"export default () => formatReviewedJSON(Clipboard.readText, "Clipboard Does Not Contain Valid JSON");"#)
+    }
+
+    private static let formatSource = #"""
+    import { Clipboard, getSelectedText, getPreferenceValues, closeMainWindow, showToast, Toast } from "@raycast/api";
     import { js_beautify } from "js-beautify/js/lib/beautify.js";
 
-    export default async function formatClipboard() {
+    async function formatReviewedJSON(readText, invalidTextTitle) {
       let source, formatted;
       const { indent = "tab", autopaste = false } = getPreferenceValues();
       try {
-        const input = await Clipboard.readText();
+        const input = await readText();
         if (typeof input !== "string" || !input.trim()) throw new Error("No JSON input");
         source = input.trim();
         const value = JSON.parse(source);
@@ -97,7 +113,7 @@ enum MacOSReviewedJSONFormat {
           indent_with_tabs: indent === "tab", space_in_empty_paren: true });
         JSON.parse(formatted);
       } catch {
-        await showToast({ style: Toast.Style.Failure, title: "Clipboard Does Not Contain Valid JSON" });
+        await showToast({ style: Toast.Style.Failure, title: invalidTextTitle });
         return;
       }
       try {

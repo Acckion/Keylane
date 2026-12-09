@@ -9,9 +9,11 @@ package enum MacOSReviewedStoreUpdates {
         if source.slug == MacOSReviewedIdentifierGeneration.slug, source.revision == MacOSReviewedIdentifierGeneration.revision {
             return MacOSReviewedRaycastCommand.commands(for: source).filter { !installed.contains($0.commandID) }.map(\.commandID)
         }
-        if source.slug == MacOSReviewedJSONFormat.slug, source.revision == MacOSReviewedJSONFormat.revision,
-           installed == [MacOSReviewedJSONFormat.entry.commandID] {
-            return [MacOSReviewedJSONFormat.clipboard.commandID]
+        if source.slug == MacOSReviewedJSONFormat.slug, source.revision == MacOSReviewedJSONFormat.revision {
+            let form = MacOSReviewedJSONFormat.entry.commandID
+            let clipboard = MacOSReviewedJSONFormat.clipboard.commandID
+            guard installed == [form] || installed == [form, clipboard] else { return [] }
+            return [clipboard, MacOSReviewedJSONFormat.selection.commandID].filter { !installed.contains($0) }
         }
         return []
     }

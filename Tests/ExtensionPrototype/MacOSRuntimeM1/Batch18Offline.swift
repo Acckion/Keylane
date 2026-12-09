@@ -99,13 +99,18 @@ import Foundation
                 }
             }
         case MacOSReviewedJSONFormat.slug:
-            expected = ["formatToJsonValue", "formatClipboard"]
+            expected = ["formatToJsonValue", "formatClipboard", "formatSelection"]
             precondition(selection.runtimeAPIVersion == "1.81.2" && selection.packages.map(\.name) == ["js-beautify"])
             precondition(Set(staging.archives.map(\.name)) == ["react", "react-reconciler", "scheduler", "js-beautify"])
             precondition(manifest.preferences.isEmpty)
             let view = manifest.commands.first { $0.name == "formatToJsonValue" }!
             let clipboard = manifest.commands.first { $0.name == "formatClipboard" }!
+            let selected = manifest.commands.first { $0.name == "formatSelection" }!
             precondition(view.preferences.isEmpty && Set(clipboard.preferences.map(\.name)) == ["indent", "autopaste"])
+            precondition(Set(selected.preferences.map(\.name)) == ["indent", "autopaste"])
+            precondition(grants[selected.id]?.contains("desktop.selection.transform") == true)
+            precondition(grants[selected.id]?.contains("clipboard.text.read") == false)
+            precondition(grants[clipboard.id]?.contains("desktop.selection.transform") == false)
             let staged = Set(project.files.map(\.path).filter { $0.hasPrefix("node_modules/js-beautify/") })
             precondition(staged == ["node_modules/js-beautify/js/lib/beautify.js", "node_modules/js-beautify/LICENSE"])
             do {
@@ -200,27 +205,42 @@ import Foundation
             try predecessor.initializeNewRegistry(observedRegistryDigest: nil)
             registryAnchor = predecessor
         } else {
-            registryAnchor = anchor
+            registryAnchor = anchor ?? (slug == MacOSReviewedJSONFormat.slug ? Anchor() : nil)
         }
         let registry = try RaycastStoreDiskRegistry(root: registryRoot, trust: Trust(seal: seal), anchor: registryAnchor)
         let installed: RaycastStoreInstallation
         if slug == MacOSReviewedJSONFormat.slug {
             let form = manifest.commands.first { $0.mode == .view }!
-            let oldManifest = try manifest.selectingStoreEntries([form.entry])
+            let previousHadClipboard = ProcessInfo.processInfo.environment["KEYLANE_JSON_PREVIOUS_CLIPBOARD"] == "1"
+            let clipboard = manifest.commands.first { $0.name == "formatClipboard" }!
+            let selected = manifest.commands.first { $0.name == "formatSelection" }!
+            let previousCommands = previousHadClipboard ? [form, clipboard] : [form]
+            let oldManifest = try manifest.selectingStoreEntries(Set(previousCommands.map(\.entry)))
             let oldArtifact = try build(oldManifest)
-            let oldGrants = grants[form.id]!
+            let previousGrants = grants.filter { id, _ in previousCommands.contains { $0.id == id } }
+            let oldGrants = Set(previousGrants.values.flatMap { $0 })
             let old = try seal.issue(source: source, installationID: id, project: project, built: units(oldArtifact),
-                capabilities: oldGrants, commandCapabilities: [form.id: oldGrants], buildArtifact: oldArtifact,
+                capabilities: oldGrants, commandCapabilities: previousGrants, buildArtifact: oldArtifact,
                 sign: { try key.signature(for: $0) })
             let original = try await registry.activate(registry.prepare(bytes: old.bytes, expectedDigest: old.digest,
                 source: source, grantedCapabilities: oldGrants, installationID: id))
-            precondition(original.manifest.commands.map(\.id) == [form.id])
-            precondition(MacOSReviewedStoreUpdates.additions(original) == [MacOSReviewedJSONFormat.clipboard.commandID])
+            precondition(Set(original.manifest.commands.map(\.id)) == Set(previousCommands.map(\.id)))
+            precondition(MacOSReviewedStoreUpdates.additions(original) ==
+                (previousHadClipboard ? [selected.id] : [clipboard.id, selected.id]))
+            let clipboardIndent = RaycastStorePreferenceKey(scope: .command(clipboard.id), name: "indent")
+            let clipboardPaste = RaycastStorePreferenceKey(scope: .command(clipboard.id), name: "autopaste")
+            let selectionPaste = RaycastStorePreferenceKey(scope: .command(selected.id), name: "autopaste")
+            if previousHadClipboard {
+                var changes = RaycastStorePreferenceChanges()
+                changes.values[clipboardIndent] = .set(.string("8"))
+                changes.values[clipboardPaste] = .set(.bool(true))
+                try await registry.save(installationID: id, generation: original.generation, changes: changes)
+            }
             func storageTicket(_ generation: UInt64) -> StoreGuestRunTicket {
                 let owner = StoreRuntimeBridge.Installation(id: id.uuidString, generation: generation)
                 return .init(id: UUID(), profileID: id, installation: owner,
                     receipt: .init(provenance: .init(installation: owner, entry: form.entry, projectDigest: digest,
-                        runtimeDigest: runtime), artifactDigest: ""), commandID: form.id, capabilities: oldGrants,
+                        runtimeDigest: runtime), artifactDigest: ""), commandID: form.id, capabilities: grants[form.id]!,
                     launchContext: .init(), macOSLease: .init(initialState: true), liveLease: { true })
             }
             let storage = MacOSReviewedRaycastStorage(root: registryRoot)
@@ -232,13 +252,19 @@ import Foundation
             installed = try await registry.activate(updated)
             let kept = try storage.read(for: storageTicket(installed.generation), cache: false, localStorage: true).localStorage
             precondition(kept == String(decoding: snapshot, as: UTF8.self))
+            let restoredPreferences = try await registry.load(installationID: id, generation: installed.generation)
+            precondition(restoredPreferences.values[selectionPaste] == nil)
+            if previousHadClipboard {
+                precondition(restoredPreferences.values[clipboardIndent] == .string("8"))
+                precondition(restoredPreferences.values[clipboardPaste] == .bool(true))
+            }
             precondition(installed.id == original.id && installed.generation > original.generation &&
                 Set(installed.manifest.commands.map(\.name)) == expected)
             do {
                 try await registry.validate(installationID: original.id, generation: original.generation, commandID: form.id, capabilities: [])
                 fatalError("Old JSON command generation ran")
             } catch RaycastStoreDiskRegistry.Failure.stale {}
-            print("PASS JSON Format same-version update preserves the form's installation storage")
+            print("PASS JSON Format same-version update from \(previousCommands.count) commands preserves storage and preferences")
         } else {
             let candidate = try await registry.prepare(bytes: sealed.bytes, expectedDigest: sealed.digest, source: source,
                 grantedCapabilities: capabilities, installationID: id)
