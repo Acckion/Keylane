@@ -826,39 +826,50 @@ private struct ExtensionAIRequestSettings: View {
     let select: (String, UUID?, String?) -> Void
 
     var body: some View {
-        DisclosureGroup("扩展 AI 请求") {
-            Text("为已审核的命令选择连接。默认关闭，每次发送仍需确认。停用或更新扩展后须重新授权。")
-                .font(.caption).foregroundStyle(.secondary)
+        DisclosureGroup {
+            SettingsDescription("为已审核的命令选择连接。默认关闭，每次发送仍需确认。停用或更新扩展后须重新授权。")
+                .padding(.vertical, 6)
             let eligible = configuration.state.enabled ? configuration.state.connections.filter {
                 AIReviewedExtensionRequest.isSelectable($0)
             } : []
             ForEach(installation.manifest.commands.filter { installation.reviewedAICommands.contains($0.id) }, id: \.id) { command in
                 let grant = installation.aiRequestAuthorizations[command.id]
                 let selected = grant?.connectionID
-                Picker(command.title, selection: Binding(get: { selected }, set: {
-                    if $0 != selected { select(command.id, $0, nil) }
-                })) {
-                    Text("不允许").tag(nil as UUID?)
-                    if let selected, !eligible.contains(where: { $0.id == selected }) {
-                        Text("当前连接不可用").tag(Optional(selected))
-                    }
-                    ForEach(eligible) { connection in
-                        Text(connection.displayName + " · " + connection.destinationLabel).tag(Optional(connection.id))
-                    }
-                }.disabled(disabled)
-                if let selected, eligible.contains(where: { $0.id == selected }) {
-                    Picker("模型请求", selection: Binding(get: { grant?.modelSelector }, set: {
-                        select(command.id, selected, $0)
-                    })) {
-                        Text("仅允许不指定模型的请求").tag(nil as String?)
-                        ForEach(MacOSReviewedAIModels.selectors, id: \.self) { selector in
-                            Text(selector.dropFirst("raycast-sdk:".count).replacingOccurrences(of: "_", with: " "))
-                                .tag(Optional(selector))
+                SettingsRowWithSuboptions {
+                    SettingsRow(command.title) {
+                        Picker(command.title, selection: Binding(get: { selected }, set: {
+                            if $0 != selected { select(command.id, $0, nil) }
+                        })) {
+                            Text("不允许").tag(nil as UUID?)
+                            if let selected, !eligible.contains(where: { $0.id == selected }) {
+                                Text("当前连接不可用").tag(Optional(selected))
+                            }
+                            ForEach(eligible) { connection in
+                                Text(connection.displayName + " · " + connection.destinationLabel).tag(Optional(connection.id))
+                            }
                         }
-                    }.disabled(disabled)
+                        .labelsHidden().accessibilityLabel(command.title).frame(width: 200).disabled(disabled)
+                    }
+                } suboptions: {
+                    if let selected, eligible.contains(where: { $0.id == selected }) {
+                        SettingsRow("模型请求") {
+                            Picker("模型请求", selection: Binding(get: { grant?.modelSelector }, set: {
+                                select(command.id, selected, $0)
+                            })) {
+                                Text("仅允许不指定模型的请求").tag(nil as String?)
+                                ForEach(MacOSReviewedAIModels.selectors, id: \.self) { selector in
+                                    Text(selector.dropFirst("raycast-sdk:".count).replacingOccurrences(of: "_", with: " "))
+                                        .tag(Optional(selector))
+                                }
+                            }
+                            .labelsHidden().accessibilityLabel("模型请求").frame(width: 200).disabled(disabled)
+                        }
+                    }
                 }
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
+            if let error { SettingsDescription(error) }
+        } label: {
+            SettingsTitle("扩展 AI 请求")
         }
     }
 }
