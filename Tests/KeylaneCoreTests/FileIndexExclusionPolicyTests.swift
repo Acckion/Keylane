@@ -7,6 +7,7 @@ final class FileIndexExclusionPolicyTests: XCTestCase {
         let home = "/fixture/home"
         let options = FileSearchOptions.recommendedScopes(home: home)
         XCTAssertFalse(options.enabled)
+        XCTAssertTrue(options.contentSearch)
         XCTAssertFalse(options.roots.contains(home))
         XCTAssertFalse(options.roots.contains(home + "/Library"))
         XCTAssertTrue(options.roots.contains(home + "/Library/Mobile Documents/com~apple~CloudDocs"))

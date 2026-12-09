@@ -47,7 +47,8 @@ try wait("Fixture baseline") { try db.recoveryPoint() != nil && !controller.inde
 controller.stopRuntime()
 let original = try db.recoveryPoint()!
 let originalConfig = original.configuration.replacingOccurrences(of: "\"searchFromLauncher\":false", with: "\"searchFromLauncher\":true")
-precondition(originalConfig != original.configuration)
+    .replacingOccurrences(of: "\"contentSearch\":false", with: "\"contentSearch\":true")
+precondition(originalConfig.contains("\"contentSearch\":true") && originalConfig.contains("\"searchFromLauncher\":true"))
 try db.saveRecoveryPoint(.init(eventID: original.eventID, configuration: originalConfig,
                                retryPaths: original.retryPaths, historyDomain: fixtureHistory))
 
@@ -196,6 +197,7 @@ try wait("Cached results remain available while reconciliation is held before fi
     controller.indexing && offered.contains { $0.id == priorOnly.path }
 }
 precondition(!offered.contains { $0.id == cachedHidden.path }, "Cached search leaked a newly excluded row")
+controller.testSpotlight = { _, _, reply in reply([priorOnly.path]) }
 controller.search("qualifierbodyfixture", standalone: false)
 try wait("Wait for content-only search during unresolved reconciliation") {
     controller.indexing && !controller.isSearching && controller.lastPublishedQuery == "qualifierbodyfixture"
@@ -224,36 +226,25 @@ print("PASS quiet live-only: idle launch performs no crawl; first query preserve
 
 let bodyWork = scope.appendingPathComponent("deferred-checkpoint.txt")
 try Data("checkpointbodyfixture".utf8).write(to: bodyWork)
-let bodyEntered = DispatchSemaphore(value: 0)
-let releaseBody = DispatchSemaphore(value: 0)
-controller = FileSearchController(directory: state, preferences: prefs, startImmediately: false, contentExtractor: { job, cancelled in
-    if job.path == bodyWork.path {
-        bodyEntered.signal()
-        _ = releaseBody.wait(timeout: .now() + 10)
-    }
-    return try FileContentReader.read(job, cancelled: cancelled)
-})
+controller = FileSearchController(directory: state, preferences: prefs, startImmediately: false)
 controller.testQuietIndexEventID = 120
 controller.testDurableHistoryDomain = fixtureHistory
 controller.startRuntime()
-var bodyHeld = false
-try wait("The recovery point is published before deferred extraction releases") {
-    if !bodyHeld { bodyHeld = bodyEntered.wait(timeout: .now()) == .success }
-    return try bodyHeld && db.recoveryPoint()?.eventID == 120 && !controller.indexing
+try wait("Metadata checkpoint without deferred extraction") {
+    try db.recoveryPoint()?.eventID == 120 && !controller.indexing && contains(bodyWork)
 }
 let beforeContent = try db.recoveryPoint()
-releaseBody.signal()
-try wait("Committed deferred body remains searchable without invalidating verified checkpoint") {
-    let hasBody = try db.search("checkpointbodyfixture", options: options).contains { $0.id == bodyWork.path && $0.matchesContent }
-    return try hasBody && db.recoveryPoint() == beforeContent
-}
+controller.options.contentSearch = false
+controller.options.contentSearch = true
+precondition(try! db.nextContentJob() == nil)
+precondition(try! db.recoveryPoint() == beforeContent)
 let afterBody = scope.appendingPathComponent("after-body-event.txt")
 try Data("incremental".utf8).write(to: afterBody)
 controller.testQuietIndexEventID = 121
 controller.testEventEmitter()!([afterBody.path], [FSEventStreamEventFlags(kFSEventStreamEventFlagItemCreated)], 121)
-try wait("The watcher can advance incrementally after deferred completion") {
+try wait("The watcher can advance incrementally after toggling content search") {
     try contains(afterBody) && db.recoveryPoint()?.eventID == 121 && !controller.indexing
 }
 precondition(controller.testFullIndexScans == 1)
 controller.stopRuntime()
-print("PASS quiet deferred body: durable cursor survives worker completion, and next live update stays incremental")
+print("PASS durable cursor survives content toggles, and next live update stays incremental")
