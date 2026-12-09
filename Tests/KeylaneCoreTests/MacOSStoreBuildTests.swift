@@ -114,6 +114,8 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
             ]),
             ("destiner/json-format", "e38232e713cc42a58cac81b8d3af9261fd1624e5", "1.81.2", [
                 (["formatToJsonValue"], .view, ["view.render", "storage.request", "clipboard.write"]),
+                (["formatClipboard"], .noView, ["clipboard.text.read", "clipboard.write", "clipboard.paste",
+                                                "preferences.read", "navigation.close", "feedback.toast"]),
             ]),
         ]
         var allExpectedIDs = Set<String>()

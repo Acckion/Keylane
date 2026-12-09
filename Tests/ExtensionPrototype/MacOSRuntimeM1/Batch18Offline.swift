@@ -99,11 +99,15 @@ import Foundation
                 }
             }
         case MacOSReviewedJSONFormat.slug:
-            expected = ["formatToJsonValue"]
-            precondition(selection.runtimeAPIVersion == "1.81.2" && selection.packages.isEmpty)
-            precondition(Set(staging.archives.map(\.name)) == ["react", "react-reconciler", "scheduler"])
+            expected = ["formatToJsonValue", "formatClipboard"]
+            precondition(selection.runtimeAPIVersion == "1.81.2" && selection.packages.map(\.name) == ["js-beautify"])
+            precondition(Set(staging.archives.map(\.name)) == ["react", "react-reconciler", "scheduler", "js-beautify"])
             precondition(manifest.preferences.isEmpty)
-            precondition(!project.files.contains { $0.path.hasPrefix("node_modules/js-beautify/") })
+            let view = manifest.commands.first { $0.name == "formatToJsonValue" }!
+            let clipboard = manifest.commands.first { $0.name == "formatClipboard" }!
+            precondition(view.preferences.isEmpty && Set(clipboard.preferences.map(\.name)) == ["indent", "autopaste"])
+            let staged = Set(project.files.map(\.path).filter { $0.hasPrefix("node_modules/js-beautify/") })
+            precondition(staged == ["node_modules/js-beautify/js/lib/beautify.js", "node_modules/js-beautify/LICENSE"])
             do {
                 _ = try RaycastStoreBuildDependencies(source: package,
                     supportedRuntimeAPIVersions: MacOSBuildProfile.sdkVersionsBeforeJSONFormat, target: .macOSArm64)
@@ -116,7 +120,11 @@ import Foundation
                   let sha = description["sha"] as? String else { fatalError("Missing fixture tree digest") }
             let elsewhere = try RaycastStoreSnapshot(source: siblingRevision, treeSHA: sha, recursiveTreeJSON: tree)
             let differentRevision = try RaycastStoreSourcePackage(snapshot: elsewhere, files: files)
-            precondition(MacOSReviewedJSONFormat.omittedRoots(differentRevision).isEmpty)
+            precondition(!MacOSReviewedJSONFormat.matches(differentRevision))
+            precondition(!MacOSReviewedJSONFormat.usesBrowserBeautifier(selection.packages[0],
+                source: siblingRevision, target: .macOSArm64))
+            precondition(!MacOSReviewedJSONFormat.usesBrowserBeautifier(selection.packages[0],
+                source: source, target: .linuxArm64))
         default: expected = ["generate"]
         }
         precondition(Set(manifest.commands.map(\.name)) == expected)
@@ -125,23 +133,28 @@ import Foundation
             .reviewed(commands: expected.count, tools: 0))
         let unreviewed = try RaycastStoreSource(slug: slug, catalog: .init(revision: String(repeating: "f", count: 40), slugs: [slug]))
         precondition(RaycastStorePresentationState.catalogAdmission(source: unreviewed, supportsMacOS: true) == .browseOnly)
-        let plan = try MacOSReviewedRaycastViewAdapter.installationPlan(project: project, manifest: manifest, commandGrants: grants)
         let builder = tools.appendingPathComponent("keylane-extension-build")
         let recipe = try MacOSExtensionBuild.Recipe(
             compilerSHA256: MacOSExtensionBuild.hash(read(tools.appendingPathComponent("esbuild"))),
             helperSHA256: MacOSExtensionBuild.hash(read(builder)))
-        let request = try MacOSExtensionBuild.Request(recipe: recipe, plan: plan)
-        let reply = try MacOSOwnedHelperProcess().run(helper: builder, input: MacOSExtensionBuild.encode(request),
-            timeout: .seconds(15), outputLimit: 16 * 1024 * 1024)
-        let artifact = try MacOSExtensionBuild.Artifact(request: request,
-            reply: JSONDecoder().decode(MacOSExtensionBuild.Reply.self, from: reply))
+        func build(_ manifest: RaycastExtensionManifest) throws -> MacOSExtensionBuild.Artifact {
+            let plan = try MacOSReviewedRaycastViewAdapter.installationPlan(project: project, manifest: manifest, commandGrants: grants)
+            let request = try MacOSExtensionBuild.Request(recipe: recipe, plan: plan)
+            let reply = try MacOSOwnedHelperProcess().run(helper: builder, input: MacOSExtensionBuild.encode(request),
+                timeout: .seconds(15), outputLimit: 16 * 1024 * 1024)
+            return try MacOSExtensionBuild.Artifact(request: request,
+                reply: JSONDecoder().decode(MacOSExtensionBuild.Reply.self, from: reply))
+        }
+        let artifact = try build(manifest)
         let runtime = MacOSExtensionBuild.hash(try read(tools.appendingPathComponent("keylane-extension-run")))
         let id = UUID()
         let digest = try StoreRuntimeBridge.projectDigest(entry: manifest.commands[0].entry,
             files: project.files.map { .init(path: $0.path, body: $0.body) })
-        let built = artifact.commands.map {
-            StoreRuntimeBridge.BuiltCommand(receipt: .init(provenance: .init(installation: .init(id: id.uuidString, generation: 0),
-                entry: $0.path, projectDigest: digest, runtimeDigest: runtime), artifactDigest: MacOSExtensionBuild.hash($0.body)), artifact: $0.body)
+        func units(_ artifact: MacOSExtensionBuild.Artifact) -> [StoreRuntimeBridge.BuiltCommand] {
+            artifact.commands.map {
+                StoreRuntimeBridge.BuiltCommand(receipt: .init(provenance: .init(installation: .init(id: id.uuidString, generation: 0),
+                    entry: $0.path, projectDigest: digest, runtimeDigest: runtime), artifactDigest: MacOSExtensionBuild.hash($0.body)), artifact: $0.body)
+            }
         }
         let key = P256.Signing.PrivateKey()
         let oldBase64Recipe = slug == MacOSReviewedBatch19.base64
@@ -149,7 +162,7 @@ import Foundation
             qualifiedAPIVersions: oldBase64Recipe ? MacOSBuildProfile.sdkVersionsBeforeJSONFormat : versions, buildRecipe: recipe)
         let seal = try RaycastStoreArtifactSeal(publicKey: key.publicKey, recipe: issuedRecipe)
         let capabilities = Set(grants.values.flatMap { $0 })
-        let sealed = try seal.issue(source: source, installationID: id, project: project, built: built,
+        let sealed = try seal.issue(source: source, installationID: id, project: project, built: units(artifact),
             capabilities: capabilities, commandCapabilities: grants, buildArtifact: artifact, sign: { try key.signature(for: $0) })
         let trusted = try seal.verify(bytes: sealed.bytes, source: source, installationID: id)
         precondition(grants.allSatisfy { trusted.capabilities(for: $0.key) == $0.value })
@@ -190,9 +203,47 @@ import Foundation
             registryAnchor = anchor
         }
         let registry = try RaycastStoreDiskRegistry(root: registryRoot, trust: Trust(seal: seal), anchor: registryAnchor)
-        let candidate = try await registry.prepare(bytes: sealed.bytes, expectedDigest: sealed.digest, source: source,
-            grantedCapabilities: capabilities, installationID: id)
-        let installed = try await registry.activate(candidate)
+        let installed: RaycastStoreInstallation
+        if slug == MacOSReviewedJSONFormat.slug {
+            let form = manifest.commands.first { $0.mode == .view }!
+            let oldManifest = try manifest.selectingStoreEntries([form.entry])
+            let oldArtifact = try build(oldManifest)
+            let oldGrants = grants[form.id]!
+            let old = try seal.issue(source: source, installationID: id, project: project, built: units(oldArtifact),
+                capabilities: oldGrants, commandCapabilities: [form.id: oldGrants], buildArtifact: oldArtifact,
+                sign: { try key.signature(for: $0) })
+            let original = try await registry.activate(registry.prepare(bytes: old.bytes, expectedDigest: old.digest,
+                source: source, grantedCapabilities: oldGrants, installationID: id))
+            precondition(original.manifest.commands.map(\.id) == [form.id])
+            precondition(MacOSReviewedStoreUpdates.additions(original) == [MacOSReviewedJSONFormat.clipboard.commandID])
+            func storageTicket(_ generation: UInt64) -> StoreGuestRunTicket {
+                let owner = StoreRuntimeBridge.Installation(id: id.uuidString, generation: generation)
+                return .init(id: UUID(), profileID: id, installation: owner,
+                    receipt: .init(provenance: .init(installation: owner, entry: form.entry, projectDigest: digest,
+                        runtimeDigest: runtime), artifactDigest: ""), commandID: form.id, capabilities: oldGrants,
+                    launchContext: .init(), macOSLease: .init(initialState: true), liveLease: { true })
+            }
+            let storage = MacOSReviewedRaycastStorage(root: registryRoot)
+            func hex(_ text: String) -> String { text.utf16.map { String(format: "%04x", $0) }.joined() }
+            let snapshot = try JSONEncoder().encode([[hex("json-format/format-to-json-value"), "s" + hex(#"{"value":"kept"}"#)]])
+            try storage.write(cache: nil, localStorage: snapshot, for: storageTicket(original.generation))
+            let updated = try await registry.replaceUpdateCandidate(nil, replacing: original, bytes: sealed.bytes,
+                expectedDigest: sealed.digest, source: source, grantedCapabilities: capabilities)
+            installed = try await registry.activate(updated)
+            let kept = try storage.read(for: storageTicket(installed.generation), cache: false, localStorage: true).localStorage
+            precondition(kept == String(decoding: snapshot, as: UTF8.self))
+            precondition(installed.id == original.id && installed.generation > original.generation &&
+                Set(installed.manifest.commands.map(\.name)) == expected)
+            do {
+                try await registry.validate(installationID: original.id, generation: original.generation, commandID: form.id, capabilities: [])
+                fatalError("Old JSON command generation ran")
+            } catch RaycastStoreDiskRegistry.Failure.stale {}
+            print("PASS JSON Format same-version update preserves the form's installation storage")
+        } else {
+            let candidate = try await registry.prepare(bytes: sealed.bytes, expectedDigest: sealed.digest, source: source,
+                grantedCapabilities: capabilities, installationID: id)
+            installed = try await registry.activate(candidate)
+        }
         if let anchor {
             let command = installed.manifest.commands.first { $0.name == "convert-upper-case" }!
             let sibling = installed.manifest.commands.first { $0.name == "convert-camel-case" }!

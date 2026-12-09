@@ -508,7 +508,7 @@ public actor RaycastStoreDiskRegistry {
         let verifiedCandidate = try verified(candidate)
         if expected.source == source {
             let existing = try verified(installed)
-            if !MacOSReviewedIdentifierGeneration.isExpectedUpgrade(expected, replacement: verifiedCandidate.manifest) ||
+            if !MacOSReviewedStoreUpdates.accepts(expected, replacement: verifiedCandidate.manifest) ||
                 !existing.manifest.commands.allSatisfy({ existing.capabilities(for: $0.id) == verifiedCandidate.capabilities(for: $0.id) }) {
                 if installed.phase == .pending { throw Failure.stale }
                 return nil
@@ -554,7 +554,7 @@ public actor RaycastStoreDiskRegistry {
         let verifiedRecord = try verified(record)
         if expected.source == source {
             let existing = try verified(base)
-            guard MacOSReviewedIdentifierGeneration.isExpectedUpgrade(expected, replacement: verifiedRecord.manifest),
+            guard MacOSReviewedStoreUpdates.accepts(expected, replacement: verifiedRecord.manifest),
                   existing.manifest.commands.allSatisfy({ existing.capabilities(for: $0.id) == verifiedRecord.capabilities(for: $0.id) })
             else { throw Failure.stale }
         }

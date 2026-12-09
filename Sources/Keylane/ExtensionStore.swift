@@ -406,11 +406,14 @@ final class ExtensionStoreController: ObservableObject {
                     } else { run([]) }
                 }
             }
-            let refresh: [LauncherAction] = MacOSReviewedIdentifierGeneration.upgradeAdditions(receipt).isEmpty ? [] : [
-                .init(id: "store-refresh-uuid", title: "更新此版本的命令", icon: "arrow.trianglehead.clockwise", enabled: available) {
+            let refresh: [LauncherAction] = MacOSReviewedStoreUpdates.additions(receipt).isEmpty ? [] : [
+                .init(id: "store-refresh-reviewed-commands", title: "更新此版本的命令", icon: "arrow.trianglehead.clockwise", enabled: available) {
+                    guard self.isCurrent(receipt) else { return }
                     let alert = NSAlert()
-                    alert.messageText = "更新 UUID Generator 的命令？"
-                    alert.informativeText = "加入当前版本新增审核的命令。历史页可读取、复制、删除或清空此扩展自己的历史。原命令、设置和历史保留。"
+                    alert.messageText = "更新“" + receipt.manifest.title + "”的命令？"
+                    alert.informativeText = slug == "json-format"
+                        ? "新增剪贴板 JSON 格式化。默认复制结果，可在命令设置中开启自动粘贴。原命令和已保存的文本保留。"
+                        : "加入当前版本新增审核的命令。历史页可读取、复制、删除或清空此扩展自己的历史。原命令、设置和历史保留。"
                     alert.addButton(withTitle: "更新")
                     alert.addButton(withTitle: "取消")
                     guard alert.runModal() == .alertFirstButtonReturn else { return }

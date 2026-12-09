@@ -29,10 +29,13 @@ public struct RaycastStoreBuildDependencies: Sendable {
                 MacOSReviewedRaycastCommand.entry(for: source.source)?.slug == "work-time-countdown" &&
                 (try? MacOSReviewedRaycastCommand.snapshot(for: source.source).files
                     .first { $0.path == "package-lock.json" }?.verifies(lockJSON)) == true
+            let jsonProjection = target == .macOSArm64 && MacOSReviewedJSONFormat.matches(source)
             let omittedRoots: [String: String]
-            if target != .macOSArm64 { omittedRoots = [:] }
-            else if MacOSReviewedBatch19.omitsBase64ViewDependency(source) { omittedRoots = ["@raycast/utils": "2.2.2"] }
-            else { omittedRoots = MacOSReviewedJSONFormat.omittedRoots(source) }
+            if target == .macOSArm64 && MacOSReviewedBatch19.omitsBase64ViewDependency(source) {
+                omittedRoots = ["@raycast/utils": "2.2.2"]
+            } else {
+                omittedRoots = jsonProjection ? ["@raycast/utils": "1.19.1"] : [:]
+            }
             self = try Self(
                 plan: .init(lockJSON: lockJSON, acceptsReviewedCountdownV2: acceptsReviewedCountdownV2),
                 dependencies: source.metadata.dependencies ?? [:],
@@ -40,7 +43,7 @@ public struct RaycastStoreBuildDependencies: Sendable {
                 peerDependencies: source.metadata.peerDependencies ?? [:],
                 optionalPeers: Set((source.metadata.peerDependenciesMeta ?? [:]).filter { $0.value.optional == true }.keys),
                 supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target,
-                reviewedRootOmissions: omittedRoots
+                reviewedRootOmissions: omittedRoots, browserBeautifierSource: jsonProjection ? source.source : nil
             )
         } else {
             packages = []
@@ -53,7 +56,7 @@ public struct RaycastStoreBuildDependencies: Sendable {
         optionalDependencies: [String: String] = [:], peerDependencies: [String: String] = [:],
         optionalPeers: Set<String> = [],
         supportedRuntimeAPIVersions: Set<String>, target: Target = .linuxArm64,
-        reviewedRootOmissions: [String: String] = [:]
+        reviewedRootOmissions: [String: String] = [:], browserBeautifierSource: RaycastStoreSource? = nil
     ) throws {
         guard RaycastStoreDependencyPlan.matchesRuntimeDeclarations(plan.rootEdges, dependencies: dependencies,
             optional: optionalDependencies, peers: peerDependencies, optionalPeers: optionalPeers) else {
@@ -96,7 +99,10 @@ public struct RaycastStoreBuildDependencies: Sendable {
                 throw Failure.unsupportedPackage(node.name)
             }
             guard node.blockers(for: target).isEmpty else { throw Failure.unsupportedPackage(node.name) }
-            if selected.insert(path).inserted { queue.append(contentsOf: node.edges.reversed()) }
+            if selected.insert(path).inserted &&
+                !MacOSReviewedJSONFormat.usesBrowserBeautifier(node, source: browserBeautifierSource, target: target) {
+                queue.append(contentsOf: node.edges.reversed())
+            }
         }
         packages = selected.sorted().compactMap { indexed[$0] }
         runtimeAPIVersion = apiVersion

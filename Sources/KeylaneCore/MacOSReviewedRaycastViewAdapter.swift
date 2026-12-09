@@ -97,7 +97,8 @@ package enum MacOSReviewedRaycastViewAdapter {
         let clipboard = try MacOSReviewedBatch19.buildFiles(projected, entries: entries, source: project.source)
         let transforms = try MacOSReviewedChangeCase.buildFiles(clipboard, entries: entries, source: project.source)
         let plainText = try MacOSReviewedMarkdownPlainText.buildFiles(transforms, entries: entries, source: project.source)
-        return try plan(files: MacOSReviewedStoreTool.wrap(plainText, entries: toolEntries, source: project.source),
+        let json = try MacOSReviewedJSONFormat.buildFiles(plainText, entries: entries, source: project.source)
+        return try plan(files: MacOSReviewedStoreTool.wrap(json, entries: toolEntries, source: project.source),
                         entries: entries, wrapped: views, perEntryAdapter: true)
     }
 

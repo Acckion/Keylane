@@ -74,6 +74,12 @@ public struct RaycastStoreDependencyArchive: Sendable {
         installationPath = node.path; name = node.name; version = node.version
         var staged = files
         if let projected { staged["package.json"] = try JSONSerialization.data(withJSONObject: projected, options: [.sortedKeys]) }
+        if MacOSReviewedJSONFormat.usesBrowserBeautifier(node, source: reviewedSource, target: target) {
+            let allowed = Set(["LICENSE", MacOSReviewedJSONFormat.beautifierPath])
+            guard allowed.isSubset(of: Set(files.keys)) else { throw Failure.runtimeEntry }
+            self.files = files.filter { allowed.contains($0.key) }
+            return
+        }
         self.files = countdownESM ? staged.filter { path, _ in
             path == "package.json" || path == "LICENSE.md" ||
                 (path.hasPrefix("esm/") && (path.hasSuffix(".js") || path.hasSuffix("/package.json")))

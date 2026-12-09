@@ -59,20 +59,6 @@ package enum MacOSReviewedIdentifierGeneration {
         return Command(rawValue: String(id.dropFirst(prefix.count)))
     }
 
-    package static func upgradeAdditions(_ installation: RaycastStoreInstallation) -> [String] {
-        guard installation.source.slug == slug, installation.source.revision == revision else { return [] }
-        let installed = Set(installation.manifest.commands.map(\.id))
-        return MacOSReviewedRaycastCommand.entries.filter {
-            $0.slug == slug && $0.revision == revision && !installed.contains($0.commandID)
-        }.map(\.commandID)
-    }
-
-    static func isExpectedUpgrade(_ current: RaycastStoreInstallation, replacement: RaycastExtensionManifest) -> Bool {
-        let additions = upgradeAdditions(current)
-        guard !additions.isEmpty else { return false }
-        return Set(replacement.commands.map(\.id)) == Set(current.manifest.commands.map(\.id)).union(additions)
-    }
-
     static func buildFiles(_ files: [MacOSExtensionBuild.File], entries: [String],
                            source: RaycastStoreSource) throws -> [MacOSExtensionBuild.File] {
         guard source.slug == slug, source.revision == revision else { return files }
