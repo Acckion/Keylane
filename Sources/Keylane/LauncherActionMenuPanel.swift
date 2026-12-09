@@ -4,15 +4,22 @@ import SwiftUI
 struct LauncherActionMenuPanel<Rows: View, Search: View>: View {
     static var width: CGFloat { 345 }
     let title: String
+    var back: (() -> Void)? = nil
     @ViewBuilder let rows: () -> Rows
     @ViewBuilder let search: () -> Search
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary).lineLimit(1)
-                .padding(.horizontal, 16).padding(.top, 13).padding(.bottom, 8)
+            HStack(spacing: 7) {
+                if let back {
+                    Button(action: back) { Image(systemName: "chevron.left") }
+                        .buttonStyle(.plain).accessibilityLabel("返回操作菜单")
+                }
+                Text(title).lineLimit(1)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 16).padding(.top, 13).padding(.bottom, 8)
             rows()
             Divider().padding(.top, 9)
             search().frame(height: 22).padding(.horizontal, 16).padding(.vertical, 10)

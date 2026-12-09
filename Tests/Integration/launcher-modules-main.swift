@@ -1046,6 +1046,85 @@ let emptyInput = LauncherCommandSearch.Input(query: "", page: .root, aliases: [:
 _ = displaySearch.displayResults(for: emptyInput, registry: performanceRegistry) {
     preconditionFailure("Cleared query published after retyping")
 }
+let previewSearch = LauncherCommandSearch()
+let suggestions = previewSearch.results(for: emptyInput, registry: performanceRegistry)
+precondition(previewSearch.suggestions.map(\.id) == Array(suggestions.prefix(5)).map(\.id))
+precondition(previewSearch.displayResults(for: newRankingInput, registry: performanceRegistry) { }.isEmpty)
+precondition(!previewSearch.suggestions.isEmpty && previewSearch.isPending)
+precondition(previewSearch.results(for: newRankingInput, registry: performanceRegistry).isEmpty)
+previewSearch.invalidate(module: fileOwner)
+precondition(!previewSearch.suggestions.isEmpty)
+previewSearch.invalidate(module: appOwner)
+precondition(previewSearch.suggestions.isEmpty)
+_ = previewSearch.results(for: emptyInput, registry: performanceRegistry)
+previewSearch.discardSuggestions()
+precondition(previewSearch.suggestions.isEmpty)
+_ = previewSearch.results(for: emptyInput, registry: performanceRegistry)
+precondition(!previewSearch.suggestions.isEmpty)
+print("PASS warm suggestions stay out of live results and respect module invalidation and reopening")
+// Only rows actually returned for display survive a pending edit; synchronous Return is independent.
+let continuity = LauncherCommandSearch()
+_ = continuity.results(for: performanceInput, registry: performanceRegistry)
+let originalDisplay = continuity.displayResults(for: performanceInput, registry: performanceRegistry) {}
+precondition(!originalDisplay.isEmpty)
+for edit in [nextTextInput, newRankingInput, nextTextInput] {
+    precondition(continuity.displayResults(for: edit, registry: performanceRegistry) {}.isEmpty)
+    precondition(continuity.lastDisplayedMatch?.query == performanceInput.query)
+    precondition(continuity.lastDisplayedMatch?.rows.map(\.id) == originalDisplay.map(\.id))
+}
+precondition(continuity.results(for: newRankingInput, registry: performanceRegistry).isEmpty)
+_ = continuity.displayResults(for: newRankingInput, registry: performanceRegistry) {}
+precondition(continuity.lastDisplayedMatch?.rows.isEmpty == true)
+_ = continuity.displayResults(for: emptyInput, registry: performanceRegistry) {}
+precondition(continuity.lastDisplayedMatch == nil)
+continuity.cancelPending()
+print("PASS pending edits retain presented matches through retyping and backspace, clear on empty and accept final no-match")
+// Commands and files publish independently. A command-only intermediate batch must not erase visible files.
+do {
+    let search = LauncherCommandSearch()
+    var fileReady = true
+    let provider = LauncherModule.Provider(namespace: .prefix("mixed:"), entries: { _ in
+        var rows = [Entry(id: "mixed:command", commandID: .init(rawValue: "mixed:command"), name: "文件搜索命令", detail: "", symbol: "app")]
+        if fileReady { rows.append(Entry(id: "mixed:file", commandID: .init(rawValue: "mixed:file"), name: "文件搜索资料", detail: "File", symbol: "doc", rankingKind: .file)) }
+        return rows
+    }, resolve: { _,_ in nil })
+    let registry = try! LauncherModuleRegistry(modules: [.init(id: appOwner, providers: [provider])], preferences: extensionPreferences)
+    func display(_ query: String, complete: Bool) -> [Entry] {
+        var input = LauncherCommandSearch.Input(query: query, page: .root, aliases: [:], favorites: [], usage: [:])
+        input.allowsFallback = complete
+        _ = search.results(for: input, registry: registry)
+        return search.displayResults(for: input, registry: registry) {}
+    }
+    for (old, new) in [("文件", "文件搜索"), ("文件搜索", "文件")] {
+        fileReady = true
+        precondition(display(old, complete: true).count == 2)
+        fileReady = false
+        let current = display(new, complete: false)
+        precondition(!search.isPending && current.map(\.id) == ["mixed:command"])
+        var selection = LauncherResultSelection(id: .init(rawValue: "mixed:file"))
+        var selectionQuery = new
+        func pressReturn() -> String? {
+            selection.selectPendingReturnTarget(in: current, query: new, selectionQuery: &selectionQuery,
+                identifiedBy: \.commandID, canActivate: { $0.detail != "File" })?.id
+        }
+        precondition(pressReturn() == nil)
+        selection.id = .init(rawValue: "obsolete-command")
+        precondition(pressReturn() == nil)
+        selectionQuery = old
+        precondition(pressReturn() == "mixed:command" && selectionQuery == new)
+        precondition(search.lastDisplayedMatch?.rows.count == 2 && search.lastDisplayedMatch?.query == old)
+        precondition(display(new, complete: true).map(\.id) == ["mixed:command"])
+        search.invalidate(module: appOwner)
+        fileReady = true
+        let finished = display(new, complete: true)
+        selection.id = .init(rawValue: "mixed:file")
+        let file = selection.selectPendingReturnTarget(in: finished, query: new, selectionQuery: &selectionQuery,
+            identifiedBy: \.commandID, canActivate: { _ in fileReady })
+        precondition(search.lastDisplayedMatch?.query == new && file?.id == "mixed:file")
+        search.invalidate(module: appOwner)
+    }
+    print("PASS mixed file section survives typing and backspace until current file results finish")
+}
 var snapshotSeconds = 0.0
 _ = displaySearch.displayResults(for: performanceInput, registry: performanceRegistry, snapshotMeasured: {
     precondition(Thread.isMainThread)

@@ -235,11 +235,12 @@ enum QuicklinksModule {
         let manage = LauncherModule.Command(declaration: .init(id: .init(rawValue: "manage-quicklinks"),
             title: "管理快捷链接", detail: "快捷链接设置", symbol: "link", keywords: ["Manage Quicklinks"],
             destination: .settings("links"), settingsPage: "links"))
+        let settingsSearch = SettingsSearchControls()
         let settings = LauncherSettingsPage(id: "links", title: "快捷链接", symbol: "link",
                                             subtitle: "管理常用链接、标签、别名和快捷键。", order: 90,
-                                            items: [.quicklink], content: { [weak model] in
+                                            items: [.quicklink], commandRevealSearch: settingsSearch, content: { [weak model] in
             guard let model else { return AnyView(EmptyView()) }
-            return AnyView(QuicklinkPreferences(model: model, controller: controller))
+            return AnyView(QuicklinkPreferences(model: model, controller: controller, search: settingsSearch))
         })
         return .init(id: .init(rawValue: "keylane.links"), title: "快捷链接", symbol: "link", commands: commands + [manage],
            providers: [provider(.exact(.init(rawValue: QuicklinkLibrary.legacyID))), provider(.prefix("quicklink:")),
