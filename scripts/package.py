@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix='keylane-', dir='/private/tmp') as direc
     extract_metadata(binary, resources, root)
     for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md'):
         shutil.copyfile(root / name, resources / name)
-    for name in ('EmojiCatalog.tsv', 'Unicode-LICENSE.txt'):
+    for name in ('EmojiCatalog.tsv', 'StoreCategories.tsv', 'Unicode-LICENSE.txt'):
         shutil.copyfile(root / 'Resources' / name, resources / name)
     shutil.copytree(root / 'Resources/ModuleArtwork', resources / 'ModuleArtwork')
     metadata = dict(CFBundleExecutable='Keylane', CFBundleIdentifier='org.keylane.launcher', CFBundleName='Keylane', CFBundlePackageType='APPL', CFBundleShortVersionString=version['version'], CFBundleVersion=str(version['build']), LSMinimumSystemVersion='26.0', LSUIElement=True,
