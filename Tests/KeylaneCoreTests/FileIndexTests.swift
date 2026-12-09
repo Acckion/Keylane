@@ -698,6 +698,40 @@ final class FileIndexTests: XCTestCase {
         try db.removeUnseen(root:"/fixtures",epoch:"new")
         XCTAssertEqual(try db.stats().entries,0)
     }
+    func testRankedNameWindowChecksOnlyNeededPathsAndFallsBackForDeniedRows() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let db = try FileSearchIndex(url: directory.appendingPathComponent("index.sqlite"))
+        let options = FileSearchOptions(roots: ["/first", "/second"])
+        try db.transaction {
+            for i in 0..<600 {
+                let root = options.roots[i % 2]
+                let name = "alpha-进程-\(i)"
+                try db.put(.init(path: root + "/" + name, name: name, volume: "/", modified: Double(i),
+                                 directory: false, symlink: false), root: root, epoch: "fixture")
+            }
+        }
+        for query in ["alp", "pha", "进程", "进程 alp"] {
+            var checks = 0
+            let rows = try db.searchRanked(query, options: options, limit: 10, pathAllowed: { path, _ in
+                checks += 1
+                return !path.hasSuffix("-599")
+            })
+            XCTAssertEqual(rows.map(\.file.name), (589...598).reversed().map { "alpha-进程-\($0)" })
+            XCTAssertEqual(checks, 11)
+            let tail = try db.searchRanked(query, options: options, limit: 2, pathAllowed: { path, _ in
+                path.hasSuffix("-1") || path.hasSuffix("-2")
+            })
+            XCTAssertEqual(tail.map(\.file.name), ["alpha-进程-2", "alpha-进程-1"])
+        }
+        var cancelled = false
+        let rows = try db.searchRanked("alp", options: options, pathAllowed: { _, _ in
+            cancelled = true
+            return true
+        }, isCancelled: { cancelled })
+        XCTAssertTrue(rows.isEmpty)
+    }
+
     func testRelevanceBeforeCandidateLimit() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
