@@ -344,7 +344,7 @@ enum BuiltinLauncherModules {
                 } else { model.openFile(file.url) }
             }
         }, primaryTitle: { $0.rankingKind == .command ? "在 Finder 中打开位置" : nil },
-        actions: { [weak model] entry in model.map { fileActions(entry, model: $0) } })
+        actions: { [weak model] entry in model.map { fileActions(entry, model: $0) } }, rootSource: .files)
         return .init(id: fileSearchModuleID, commands: [
             command("file-search", "搜索文件", "Spotlight", "doc.text.magnifyingglass",
                     ["File Search", "Spotlight"], destination: .page(page), settings: "files",
@@ -401,8 +401,7 @@ enum BuiltinLauncherModules {
                    model.searchFiles()
                }
            })],
-           searchUpdates: [updates(model.$fileResults),
-                           updates(model.fileSearch.$options.map { [$0.enabled, $0.searchFromLauncher] }),
+           searchUpdates: [updates(model.fileSearch.$options.map { [$0.enabled, $0.searchFromLauncher] }),
                            updates(model.fileAI.$commandsEnabled),
                            model.finderAutomation.updates],
            shortcutSettingsUpdates: [ViewObservation.changes(model.fileAI.$commandsEnabled)])

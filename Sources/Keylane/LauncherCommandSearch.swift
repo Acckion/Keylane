@@ -46,6 +46,12 @@ final class LauncherCommandSearch {
         var namespace: LauncherCommandNamespace?
         var fallbackOrder = FallbackCommandOrder()
         var allowsFallback = true
+        var commandKey: Self {
+            var key = self
+            key.allowsFallback = false
+            key.fallbackOrder = FallbackCommandOrder()
+            return key
+        }
     }
     private var cached: (input: Input, date: Date, results: [Entry])?
 
@@ -148,12 +154,30 @@ final class LauncherCommandSearch {
     private var worker: Task<Void, Never>?
     // Presentation only. Execution and keyboard selection always use the current query.
     private var suggestionRows: [(entry: Entry, owner: ModuleID?)] = []
-    private(set) var lastDisplayedMatch: (query: String, rows: [Entry])?
-    func clearDisplayedMatch() { lastDisplayedMatch = nil }
+    // Only the active rows returned by compose are executable. A preview can span
+    // two edits: keep its file highlight independent of its command highlight.
+    struct RootSearchSession {
+        var query = ""
+        var rows: [Entry] = []
+        var fileQuery = ""
+        var retainedCount = 0
 
-    static func retainedFileRows(current: [Entry], previous: [Entry]) -> [Entry] {
-        guard !current.isEmpty, !current.contains(where: { $0.detail == "File" }) else { return [] }
-        return previous.filter { $0.detail == "File" }
+        mutating func publish(_ current: [Entry], query: String, filesPending: Bool) {
+            let hasFiles = current.contains { $0.rankingKind == .file }
+            let previousFiles = filesPending && !hasFiles ? rows.filter { $0.rankingKind == .file } : []
+            self.query = query
+            if previousFiles.isEmpty { fileQuery = query }
+            rows = current + previousFiles
+            retainedCount = previousFiles.count
+        }
+    }
+    private(set) var lastDisplayedMatch: RootSearchSession?
+    private var fileSnapshot: (input: Input, rows: [Entry])?
+    func invalidateFiles() { fileSnapshot = nil }
+
+    func clearDisplayedMatch() {
+        lastDisplayedMatch = nil
+        invalidateFiles()
     }
 
     var suggestions: [Entry] { suggestionRows.map(\.entry) }
@@ -172,6 +196,7 @@ final class LauncherCommandSearch {
     }
 
     func invalidate(module: ModuleID? = nil) {
+        invalidateFiles()
         cancelPending()
         if let module { suggestionRows.removeAll { $0.owner == module || $0.owner == nil } }
         else { suggestionRows.removeAll(); clearDisplayedMatch() }
@@ -200,14 +225,19 @@ final class LauncherCommandSearch {
     private func snapshot(_ input: Input, _ registry: LauncherModuleRegistry) -> ([Entry], [CommandID: ModuleID]) {
         var rows: [Entry] = []
         var owners: [CommandID: ModuleID] = [:]
-        registry.enumerateCandidates(for: input) { entry, owner in
+        registry.enumerateCandidates(for: input, source: input.page == .root && input.namespace == nil ? .commands : nil) { entry, owner in
             rows.append(entry)
             owners[entry.commandID] = owner
         }
         return (rows, owners)
     }
 
-    func results(for input: Input, registry: LauncherModuleRegistry) -> [Entry] {
+    func results(for request: Input, registry: LauncherModuleRegistry) -> [Entry] {
+        let input = request.commandKey
+        return compose(commands: rankedCommands(input, registry), request: request, registry: registry)
+    }
+
+    private func rankedCommands(_ input: Input, _ registry: LauncherModuleRegistry) -> [Entry] {
         let start = ProcessInfo.processInfo.systemUptime
         defer { diagnostics.duration = ProcessInfo.processInfo.systemUptime - start }
         if let rows = cachedRows(input, registry) {
@@ -220,27 +250,30 @@ final class LauncherCommandSearch {
         let now = Date.now
         let ranked = state.rank(rows, owners: owners, for: input, now: now)
         diagnostics = state.diagnostics
-        return finish(ranked, input, now) { registry.fallbackCatalog() }
+        return finish(ranked, input, now)
     }
 
-    func displayResults(for input: Input, registry: LauncherModuleRegistry,
+    func displayResults(for request: Input, registry: LauncherModuleRegistry,
                         snapshotMeasured: ((TimeInterval) -> Void)? = nil,
                         updated: @escaping () -> Void) -> [Entry] {
+        let input = request.commandKey
+        let commands = displayCommands(input, registry: registry, snapshotMeasured: snapshotMeasured, updated: updated)
+        let rows = compose(commands: commands, request: request, registry: registry)
+        if input.page == .root, input.namespace == nil, !input.query.isEmpty,
+           !rows.isEmpty || (commands != nil && request.allowsFallback) {
+            if lastDisplayedMatch == nil { lastDisplayedMatch = RootSearchSession() }
+            lastDisplayedMatch?.publish(rows, query: input.query, filesPending: !request.allowsFallback)
+        }
+        return rows
+    }
+
+    private func displayCommands(_ input: Input, registry: LauncherModuleRegistry,
+                                 snapshotMeasured: ((TimeInterval) -> Void)?,
+                                 updated: @escaping () -> Void) -> [Entry]? {
         if pending != nil, pending != input { cancelPending() }
         if input.query.isEmpty { clearDisplayedMatch() }
-        if let rows = cachedRows(input, registry) {
-            // A new command batch can arrive before the file provider answers the same edit.
-            // Keep the previous files available for presentation without withholding current commands.
-            if !input.allowsFallback, let previous = lastDisplayedMatch,
-               previous.rows.contains(where: { $0.detail == "File" }),
-               !rows.contains(where: { $0.detail == "File" }) { return rows }
-            if input.page == .root, input.namespace == nil, !input.query.isEmpty,
-               !rows.isEmpty || input.allowsFallback {
-                lastDisplayedMatch = (input.query, rows)
-            }
-            return rows
-        }
-        guard pending == nil else { return [] }
+        if let rows = cachedRows(input, registry) { return rows }
+        guard pending == nil else { return nil }
         pending = input
         let token = generation
         DispatchQueue.main.async { [weak self, weak registry] in
@@ -260,32 +293,45 @@ final class LauncherCommandSearch {
                 await MainActor.run { [weak self, weak registry] in
                     guard let self, let registry, self.generation == token else { return }
                     self.state = finished
-                    _ = self.finish(ranked, input, now) { registry.fallbackCatalog() }
+                    _ = self.finish(ranked, input, now)
                     self.pending = nil
                     self.worker = nil
                     updated()
                 }
             }
         }
-        return []
+        return nil
     }
 
-    private func finish(_ ordered: [Entry], _ input: Input, _ now: Date, fallback: () -> [Entry]) -> [Entry] {
-        // File rows form one section, retaining their rank within the section.
-        let grouped: [Entry]
-        if ordered.isEmpty, input.page == .root, input.namespace == nil, input.allowsFallback,
-           input.fallbackOrder.custom?.isEmpty != true,
-           !input.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let catalog = fallback()
+    private func compose(commands: [Entry]?, request input: Input, registry: LauncherModuleRegistry) -> [Entry] {
+        let rows = commands ?? []
+        guard input.page == .root, input.namespace == nil,
+              !input.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return rows }
+        let key = input.commandKey
+        if fileSnapshot?.input != key {
+            var files: [Entry] = []
+            registry.enumerateCandidates(for: key, source: .files) { entry, _ in files.append(entry) }
+            var lane = RankingState()
+            fileSnapshot = (key, files.isEmpty ? [] : lane.rank(files, owners: [:], for: key, now: .now))
+        }
+        let files = fileSnapshot?.rows ?? []
+        if !files.isEmpty {
+            // Direct path actions carry an explicit score and precede ordinary commands.
+            return files.first?.matchScore != nil ? files + rows : rows + files
+        }
+        if commands != nil, rows.isEmpty, input.allowsFallback, input.fallbackOrder.custom?.isEmpty != true {
+            let catalog = registry.fallbackCatalog()
             let byID = Dictionary(catalog.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            grouped = input.fallbackOrder.ids(in: catalog).compactMap { id in
+            return input.fallbackOrder.ids(in: catalog).compactMap { id in
                 guard var entry = byID[id] else { return nil }
                 entry.fallbackQuery = input.query
                 return entry
             }
-        } else {
-            grouped = ordered.filter { $0.rankingKind != .file } + ordered.filter { $0.rankingKind == .file }
         }
+        return rows
+    }
+
+    private func finish(_ grouped: [Entry], _ input: Input, _ now: Date) -> [Entry] {
         if input.page == .root && input.namespace == nil && input.query.isEmpty {
             suggestionRows = grouped.lazy.filter { $0.rankingKind != .file && !$0.isFallback }
                 .prefix(5).map { ($0, state.ranked[$0.id]?.owner) }

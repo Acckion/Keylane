@@ -1112,7 +1112,7 @@ do {
         precondition(pressReturn() == nil)
         selectionQuery = old
         precondition(pressReturn() == "mixed:command" && selectionQuery == new)
-        precondition(search.lastDisplayedMatch?.rows.count == 2 && search.lastDisplayedMatch?.query == old)
+        precondition(search.lastDisplayedMatch?.rows.count == 2 && search.lastDisplayedMatch?.fileQuery == old && search.lastDisplayedMatch?.query == new)
         precondition(display(new, complete: true).map(\.id) == ["mixed:command"])
         search.invalidate(module: appOwner)
         fileReady = true
@@ -1440,41 +1440,60 @@ print("PASS retiring-module stop preserves another module's transient registrati
 // even if the file provider is still waiting to publish.
 do {
     let search = LauncherCommandSearch()
-    var publishedFileQuery = "createe"
-    let provider = LauncherModule.Provider(namespace: .prefix("priority:"), entries: { input in
-        var rows: [Entry] = []
-        if input.query == "create" {
-            rows.append(.init(id: "priority:layout", commandID: .init(rawValue: "priority:layout"),
-                              name: "Create Window Layout", detail: "", symbol: "macwindow"))
-        }
-        if input.query == publishedFileQuery {
-            rows.append(.init(id: "priority:event", commandID: .init(rawValue: "priority:event"),
-                              name: "createEvent", detail: "File", symbol: "doc", rankingKind: .file))
-        }
-        return rows
+    var commandCalls = 0
+    var fileCalls = 0
+    var published = ""
+    let commands = LauncherModule.Provider(namespace: .prefix("priority:"), entries: { input in
+        commandCalls += 1
+        guard input.query == "create" else { return [] }
+        return [.init(id: "priority:layout", commandID: .init(rawValue: "priority:layout"),
+                      name: "Create Window Layout", detail: "", symbol: "macwindow")]
     }, resolve: { _,_ in nil })
-    let registry = try! LauncherModuleRegistry(modules: [.init(id: appOwner, providers: [provider])], preferences: extensionPreferences)
-    func display(_ query: String, filesReady: Bool) -> [Entry] {
-        var input = LauncherCommandSearch.Input(query: query, page: .root, aliases: [:], favorites: [], usage: [:])
-        input.allowsFallback = filesReady
-        search.invalidate(module: appOwner)
-        var ready = false
-        _ = search.displayResults(for: input, registry: registry) { ready = true }
-        let deadline = Date().addingTimeInterval(5)
-        while !ready, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
-        precondition(ready)
-        return search.displayResults(for: input, registry: registry) { preconditionFailure() }
+    let files = LauncherModule.Provider(namespace: .prefix("fixturefile:"), entries: { input in
+        fileCalls += 1
+        guard published == input.query else { return [] }
+        return [.init(id: "fixturefile:event", commandID: .init(rawValue: "fixturefile:event"),
+                      name: "createEvent", detail: "File", symbol: "doc", rankingKind: .file)]
+    }, resolve: { _,_ in nil }, rootSource: .files)
+    let registry = try! LauncherModuleRegistry(modules: [.init(id: appOwner, providers: [commands, files])], preferences: extensionPreferences)
+    func display(_ query: String, complete: Bool) -> [String] {
+        let input = LauncherCommandSearch.Input(query: query, page: .root, aliases: [:], favorites: [], usage: [:], allowsFallback: complete)
+        return search.displayResults(for: input, registry: registry) {}.map(\.id)
     }
-    publishedFileQuery = "create"
-    precondition(display("create", filesReady: true).map(\.id) == ["priority:layout", "priority:event"])
-    publishedFileQuery = "createe"
-    precondition(display("createe", filesReady: true).map(\.id) == ["priority:event"])
-    let commands = display("create", filesReady: false)
-    let retained = LauncherCommandSearch.retainedFileRows(current: commands, previous: search.lastDisplayedMatch?.rows ?? [])
-    precondition(commands.map(\.id) == ["priority:layout"] && retained.map(\.id) == ["priority:event"])
-    publishedFileQuery = "create"
-    let completed = display("create", filesReady: true)
-    precondition(completed.map(\.id) == ["priority:layout", "priority:event"])
-    precondition(LauncherCommandSearch.retainedFileRows(current: completed, previous: retained).isEmpty)
-    print("PASS Backspace publishes current commands above retained file rows before the new file query answers")
+    func settle() {
+        let deadline = Date().addingTimeInterval(5)
+        while search.isPending, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+        precondition(!search.isPending)
+    }
+    let both = ["priority:layout", "fixturefile:event"]
+    published = "create"
+    precondition(display("create", complete: true) == [both[1]] && search.isPending)
+    settle()
+    precondition(display("create", complete: true) == both)
+    published = "createe"
+    _ = display("createe", complete: true)
+    settle()
+    precondition(display("createe", complete: true) == [both[1]])
+    _ = display("create", complete: false)
+    settle()
+    precondition(display("create", complete: false) == [both[0]])
+    precondition(search.lastDisplayedMatch?.rows.map(\.id) == both && search.lastDisplayedMatch?.retainedCount == 1)
+    var focus = LauncherResultSelection()
+    let fileID = CommandID(rawValue: both[1])
+    let commandID = CommandID(rawValue: both[0])
+    focus.selectDefault(fileID)
+    focus.preferCommand(over: [fileID], first: commandID)
+    precondition(focus.id == commandID)
+    focus.id = fileID
+    focus.preferCommand(over: [fileID], first: commandID)
+    precondition(focus.id == fileID)
+    let before = (commandCalls, fileCalls)
+    published = "create"
+    for batch in 1...100 {
+        search.invalidateFiles()
+        precondition(display("create", complete: batch == 100) == both && !search.isPending)
+    }
+    precondition(commandCalls == before.0 && fileCalls == before.1 + 100)
+    precondition(display("create", complete: true) == both && fileCalls == before.1 + 100)
+    print("PASS Backspace and files-first delivery, 100 file batches without command enumeration or reranking")
 }

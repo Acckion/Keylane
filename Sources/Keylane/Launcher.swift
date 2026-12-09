@@ -214,16 +214,11 @@ struct Launcher: View {
         let fileQueryPending = (isRoot || showingFiles) && model.searchesFilesHere &&
             (model.fileSearch.isSearching || model.fileSearch.lastPublishedQuery != model.query)
         let retained = isRoot && fileQueryPending ? model.lastDisplayedRootMatch : nil
-        let retainedFiles = retained.map {
-            LauncherCommandSearch.retainedFileRows(current: results, previous: $0.rows)
-        } ?? []
-        let displayRows = preview ? (previous?.rows ?? model.rootSuggestions) : results + retainedFiles
+        let displayRows = preview ? (previous?.rows ?? model.rootSuggestions) : (retained?.rows ?? results)
         let showingPriorFiles = showingFiles && model.fileSearch.lastPublishedQuery != model.query
         let displayIndex: Int?
         if preview {
-            displayIndex = previous.flatMap { prior in
-                lastHighlightedResultID.flatMap { id in prior.rows.firstIndex { $0.commandID == id } }
-            } ?? displayRows.indices.first
+            displayIndex = lastHighlightedResultID.flatMap { id in displayRows.firstIndex { $0.commandID == id } } ?? displayRows.indices.first
         } else if (showingFiles || isRoot), fileQueryPending, selectedIndex == nil {
             displayIndex = lastHighlightedResultID.flatMap { id in results.firstIndex { $0.commandID == id } } ?? results.indices.first
         } else if (isRoot || showingFiles) && (!selectionIsCurrent || selection.id == nil), firstSelectable(results) != nil {
@@ -238,7 +233,7 @@ struct Launcher: View {
                 else if model.pageID == .root && launcherVisible {
                     rootCommandList(displayRows, selectedIndex: displayIndex,
                                     previewQuery: preview ? (previous?.query ?? "") : nil,
-                                    retainedFiles: retainedFiles.count, retainedQuery: retained?.query)
+                                    retainedFiles: retained?.retainedCount ?? 0, retainedQuery: retained?.fileQuery)
                         .frame(height: VisualStyle.launcherExpandedHeight, alignment: .top)
                         .opacity(compactSurface ? 0 : 1)
                         .allowsHitTesting(!preview && !compactSurface)
@@ -420,7 +415,12 @@ struct Launcher: View {
             if !preview { lastHighlightedResultID = id }
         }
         .onChange(of: firstSelectable(results), initial: true) { _, first in
-            if selectionIsCurrent { selection.selectDefault(first) }
+            if selectionIsCurrent {
+                selection.selectDefault(first)
+                if isRoot {
+                    selection.preferCommand(over: Set(results.filter { $0.rankingKind == .file }.map(\.commandID)), first: first)
+                }
+            }
         }
         .onChange(of: results.first?.isFallback == true ? results.map(\.commandID) : []) { _, _ in
             // An async match or a settings change may replace the selected fallback.
@@ -969,7 +969,7 @@ struct Launcher: View {
                     .frame(maxWidth: .infinity).padding(.top, 80)
             }
             ForEach(results.enumerated(), id: \.element.commandID) { index, row in
-                let retained = index >= results.count - retainedFiles
+                let retained = (model.pageID == .root && previewQuery != nil) || index >= results.count - retainedFiles
                 if row.id == "calculator" {
                     sectionHeader("计算器")
                 } else if showsFileResults {
@@ -991,7 +991,7 @@ struct Launcher: View {
                         fileResultRow(row, selected: index == selectedIndex, query: displayedQuery)
                     } else {
                         resultRow(row, index: index, selected: index == selectedIndex,
-                                  query: retained ? (retainedQuery ?? displayedQuery) : displayedQuery,
+                                  query: retained && row.rankingKind == .file ? (retainedQuery ?? displayedQuery) : displayedQuery,
                                   showsShortcut: !retained)
                     }
                 }
