@@ -747,7 +747,7 @@ final class Model: ObservableObject {
     var searchesFilesHere: Bool {
         fileSearch.isRunning && fileSearch.options.enabled
             && (activeLauncherPage?.contentPlacement == .fileResults
-                || (pageID == .root && (fileSearch.options.searchFromLauncher || FileSearchLocation.typedURL(query) != nil)))
+                || (pageID == .root && FileSearchLocation.allowsRootSearch(query, enabled: fileSearch.options.searchFromLauncher)))
     }
 
     func searchFiles() {

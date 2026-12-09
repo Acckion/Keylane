@@ -320,7 +320,7 @@ enum BuiltinLauncherModules {
                 entry.subtitle = "在 Finder 中打开位置"
                 return [entry]
             }
-            guard model.fileSearch.options.searchFromLauncher else { return [] }
+            guard FileSearchLocation.allowsRootSearch(input.query, enabled: model.fileSearch.options.searchFromLauncher) else { return [] }
             let reserveScripts = model.launcherModules?.isModuleEnabled(.init(rawValue: "keylane.script-commands")) != false
             return model.fileResults.lazy.filter {
                 $0.url.pathExtension.lowercased() != "app" &&

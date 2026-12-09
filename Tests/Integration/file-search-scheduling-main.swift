@@ -87,6 +87,18 @@ var entered = false
 controller.testBeforeLocalQuery = { query in
     if query == "match-first" { lock.lock(); entered = true; lock.unlock(); obsoleteGate.wait() }
 }
+controller.search("match-first", standalone: false)
+wait("Root query active") { lock.lock(); defer { lock.unlock() }; return entered }
+let beforeBackspace = controller.testQueryDiagnostics.submitted
+controller.search("ma", standalone: false)
+obsoleteGate.signal()
+pump(0.2)
+precondition(!controller.isSearching && controller.lastPublishedQuery.isEmpty)
+precondition(controller.testQueryDiagnostics.submitted == beforeBackspace)
+controller.search("ma")
+wait("Standalone short filename") { controller.lastPublishedQuery == "ma" && !results.isEmpty }
+print("PASS root backspace cancels work while standalone short names remain searchable")
+entered = false
 controller.search("match-first")
 wait("Obsolete query active") { lock.lock(); defer { lock.unlock() }; return entered }
 controller.search("match-latest")

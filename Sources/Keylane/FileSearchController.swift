@@ -707,6 +707,10 @@ final class FileSearchController: ObservableObject {
         }
     }
     func search(_ text: String, includeContents: Bool = true, standalone: Bool = true, showPathItself: Bool = false) {
+        if !standalone, !text.isEmpty, !FileSearchLocation.allowsRootSearch(text, enabled: true) {
+            cancel()
+            return
+        }
         let scopeChanged = includesQueryContents != includeContents || self.standalone != standalone
         let changed = !hasQuery || currentQuery != text || scopeChanged || self.showPathItself != showPathItself
         if changed {

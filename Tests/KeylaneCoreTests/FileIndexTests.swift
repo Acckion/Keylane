@@ -3,6 +3,22 @@ import SQLite3
 @testable import KeylaneCore
 
 final class FileIndexTests: XCTestCase {
+    func testRootFileSearchThresholdAndBackspace() {
+        for query in ["", "a", "pr", " p.r ", "进", "进！", "12"] {
+            XCTAssertFalse(FileSearchLocation.allowsRootSearch(query, enabled: true), query)
+        }
+        for query in ["pro", "进程", "进p", "123", "資料", "검색"] {
+            XCTAssertTrue(FileSearchLocation.allowsRootSearch(query, enabled: true), query)
+            XCTAssertFalse(FileSearchLocation.allowsRootSearch(query, enabled: false), query)
+        }
+        for path in ["/", "~", "~/"] {
+            XCTAssertTrue(FileSearchLocation.allowsRootSearch(path, enabled: false), path)
+        }
+        XCTAssertEqual(["pr", "pro", "pr", "进程", "进", ""].map {
+            FileSearchLocation.allowsRootSearch($0, enabled: true)
+        }, [false, true, false, true, false, false])
+    }
+
     func testInterruptedSeenMigrationRollsBackWithoutLosingLegacyData() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -55,6 +55,19 @@ public struct FileSearchLocation {
         path == root || path.hasPrefix(root == "/" ? "/" : root + "/")
     }
 
+    /// Explicit navigation works even when automatic launcher search is off.
+    public static func allowsRootSearch(_ query: String, enabled: Bool) -> Bool {
+        if typedURL(query) != nil { return true }
+        guard enabled else { return false }
+        var count = 0
+        for character in query where character.isLetter || character.isNumber {
+            count += 1
+            if count == 3 { return true }
+        }
+        return count == 2 && query.range(of: #"[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]"#,
+                                         options: .regularExpression) != nil
+    }
+
     public static func typedURL(_ text: String) -> URL? {
         guard !text.contains("\0"), text.hasPrefix("/") || text == "~" || text.hasPrefix("~/") else { return nil }
         // Parsing user input must not probe an unavailable filesystem on the UI thread.
