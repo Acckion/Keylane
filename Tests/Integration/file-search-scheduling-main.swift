@@ -121,7 +121,9 @@ for (name, body) in [("进程说明.txt", ""), ("notes.txt", "后台进程")] {
     try db.put(.init(path: url.path, name: name, volume: "/", modified: 1, directory: false, symlink: false),
                body: body, root: scope.path, epoch: "fixture")
 }
-for _ in 0..<2 {
+var timings: [(Int, Int, Int, Int)] = []
+controller.testQueryCompleted = { timings.append(($0, $1, $2, $3)) }
+for attempt in 0..<2 {
     controller.search("")
     var finish: (([String]) -> Void)?
     controller.testSpotlight = { _, _, reply in finish = reply }
@@ -129,9 +131,15 @@ for _ in 0..<2 {
     wait("Name visible before body scan completes") {
         controller.lastPublishedQuery == "进程" && controller.isSearching && results.map(\.name) == ["进程说明.txt"]
     }
+    precondition(timings.count == attempt)
+    pump(0.05)
     finish?([scope.appendingPathComponent("notes.txt").path])
     wait("Body results included") { !controller.isSearching && results.map(\.name) == ["进程说明.txt", "notes.txt"] }
+    precondition(timings.count == attempt + 1)
+    let (first, database, total, count) = timings[attempt]
+    precondition(first >= 0 && database >= 0 && total >= first + 40 && count == 2)
 }
+controller.testQueryCompleted = nil
 print("PASS short Chinese name appears before content search; deletion and retyping preserve final hits")
 // Resume the same short query against a changed body index.
 controller.setQueryResultsVisible(false)

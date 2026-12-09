@@ -5,6 +5,42 @@ import CoreServices
 import Darwin
 import KeylaneCore
 
+/// One budget shared by the authorized scopes of a startup. The native
+/// callback only transfers owned events. Classification never holds this lock.
+final class VolumeReplayInbox {
+    typealias Event = FileIndexVolumeReplay.Event
+    private let worker = DispatchQueue(label: "org.keylane.file-index.replay-classify", qos: .utility)
+    private let lock = NSLock()
+    private var pendingBytes = 0
+    private let capacity: Int
+
+    init(capacity: Int = 16 * 1024 * 1024) { self.capacity = capacity }
+
+    // Each returned receiver is invoked serially by its device stream. Nil
+    // fences that stream at the first missing batch, in delivery order.
+    func receiver(_ consume: @escaping ([Event]?) -> Void) -> ([Event]) -> Void {
+        var closed = false
+        return { [self] events in
+            guard !closed, !events.isEmpty else { return }
+            let bytes = events.reduce(1024) { $0 + 64 + $1.path.utf8.count }
+            let accepted = lock.withLock {
+                guard bytes <= capacity - pendingBytes else { return false }
+                pendingBytes += bytes
+                return true
+            }
+            guard accepted else {
+                closed = true
+                worker.async { consume(nil) }
+                return
+            }
+            worker.async { [self] in
+                defer { lock.withLock { pendingBytes -= bytes } }
+                consume(events)
+            }
+        }
+    }
+}
+
 private final class FileScanCancellation: @unchecked Sendable {
     private let lock = NSLock(); private var stopped = false
     func cancel() { lock.lock(); stopped = true; lock.unlock() }
@@ -110,6 +146,8 @@ final class FileSearchController: ObservableObject {
     private var preparedRecents: (roots: [String], expires: ContinuousClock.Instant, files: [RecentlyUsedFile])?
     private var usePreparedRecents = false
     private var queryStartedAt = 0.0
+    private var queryDatabaseMS: Int?
+    private var firstPublishedMS: Int?
     private let incremental = IncrementalBody()
     private var localQueryResolved = false
     private var didStart = false
@@ -701,6 +739,8 @@ final class FileSearchController: ObservableObject {
         if !didStart && !restoringIndex { startInitialIndex() }
         guard changed else { return }
         queryStartedAt = ProcessInfo.processInfo.systemUptime
+        queryDatabaseMS = nil
+        firstPublishedMS = nil
         stopSearchJobs()
         isSearching = true
         if scopeChanged { emit([], "正在搜索…") }
@@ -977,6 +1017,7 @@ final class FileSearchController: ObservableObject {
                     DispatchQueue.main.async { [self] in
                         guard self.queryVersion == ticket, !cancellation.cancelled, !latest.isCancelled else { return }
                         self.localResults = result
+                        self.queryDatabaseMS = databaseMS
                         self.incremental.stop()
                         if useSpotlight, !self.reconcilingUnprovedStartup {
                             self.incremental.request(text, roots: Array(self.contentAuthorizedRoots), local: result) { [weak self] in
@@ -985,7 +1026,7 @@ final class FileSearchController: ObservableObject {
                             }
                         }
                         self.localQueryResolved = true
-                        self.publish(databaseMS: databaseMS)
+                        self.publish()
                     }
                 } catch {
                     DispatchQueue.main.async {
@@ -1012,7 +1053,7 @@ final class FileSearchController: ObservableObject {
         mergeVersion += 1
     }
 
-    private func publish(databaseMS: Int? = nil) {
+    private func publish() {
         guard isRunning, options.enabled, !queryIsBlank else { return }
         let ticket = mergeVersion
         let query = currentQuery
@@ -1074,16 +1115,22 @@ final class FileSearchController: ObservableObject {
                     status = "请检查搜索范围、忽略规则或文件夹授权。"
                 }
                 let completed = self.isSearching && resolved
-                if completed { self.isSearching = false }
-                // The root stream must see completion even if Spotlight added no rows.
-                self.emit(rows, status, completingRoot: completed && !self.standalone)
+                let elapsed = Int((ProcessInfo.processInfo.systemUptime - self.queryStartedAt) * 1000)
+                if self.isSearching && !rows.isEmpty && self.firstPublishedMS == nil { self.firstPublishedMS = elapsed }
                 if completed {
-                    if let databaseMS, self.standalone {
-                        let elapsed = Int((ProcessInfo.processInfo.systemUptime - self.queryStartedAt) * 1000)
+                    self.isSearching = false
+                    if let databaseMS = self.queryDatabaseMS {
+                        let first = self.firstPublishedMS ?? -1
+                        let root = !self.standalone
                         Logger(subsystem: "org.keylane.launcher", category: "file-search-timing")
-                            .debug("completed total_ms=\(elapsed) database_ms=\(databaseMS) rows=\(rows.count)")
+                            .debug("completed total_ms=\(elapsed) database_ms=\(databaseMS) rows=\(rows.count) first_publish_ms=\(first) root=\(root)")
+                        #if KEYLANE_FILE_EVENT_TESTING
+                        self.testQueryCompleted?(first, databaseMS, elapsed, rows.count)
+                        #endif
                     }
                 }
+                // Publish after capturing timing: subscribers can start another query.
+                self.emit(rows, status, completingRoot: completed && !self.standalone)
             }
         }
     }
@@ -1178,6 +1225,18 @@ final class FileSearchController: ObservableObject {
             self.group = group
             self.plan = plan
             group.enter()
+        }
+
+        func receiveQueued(_ events: [FileIndexVolumeReplay.Event]?) {
+            if let events { receive(events); return }
+            lock.withLock {
+                guard !ended else { return }
+                stageFailure = "inboxBudget"
+                ended = true
+                plan = nil
+                elapsedMS = (DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
+                group.leave()
+            }
         }
 
         func receive(_ events: [FileIndexVolumeReplay.Event]) {
@@ -1369,6 +1428,7 @@ final class FileSearchController: ObservableObject {
             let eligible = roots.count <= 16 ? FileIndexVolumeHistory.eligibleRoots(roots, skippedLibrary: library) : [:]
             let group = DispatchGroup()
             let queue = DispatchQueue(label: "org.keylane.file-index.volume-replay", qos: .utility)
+            let inbox = VolumeReplayInbox()
             let fingerprint = try? Self.nativeRecoveryConfiguration(options: snapshot.options, restored: snapshot.restored, exclusions: exclusions)
             var streams: [String: (FileIndexVolumeHistory, FileSearchIndex.VolumeRecoveryRecord, StartupVolumeReplay, FileIndexDeviceEventStream)] = [:]
             var seeds: [String: VolumeScanSeed] = [:]
@@ -1401,7 +1461,7 @@ final class FileSearchController: ObservableObject {
                 }
                 let replay = StartupVolumeReplay(volume: volume, eventID: oldest - 1, configuration: fingerprint,
                                                  homeLibrary: library, checkpoint: point.point, plan: plan, pageSize: replayPageSize, group: group)
-                if let stream = FileIndexDeviceEventStream(volume: volume, since: oldest - 1, queue: queue, receive: replay.receive) {
+                if let stream = FileIndexDeviceEventStream(volume: volume, since: oldest - 1, queue: queue, receive: inbox.receiver(replay.receiveQueued)) {
                     streams[root] = (volume, point, replay, stream)
                 } else {
                     _ = replay.finish()
@@ -2498,6 +2558,7 @@ final class FileSearchController: ObservableObject {
     var testBeforeEnumeratingDirectory: ((String) -> Void)?
     var testBeforeCommitMetadata: ((String) -> Void)?
     var testEventsIdle: Bool { !processingEvents && pendingEvents.isEmpty && pendingRefresh == nil && !indexing }
+    var testQueryCompleted: ((Int, Int, Int, Int) -> Void)?
     var testQueryDiagnostics: LatestWorkQueue.Diagnostics { queryWork.diagnostics }
     func testRefreshQuery() { refreshIndexedResults() }
     var testHasNativeFileWatcher: Bool { watch != nil && watchLifetime != nil }
@@ -2723,7 +2784,7 @@ final class FileSearchController: ObservableObject {
                    !options.roots.contains(where: { FileSearchLocation.contains($0, in: library) && FileSearchLocation.contains(path, in: $0) }) { continue }
                 if result.exclusions.contains(where: { FileSearchLocation.contains(path, in: $0.path) })
                     || options.excludedPaths.contains(where: { FileSearchLocation.contains(path, in: $0) })
-                    || ignores(path, URL(fileURLWithPath: path).lastPathComponent) { continue }
+                    || ignores(path, (path as NSString).lastPathComponent) { continue }
                 result.paths.insert(path)
             }
             // Purge newly excluded subtrees even though their own events were filtered above.
@@ -2734,9 +2795,9 @@ final class FileSearchController: ObservableObject {
     }
 
     private static func indexEventTarget(_ path: String) -> String {
-        let url = URL(fileURLWithPath: path)
-        if [".gitignore", ".ignore", ".rayignore"].contains(url.lastPathComponent) {
-            return url.deletingLastPathComponent().path
+        // Classify event strings without asking the filesystem for their type.
+        if path.hasSuffix("/.gitignore") || path.hasSuffix("/.ignore") || path.hasSuffix("/.rayignore") {
+            return (path as NSString).deletingLastPathComponent
         }
         if path.hasSuffix("/.git/info/exclude") { return String(path.dropLast("/.git/info/exclude".count)) }
         return path

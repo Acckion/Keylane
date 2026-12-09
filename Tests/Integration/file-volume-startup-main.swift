@@ -53,6 +53,26 @@ func successfulChild(_ mode: String) throws {
 
 let mode = CommandLine.arguments.dropFirst().first
 if mode == nil {
+    // Hold the classifier across another callback. The second batch must
+    // transfer immediately and the first overflow must fence all later events.
+    let inbox = VolumeReplayInbox(capacity: 2300)
+    let gate = DispatchSemaphore(value: 0), drained = DispatchSemaphore(value: 0)
+    let entered = DispatchSemaphore(value: 0)
+    var deliveries: [UInt64] = []
+    let receive = inbox.receiver { batch in
+        if batch?.first?.id == 1 { entered.signal(); precondition(gate.wait(timeout: .now() + 3) == .success) }
+        deliveries.append(batch?.first?.id ?? 0)
+    }
+    receive([.init(path: "a", flags: 0, id: 1)])
+    precondition(entered.wait(timeout: .now() + 3) == .success)
+    for id in 2...4 { receive([.init(path: "b", flags: 0, id: UInt64(id))]) }
+    let peer = inbox.receiver { _ in drained.signal() }
+    peer([.init(path: "c", flags: 0, id: 5)])
+    gate.signal()
+    precondition(drained.wait(timeout: .now() + 3) == .success)
+    precondition(deliveries == [1, 2, 0])
+    print("PASS slow classification does not block native delivery and overflow fences later events")
+
     defer { prefs.removePersistentDomain(forName: suite) }
     for path in [first, second, store] { try fm.createDirectory(at: path, withIntermediateDirectories: true) }
     for i in 0..<1000 { try write(first, "ordinary-fixture-\(i).txt") }
