@@ -14,7 +14,7 @@ let controller = FocusController(registry: registry, defaults: defaults, directo
 let theme = ThemeStore(defaults: defaults)
 let fixtures = directory.appendingPathComponent("SyntheticApps")
 try FileManager.default.createDirectory(at: fixtures, withIntermediateDirectories: true)
-let appItems: [ApplicationPreferenceItem] = try ["Alpha", "Beta"].map { name in
+let appItems: [ApplicationPreferenceItem] = try (["Alpha", "Beta"] + (2..<12).map { "Synthetic-\($0)" }).map { name in
     let url = fixtures.appendingPathComponent(name + ".app")
     try FileManager.default.createDirectory(at: url.appendingPathComponent("Contents"), withIntermediateDirectories: true)
     let info: [String: Any] = ["CFBundleIdentifier": "org.keylane.focus.fixture." + name.lowercased(), "CFBundleName": name, "CFBundlePackageType": "APPL"]
@@ -138,6 +138,10 @@ expect(boundary() == nil && (backgroundOnly || window.isVisible), "Escape closes
 click(.init(x: 380, y: 470 - 206))
 expect(boundary() != nil, "generic mode picker uses the shared host")
 escape(); expect(boundary() == nil, "generic mode picker dismisses with Escape")
+controller.draft.mode = .block
+click(.init(x: 380, y: 470 - 206))
+key(125, "\u{F701}"); key(36, "\r")
+expect(controller.draft.mode == .allow && boundary() == nil, "shared single-choice mode still selects and closes")
 click(.init(x: 545, y: 470 - 148))
 expect(boundary() != nil && boundary()!.bounds.height >= 300, "duration picker also uses the larger viewport")
 escape()
@@ -188,7 +192,7 @@ composing.unmarkText(); composing.didChangeText(); pump()
 escape(); expectInlineFocus("after IME commit")
 expect(inlineField().stringValue == "学习", "committed composition survives focus restoration")
 controller.categoryDraft = FocusCategory(name: "Synthetic")
-show(FocusCategoryForm(controller: controller, catalog: catalog, back: {})); openTargets()
+show(FocusCategoryForm(controller: controller, catalog: ApplicationSettingsCatalog(items: Array(appItems.prefix(2))), back: {})); openTargets()
 click(.init(x: 30, y: 220)); expectInlineFocus("category outside click")
 openTargets(); escape(); expectInlineFocus("category Escape")
 openTargets()
@@ -202,6 +206,35 @@ expect(Set(controller.categoryDraft.applications.map(\.id)) == ["org.keylane.foc
 key(36, "\r")
 expect(controller.categoryDraft.applications.count == 2, "Return on an empty option list is harmless")
 escape(); expectInlineFocus("after repeated selection")
+// Read the real native viewport of the menu, not the enclosing form's ScrollView.
+func menuScroll() -> NSScrollView {
+    let menu = boundary()!
+    let rect = menu.convert(menu.bounds, to: nil)
+    return descendants(window.contentView!).compactMap { $0 as? NSScrollView }.first {
+        let candidate = $0.convert($0.bounds, to: nil)
+        return rect.contains(.init(x: candidate.midX, y: candidate.midY)) && candidate.width <= rect.width + 1
+    }!
+}
+controller.categoryDraft = FocusCategory(name: "Long synthetic list")
+show(FocusCategoryForm(controller: controller, catalog: catalog, back: {})); openTargets()
+let top = menuScroll().contentView.bounds.minY
+for _ in 1..<appItems.count { key(125, "\u{F701}") }
+expect(menuScroll().contentView.bounds.minY > top + 100, "keyboard really scrolled beyond the first six options")
+key(36, "\r")
+expect(controller.categoryDraft.applications.map(\.id) == ["org.keylane.focus.fixture.synthetic-11"],
+       "Return adds the visible last option in the long list")
+let resetOffset = menuScroll().contentView.bounds.minY
+print("MENU_SCROLL_TOP initial=\(top) reset=\(resetOffset)")
+expect(abs(resetOffset - top) <= 9,
+       "after removing the last option, the highlighted first row is back in the viewport")
+key(36, "\r")
+expect(controller.categoryDraft.applications.last?.id == "org.keylane.focus.fixture.alpha",
+       "the next Return adds the now-visible first row")
+let listBounds = menuScroll().convert(menuScroll().bounds, to: nil)
+click(.init(x: listBounds.midX, y: listBounds.maxY - 28))
+expect(controller.categoryDraft.applications.last?.id == "org.keylane.focus.fixture.beta" && boundary() != nil,
+       "mouse activation still selects the first remaining visible row and keeps the menu open")
+escape()
 // Export final previews with the production session form and menu.
 show(sessionForm()); openTargets(); try capture("focus-picker-final")
 window.close(); registry.shutdown(); defaults.removePersistentDomain(forName: suite)

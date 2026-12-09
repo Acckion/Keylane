@@ -122,6 +122,7 @@ struct ResultFilterPanel: View {
     let choose: (ResultFilterOption) -> Void
     let dismiss: () -> Void
     @State private var highlighted = 0
+    @State private var selectionReset = 0
 
     static func matches(_ options: [ResultFilterOption], query: String) -> [ResultFilterOption] {
         options.filter {
@@ -171,8 +172,16 @@ struct ResultFilterPanel: View {
                         }
                     }
             }.frame(width: width, alignment: .top)
-                .onChange(of: options.map(\.id)) { _, _ in
-                    highlighted = min(highlighted, max(0, options.count - 1))
+                .onChange(of: options.map(\.id)) { previous, current in
+                    let previousID = previous.indices.contains(highlighted) ? previous[highlighted] : nil
+                    highlighted = min(highlighted, max(0, current.count - 1))
+                    if current.indices.contains(highlighted), previousID != current[highlighted] {
+                        proxy.scrollTo(current[highlighted])
+                    }
+                }
+                .onChange(of: selectionReset) { _, _ in
+                    // Use the updated options after the selected item is removed.
+                    if let first = options.first { proxy.scrollTo(first.id, anchor: .top) }
                 }
         }
     }
@@ -182,6 +191,7 @@ struct ResultFilterPanel: View {
         // Reset the index actually used by its keyboard navigation, even when
         // the empty query remains unchanged after a selection.
         highlighted = 0
+        selectionReset &+= 1
         choose(option)
     }
 }
