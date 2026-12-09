@@ -102,7 +102,6 @@ if mode == nil {
         // Recreate after saving the fixture scopes, without relying on live preference notifications.
         let db = try FileSearchIndex(url: dbURL)
         let initial = FileSearchController(directory: store, preferences: prefs)
-        initial.search("ordinary-fixture", standalone: false)
         try eventually("Initial native baseline did not save both independent cursors") {
             try initial.testFullIndexScans == 1 && !initial.indexing &&
                 db.volumeRecovery(root: first.path) != nil && db.volumeRecovery(root: second.path) != nil
@@ -120,7 +119,6 @@ if mode == nil {
         var completed = false
         controller.testScanCompleted = { _, _ in completed = true }
         controller.startRuntime()
-        controller.search("renamed-offline", standalone: false)
         try eventually("Restart after guarded updates did not finish") {completed && !controller.indexing }
         let found = try db.search("peer-while-first-scans", options: options)
         precondition(controller.testFullIndexScans == 0 && !lock.withLock { enumerated } && !found.isEmpty)
@@ -137,8 +135,8 @@ if mode == nil {
         controller.testScanCompleted = { _, _ in scans += 1 }
         let db = try FileSearchIndex(url: dbURL)
         controller.startRuntime()
-        controller.search("renamed-offline", standalone: false)
-        try eventually("Startup recovery did not complete") { scans > 0 && !controller.indexing }
+        try eventually("Startup recovery did not complete without a search") { scans > 0 && !controller.indexing }
+        precondition(controller.lastPublishedQuery.isEmpty)
         precondition(controller.testFullIndexScans == 0, "Replay unexpectedly performed a full crawl")
         let paths = lock.withLock { traversed }
         precondition(!paths.contains(first.path), "Known history still enumerated all 1000 sibling files")

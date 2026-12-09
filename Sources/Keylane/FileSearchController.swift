@@ -296,8 +296,13 @@ final class FileSearchController: ObservableObject {
             if !didStart { reconcilingUnprovedStartup = false }
             return
         }
-        // Keep ordinary service startup lazy when no history is proved.
-        // The normal query path (or explicit reconciliation) launches a crawl.
+        // Replay the offline changes once the database and authorized scopes
+        // are ready, even if no search window opens. The existing startup
+        // generation also prevents the first query from starting a second replay.
+        if usesNativeVolumeRecovery {
+            startInitialIndex()
+            return
+        }
         guard let historyDomain, historyDomain == durableHistoryDomain else { return }
         let config = eventConfiguration
         let token = cancellation
