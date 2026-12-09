@@ -2,7 +2,6 @@ import AppKit
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
-import Vision
 import KeylaneCore
 
 enum ScreenshotCommand: String, CaseIterable {
@@ -899,7 +898,7 @@ final class ScreenshotLibrary: ObservableObject {
                 Result {
                     guard !work.cancelled else { throw CancellationError() }
                     try ScreenshotFileVersion.check(item, allowCloud: allowCloud)
-                    return try mode.recognize(in: VNImageRequestHandler(url: item.url), accurate: accurate, work: work)
+                    return try ImageRecognitionWorker.shared.recognize(file: item.url, mode: mode, accurate: accurate, work: work)
                 }
             }.value
         } onCancel: {
@@ -1046,15 +1045,8 @@ private final class ScreenshotTextCache: @unchecked Sendable {
         let key = CacheKey(.init(url: item.url, modified: item.modified, size: item.size, identity: item.identity, accurate: accurate))
         if let text = cache.object(forKey: key) { return text as String }
         guard (try? ScreenshotFileVersion.check(item, allowCloud: allowCloud)) != nil, !work.cancelled,
-              let source = CGImageSourceCreateWithURL(item.url as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 2560
-              ] as CFDictionary),
-              !work.cancelled,
-              let text = try? ImageTextRecognition.ocr.recognize(in: VNImageRequestHandler(cgImage: image),
-                                                                 accurate: accurate, work: work),
+              let text = try? ImageRecognitionWorker.shared.recognize(file: item.url, accurate: accurate,
+                                                                      thumbnail: true, work: work),
               !work.cancelled, (try? ScreenshotFileVersion.check(item, allowCloud: allowCloud)) != nil else { return nil }
         cache.setObject(text as NSString, forKey: key, cost: max(text.utf8.count, (text as NSString).length * 2))
         return text
