@@ -101,8 +101,8 @@
 | AI-05-a | 辅助功能窗口文字与视觉传输 | 待合并 | 共享附件/历史和 HTTP 图像编码；独立 AX 文字入口不依赖屏幕录制；新增 4 项核心视觉测试、8 条模拟视觉协议与旧会话/听写回归通过；当前全集测试见 PR | [架构与验证](AI-VISUAL-CONTEXT.md) |
 | AI-06 | AI 润色、摘要及自定义文本命令 | 部分实现 | 选区、输出替换、模型切换和命令导入完整验收 | [实现](../Sources/Keylane/AITextCommandLauncher.swift)、[参考](https://manual.raycast.com/ai/ai-commands) |
 | AI-07 | 模型、API Key、自定义提供方和 YAML | 部分实现 | 特殊云资源和多凭据提供方的一键配置仍有缺口 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/custom-providers) |
-| AI-08 | 自动发现/缓存模型、失效恢复与任务路由 | 已实现 | 真实账户和各服务商差异继续验收 | [模型目录](AI-PROVIDER-CATALOG.md) |
-| AI-09 | 本地模型 | 部分实现 | 已有 Ollama 等连接方式，模型能力与工具协议逐项核对 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/local-models) |
+| AI-08 | 自动发现/缓存模型、失效恢复与任务路由 | 已实现 | PR #302 的 API Key 保存后同步及目录访问检查待合并，真实账户及服务商差异继续验收 | [模型目录](AI-PROVIDER-CATALOG.md) |
+| AI-09 | 本地模型 | 部分实现 | 已有 Ollama 等连接方式。PR #302 的自动发现与按需加入待合并，真实服务及模型能力待验收 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/local-models) |
 | AI-10 | ChatGPT / Claude 订阅接入 | 部分实现 | 账户变化、CLI 版本、授权与实际使用量验收 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/bring-your-own-subscription) |
 | AI-11 | 内置工具调用、结果展示与确认 | 部分实现 | 各模型协议及只读/有副作用工具的运行闭环 | [共享架构](AI-CONVERSATION-ARCHITECTURE.md)、[工具实现](../Sources/Keylane/AIBuiltinTools.swift) |
 | AI-11-a | 共用会话按模块选择工具能力 | 待合并 | 草稿 #226 在已合入 #215/#217/#223/#224 的 dev `37dac2e` 上收敛增量；目录按选择过滤，发送前冻结、选择改变取消审批，真实模型及安装版待验收 | [PR #226](https://github.com/Acckion/Keylane/pull/226)、[契约](AI-CAPABILITY-CONTRACT.md) |
@@ -780,3 +780,5 @@
 维护记录：2026-12-09，BASE-02／EXT-01-a，公共 UI-08。扩展偏好和 AI 授权复用设置行／开关／子选项。20 项偏好、安装代次及权限回归通过；未改变存储或授权，安装版待验。
 
 维护记录：2026-12-09，BASE-02／EXT-01-a，公共 UI-09。主题预览使用实际网格、表单、下拉、确认与反馈；浅色和深色离屏、26 项定向测试通过。样例不改变真实设置，签名窗口交互、主题对比与性能待验。
+
+维护记录：2026-12-09，AI-08 / AI-09，PR #302。添加 API Key 检查凭据或目录访问，保存后自动同步。Ollama 自动发现当前 Host，只将用户选择的模型加入目录。离线回归覆盖受限模型 Key、目录失败后自动重试和 Ollama 手动选入，真实账户与 Ollama 服务待验收。

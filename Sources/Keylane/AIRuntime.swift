@@ -251,7 +251,12 @@ actor AIRuntime {
 
     func verifyAPIKey(connection: AIConnection, readKey: @Sendable (AIConnection) throws -> String?) async throws {
         guard let url = connection.keyVerificationURL else {
-            _ = try await testConnection(connection, readKey: readKey)
+            guard let catalogURL = connection.modelsURL,
+                  let key = try readKey(connection),
+                  !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw AIResponseError.invalidResponse
+            }
+            _ = try await fetchModelCatalog(url: catalogURL, connection: connection, readKey: { _ in key })
             return
         }
         try Task.checkCancellation()
