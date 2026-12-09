@@ -101,8 +101,8 @@
 | AI-05-a | 辅助功能窗口文字与视觉传输 | 待合并 | 共享附件/历史和 HTTP 图像编码；独立 AX 文字入口不依赖屏幕录制；新增 4 项核心视觉测试、8 条模拟视觉协议与旧会话/听写回归通过；当前全集测试见 PR | [架构与验证](AI-VISUAL-CONTEXT.md) |
 | AI-06 | AI 润色、摘要及自定义文本命令 | 部分实现 | 选区、输出替换、模型切换和命令导入完整验收 | [实现](../Sources/Keylane/AITextCommandLauncher.swift)、[参考](https://manual.raycast.com/ai/ai-commands) |
 | AI-07 | 模型、API Key、自定义提供方和 YAML | 部分实现 | 特殊云资源和多凭据提供方的一键配置仍有缺口 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/custom-providers) |
-| AI-08 | 自动发现/缓存模型、失效恢复与任务路由 | 已实现 | 真实账户和各服务商差异继续验收 | [模型目录](AI-PROVIDER-CATALOG.md) |
-| AI-09 | 本地模型 | 部分实现 | 已有 Ollama 等连接方式，模型能力与工具协议逐项核对 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/local-models) |
+| AI-08 | 自动发现/缓存模型、失效恢复与任务路由 | 已实现 | PR #302 的 API Key 保存后同步及目录访问检查待合并，真实账户及服务商差异继续验收 | [模型目录](AI-PROVIDER-CATALOG.md) |
+| AI-09 | 本地模型 | 部分实现 | 已有 Ollama 等连接方式。PR #302 的自动发现与按需加入待合并，真实服务及模型能力待验收 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/local-models) |
 | AI-10 | ChatGPT / Claude 订阅接入 | 部分实现 | 账户变化、CLI 版本、授权与实际使用量验收 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/bring-your-own-subscription) |
 | AI-11 | 内置工具调用、结果展示与确认 | 部分实现 | 各模型协议及只读/有副作用工具的运行闭环 | [共享架构](AI-CONVERSATION-ARCHITECTURE.md)、[工具实现](../Sources/Keylane/AIBuiltinTools.swift) |
 | AI-11-a | 共用会话按模块选择工具能力 | 待合并 | 草稿 #226 在已合入 #215/#217/#223/#224 的 dev `37dac2e` 上收敛增量；目录按选择过滤，发送前冻结、选择改变取消审批，真实模型及安装版待验收 | [PR #226](https://github.com/Acckion/Keylane/pull/226)、[契约](AI-CAPABILITY-CONTRACT.md) |
@@ -752,3 +752,5 @@
 维护记录：2026-12-09，FILE-01，`feat/file-search-pages` 待合并。首页未设置时只搜文件名，保留已保存的正文偏好。文件页按滚动位置加载，每次增加 100 个名额，距离底部约 2400 点时自动预取，类型筛选后不足 20 行时自动补页。文件名填满当前页时延后正文查询，Spotlight 负责按修改时间降序、路径次序排列候选，Keylane 从停止更新的查询中分批读取，权限过滤不足时补取。系统不支持降序时保留完整排序回退，翻页复用同一批候选，收集期间允许提前请求后续页。已核验的当前文件名可先操作，正文预览仍待排序完成。隔离调度验证 235 个文件名加 1 个正文结果、235 个模拟正文结果、重复滚动与换词取消。实际滚动和日用能耗待复验。
 
 原生分页复验（2026-12-09，FILE-01）：在支持 Spotlight 的临时目录设置 `KEYLANE_SPOTLIGHT_TEST_PARENT`，使用 `KEYLANE_FILE_TEST_SOURCE=Tests/Integration/file-spotlight-pages-main.swift bash scripts/verify-files.sh`。235 项真实正文命中首批提取 100 项，已验证过滤补取、尾页顺序和取消。独立控制器 + 原生 Spotlight 在 525 个合成文件中排除 200 个，325 项跨页无遗漏。不能据此推算日用耗电。
+
+维护记录：2026-12-09，AI-08 / AI-09，PR #302。添加 API Key 检查凭据或目录访问，保存后自动同步。Ollama 自动发现当前 Host，只将用户选择的模型加入目录。离线回归覆盖受限模型 Key、目录失败后自动重试和 Ollama 手动选入，真实账户与 Ollama 服务待验收。
