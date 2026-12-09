@@ -17,8 +17,10 @@ final class Model: ObservableObject {
     }()
 
     let updates = KeylaneReleaseCheck()
+    let extensionStore = ExtensionStoreController()
     private let dataStoreURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Keylane/data.sqlite")
+    @Published var launcherScrollTopRequest = 0
     @Published var error = ""
     @Published var settingsPage = "applications"
     @Published private(set) var settingsCommandReveal: SettingsRevealRequest? {
@@ -963,6 +965,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private var launcherPaste = LauncherPaste()
+    var extensionPastePending: Bool { launcherPaste.isPending }
+    var extensionDesktopFocusHolds = 0
 
     private var pasteCompletion: (() -> Void)?
 
@@ -1049,23 +1053,26 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func pasteIntoPreviousApplication(keepOpen: Bool = false, isFile: Bool = false,
                                       placeCursor: (text: String, offset: Int)? = nil,
                                       clipboardGeneration: Int? = nil, targetApplication: NSRunningApplication? = nil,
-                                      validation: (() -> Bool)? = nil, didDispatch: (() -> Void)? = nil) {
-        guard !launcherPaste.isPending else { return }
+                                      validation: (() -> Bool)? = nil, willDispatch: (() -> Bool)? = nil,
+                                      didFinish: (() -> Void)? = nil, didDispatch: (() -> Void)? = nil) {
+        guard !launcherPaste.isPending else { didFinish?(); return }
         guard model.crossAppPaste.available else {
             showLauncherFeedback("已复制，跨应用粘贴未启用", style: .failure, actionTitle: "粘贴设置…") { [weak self] in
                 self?.model.openSettings(page: "permissions")
             }
+            didFinish?()
             return
         }
-        guard let target = targetApplication ?? previousApplication, !target.isTerminated else { showPasteFailure("已复制，但上一个应用已退出或不可用。"); return }
+        guard let target = targetApplication ?? previousApplication, !target.isTerminated else { showPasteFailure("已复制，但上一个应用已退出或不可用。"); didFinish?(); return }
 
         dispatchPaste(to: target, keepOpen: keepOpen, isFile: isFile, placeCursor: placeCursor,
-                      clipboardGeneration: clipboardGeneration, validation: validation, didDispatch: didDispatch)
+                      clipboardGeneration: clipboardGeneration, validation: validation, willDispatch: willDispatch,
+                      didDispatch: didDispatch, didFinish: didFinish)
     }
 
     private func dispatchPaste(to target: NSRunningApplication, keepOpen: Bool, isFile: Bool,
                                placeCursor: (text: String, offset: Int)?, clipboardGeneration: Int?,
-                               validation: (() -> Bool)? = nil, didDispatch: (() -> Void)?,
+                               validation: (() -> Bool)? = nil, willDispatch: (() -> Bool)? = nil, didDispatch: (() -> Void)?,
                                didFinish: (() -> Void)? = nil) {
         let keepsLauncherOpen = keepOpen && window.isVisible
         if !keepsLauncherOpen {
@@ -1096,7 +1103,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return
             }
             let original = placeCursor == nil ? nil : SnippetTextTarget.position(in: target)
-            guard self.postPasteShortcut() else {
+            guard willDispatch?() != false, self.postPasteShortcut() else {
                 self.finishPaste(request, target: target)
                 self.showPasteFailure("已复制，无法发送粘贴按键。")
                 return
@@ -1239,6 +1246,12 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var pageScrollSample: TimeInterval?
     private var pageScrollVelocity: CGFloat = 0
 
+    @MainActor func clearExtensionSearch(forceScrollToTop: Bool) {
+        NotificationCenter.default.post(name: .launcherClearSavedSearch, object: nil)
+        model.query = ""
+        if forceScrollToTop { model.launcherScrollTopRequest &+= 1 }
+    }
+
     private func resetPageScroll() {
         pageScroll.reset()
         pageScrollSample = nil
@@ -1321,7 +1334,9 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         .sink { [weak self] _ in self?.updateLauncherGeometry() }
         updateLauncherGeometry()
         outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            guard let self, self.window.attachedSheet == nil else { return }
+            guard let self else { return }
+            FileActionsWindow.shared.dismissExtensionPresentation()
+            guard self.window.attachedSheet == nil else { return }
             if self.routeCompactShortcutClick(event, at: NSEvent.mouseLocation) { return }
             self.hideLauncher(reason: "outsideClick")
         }
@@ -1332,7 +1347,16 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             _ = self.handlePageScroll(event)
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            if let self, event.window !== self.window, self.window.attachedSheet == nil,
+            guard let self else { return event }
+            switch FileActionsWindow.shared.extensionClick(event.window) {
+            case .retain: return event
+            case .retireAndConsume:
+                FileActionsWindow.shared.dismissExtensionPresentation()
+                return nil
+            case .retireAndPass: FileActionsWindow.shared.dismissExtensionPresentation()
+            case .unrelated: break
+            }
+            if event.window !== self.window, self.window.attachedSheet == nil,
                !FilePreview.shared.owns(event.window) {
                 let location = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
                 if self.routeCompactShortcutClick(event, at: location) { return nil }
@@ -1383,6 +1407,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         modifiers.remappingSuspended = { [weak self] in self?.shortcuts.gestureDispatchSuspended ?? true }
         model.configureModifiers()
         model.launcherModules?.startServices()
+        connectInstalledMacOSExtensions()
         model.updates.start()
         if CommandLine.arguments.contains("--candidate-fixture-input") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
@@ -1430,6 +1455,10 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             model.themeStudio.open(url: themeURL)
             return
         }
+        if let link = urls.compactMap(MacOSReviewedCommandLifecycle.Link.parse).first {
+            openMacOSExtensionLink(link)
+            return
+        }
         guard let id = urls.compactMap(AIChatLink.parse).first else { return }
         model.openAIChatLink?(id)
     }
@@ -1467,7 +1496,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func windowDidResignKey(_ notification: Notification) {
         guard let resigned = notification.object as? NSWindow, resigned === window, window.attachedSheet == nil,
-              !FilePreview.shared.takesLauncherFocus, !launcherPaste.keepsLauncherOpen else { return }
+              !FilePreview.shared.takesLauncherFocus, !launcherPaste.keepsLauncherOpen, extensionDesktopFocusHolds == 0 else { return }
         hideLauncher(reason: "resignKey")
     }
     func applicationWillTerminate(_ notification: Notification) {
@@ -1538,7 +1567,25 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    func hideLauncher(reason: String = "command") {
+    @MainActor func extensionDisplayPreferences() -> MacOSNoViewCapabilities.DisplayPreferences {
+        let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
+        let isDark = model.colorScheme.map { $0 == .dark }
+            ?? (appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+        return .init(appearance: isDark ? .dark : .light, textSize: model.interfaceSize == "large" ? .large : .medium)
+    }
+
+    @MainActor func extensionNavigationScope() -> @MainActor @Sendable () -> Bool {
+        let hiddenAt = launcherHiddenAt
+        let page = model.pageID
+        let query = model.query
+        return { [weak self] in
+            guard let self else { return false }
+            return self.launcherHiddenAt == hiddenAt && self.model.pageID == page && self.model.query == query
+        }
+    }
+
+    func hideLauncher(reason: String = "command", suspendReturn: Bool = false) {
+        FileActionsWindow.shared.dismissExtensionPresentation()
         if window.isVisible || reason == "outsideClick" {
             cancelLauncherPaste()
             if reason != "pasteDispatch" { model.clipboard.cancelPendingSequentialPaste() }
@@ -1551,7 +1598,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         resizeTarget = nil
         frameTiming?.finish(completed: false)
         if model.placement == "remember" { window.saveFrame(usingName: "KeylaneLauncher") }
-        launcherHiddenAt = ProcessInfo.processInfo.systemUptime
+        launcherHiddenAt = suspendReturn ? nil : ProcessInfo.processInfo.systemUptime
         window.orderOut(nil)
         if model.windowMode == "compact", model.pageID == .root, model.query.isEmpty {
             model.compactExpanded = false

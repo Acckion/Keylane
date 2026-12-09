@@ -48,6 +48,14 @@ enum QuicklinksModule {
         model.openSettings(page: "links")
     }
 
+    @MainActor static func presentExtensionDraft(_ draft: Quicklink, returningTo page: PageID, model: Model) -> Bool {
+        guard let registry = model.launcherModules, registry.isRegisteredCommandEnabled(Command.create.id),
+              registry.page(editID) != nil else { return false }
+        model.quicklinks.edit(draft, returningTo: page)
+        model.openPage(editID, origin: .menu)
+        return model.pageID == editID
+    }
+
     static func make(model: Model) -> LauncherModule {
         let controller = model.quicklinks
         controller.templateContext = { [weak model] in model?.snippets.templateContext() ?? .init() }
@@ -159,10 +167,14 @@ enum QuicklinksModule {
             leave: { [weak model] in
                 guard let model else { return }
                 if let returnPage = controller.leaveEditor(currentPage: model.pageID) {
-                    model.pageID = returnPage
+                    model.pageID = model.launcherModules?.page(returnPage) != nil ? returnPage : .root
                 }
             },
-            back: { [weak model] in model?.pageID = controller.editorReturnPage },
+            back: { [weak model] in
+                guard let model else { return }
+                let returnPage = controller.editorReturnPage
+                model.pageID = model.launcherModules?.page(returnPage) != nil ? returnPage : .root
+            },
             returnBindings: .init(primary: .command),
             badgeTitle: {
                 controller.links.contains { $0.id == controller.draft?.id } ? "编辑快捷链接" : "创建快捷链接"

@@ -23,6 +23,19 @@ def synthetic_metadata():
 
 
 class PackageMetadataTests(unittest.TestCase):
+    def test_production_extension_package_has_no_vm_fallback(self):
+        paths = ['Package.swift', 'scripts/package.py', 'scripts/package.sh', 'scripts/extension_builder.py',
+                 'scripts/verify-package.py', '.github/workflows/ci.yml', '.github/workflows/release.yml']
+        markers = ('com.apple.security.virtualization', 'com.apple.vm.networking', 'import Virtualization',
+                   'LinuxGuest', 'initramfs', 'StoreSignedGuestEngine', 'prepare_store_guest')
+        for path in paths:
+            with self.subTest(path=path):
+                content = (ROOT / path).read_text()
+                self.assertFalse([marker for marker in markers if marker in content])
+        verifier = (ROOT / 'scripts/verify-package.py').read_text()
+        self.assertIn('if contents != expected:', verifier)
+        self.assertIn('verify_build_composition', verifier)
+
     def test_microphone_covers_explicit_translation_and_cloud_dictation(self):
         metadata = synthetic_metadata()
         description = metadata['NSMicrophoneUsageDescription']

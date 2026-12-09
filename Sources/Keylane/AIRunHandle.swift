@@ -17,21 +17,44 @@ final class AIRunHandle {
                       completion: @escaping (Result<Int?, Error>) -> Void) -> AIRunHandle {
         let handle = AIRunHandle()
         handle.task = Task { @MainActor [weak handle] in
+            var httpTools: AIToolRun?
             do {
                 try Task.checkCancellation()
                 let tools = try prepareTools()
+                if !connection.protocolKind.isSubscription, let tools, !tools.catalog.definitions.isEmpty {
+                    httpTools = tools
+                }
+                let outputTools = httpTools
                 let usage = try await runtime.generate(connection: connection, readKey: readKey, messages: messages, tools: tools,
-                    progress: { event in await MainActor.run { if handle?.active == true { progress(event) } } }) { delta in
-                    try await MainActor.run {
+                    progress: { @MainActor event in
+                        if let outputTools {
+                            guard (try? await AIToolHTTPTransport.validateOutput(outputTools)) != nil,
+                                  outputTools.publicationScopeIsCurrent() else { return }
+                        }
+                        if handle?.active == true { progress(event) }
+                    }) { @MainActor delta in
+                        if let outputTools {
+                            try await AIToolHTTPTransport.validateOutput(outputTools)
+                            guard outputTools.publicationScopeIsCurrent() else { throw AIToolHTTPTransport.AuthorizationExpired() }
+                        }
                         guard handle?.active == true else { throw CancellationError() }
                         text(delta)
-                    }
+                }
+                if let httpTools {
+                    try await AIToolHTTPTransport.validateOutput(httpTools)
+                    guard httpTools.publicationScopeIsCurrent() else { throw AIToolHTTPTransport.AuthorizationExpired() }
                 }
                 guard let handle, handle.active else { return }
                 handle.active = false; handle.task = nil; completion(.success(usage))
             } catch {
+                var terminalError = error
+                if let httpTools {
+                    do { try await AIToolHTTPTransport.validateOutput(httpTools) }
+                    catch { terminalError = error }
+                    if !httpTools.publicationScopeIsCurrent() { terminalError = AIToolHTTPTransport.AuthorizationExpired() }
+                }
                 guard let handle, handle.active else { return }
-                handle.active = false; handle.task = nil; completion(.failure(error))
+                handle.active = false; handle.task = nil; completion(.failure(terminalError))
             }
         }
         return handle

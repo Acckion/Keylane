@@ -4,10 +4,12 @@ import KeylaneCore
 import SwiftUI
 
 enum WindowManagementModule {
-    private static let id = "keylane.window-management"
+    static let id = "keylane.window-management"
+    static let permissionKey = "windowManagement.enabled"
+    static let reviewedAuthorization = MacOSReviewedWindowHostAuthorization()
 
     static func make(model: Model) -> LauncherModule {
-        let permission = PermissionFeature("windowManagement.enabled", authorization: .accessibility, observeImmediately: false)
+        let permission = PermissionFeature(permissionKey, authorization: .accessibility, observeImmediately: false)
         let controller = WindowManagementController(model: model, permission: permission)
         let spaceShortcuts = WindowSpaceShortcuts()
         let customUpdates = ViewObservation.changes(controller.$actions)
@@ -18,6 +20,7 @@ enum WindowManagementModule {
         ).eraseToAnyPublisher()
         let coordinateUpdates = ViewObservation.changes(controller.$coordinates)
         var permissionObservation: AnyCancellable?
+        var reviewedAuthorizationObservation: AnyCancellable?
         let back: () -> Void = { [weak model] in model?.pageID = .root }
 
         spaceShortcuts.available = { [weak model] in
@@ -123,12 +126,20 @@ enum WindowManagementModule {
                      providers: [provider], pages: [editor, layout, coordinates], settings: [settings],
                      services: [.init(start: {
                          permission.startObserving()
+                         // No scheduler hop: the AX queue must observe revocation
+                         // before a queued window mutation can execute.
+                         reviewedAuthorizationObservation = permission.$enabled.sink { enabled in
+                             reviewedAuthorization.setEnabled(enabled)
+                         }
                          spaceShortcuts.refresh()
                          permissionObservation = permission.updates.receive(on: DispatchQueue.main).sink {
                              spaceShortcuts.refresh()
                              if !permission.available { controller.cancel() }
                          }
                      }, stop: {
+                         reviewedAuthorization.setEnabled(false)
+                         reviewedAuthorizationObservation?.cancel()
+                         reviewedAuthorizationObservation = nil
                          permissionObservation?.cancel()
                          permissionObservation = nil
                          spaceShortcuts.stop()

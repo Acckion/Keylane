@@ -1,0 +1,45 @@
+interface,status,verification,boundary
+Action.CopyToClipboard,受限接入,ExtensionClipboardContentTests（命名剪贴板）,前台视图、单次有效用户动作与独立收据授权；安装版待验
+Action.Open,受限接入,view-production-b08-open,前台视图、单次有效用户动作与独立收据授权；安装版待验
+Action.OpenInBrowser,受限接入,源码及宿主编译,前台视图、单次有效用户动作与独立收据授权；安装版待验
+Action.OpenWith,受限接入,view-production-b08-open-with,前台视图、单次有效用户动作与独立收据授权；安装版待验
+Action.Paste,受限接入,源码及宿主编译;view-production-b08-paste;view-production-b08-paste-failed,前台视图、单次有效用户动作与独立收据授权；安装版待验；以目标文本和光标变化为成功依据
+Action.ShowInFinder,受限接入,源码及宿主编译,前台视图、单次有效用户动作与独立收据授权；安装版待验
+Action.ToggleQuickLook,受限接入,源码及宿主编译,前台视图、单次有效用户动作与独立收据授权；安装版待验；仅有效的用户选择引用
+Action.Trash,受限接入,view-production-b08-trash;view-production-b08-trash-cancel;view-production-b08-trash-partial,前台视图、单次有效用户动作与独立收据授权；安装版待验；仅有效的用户选择引用；最多八个不同文件；系统报告全批成功才触发回调
+ActionPanel.Item.CopyToClipboard,受限接入,ExtensionClipboardContentTests（命名剪贴板）,前台视图、单次有效用户动作与独立收据授权；安装版待验
+ActionPanel.Item.Open,受限接入,view-production-b08-open,前台视图、单次有效用户动作与独立收据授权；安装版待验
+ActionPanel.Item.OpenInBrowser,受限接入,源码及宿主编译,前台视图、单次有效用户动作与独立收据授权；安装版待验
+ActionPanel.Item.OpenWith,受限接入,view-production-b08-open-with,前台视图、单次有效用户动作与独立收据授权；安装版待验
+ActionPanel.Item.Paste,受限接入,源码及宿主编译;view-production-b08-paste;view-production-b08-paste-failed,前台视图、单次有效用户动作与独立收据授权；安装版待验；以目标文本和光标变化为成功依据
+ActionPanel.Item.ShowInFinder,受限接入,源码及宿主编译,前台视图、单次有效用户动作与独立收据授权；安装版待验
+ActionPanel.Item.ToggleQuickLook,受限接入,源码及宿主编译,前台视图、单次有效用户动作与独立收据授权；安装版待验；仅有效的用户选择引用
+ActionPanel.Item.Trash,受限接入,view-production-b08-trash;view-production-b08-trash-cancel;view-production-b08-trash-partial,前台视图、单次有效用户动作与独立收据授权；安装版待验；仅有效的用户选择引用；最多八个不同文件；系统报告全批成功才触发回调
+Clipboard,受限接入,view-production-b08-read;view-production-b08-no-grant;view-production-b08-history;view-production-b08-history-cancel;view-production-b08-history-no-cap,前台视图、单次有效用户动作与独立收据授权；安装版待验；历史文本与 HTML 需要独立授权和逐次确认；用户启动的无界面命令也可用，后台拒绝
+Clipboard.clear,受限接入,源码及宿主编译,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+Clipboard.copy,受限接入,ExtensionClipboardContentTests（命名剪贴板）,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+Clipboard.paste,受限接入,源码及宿主编译;batch-08-no-view-allowed;batch-08-no-view-background;batch-08-no-view-denied;view-production-b08-paste;view-production-b08-paste-failed,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝；以目标文本和光标变化为成功依据
+Clipboard.read,受限接入,view-production-b08-read;view-production-b08-no-grant;view-production-b08-history;view-production-b08-history-cancel;view-production-b08-history-no-cap;batch-08-no-view-allowed;batch-08-no-view-background;batch-08-no-view-denied,前台视图、单次有效用户动作与独立收据授权；安装版待验；历史文本与 HTML 需要独立授权和逐次确认；用户启动的无界面命令也可用，后台拒绝
+Clipboard.readText,受限接入,view-production-b08-read;view-production-b08-no-grant;view-production-b08-history;view-production-b08-history-cancel;view-production-b08-history-no-cap;batch-08-no-view-allowed;batch-08-no-view-background;batch-08-no-view-denied,前台视图、单次有效用户动作与独立收据授权；安装版待验；历史文本与 HTML 需要独立授权和逐次确认；用户启动的无界面命令也可用，后台拒绝
+CopyToClipboardAction,受限接入,ExtensionClipboardContentTests（命名剪贴板）,前台视图、单次有效用户动作与独立收据授权；安装版待验
+OpenAction,受限接入,view-production-b08-open,前台视图、单次有效用户动作与独立收据授权；安装版待验
+OpenInBrowserAction,受限接入,源码及宿主编译,前台视图、单次有效用户动作与独立收据授权；安装版待验
+OpenWithAction,受限接入,view-production-b08-open-with,前台视图、单次有效用户动作与独立收据授权；安装版待验
+PasteAction,受限接入,源码及宿主编译;view-production-b08-paste;view-production-b08-paste-failed,前台视图、单次有效用户动作与独立收据授权；安装版待验；以目标文本和光标变化为成功依据
+ShowInFinderAction,受限接入,源码及宿主编译,前台视图、单次有效用户动作与独立收据授权；安装版待验
+TrashAction,受限接入,view-production-b08-trash;view-production-b08-trash-cancel;view-production-b08-trash-partial,前台视图、单次有效用户动作与独立收据授权；安装版待验；仅有效的用户选择引用；最多八个不同文件；系统报告全批成功才触发回调
+clearClipboard,受限接入,源码及宿主编译,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+copyTextToClipboard,受限接入,ExtensionClipboardContentTests（命名剪贴板）,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+getApplications,受限接入,源码及宿主编译;batch-08-no-view-allowed;batch-08-no-view-background;batch-08-no-view-denied,前台视图、单次有效用户动作与独立收据授权；安装版待验；无参合并运行中及已索引应用，最多 32 项；用户启动的无界面命令也可用，后台拒绝
+getDefaultApplication,受限接入,源码及宿主编译,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+getFrontmostApplication,受限接入,源码及宿主编译,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+getSelectedFinderItems,受限接入,源码及宿主编译;batch-08-no-view-allowed;batch-08-no-view-background;batch-08-no-view-denied,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+getSelectedText,受限接入,源码及宿主编译,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+open,受限接入,源码及宿主编译;batch-08-no-view-allowed;batch-08-no-view-background;batch-08-no-view-denied,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+pasteText,受限接入,源码及宿主编译;view-production-b08-paste;view-production-b08-paste-failed,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝；以目标文本和光标变化为成功依据
+showInFinder,受限接入,view-production-b08-submit;view-production-b08-forged;view-production-b08-foreign,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+trash,受限接入,view-production-b08-trash;view-production-b08-trash-cancel;view-production-b08-trash-partial;batch-08-no-view-allowed;batch-08-no-view-background;batch-08-no-view-denied,前台视图、单次有效用户动作与独立收据授权；安装版待验；仅有效的用户选择引用；最多八个不同文件；系统报告全批成功才触发回调；用户启动的无界面命令也可用，后台拒绝
+Form.FilePicker,受限接入,view-production-b08-submit;view-production-b08-no-grant;MacOSReviewedFileSelectionTests,合成提交已验；原生选择面板实机待验
+node:fs/promises.readFile,受限接入,view-production-b08-read-file;MacOSReviewedFileSelectionTests,临时引用和普通文件；8 KiB；只读
+__keylanePreviewSelectedFile,Keylane 扩展接口,batch-08-no-view-file-ui-accepted;batch-08-no-view-file-ui-cancelled;batch-08-no-view-file-ui-revoked,仅前台无界面命令；当次选择引用；预览关闭后完成；安装版待验
+__keylaneOpenSelectedFileWith,Keylane 扩展接口,batch-08-no-view-file-ui-accepted;batch-08-no-view-file-ui-cancelled;batch-08-no-view-file-ui-revoked,仅前台无界面命令；当次选择引用；系统确认成功后回执；安装版待验

@@ -47,6 +47,14 @@ enum SnippetsModule {
 
     static let createCommandID = Command.create.id
 
+    @MainActor static func presentExtensionDraft(_ draft: Snippet, returningTo page: PageID, model: Model) -> Bool {
+        guard let registry = model.launcherModules, registry.isRegisteredCommandEnabled(createCommandID),
+              registry.page(editID) != nil else { return false }
+        model.snippets.edit(draft, returningTo: page)
+        model.openPage(editID, origin: .menu)
+        return model.pageID == editID
+    }
+
     static func make(model: Model) -> LauncherModule {
         let snippets = model.snippets
         snippets.clipboard = model.clipboard
@@ -131,7 +139,14 @@ enum SnippetsModule {
                 guard let model else { return AnyView(EmptyView()) }
                 return AnyView(SnippetEditor(controller: snippets, model: model))
             },
+            leave: snippets.leaveEditor,
             parent: listID,
+            back: { [weak model] in
+                guard let model else { return }
+                let origin = snippets.extensionDraftReturnPage ?? listID
+                if model.launcherModules?.page(origin) != nil { model.pageID = origin }
+                else { model.pageID = .root }
+            },
             submit: save, returnBindings: .init(primary: .command), primaryTitle: { "保存片段" },
             badgeTitle: { snippets.entries.contains { $0.id == snippets.draft.id } ? "编辑文字片段" : "创建文字片段" }
         )

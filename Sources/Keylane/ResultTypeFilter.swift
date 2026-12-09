@@ -12,6 +12,7 @@ struct ResultFilterOption: Identifiable {
     var artwork: NSImage? = nil
     var destructive = false
     var keywords: [String] = []
+    var sectionTitle: String? = nil
     static let clipboard: [Self] = [
         .init(id: "all", title: "全部类型", symbol: "list.bullet"),
         .init(id: "text", title: "仅文字", symbol: "textformat"),
@@ -43,15 +44,18 @@ struct ResultTypeFilter: View {
     var searchPlaceholder = "搜索类型…"
     var emptyTitle = "没有匹配类型"
     var shortcut: KeyEquivalent? = nil
+    var filtersLocally = true
+    var showsProgress = false
+    var onQueryChanged: ((String) -> Void)? = nil
     @State private var query = ""
     private var current: ResultFilterOption { options.first { $0.id == selection } ?? ResultFilterOption(id: "all", title: "全部类型", symbol: "list.bullet") }
-    private var matches: [ResultFilterOption] { ResultFilterPanel.matches(options, query: query) }
+    private var matches: [ResultFilterOption] { filtersLocally ? ResultFilterPanel.matches(options, query: query) : options }
     var body: some View {
         ZStack(alignment: .topTrailing) {
             if open {
                 ResultFilterPanel(selection: selection, options: matches, query: $query,
                                   searchPlaceholder: searchPlaceholder, emptyTitle: emptyTitle, navigation: navigation,
-                                  choose: { open = false; selection = $0.id }, dismiss: { open = false })
+                                  showsProgress: showsProgress, choose: { open = false; selection = $0.id }, dismiss: { open = false })
                     .transition(.opacity)
             } else {
                 LauncherHeaderMenuButton(title: current.title, symbol: current.symbol, width: width,
@@ -62,6 +66,7 @@ struct ResultTypeFilter: View {
         .frame(width: open ? 220 : width,
                height: open ? 62 + CGFloat(min(8, max(1, matches.count))) * 43 : VisualStyle.launcherControlDiameter,
                alignment: .topTrailing)
+        .onChange(of: query) { _, query in onQueryChanged?(query) }
         .modifier(LauncherMenuSurface(open: open))
         .background {
             if let shortcut {
@@ -119,6 +124,7 @@ struct ResultFilterPanel: View {
     var navigation = "arrows"
     var width: CGFloat = 220
     var maximumVisibleRows = 8
+    var showsProgress = false
     let choose: (ResultFilterOption) -> Void
     let dismiss: () -> Void
     @State private var highlighted = 0
@@ -147,9 +153,15 @@ struct ResultFilterPanel: View {
                         if let first = options.first { proxy.scrollTo(first.id, anchor: .top) }
                     }
                 Divider()
+                if showsProgress { ProgressView().controlSize(.small).padding(.top, 4) }
                 ScrollView {
                     LazyVStack(spacing: 3) {
                         ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
+                            if let section = option.sectionTitle, index == 0 || options[index - 1].sectionTitle != section {
+                                Text(section).font(VisualStyle.sectionText).foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
                             LauncherMenuRow(title: option.title, symbol: option.symbol, selected: highlighted == index,
                                             style: .filter, destructive: option.destructive, artwork: option.artwork, iconPath: option.iconPath,
                                             activate: { activate(option) }, highlight: { highlighted = index }) {

@@ -189,9 +189,14 @@ package struct BrowserBookmarkCatalog: Sendable {
 
     private mutating func record(_ error: Error, browser: BookmarkBrowser) {
         if Self.isMissing(error) { return }
+        // FileHandle can wrap a read denial in a Foundation error (including
+        // fileWriteNoPermission). Use its underlying POSIX cause when present.
+        func isDenied(_ error: NSError) -> Bool {
+            (error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoPermissionError)
+                || (error.domain == NSPOSIXErrorDomain && [Int(EACCES), Int(EPERM)].contains(error.code))
+        }
         let error = error as NSError
-        let denied = (error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoPermissionError)
-            || (error.domain == NSPOSIXErrorDomain && [Int(EACCES), Int(EPERM)].contains(error.code))
+        let denied = isDenied(error) || (error.userInfo[NSUnderlyingErrorKey] as? NSError).map(isDenied) == true
         if issues[browser] != .permission { issues[browser] = denied ? .permission : .unreadable }
     }
 

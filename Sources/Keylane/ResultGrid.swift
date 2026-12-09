@@ -5,6 +5,9 @@ struct ResultGridSection<Item: Identifiable>: Identifiable {
     let id: String
     let title: String
     let items: [Item]
+    var columns: Int? = nil
+    var inset: CGFloat? = nil
+    var aspectRatio: CGFloat? = nil
 }
 
 /// Includes the section so an item can appear in both Recents and a category.
@@ -23,6 +26,22 @@ struct ResultGridSelection<ItemID: Hashable>: Hashable {
 
     func moving<Item>(_ delta: Int, vertical: Bool, columns: Int, in sections: [ResultGridSection<Item>]) -> Self
     where Item.ID == ItemID {
+        if vertical, sections.contains(where: { $0.columns != nil }),
+           let group = sections.firstIndex(where: { $0.id == sectionID }),
+           let item = sections[group].items.firstIndex(where: { $0.id == itemID }) {
+            let visualRows = sections.enumerated().flatMap { offset, section -> [(group: Int, start: Int, count: Int)] in
+                let width = max(1, section.columns ?? columns)
+                return stride(from: 0, to: section.items.count, by: width)
+                    .map { (offset, $0, min(width, section.items.count - $0)) }
+            }
+            if let row = visualRows.firstIndex(where: { $0.group == group && ($0.start..<($0.start + $0.count)).contains(item) }),
+               visualRows.indices.contains(row + delta) {
+                let target = visualRows[row + delta]
+                let index = target.start + min(item - visualRows[row].start, target.count - 1)
+                return Self(sectionID: sections[target.group].id, itemID: sections[target.group].items[index].id)
+            }
+            return self
+        }
         guard let section = sections.firstIndex(where: { $0.id == sectionID }),
               let item = sections[section].items.firstIndex(where: { $0.id == itemID }),
               let target = NavigationBounds.moveGrid(section: section, item: item, by: delta,
@@ -41,6 +60,8 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
     var columnCount = 8
     var showsCounts = true
     var contentInset: CGFloat = 8
+    var tileAspectRatio: CGFloat = 1
+    var reachedEnd: ((Item) -> Void)? = nil
     var caption: ((Item) -> String)? = nil
     let itemTitle: (Item) -> String
     var activate: ((Item) -> Void)? = nil
@@ -51,8 +72,6 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
 
     var body: some View {
         let visibleSections = sections.filter { !$0.items.isEmpty }
-        let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: spacing),
-                            count: max(1, columnCount))
         ScrollViewReader { proxy in
             ResultListScrollView {
                 if visibleSections.isEmpty {
@@ -60,7 +79,7 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
                 }
                 ForEach(visibleSections) { section in
                     VStack(alignment: .leading, spacing: spacing) {
-                        HStack(spacing: 10) {
+                        if !section.title.isEmpty || showsCounts { HStack(spacing: 10) {
                             Text(section.title)
                             if showsCounts {
                                 Text(section.items.count.formatted())
@@ -70,13 +89,15 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
                         }
                         .font(VisualStyle.sectionText)
                         .foregroundStyle(.secondary)
-                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityAddTraits(.isHeader) }
 
+                        let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: spacing),
+                                            count: max(1, section.columns ?? columnCount))
                         LazyVGrid(columns: columns, spacing: spacing) {
                             ForEach(section.items) { item in
                                 let id = ResultGridSelection(sectionID: section.id, itemID: item.id)
                                 VStack(alignment: .leading, spacing: 7) {
-                                    ResultGridTile(selected: selection == id, inset: contentInset) {
+                                    ResultGridTile(selected: selection == id, inset: section.inset ?? contentInset, aspectRatio: section.aspectRatio ?? tileAspectRatio) {
                                         if selection != id { selection = id }
                                         activate?(item)
                                     } content: {
@@ -90,6 +111,11 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
                                 }
                                 .help(itemTitle(item))
                                 .id(id)
+                                .onAppear {
+                                    if section.id == visibleSections.last?.id, item.id == section.items.last?.id {
+                                        reachedEnd?(item)
+                                    }
+                                }
                             }
                         }
                     }
@@ -109,6 +135,7 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
 private struct ResultGridTile<Content: View>: View {
     let selected: Bool
     let inset: CGFloat
+    let aspectRatio: CGFloat
     let action: () -> Void
     @ViewBuilder let content: () -> Content
     @State private var hovered = false
@@ -117,7 +144,7 @@ private struct ResultGridTile<Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: 11)
         Button(action: action) {
             Color.clear
-                .aspectRatio(1, contentMode: .fit)
+                .aspectRatio(aspectRatio, contentMode: .fit)
                 .overlay { content().padding(inset) }
                 .background(.primary.opacity(selected ? 0.14 : hovered ? 0.10 : 0.05), in: shape)
                 .clipShape(shape)

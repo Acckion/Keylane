@@ -181,6 +181,54 @@ final class BrowserBookmarkTests: XCTestCase {
         XCTAssertEqual(Set(selection.results.map(\.id)).count, 2)
     }
 
+    func testSameTitleDifferentURLsSurviveRefreshAndReopenWithoutSwappingTargets() throws {
+        let root = try temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = leaf("Same").merging(["url": "https://example.com/first"]) { _, value in value }
+        let second = leaf("Same").merging(["url": "https://example.com/second"]) { _, value in value }
+        try writeChromium([first, second], in: root)
+        var selection = BrowserBookmarkSelection()
+        selection.replace(with: BrowserBookmarkCatalog.load(library: root).search("Same"), reset: true)
+        let target = try XCTUnwrap(selection.results.last)
+        XCTAssertEqual(target.url.absoluteString, "https://example.com/second")
+        XCTAssertEqual(Set(selection.results.map(\.id)).count, 2)
+        selection.select(target.id)
+
+        try writeChromium([second, first], in: root)
+        let refreshed = BrowserBookmarkCatalog.load(library: root).search("Same")
+        XCTAssertEqual(refreshed.first?.id, target.id, "The selected row moved with the source reorder")
+        selection.replace(with: refreshed, reset: false)
+        XCTAssertEqual(selection.target()?.url, target.url)
+        XCTAssertEqual(selection.target(expectedID: target.id)?.url, target.url)
+
+        // A new page visit loads the catalog again; it should keep stable
+        // identities without carrying the previous page's selection state.
+        var reopened = BrowserBookmarkSelection()
+        reopened.replace(with: BrowserBookmarkCatalog.load(library: root).search("Same"), reset: true)
+        XCTAssertEqual(Set(reopened.results.map(\.id)), Set(refreshed.map(\.id)))
+        reopened.select(target.id)
+        XCTAssertEqual(reopened.target()?.url, target.url)
+    }
+
+    func testDeniedSyntheticSafariSourceKeepsChromeReadable() throws {
+        guard getuid() != 0 else { throw XCTSkip("A root process can read a mode-zero file") }
+        let root = try temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = "Safari/Bookmarks.plist"
+        let url = root.appendingPathComponent(path)
+        let safari = ["Children": [["WebBookmarkType": "WebBookmarkTypeLeaf",
+                                    "URLString": "https://example.org/safari"]]]
+        try write(PropertyListSerialization.data(fromPropertyList: safari, format: .binary, options: 0), to: path, in: root)
+        try writeChromium([leaf("Chrome")], in: root)
+        XCTAssertEqual(BrowserBookmarkCatalog.load(library: root).search("").count, 2)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        let catalog = BrowserBookmarkCatalog.load(library: root)
+        XCTAssertEqual(catalog.issues, [.safari: .permission])
+        XCTAssertEqual(catalog.search("").map(\.title), ["Chrome"])
+        XCTAssertTrue(catalog.search("", browser: .safari).isEmpty)
+    }
+
     private func leaf(_ title: String, guid: String = UUID().uuidString) -> [String: String] {
         ["type": "url", "guid": guid, "name": title, "url": "https://example.com/" + title]
     }
