@@ -152,10 +152,6 @@ def check_views(helper, bundles):
         assert view.frame["markdown"] == "#Details" and view.frame["depth"] == 1
         view.action("Pop Back")
         assert view.frame["depth"] == 0 and view.frame["pageID"] == root
-    with View(helper, bundles["preferences"], capabilities=[*basic, "preferences.read"],
-              preferences={"name": "Fixture Name"}) as view:
-        rows = {row["title"]: row.get("subtitle") for row in view.rows}
-        assert rows.get("name") == "Fixture Name" and "(not defined)" in rows.values(), rows
     with View(helper, bundles["form"], capabilities=[*basic, "feedback.toast"]) as view:
         fields = lambda: {field.get("id") for field in view.frame["form"]["fields"]}
         assert {"nameField", "birthDate", "password", "gender", "hobbies"} <= fields()
@@ -165,11 +161,20 @@ def check_views(helper, bundles):
         submit, = view.frame["actions"]
         view.send({"event": {"kind": "formSubmit", "actionID": submit["id"], "values": {"nameField": "Synthetic"}}})
         assert view.frame["toast"]["title"] == "Submitted form"
+    print("PASS official Markdown, React state, navigation and form")
+
+
+def check_preference_views(helper, bundles):
+    basic = ["view.render"]
+    with View(helper, bundles["preferences"], capabilities=[*basic, "preferences.read"],
+              preferences={"name": "Fixture Name"}) as view:
+        rows = {row["title"]: row.get("subtitle") for row in view.rows}
+        assert rows.get("name") == "Fixture Name" and "(not defined)" in rows.values(), rows
     with View(helper, bundles["app-picker"], capabilities=[*basic, "preferences.read"],
               preferences={"openWithRequired": {"path": "/Applications/Fixture.app", "bundleId": "example.fixture"}}) as view:
         assert [row["title"] for row in view.rows] == ["Open https://raycast.com"]
         assert [action["title"] for action in view.frame["actions"]] == ['Open In "/Applications/Fixture.app"']
-    print("PASS official markdown, React state, navigation, preference and App Picker projection, form behavior")
+    print("PASS official preference and App Picker projection")
 
 
 def check_javascript(helper, source):
@@ -266,13 +271,25 @@ def check_typeahead(helper, source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ("products", "sources", "compiler", "react"):
-        parser.add_argument("--" + flag, type=Path, required=True)
+    parser.add_argument("--products", type=Path, required=True)
+    for flag in ("sources", "compiler", "react", "sealed-directory"):
+        parser.add_argument("--" + flag, type=Path)
     args = parser.parse_args()
+    helper = str(args.products.resolve() / "keylane-extension-run")
+    if args.sealed_directory:
+        if args.sources or args.compiler or args.react:
+            parser.error("--sealed-directory is separate from source staging")
+        names = ("markdown", "state", "navigation", "form", "javascript")
+        bundles = {name: (args.sealed_directory / (name + ".js")).read_text() for name in names}
+        check_views(helper, bundles)
+        check_javascript(helper, bundles["javascript"])
+        return
+    if not (args.sources and args.compiler and args.react):
+        parser.error("supply --sources, --compiler and --react, or --sealed-directory")
     with tempfile.TemporaryDirectory(prefix="keylane-api-examples-") as directory:
         bundles = build(args, Path(directory))
-        helper = str(args.products.resolve() / "keylane-extension-run")
         check_views(helper, bundles)
+        check_preference_views(helper, bundles)
         check_javascript(helper, bundles["javascript"])
         check_script(helper, bundles["script"])
         check_fixture_views(helper, bundles)

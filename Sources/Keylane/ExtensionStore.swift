@@ -35,6 +35,45 @@ final class ExtensionStoreController: ObservableObject {
     @Published var configuring = false
     @Published var configurationError: String?
     @Published var canReplaceIncompatibleProfile = false
+    static let developerModeKey = "extensionStore.developerToolsEnabled"
+    @Published private(set) var developerMode = UserDefaults.standard.bool(forKey: developerModeKey)
+    @Published private(set) var developerDiagnostic: String?
+    var developerExamples: RaycastStoreInstallation? { installed[MacOSReviewedDeveloperExamples.slug] }
+    var developerBusy: Bool { pendingInstallations.contains(MacOSReviewedDeveloperExamples.slug) }
+
+    @MainActor func setDeveloperMode(_ enabled: Bool) async {
+        guard !developerBusy, enabled != developerMode else { return }
+        if let receipt = developerExamples, receipt.enabled != enabled {
+            await mutate(receipt.source, operation: .toggle(enabled))
+            guard developerExamples?.enabled == enabled else { return }
+        }
+        developerMode = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.developerModeKey)
+    }
+
+    @MainActor func importDeveloperExamples() async {
+        guard developerMode, backendReady, developerExamples == nil else { return }
+        await mutate(MacOSReviewedDeveloperExamples.source, operation: .installDeveloperExamples)
+    }
+
+    @MainActor func removeDeveloperExamples() async {
+        guard let receipt = developerExamples else { return }
+        await mutate(receipt.source, operation: .uninstall)
+    }
+
+    @MainActor func inspectDeveloperExamples() async {
+        guard let backend, let receipt = developerExamples, receipt.enabled else {
+            developerDiagnostic = !backendReady ? "扩展运行环境尚未配置。" : "API Examples 尚未导入或未启用。"
+            return
+        }
+        var ready = 0
+        for command in receipt.manifest.commands {
+            if (try? await backend.launchReadiness(installationID: receipt.id, commandID: command.id)) == .ready { ready += 1 }
+        }
+        guard isCurrent(receipt) else { return }
+        developerDiagnostic = "\(ready) / \(receipt.manifest.commands.count) 条示例命令可运行。"
+    }
+
     private let runtimeConfiguration = Bundle.main.url(
         forResource: "ExtensionBuild", withExtension: "json"
     ).flatMap { try? Data(contentsOf: $0) }.flatMap {
@@ -446,13 +485,14 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     private enum Mutation {
-        case install, reviewedUpdate(RaycastStoreInstallation), toggle(Bool), uninstall, reconcile
+        case install, installDeveloperExamples, reviewedUpdate(RaycastStoreInstallation), toggle(Bool), uninstall, reconcile
         case toggleCommand(RaycastStoreInstallation, String, Bool)
     }
 
     @MainActor private func mutate(_ source: RaycastStoreSource, operation: Mutation) async {
         guard pendingInstallations.insert(source.slug).inserted else { return }
         defer { pendingInstallations.remove(source.slug) }
+        if source == MacOSReviewedDeveloperExamples.source { developerDiagnostic = nil }
         let previousID = installed[source.slug]?.id
         presentation.invalidateReadiness(installationID: previousID, slug: source.slug)
         presentation.installationMessages[source.slug] = "正在处理…"
@@ -460,6 +500,11 @@ final class ExtensionStoreController: ObservableObject {
             switch operation {
             case .install:
                 guard case .reviewed = catalogAdmission(source) else {
+                    throw RaycastStoreInstaller.Failure.noRunnableCommands
+                }
+                _ = try await installer.prepareAndInstall(source)
+            case .installDeveloperExamples:
+                guard developerMode, source == MacOSReviewedDeveloperExamples.source else {
                     throw RaycastStoreInstaller.Failure.noRunnableCommands
                 }
                 _ = try await installer.prepareAndInstall(source)
@@ -665,6 +710,7 @@ final class ExtensionStoreController: ObservableObject {
         let names = category == "__installed" ? installed.keys.sorted()
             : Set((index?.slugs ?? []) + installed.keys + reviewed).sorted()
         return names.filter { slug in
+            guard slug != MacOSReviewedDeveloperExamples.slug else { return false }
             let info = metadata[slug]
             guard matchesCategory(slug) else { return false }
             guard !query.isEmpty else { return true }
@@ -955,18 +1001,7 @@ private struct ExtensionStoreView: View {
             else { directory }
         }
         .task(id: store.refresh) { if !showsDetail { await store.restoreInstalled(); await store.loadDirectory() } }
-        .alert(store.canReplaceIncompatibleProfile ? "重新配置扩展运行？" : "启用扩展运行？",
-               isPresented: $confirmsSetup) {
-            Button("取消", role: .cancel) {}
-            Button(store.canReplaceIncompatibleProfile ? "创建新配置" : "启用") {
-                (NSApp.delegate as? Delegate)?.connectInstalledMacOSExtensions(
-                    createIfMissing: true, replaceIncompatibleProfile: store.canReplaceIncompatibleProfile)
-            }
-        } message: {
-            Text(store.canReplaceIncompatibleProfile
-                 ? "旧配置和已安装扩展数据会保留。新配置起初为空，需要重新安装要用的扩展。"
-                 : "Keylane 将在此 Mac 创建扩展运行配置。安装扩展时会下载并构建所选版本。")
-        }
+        .extensionRuntimeSetupConfirmation(store: store, isPresented: $confirmsSetup)
     }
 
     @ViewBuilder private var runtimeSetup: some View {
@@ -1262,6 +1297,22 @@ private struct StoreMedia: View {
                   ] as CFDictionary), !Task.isCancelled else { return }
             Self.thumbnails.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
             thumbnail = image
+        }
+    }
+}
+
+extension View {
+    func extensionRuntimeSetupConfirmation(store: ExtensionStoreController, isPresented: Binding<Bool>) -> some View {
+        alert(store.canReplaceIncompatibleProfile ? "重新配置扩展运行？" : "启用扩展运行？", isPresented: isPresented) {
+            Button("取消", role: .cancel) {}
+            Button(store.canReplaceIncompatibleProfile ? "创建新配置" : "启用") {
+                (NSApp.delegate as? Delegate)?.connectInstalledMacOSExtensions(
+                    createIfMissing: true, replaceIncompatibleProfile: store.canReplaceIncompatibleProfile)
+            }
+        } message: {
+            Text(store.canReplaceIncompatibleProfile
+                 ? "旧配置和已安装扩展数据会保留。新配置起初为空，需要重新安装要用的扩展。"
+                 : "Keylane 将在此 Mac 创建扩展运行配置。安装扩展时会下载并构建所选版本。")
         }
     }
 }

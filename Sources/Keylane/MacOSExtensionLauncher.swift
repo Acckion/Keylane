@@ -255,6 +255,9 @@ extension Delegate {
     func module() async -> LauncherModule? {
         guard let model = delegate?.model else { return nil }
         let settingsID = ExtensionStoreController.settingsID(installation.id)
+        let developerExample = installation.source == MacOSReviewedDeveloperExamples.source
+        let store = model.extensionStore
+        let available = { [weak store] in !developerExample || store?.developerMode == true }
         var commands: [LauncherModule.Command] = []
         var pages: [LauncherPage] = []
         var menus: [MacOSExtensionMenuBarCommand] = []
@@ -285,8 +288,8 @@ extension Delegate {
                 let names = reviewed?.argumentNames ?? []
                 commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
                     detail: command.description ?? installation.manifest.title, symbol: "puzzlepiece.extension",
-                    keywords: command.keywords, settingsPage: settingsID), metadataSubtitle: subtitle,
-                    acceptsFallbackQuery: true, fallbackExecute: { query in
+                    keywords: command.keywords, settingsPage: settingsID), metadataSubtitle: subtitle, available: available,
+                    acceptsFallbackQuery: !developerExample, fallbackExecute: developerExample ? nil : { query in
                         let input = MacOSReviewedCommandLifecycle.Input(fallbackText: query)
                         guard input.valid else { return false }
                         MacOSExtensionInvocation.$input.withValue(input) { view.open(origin: .search) }
@@ -304,12 +307,12 @@ extension Delegate {
             guard command.mode == .noView else { continue }
             let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: command.id)
             let inputs = reviewed?.argumentNames ?? []
-            let allowsFallbackInput = inputs.count <= 1 && reviewed?.argumentChoices.isEmpty != false
+            let allowsFallbackInput = !developerExample && inputs.count <= 1 && reviewed?.argumentChoices.isEmpty != false
             commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
                 detail: command.description ?? installation.manifest.title, symbol: "puzzlepiece.extension",
                 keywords: command.keywords, settingsPage: settingsID), metadataSubtitle: subtitle,
                 settingsEnabled: installation.canOptIn(command) ? model.extensionStore.defaultOffBinding(installation, command: command) : nil,
-                acceptsFallbackQuery: allowsFallbackInput && !command.disabledByDefault,
+                available: available, acceptsFallbackQuery: allowsFallbackInput && !command.disabledByDefault,
                 fallbackExecute: !allowsFallbackInput || command.disabledByDefault ? nil : { query in
                     let input = MacOSReviewedCommandLifecycle.Input(fallbackText: query)
                     guard input.valid, inputs.isEmpty || query.utf8.count <= 256 else { return false }
@@ -331,7 +334,8 @@ extension Delegate {
                              stop: { self.stopRefresh(); menus.forEach { $0.stop() } })],
             searchUpdates: delegate.map { delegate in
                 let id = installation.id
-                return [delegate.model.extensionStore.metadataUpdates.filter { $0 == id }.map { _ in () }.eraseToAnyPublisher()]
+                let metadata = delegate.model.extensionStore.metadataUpdates.filter { $0 == id }.map { _ in () }.eraseToAnyPublisher()
+                return developerExample ? [metadata, store.$developerMode.dropFirst().map { _ in () }.eraseToAnyPublisher()] : [metadata]
             } ?? [],
             registration: .init(isPresent: { true }, updates: Empty<Void, Never>().eraseToAnyPublisher(),
                                 isEnabled: { self.installation.enabled }, generation: { self.installation.generation }))

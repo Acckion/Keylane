@@ -51,13 +51,29 @@ import Foundation
         let tools = URL(fileURLWithPath: args[3], isDirectory: true)
         let output = URL(fileURLWithPath: args[4], isDirectory: true)
         let read: (URL) throws -> Data = { try Data(contentsOf: $0) }
-        let revision = slug == MacOSReviewedJSONFormat.slug ? MacOSReviewedJSONFormat.revision : MacOSReviewedBatch18.revision
+        let developer = slug == MacOSReviewedDeveloperExamples.slug
+        let revision = developer ? MacOSReviewedDeveloperExamples.revision :
+            (slug == MacOSReviewedJSONFormat.slug ? MacOSReviewedJSONFormat.revision : MacOSReviewedBatch18.revision)
         let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: revision, slugs: [slug]))
-        let snapshot = try MacOSReviewedRaycastCommand.snapshot(for: source)
-        let files = try Dictionary(uniqueKeysWithValues: snapshot.files.map {
-            ($0.path, try read(root.appendingPathComponent(slug).appendingPathComponent($0.path)))
-        })
-        let package = try RaycastStoreSourcePackage(snapshot: snapshot, files: files)
+        let package: RaycastStoreSourcePackage
+        if developer {
+            var reviewedFiles = try Dictionary(uniqueKeysWithValues: MacOSReviewedDeveloperExamples.assets.map {
+                ($0.path, try read(root.appendingPathComponent(slug).appendingPathComponent($0.path)))
+            })
+            package = try MacOSReviewedDeveloperExamples.package(reviewedFiles)
+            reviewedFiles["src/markdown.tsx"]?.append(0)
+            do {
+                _ = try MacOSReviewedDeveloperExamples.package(reviewedFiles)
+                fatalError("Modified developer fixture was accepted")
+            } catch RaycastStoreSourcePackage.Failure.integrityFailure("src/markdown.tsx") {}
+        } else {
+            let snapshot = try MacOSReviewedRaycastCommand.snapshot(for: source)
+            let files = try Dictionary(uniqueKeysWithValues: snapshot.files.map {
+                ($0.path, try read(root.appendingPathComponent(slug).appendingPathComponent($0.path)))
+            })
+            package = try RaycastStoreSourcePackage(snapshot: snapshot, files: files)
+        }
+        let files = package.files
         let versions = MacOSBuildProfile.qualifiedRuntimeSDKVersions
         let selection = try RaycastStoreBuildDependencies(source: package, supportedRuntimeAPIVersions: versions, target: .macOSArm64)
         let staging = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source, target: .macOSArm64, selection: selection)
@@ -71,6 +87,10 @@ import Foundation
         let grants = Dictionary(uniqueKeysWithValues: MacOSReviewedRaycastCommand.commands(for: source).map { ($0.commandID, $0.capabilities) })
         let expected: Set<String>
         switch slug {
+        case MacOSReviewedDeveloperExamples.slug:
+            expected = ["markdown", "state", "navigation", "form", "javascript"]
+            precondition(Set(staging.archives.map(\.name)) == ["react", "react-reconciler", "scheduler"])
+            precondition(Set(grants.values.flatMap { $0 }) == ["view.render", "feedback.toast"])
         case MacOSReviewedBatch18.dice: expected = ["toss-coin", "throw-dice", "throw-custom-dice"]
         case MacOSReviewedBatch19.base64:
             expected = ["encode", "decode"]
@@ -144,7 +164,7 @@ import Foundation
         precondition(Set(manifest.commands.map(\.name)) == expected)
         precondition(manifest.commands.allSatisfy { MacOSExtensionRunAdmission.supports(command: $0, manifest: manifest, capabilities: grants[$0.id] ?? []) })
         precondition(RaycastStorePresentationState.catalogAdmission(source: source, supportsMacOS: true) ==
-            .reviewed(commands: expected.count, tools: 0))
+            (developer ? .browseOnly : .reviewed(commands: expected.count, tools: 0)))
         let unreviewed = try RaycastStoreSource(slug: slug, catalog: .init(revision: String(repeating: "f", count: 40), slugs: [slug]))
         precondition(RaycastStorePresentationState.catalogAdmission(source: unreviewed, supportsMacOS: true) == .browseOnly)
         let builder = tools.appendingPathComponent("keylane-extension-build")
@@ -214,7 +234,7 @@ import Foundation
             try predecessor.initializeNewRegistry(observedRegistryDigest: nil)
             registryAnchor = predecessor
         } else {
-            registryAnchor = anchor ?? ([MacOSReviewedJSONFormat.slug, MacOSReviewedBatch18.dice].contains(slug) ? Anchor() : nil)
+            registryAnchor = anchor ?? ([MacOSReviewedJSONFormat.slug, MacOSReviewedBatch18.dice, MacOSReviewedDeveloperExamples.slug].contains(slug) ? Anchor() : nil)
         }
         let registry = try RaycastStoreDiskRegistry(root: registryRoot, trust: Trust(seal: seal), anchor: registryAnchor)
         let installed: RaycastStoreInstallation
@@ -461,7 +481,17 @@ import Foundation
             let url = output.appendingPathComponent(command.name + ".js")
             try opened.bytes.write(to: url)
         }
-        _ = try await activeRegistry.setEnabled(installationID: installed.id, expectedGeneration: installed.generation, enabled: false)
+        let disabled = try await activeRegistry.setEnabled(installationID: installed.id, expectedGeneration: installed.generation, enabled: false)
+        if developer {
+            let reopened = try RaycastStoreDiskRegistry(root: registryRoot, trust: Trust(seal: activeSeal), anchor: registryAnchor)
+            let recovered = try await reopened.installations()
+            precondition(recovered.count == 1 && recovered[0].id == installed.id && !recovered[0].enabled)
+            let on = try await reopened.setEnabled(installationID: installed.id, expectedGeneration: disabled.generation, enabled: true)
+            precondition(on.enabled && on.generation > installed.generation)
+            try await reopened.uninstall(installationID: installed.id, expectedGeneration: on.generation)
+            let remaining = try await reopened.installations()
+            precondition(remaining.isEmpty)
+        }
         do {
             _ = try await activeRegistry.validate(installationID: installed.id, generation: installed.generation,
                 commandID: installed.manifest.commands[0].id, capabilities: [])

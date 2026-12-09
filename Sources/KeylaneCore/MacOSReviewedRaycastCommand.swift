@@ -158,10 +158,12 @@ package enum MacOSReviewedRaycastCommand {
     package static let argument = entries[0].argument!
 
     private static let bySlug = Dictionary(grouping: entries, by: \.slug)
-    private static let byCommandID = Dictionary(uniqueKeysWithValues: entries.map { ($0.commandID, $0) })
+    private static let byCommandID = Dictionary(uniqueKeysWithValues: (entries + MacOSReviewedDeveloperExamples.entries)
+        .map { ($0.commandID, $0) })
 
     static func commands(for source: RaycastStoreSource) -> [Entry] {
-        bySlug[source.slug, default: []].filter { $0.revision == source.revision }
+        if source == MacOSReviewedDeveloperExamples.source { return MacOSReviewedDeveloperExamples.entries }
+        return bySlug[source.slug, default: []].filter { $0.revision == source.revision }
     }
 
     package static func entry(for source: RaycastStoreSource) -> Entry? {
@@ -496,6 +498,9 @@ package enum MacOSReviewedRaycastCommand {
               var object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let commands = object["commands"] as? [[String: Any]] else {
             throw RaycastStoreArtifactSeal.Failure.recipe
+        }
+        if source == MacOSReviewedDeveloperExamples.source, data != MacOSReviewedDeveloperExamples.manifest {
+            throw RaycastStoreArtifactSeal.Failure.integrity
         }
         var preferences = object["preferences"] as? [[String: Any]] ?? []
         var reviewedIDs = Set(reviewed.map(\.commandID))

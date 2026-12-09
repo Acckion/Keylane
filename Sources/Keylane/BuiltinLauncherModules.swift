@@ -12,7 +12,7 @@ enum BuiltinLauncherModules {
                        QuicklinksModule.make(model: model), BrowserBookmarksModule.make(model: model), CalculatorLauncherModule.make(model: model).withAITools(AIBuiltinTools.calculator), SystemActionsModule.make(model: model), CalendarLauncherModule.make(model: model).withAITools(AIBuiltinTools.calendar(model)).withAIContexts([BuiltinAIContexts.calendar(model)]),
                        ScriptCommandsModule.make(model: model), AppUtilitiesModule.make(model: model), SnippetsModule.make(model: model), WindowManagementModule.make(model: model), DropShelfModule.make(model: model), FocusModule.make(model: model), DownloadsModule.make(model: model)]
             + NavigationLauncherModules.make(model: model) + UtilityLauncherModules.make(model: model)
-            + MacOSLauncherSafariPreview.make(model: model)
+            + MacOSLauncherSafariPreview.make(model: model) + [ExtensionDeveloperModule.make(model: model)]
         return modules.enumerated().map { index, module in
             guard module.canDisable, module.settings.isEmpty else {
                 return module

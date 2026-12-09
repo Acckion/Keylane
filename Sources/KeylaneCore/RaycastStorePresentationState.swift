@@ -36,6 +36,7 @@ public struct RaycastStorePresentationState: Sendable {
     /// installation. Only exact reviewed candidates can reach Store install.
     package static func catalogAdmission(source: RaycastStoreSource, supportsMacOS: Bool?) -> CatalogAdmission {
         if supportsMacOS == false { return .unsupportedPlatform }
+        guard source.slug != MacOSReviewedDeveloperExamples.slug else { return .browseOnly }
         let modules = MacOSReviewedRaycastCommand.commands(for: source).filter {
             switch $0.mode {
             case .noView: return $0.capabilities.isSubset(of: MacOSNoViewCapabilities.supported)
