@@ -946,18 +946,20 @@ private struct ExtensionStoreView: View {
         let selection = store.selection(in: results)
         return SelectableResultList(selection: selection, query: store.query, firstResult: results.first,
                                     revealInitialSelection: true) {
-            Text(store.categoryTitle)
-                .font(VisualStyle.sectionText).foregroundStyle(.secondary)
-                .padding(.horizontal, 9).padding(.top, 8).padding(.bottom, 7)
-                .accessibilityAddTraits(.isHeader)
+            HStack {
+                Text(store.categoryTitle)
+                    .font(VisualStyle.sectionText).foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("刷新目录", action: store.refreshDirectory).controlSize(.small)
+            }
+            .padding(.horizontal, 9).padding(.top, 8).padding(.bottom, 7)
             if let status = store.inventoryStatus {
                 Text(status).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9)
             }
             if let status = store.status {
-                HStack {
-                    Text(status).font(.caption).foregroundStyle(.secondary)
-                    Button("刷新目录", action: store.refreshDirectory).controlSize(.small)
-                }.padding(.horizontal, 9).padding(.bottom, 7)
+                Text(status).font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 9).padding(.bottom, 7)
             }
             if results.isEmpty {
                 Text(store.category == "__installed" ? "暂无匹配的已安装扩展" : (store.category == "all" && store.query.isEmpty ? "目录加载中或暂不可用" : "没有匹配的扩展")).foregroundStyle(.secondary).padding(9)
