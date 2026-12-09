@@ -108,6 +108,15 @@ final class FileSearchController: ObservableObject {
     @Published private(set) var directorySort: FileDirectorySort
     @Published private(set) var browsingDirectory: URL?
     @Published private(set) var isSearching = false
+    // A retained list (including A → B → A) is presentation only until this
+    // generation has published authorized filename matches.
+    @Published private(set) var namesReady = false
+
+    func canActivateFile(_ path: String, for text: String) -> Bool {
+        guard isRunning, options.enabled, hasQuery, currentQuery == text,
+              lastPublishedQuery == text, let file = lastPublished.first(where: { $0.id == path }) else { return false }
+        return !isSearching || (namesReady && !file.matchesContent)
+    }
     var updated: (([SpotlightFile], String) -> Void)?
     private let preferences: UserDefaults
     private let availableCapacity: (URL) -> Int64
@@ -135,6 +144,38 @@ final class FileSearchController: ObservableObject {
     private var queryIsBlank: Bool { currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var includesQueryContents = true
     private var standalone = true
+    private static let pageSize = 100
+    private var visibleLimit = pageSize
+    private var nextNameOffset: Int?
+    private var loadingPage = false
+    @Published private(set) var hasMoreFiles = false
+
+    private func resetPages() {
+        if namesReady { namesReady = false }
+        visibleLimit = Self.pageSize
+        nextNameOffset = nil
+        loadingPage = false
+        hasMoreFiles = false
+    }
+
+    func loadMoreFiles(for text: String, displayedCount: Int) {
+        guard standalone, hasQuery, queryResultsVisible, hasMoreFiles, !loadingPage,
+              (!isSearching || (localQueryResolved && !incremental.done)),
+              currentQuery == text, lastPublishedQuery == text,
+              lastPublished.count == displayedCount, !queryIsBlank,
+              FileSearchLocation.typedURL(text) == nil else { return }
+        loadingPage = true
+        visibleLimit += Self.pageSize
+        cancelMerge()
+        if let offset = nextNameOffset {
+            localQueryResolved = false
+            refreshQuery(continuingAt: offset)
+        } else {
+            if incremental.hasNextBatch { incremental.readNextBatch() }
+            else { incremental.extendPreview(to: visibleLimit) }
+            publish()
+        }
+    }
     private var showPathItself = false
     private var queryResultsVisible = true
     private var indexRefreshDeferred = false
@@ -692,6 +733,7 @@ final class FileSearchController: ObservableObject {
         options = Self.defaults
     }
     func cancel() {
+        resetPages()
         incremental.stop()
         indexRefreshDeferred = false
         cancelMerge()
@@ -756,6 +798,7 @@ final class FileSearchController: ObservableObject {
     }
 
     private func stopSearchJobs() {
+        resetPages()
         incremental.stop()
         cancelMerge()
         queryVersion += 1
@@ -989,7 +1032,7 @@ final class FileSearchController: ObservableObject {
         else { reloadSearch() }
     }
 
-    private func refreshQuery(delay: Double = 0) {
+    private func refreshQuery(delay: Double = 0, continuingAt offset: Int? = nil) {
         guard isRunning, options.enabled, !queryIsBlank else { return }
         pendingQuery?.cancel()
         if queryCancellation.cancelled { queryCancellation = FileScanCancellation() }
@@ -1001,6 +1044,9 @@ final class FileSearchController: ObservableObject {
             && FileSearchRules.allowsAutomaticContent(text)
         config.contentSearch = false
         let queryOptions = config
+        let limit = standalone ? visibleLimit : 200
+        let start = standalone ? (offset ?? 0) : nil
+        let previous = offset == nil ? [] : localResults
         let excluded = options.excludedPaths + automaticExclusions.map(\.path)
         let restoredPaths = restored
         let work = DispatchWorkItem { [weak self] in
@@ -1014,17 +1060,24 @@ final class FileSearchController: ObservableObject {
                 do {
                     var locations = FileSearchLocation(options: queryOptions, automaticExclusions: excluded, restored: restoredPaths)
                     let databaseStart = ProcessInfo.processInfo.systemUptime
-                    let result = try self.readDB?.searchRanked(text, options: queryOptions, excluded: excluded,
+                    var continuation: Int?
+                    let page = try self.readDB?.searchRanked(text, options: queryOptions, excluded: excluded,
+                        limit: offset == nil ? limit : Self.pageSize,
                         pathAllowed: { locations.includesSavedResult(at: $0, directory: $1) },
+                        nameOffset: start, nextOffset: { continuation = $0 },
                         isCancelled: { cancellation.cancelled || latest.isCancelled }) ?? []
+                    let next = continuation
+                    let result = previous + page
                     let databaseMS = Int((ProcessInfo.processInfo.systemUptime - databaseStart) * 1000)
                     DispatchQueue.main.async { [self] in
                         guard self.queryVersion == ticket, !cancellation.cancelled, !latest.isCancelled else { return }
+                        self.cancelMerge()
+                        self.nextNameOffset = next
                         self.localResults = result
                         self.queryDatabaseMS = databaseMS
                         self.incremental.stop()
                         if useSpotlight, !self.reconcilingUnprovedStartup {
-                            self.incremental.request(text, roots: Array(self.contentAuthorizedRoots), local: result) { [weak self] in
+                            self.incremental.request(text, roots: Array(self.contentAuthorizedRoots), local: result, limit: limit) { [weak self] in
                                 guard let self, self.queryVersion == ticket, self.currentQuery == text else { return }
                                 self.publish()
                             }
@@ -1036,6 +1089,11 @@ final class FileSearchController: ObservableObject {
                     DispatchQueue.main.async {
                         guard self.queryVersion == ticket, !cancellation.cancelled, !latest.isCancelled else { return }
                         self.localQueryResolved = true
+                        if self.loadingPage {
+                            self.loadingPage = false
+                            self.visibleLimit -= Self.pageSize
+                            return
+                        }
                         if !self.spotlightResults.isEmpty { self.publish() }
                         else {
                             self.emit([], error.localizedDescription)
@@ -1064,7 +1122,11 @@ final class FileSearchController: ObservableObject {
         let config = authorizedOptions
         let exclusions = config.excludedPaths + automaticExclusions.map(\.path)
         let resolved = localQueryResolved && incremental.done
+        let allowNames = localQueryResolved && !incremental.done
+        let mergeStarted = ProcessInfo.processInfo.systemUptime
+        let limit = standalone ? visibleLimit : 200
         let local = localResults
+        let previousRows = loadingPage && lastPublishedQuery == query ? lastPublished : []
         let removed = recentlyRemoved
         let contentRoots = contentAuthorizedRoots
         let bodyRows = config.contentSearch && includesQueryContents && !reconcilingUnprovedStartup ? incremental.rows : []
@@ -1077,7 +1139,7 @@ final class FileSearchController: ObservableObject {
                 !removed.contains { FileSearchLocation.contains(hit.file.id, in: $0) }
                     && locations.includesSavedResult(at: hit.file.id, directory: hit.file.isDirectory)
             }
-            guard let ordered = FileSearchMerge.top(local: local, system: system, acceptsLocal: saved,
+            guard let ordered = FileSearchMerge.top(local: local, system: system, limit: limit, acceptsLocal: saved,
                 acceptsSystem: { hit in
                     if hit.file.matchesContent {
                         guard let self, self.reader.sync(execute: { () -> Bool in
@@ -1088,15 +1150,32 @@ final class FileSearchController: ObservableObject {
                     return config.roots.contains { FileSearchLocation.contains(hit.file.id, in: $0) }
                         && saved(hit) && (try? locations.item(at: hit.file.url)) != nil
                 }, isCancelled: { latest.isCancelled }) else { return }
+            // Reuse presentation metadata only after this merge has rechecked access.
+            let existing = Dictionary(uniqueKeysWithValues: previousRows.map { ($0.id, $0) })
             var best: [SpotlightFile] = []
             for hit in ordered {
                 guard !latest.isCancelled else { return }
-                best.append(hit.file.readingResourceMetadata())
+                if let old = existing[hit.file.id], old.modified == hit.file.modified,
+                   old.matchesContent == hit.file.matchesContent, old.isDirectory == hit.file.isDirectory {
+                    best.append(old)
+                } else {
+                    best.append(hit.file.readingResourceMetadata())
+                }
             }
-            let truncated = ordered.count >= 200
+
             DispatchQueue.main.async {
                 guard let self, !latest.isCancelled, self.mergeVersion == ticket, self.currentQuery == query else { return }
                 guard resolved || !best.isEmpty else { return }
+                if resolved, best.count < limit, self.incremental.hasNextBatch {
+                    self.incremental.readNextBatch(keeping: Set(best.map(\.id)))
+                    self.publish()
+                    return
+                }
+                if (resolved || (allowNames && best.count == limit)) && self.visibleLimit == limit && self.standalone {
+                    self.loadingPage = false
+                    self.hasMoreFiles = !resolved || self.incremental.hasNextBatch || self.nextNameOffset != nil ||
+                        (best.count == limit && local.count + system.count > limit)
+                }
                 var rows = best
                 // A completed Spotlight batch can contain newer documents than its preview.
                 if self.lastPublishedQuery == query && !(resolved && !bodyRows.isEmpty) {
@@ -1107,7 +1186,7 @@ final class FileSearchController: ObservableObject {
                 let status: String
                 if !rows.isEmpty {
                     let notice = self.indexPaused ? "本地索引已暂停" : self.indexFailure
-                    status = "\(rows.count)项\(truncated ? " · 请增加关键词" : "")"
+                    status = "\(rows.count)项"
                         + (notice.map { " · " + $0 } ?? "")
                 } else if self.indexPaused {
                     status = "本地索引已暂停。恢复索引后可搜索新增或更新的文件。"
@@ -1118,6 +1197,8 @@ final class FileSearchController: ObservableObject {
                 } else {
                     status = "请检查搜索范围、忽略规则或文件夹授权。"
                 }
+                let ready = allowNames && rows.contains { !$0.matchesContent }
+                if self.namesReady != ready { self.namesReady = ready }
                 let completed = self.isSearching && resolved
                 let elapsed = Int((ProcessInfo.processInfo.systemUptime - self.queryStartedAt) * 1000)
                 if self.isSearching && !rows.isEmpty && self.firstPublishedMS == nil { self.firstPublishedMS = elapsed }
@@ -1126,8 +1207,10 @@ final class FileSearchController: ObservableObject {
                     if let databaseMS = self.queryDatabaseMS {
                         let first = self.firstPublishedMS ?? -1
                         let root = !self.standalone
+                        let bodyMS = self.incremental.gatherMS ?? -1
+                        let mergeMS = Int((ProcessInfo.processInfo.systemUptime - mergeStarted) * 1000)
                         Logger(subsystem: "org.keylane.launcher", category: "file-search-timing")
-                            .debug("completed total_ms=\(elapsed) database_ms=\(databaseMS) rows=\(rows.count) first_publish_ms=\(first) root=\(root)")
+                            .debug("completed total_ms=\(elapsed) database_ms=\(databaseMS) rows=\(rows.count) first_publish_ms=\(first) root=\(root) spotlight_ms=\(bodyMS) final_merge_ms=\(mergeMS) candidates=\(self.incremental.candidateCount) inspected=\(self.incremental.inspectedCount)")
                         #if KEYLANE_FILE_EVENT_TESTING
                         self.testQueryCompleted?(first, databaseMS, elapsed, rows.count)
                         #endif

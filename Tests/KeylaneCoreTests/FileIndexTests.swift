@@ -3,6 +3,38 @@ import SQLite3
 @testable import KeylaneCore
 
 final class FileIndexTests: XCTestCase {
+    func testNamePagesAdvancePastDeniedPathsAcrossRoots() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let db = try FileSearchIndex(url: folder.appendingPathComponent("index.sqlite"))
+        var options = FileSearchOptions(roots: ["/left", "/right"])
+        options.contentSearch = false
+        try db.transaction {
+            for i in 0..<337 {
+                let root = options.roots[i % 2]
+                let name = "pr-\(i).txt"
+                try db.put(.init(path: root + "/" + name, name: name, volume: "/", modified: Double(i),
+                                 directory: false, symlink: false), root: root, epoch: "pages")
+            }
+        }
+        var start: Int? = 0
+        var names: [String] = []
+        var checks = 0
+        for count in [100, 100, 37] {
+            let offset = try XCTUnwrap(start)
+            start = nil
+            let rows = try db.searchRanked("pr", options: options, limit: 100, pathAllowed: { _, _ in
+                checks += 1
+                return checks > 100
+            }, nameOffset: offset, nextOffset: { start = $0 })
+            XCTAssertEqual(rows.count, count)
+            names += rows.map { $0.file.name }
+        }
+        XCTAssertNil(start)
+        XCTAssertEqual(checks, 337)
+        XCTAssertEqual(names, (0..<237).reversed().map { "pr-\($0).txt" })
+    }
+
     func testRootFileSearchThresholdAndBackspace() {
         for query in ["", "a", "pr", " p.r ", "进", "进！", "12"] {
             XCTAssertFalse(FileSearchLocation.allowsRootSearch(query, enabled: true), query)

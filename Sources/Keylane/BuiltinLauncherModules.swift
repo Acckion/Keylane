@@ -327,10 +327,10 @@ enum BuiltinLauncherModules {
                     ($0.isDirectory || !reserveScripts || !ScriptCommand.reservesLauncherResult($0.url, in: model.scripts.folders))
             }.prefix(10).map(fileEntry)
         }, resolve: { [weak model] id, _ in
-            guard id.rawValue.hasPrefix("file:"), let model, model.fileSearch.options.enabled,
-                  model.fileSearch.lastPublishedQuery == model.query, !model.fileSearch.isSearching else { return nil }
+            guard id.rawValue.hasPrefix("file:"), let model else { return nil }
             let path = String(id.rawValue.dropFirst("file:".count))
-            guard let file = model.fileResults.first(where: { $0.id == path }) else { return nil }
+            guard model.fileSearch.canActivateFile(path, for: model.query),
+                  let file = model.fileResults.first(where: { $0.id == path }) else { return nil }
             let directPath = model.pageID == .root && FileSearchLocation.typedURL(model.query) != nil
             return { [weak model] in
                 guard let model else { return }
@@ -380,7 +380,7 @@ enum BuiltinLauncherModules {
                               }
                               let items = fileActions(entry, model: model)
                               var primary = items[0]
-                              primary.enabled = !model.fileSearch.isSearching
+                              primary.enabled = model.fileSearch.canActivateFile(entry.id, for: model.query)
                               return .init(primary: primary, items: items, footerTitle: "打开")
                           }, startSession: { session in
                               session.onEnd { [weak model] in model?.fileSearch.cancel() }
@@ -435,8 +435,7 @@ enum BuiltinLauncherModules {
         ]
         if model.launcherModules?.isModuleEnabled(.init(rawValue: "keylane.links")) == true {
             actions.append(.init(id: "save-file-quicklink", title: "存为快捷链接…", icon: "link.badge.plus") { [weak model] in
-                guard let model, !model.fileSearch.isSearching,
-                      model.fileSearch.lastPublishedQuery == model.query else { return }
+                guard let model, model.fileSearch.canActivateFile(entry.id, for: model.query) else { return }
                 model.withFileResult(url) { file in
                     QuicklinksModule.create(from: file.url, title: file.name, model: model)
                 }
