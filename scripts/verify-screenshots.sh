@@ -10,6 +10,6 @@ swiftc -target "$task_target" -emit-library -emit-module -module-name KeylaneCor
     Sources/KeylaneCore/{ScreenshotCatalog,SettingsCatalog,IncomingFiles,Theme,LocalImageTextRecognition,CostBoundedCache}.swift -o "$task_directory/libKeylaneCore.dylib"
 swiftc -D KEYLANE_SCREENSHOT_TESTING -Xfrontend -disable-sandbox -target "$task_target" -I "$task_directory" -L "$task_directory" \
     -lKeylaneCore -Xlinker -rpath -Xlinker "$task_directory" \
-    Sources/Keylane/{LauncherScrollRouting,ScreenshotLibrary,FolderAccessScope,FolderChangeWatcher,ImageTextRecognition,ResultGrid,ResultList,ResultFileDrag,VisualStyle,ThemeStore,ThemeStyle,ResourceCache}.swift \
+    Sources/Keylane/{LauncherScrollRouting,ScreenshotLibrary,FolderAccessScope,FolderChangeWatcher,ImageTextRecognition,ImageRecognitionWorker,ResultGrid,ResultList,ResultFileDrag,VisualStyle,ThemeStore,ThemeStyle,ResourceCache}.swift \
     Tests/Integration/screenshot-library-main.swift -o "$task_directory/verify"
 "$task_directory/verify" "$@"
