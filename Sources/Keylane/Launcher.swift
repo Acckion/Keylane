@@ -1006,7 +1006,7 @@ struct Launcher: View {
                 if row.id == "calculator" {
                     sectionHeader("计算器")
                 } else if showsFileResults {
-                    if index == 0 { sectionHeader(model.fileSearchStatus) }
+                    if index == 0 && !model.fileSearchStatus.isEmpty { sectionHeader(model.fileSearchStatus) }
                 } else if row.detail == "File" {
                     if index == 0 || results[index - 1].detail != "File" { sectionHeader("文件") }
                 } else {
