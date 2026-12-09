@@ -151,6 +151,11 @@ final class LauncherCommandSearch {
     private(set) var lastDisplayedMatch: (query: String, rows: [Entry])?
     func clearDisplayedMatch() { lastDisplayedMatch = nil }
 
+    static func retainedFileRows(current: [Entry], previous: [Entry]) -> [Entry] {
+        guard !current.isEmpty, !current.contains(where: { $0.detail == "File" }) else { return [] }
+        return previous.filter { $0.detail == "File" }
+    }
+
     var suggestions: [Entry] { suggestionRows.map(\.entry) }
     func discardSuggestions() {
         clearDisplayedMatch()
@@ -225,8 +230,8 @@ final class LauncherCommandSearch {
         if input.query.isEmpty { clearDisplayedMatch() }
         if let rows = cachedRows(input, registry) {
             // A new command batch can arrive before the file provider answers the same edit.
-            // Let the presentation keep its last complete list until the file section is ready.
-            if !input.allowsFallback, let previous = lastDisplayedMatch, previous.query != input.query,
+            // Keep the previous files available for presentation without withholding current commands.
+            if !input.allowsFallback, let previous = lastDisplayedMatch,
                previous.rows.contains(where: { $0.detail == "File" }),
                !rows.contains(where: { $0.detail == "File" }) { return rows }
             if input.page == .root, input.namespace == nil, !input.query.isEmpty,

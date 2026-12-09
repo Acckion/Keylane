@@ -1435,3 +1435,46 @@ do {
     precondition(bStops == bStarts)
 }
 print("PASS retiring-module stop preserves another module's transient registration revocation")
+
+// A file-only query followed by Backspace must show and enable the new command
+// even if the file provider is still waiting to publish.
+do {
+    let search = LauncherCommandSearch()
+    var publishedFileQuery = "createe"
+    let provider = LauncherModule.Provider(namespace: .prefix("priority:"), entries: { input in
+        var rows: [Entry] = []
+        if input.query == "create" {
+            rows.append(.init(id: "priority:layout", commandID: .init(rawValue: "priority:layout"),
+                              name: "Create Window Layout", detail: "", symbol: "macwindow"))
+        }
+        if input.query == publishedFileQuery {
+            rows.append(.init(id: "priority:event", commandID: .init(rawValue: "priority:event"),
+                              name: "createEvent", detail: "File", symbol: "doc", rankingKind: .file))
+        }
+        return rows
+    }, resolve: { _,_ in nil })
+    let registry = try! LauncherModuleRegistry(modules: [.init(id: appOwner, providers: [provider])], preferences: extensionPreferences)
+    func display(_ query: String, filesReady: Bool) -> [Entry] {
+        var input = LauncherCommandSearch.Input(query: query, page: .root, aliases: [:], favorites: [], usage: [:])
+        input.allowsFallback = filesReady
+        search.invalidate(module: appOwner)
+        var ready = false
+        _ = search.displayResults(for: input, registry: registry) { ready = true }
+        let deadline = Date().addingTimeInterval(5)
+        while !ready, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+        precondition(ready)
+        return search.displayResults(for: input, registry: registry) { preconditionFailure() }
+    }
+    publishedFileQuery = "create"
+    precondition(display("create", filesReady: true).map(\.id) == ["priority:layout", "priority:event"])
+    publishedFileQuery = "createe"
+    precondition(display("createe", filesReady: true).map(\.id) == ["priority:event"])
+    let commands = display("create", filesReady: false)
+    let retained = LauncherCommandSearch.retainedFileRows(current: commands, previous: search.lastDisplayedMatch?.rows ?? [])
+    precondition(commands.map(\.id) == ["priority:layout"] && retained.map(\.id) == ["priority:event"])
+    publishedFileQuery = "create"
+    let completed = display("create", filesReady: true)
+    precondition(completed.map(\.id) == ["priority:layout", "priority:event"])
+    precondition(LauncherCommandSearch.retainedFileRows(current: completed, previous: retained).isEmpty)
+    print("PASS Backspace publishes current commands above retained file rows before the new file query answers")
+}
