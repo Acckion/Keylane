@@ -285,12 +285,14 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
 
     private func runDesktopCommand(process: MacOSOwnedHelperProcess, helper: URL, request: Data, ticket: StoreGuestRunTicket,
                                    grants: Set<String>, desktop: @escaping MacOSNoViewCapabilities.Desktop) throws -> Data {
-        let reply = OSAllocatedUnfairLock(initialState: Optional<Data>.none)
+        let reply = OSAllocatedUnfairLock(initialState: Optional<(data: Data, containsText: Bool)>.none)
         var pending: Task<Void, Never>?
         defer { pending?.cancel() }
         var sequence = 0
-        let transformsText = grants.contains(MacOSClipboardTextTransform.capability)
-        var requestedTextSnapshot = false
+        let transformsText = MacOSClipboardTextTransform.applies(to: grants)
+        var acceptedTextSnapshot = false
+        var attemptedSources = Set<MacOSClipboardTextTransform.Source>()
+        var attemptedWrite = false
         var final: Data?
         _ = try process.run(helper: helper, input: request + Data([10]), timeout: .seconds(45), outputLimit: 384 * 1024,
                             ownership: ownership?.descriptor, frameInputLimit: 32 * 1024,
@@ -307,10 +309,16 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             guard let id = frame.id, id == sequence + 1, id <= 8,
                   let action = MacOSReviewedDesktopAction.Interaction(method: frame.method, payload: frame.payload),
                   grants.contains(action.capability) else { throw Failure.rejected }
+            let transformSource = MacOSClipboardTextTransform.source(of: action)
             if transformsText {
-                if case .query(.clipboardText, nil) = action { requestedTextSnapshot = true }
-                if case .operation(let operation) = action, operation.kind == .copy, !requestedTextSnapshot {
-                    throw Failure.rejected
+                if let transformSource {
+                    guard !acceptedTextSnapshot, !attemptedWrite, attemptedSources.insert(transformSource).inserted
+                    else { throw Failure.rejected }
+                }
+                if case .operation(let operation) = action, [.copy, .paste].contains(operation.kind) {
+                    guard acceptedTextSnapshot, !attemptedWrite, MacOSClipboardTextTransform.isPlainWrite(operation)
+                    else { throw Failure.rejected }
+                    attemptedWrite = true
                 }
             }
             sequence = id
@@ -319,14 +327,18 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                 let result = current() && !Task.isCancelled ? await desktop(action, current) : nil
                 let accepted = current() && !Task.isCancelled ? result.flatMap { $0.count <= 8 * 1024 ? $0 : nil } : nil
                 let message = (try? JSONEncoder().encode(accepted.map { String(decoding: $0, as: UTF8.self) })) ?? Data("null".utf8)
-                reply.withLock { $0 = message + Data([10]) }
+                let containsText = transformSource.flatMap { source in
+                    accepted.map { MacOSClipboardTextTransform.containsText($0, from: source) }
+                } ?? false
+                reply.withLock { $0 = (message + Data([10]), containsText) }
             }
             return .wait
         }, pollFrame: {
             guard ticket.isCurrent() else { throw Failure.rejected }
-            guard let data = reply.withLock({ value in defer { value = nil }; return value }) else { return .wait }
+            guard let response = reply.withLock({ value in defer { value = nil }; return value }) else { return .wait }
             pending = nil
-            return .send(data)
+            acceptedTextSnapshot = acceptedTextSnapshot || response.containsText
+            return .send(response.data)
         })
         guard let final else { throw Failure.rejected }
         return final
@@ -465,7 +477,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             liveToast: liveFeedback ? true : nil,
             clipboard: ticket.capabilities.contains(MacOSNoViewCapabilities.clipboard)
                 && ticket.commandID != MacOSReviewedUnixTimestamp.currentCommandID
-                && !ticket.capabilities.contains(MacOSClipboardTextTransform.capability),
+                && !MacOSClipboardTextTransform.applies(to: ticket.capabilities),
             closeWindow: ticket.capabilities.contains(MacOSNoViewCapabilities.closeWindow),
             clearSearch: ticket.capabilities.contains(MacOSNoViewCapabilities.clearSearch),
             popToRoot: ticket.capabilities.contains(MacOSNoViewCapabilities.popToRoot),

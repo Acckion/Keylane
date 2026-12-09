@@ -7,40 +7,68 @@ final class MacOSClipboardTextTransformTests: XCTestCase {
         try JSONDecoder().decode(MacOSReviewedDesktopAction.self, from: Data(content.utf8))
     }
 
-    func testOnlyOneTextSnapshotAndOneUnchangedGenerationWrite() throws {
-        var session = MacOSClipboardTextTransform()
-        let expected = try XCTUnwrap(session.read("中文 / text", generation: 42, isPrivate: false))
-        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: expected), ["text": "中文 / text"])
-        XCTAssertNil(session.read("later", generation: 43, isPrivate: false))
-        let copy = try action()
-        XCTAssertTrue(session.consumeCopy(copy, generation: 42))
-        XCTAssertFalse(session.consumeCopy(copy, generation: 42))
+    private func read(_ source: MacOSClipboardTextTransform.Source, _ text: String?, generation: Int,
+                      in session: inout MacOSClipboardTextTransform) -> Data? {
+        guard session.begin(source) else { return nil }
+        return session.finish(source, text: text, generation: generation)
     }
 
-    func testNoOverwriteForChangedPrivateMissingAndOversizedClipboard() throws {
+    func testOnlyOneTextSnapshotAndOneUnchangedGenerationWrite() throws {
+        var session = MacOSClipboardTextTransform()
+        let expected = try XCTUnwrap(read(.clipboard, "中文 / text", generation: 42, in: &session))
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: expected), ["text": "中文 / text"])
+        XCTAssertFalse(session.begin(.clipboard))
+        XCTAssertFalse(session.begin(.selection))
         let copy = try action()
-        var changed = MacOSClipboardTextTransform()
-        XCTAssertNotNil(changed.read("old", generation: 1, isPrivate: false))
-        XCTAssertFalse(changed.consumeCopy(copy, generation: 2))
-        XCTAssertFalse(changed.consumeCopy(copy, generation: 1))
+        XCTAssertEqual(session.consumeWrite(copy, generation: 42), .clipboard)
+        XCTAssertNil(session.consumeWrite(copy, generation: 42))
+    }
 
-        for (text, isPrivate) in [("private", true), (nil, false), ("", false),
-                                  (String(repeating: "x", count: 4097), false),
-                                  (String(repeating: "\n", count: 4096), false)] as [(String?, Bool)] {
+    func testFallbackAllowedInEitherOrderButOnlyForMissingInput() throws {
+        let inputs: [(MacOSClipboardTextTransform.Source, MacOSClipboardTextTransform.Source)] =
+            [(.clipboard, .selection), (.selection, .clipboard)]
+        let paste = try action(#"{"kind":"paste","text":"modified"}"#)
+        for (preferred, alternate) in inputs {
             var session = MacOSClipboardTextTransform()
-            let value = session.read(text, generation: 99, isPrivate: isPrivate)
-            XCTAssertEqual(value, text == nil || text == "" ? Data("{}".utf8) : nil)
-            XCTAssertFalse(session.consumeCopy(copy, generation: 99))
+            let empty = read(preferred, nil, generation: 1, in: &session)
+            if let empty { XCTAssertFalse(MacOSClipboardTextTransform.containsText(empty, from: preferred)) }
+            XCTAssertFalse(session.begin(preferred))
+            let text = try XCTUnwrap(read(alternate, "fallback", generation: 2, in: &session))
+            XCTAssertTrue(MacOSClipboardTextTransform.containsText(text, from: alternate))
+            XCTAssertEqual(session.consumeWrite(paste, generation: 2), alternate)
+            XCTAssertNil(session.consumeWrite(paste, generation: 2))
         }
+    }
+
+    func testNoOverwriteForChangedMissingOrOversizedSnapshot() throws {
+        let copy = try action()
+        let sources: [MacOSClipboardTextTransform.Source] = [.clipboard, .selection]
+        for source in sources {
+            var changed = MacOSClipboardTextTransform()
+            XCTAssertNotNil(read(source, "old", generation: 1, in: &changed))
+            XCTAssertNil(changed.consumeWrite(copy, generation: 2))
+            XCTAssertNil(changed.consumeWrite(copy, generation: 1))
+
+            for text in [nil, "", String(repeating: "x", count: 4097), String(repeating: "\n", count: 4096), "a\0"] {
+                var session = MacOSClipboardTextTransform()
+                let data = read(source, text, generation: 99, in: &session)
+                if let data { XCTAssertFalse(MacOSClipboardTextTransform.containsText(data, from: source)) }
+                XCTAssertNil(session.consumeWrite(copy, generation: 99))
+            }
+        }
+        var notRead = MacOSClipboardTextTransform()
+        XCTAssertNil(notRead.consumeWrite(copy, generation: 99))
+        XCTAssertFalse(notRead.begin(.selection))
     }
 
     func testNoRichTextFileTokenOrHistoryGrant() throws {
         for json in [#"{"kind":"copy","text":"x","html":"<b>x</b>"}"#,
                      #"{"kind":"copy","text":"x","target":"token"}"#,
-                     #"{"kind":"paste","text":"x"}"#] {
+                     #"{"kind":"paste","text":""}"#] {
             var session = MacOSClipboardTextTransform()
-            _ = session.read("original", generation: 1, isPrivate: false)
-            XCTAssertFalse(try session.consumeCopy(action(json), generation: 1))
+            _ = read(.clipboard, "original", generation: 1, in: &session)
+            XCTAssertNil(try session.consumeWrite(action(json), generation: 1))
+            XCTAssertNil(try session.consumeWrite(action(), generation: 1))
         }
         let text = MacOSReviewedDesktopAction.Interaction(method: "query", payload: "clipboardText")
         let history = MacOSReviewedDesktopAction.Interaction(method: "clipboardHistory", payload: "1")
