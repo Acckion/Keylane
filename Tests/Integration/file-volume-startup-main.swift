@@ -53,6 +53,26 @@ func successfulChild(_ mode: String) throws {
 
 let mode = CommandLine.arguments.dropFirst().first
 if mode == nil {
+    // Hold the classifier across another callback. The second batch must
+    // transfer immediately and the first overflow must fence all later events.
+    let inbox = VolumeReplayInbox(capacity: 2300)
+    let gate = DispatchSemaphore(value: 0), drained = DispatchSemaphore(value: 0)
+    let entered = DispatchSemaphore(value: 0)
+    var deliveries: [UInt64] = []
+    let receive = inbox.receiver { batch in
+        if batch?.first?.id == 1 { entered.signal(); precondition(gate.wait(timeout: .now() + 3) == .success) }
+        deliveries.append(batch?.first?.id ?? 0)
+    }
+    receive([.init(path: "a", flags: 0, id: 1)])
+    precondition(entered.wait(timeout: .now() + 3) == .success)
+    for id in 2...4 { receive([.init(path: "b", flags: 0, id: UInt64(id))]) }
+    let peer = inbox.receiver { _ in drained.signal() }
+    peer([.init(path: "c", flags: 0, id: 5)])
+    gate.signal()
+    precondition(drained.wait(timeout: .now() + 3) == .success)
+    precondition(deliveries == [1, 2, 0])
+    print("PASS slow classification does not block native delivery and overflow fences later events")
+
     defer { prefs.removePersistentDomain(forName: suite) }
     for path in [first, second, store] { try fm.createDirectory(at: path, withIntermediateDirectories: true) }
     for i in 0..<1000 { try write(first, "ordinary-fixture-\(i).txt") }
@@ -94,6 +114,15 @@ if mode == nil {
     print("PASS independent processes recover, reject an impossible cursor and isolate a replaced peer")
     try successfulChild("cursor-loss")
     try successfulChild("proof-next-restart")
+    for root in roots {
+        let prior = try db.volumeRecovery(root: root)!.point
+        let invalid = FileIndexVolumeHistory.Checkpoint(identity: prior.identity, configuration: prior.configuration,
+            eventID: prior.eventID + 10_000_000, anchors: prior.anchors)
+        let scan = try db.beginVolumeRecovery(root: root)!
+        let saved = try db.completeVolumeRecovery(scan, record: .init(point: invalid), whileCurrent: { true })
+        precondition(saved)
+    }
+    try successfulChild("all-invalid")
 } else {
     let controller = FileSearchController(directory: store, preferences: prefs, defaultOptions: options, startImmediately: false)
     if mode == "baseline" {
@@ -102,6 +131,10 @@ if mode == nil {
         // Recreate after saving the fixture scopes, without relying on live preference notifications.
         let db = try FileSearchIndex(url: dbURL)
         let initial = FileSearchController(directory: store, preferences: prefs)
+        try eventually("Cold database did not open") { !initial.testRestoringIndex }
+        precondition(!initial.indexing && initial.testFullIndexScans == 0 && initial.testEventEmitter() == nil)
+        precondition(initial.testQueryDiagnostics.submitted == 0)
+        initial.search("ordinary-fixture", standalone: false)
         initial.search("ordinary-fixture", standalone: false)
         try eventually("Initial native baseline did not save both independent cursors") {
             try initial.testFullIndexScans == 1 && !initial.indexing &&
@@ -109,6 +142,17 @@ if mode == nil {
         }
         initial.stopRuntime()
         print("PASS first process seeded scopes from real device history")
+    } else if mode == "all-invalid" {
+        controller.startRuntime()
+        try eventually("Invalid cursors did not settle") { !controller.testRestoringIndex }
+        precondition(controller.testFullIndexScans == 0 && controller.testEventEmitter() == nil)
+        precondition(controller.testQueryDiagnostics.submitted == 0 && !controller.indexing)
+        controller.search("ordinary-fixture", standalone: false)
+        try eventually("Rejected history needs a fresh baseline") {
+            controller.testFullIndexScans == 1 && !controller.indexing && !controller.testRestoringIndex
+        }
+        controller.stopRuntime()
+        print("PASS all invalid volume cursors defer a single baseline until the first query")
     } else if mode == "proof-next-restart" {
         let db = try FileSearchIndex(url: dbURL)
         let initiallyA = try db.volumeRecovery(root: first.path)
@@ -120,7 +164,6 @@ if mode == nil {
         var completed = false
         controller.testScanCompleted = { _, _ in completed = true }
         controller.startRuntime()
-        controller.search("renamed-offline", standalone: false)
         try eventually("Restart after guarded updates did not finish") {completed && !controller.indexing }
         let found = try db.search("peer-while-first-scans", options: options)
         precondition(controller.testFullIndexScans == 0 && !lock.withLock { enumerated } && !found.isEmpty)
@@ -137,8 +180,8 @@ if mode == nil {
         controller.testScanCompleted = { _, _ in scans += 1 }
         let db = try FileSearchIndex(url: dbURL)
         controller.startRuntime()
-        controller.search("renamed-offline", standalone: false)
-        try eventually("Startup recovery did not complete") { scans > 0 && !controller.indexing }
+        try eventually("Startup recovery did not complete without a search") { scans > 0 && !controller.indexing }
+        precondition(controller.lastPublishedQuery.isEmpty && controller.testQueryDiagnostics.submitted == 0)
         precondition(controller.testFullIndexScans == 0, "Replay unexpectedly performed a full crawl")
         let paths = lock.withLock { traversed }
         precondition(!paths.contains(first.path), "Known history still enumerated all 1000 sibling files")

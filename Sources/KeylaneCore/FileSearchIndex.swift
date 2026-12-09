@@ -202,6 +202,13 @@ public final class FileSearchIndex {
         guard sqlite3_step(s) == SQLITE_DONE else { throw FileIndexError.database }
     }
     private func text(_ s: OpaquePointer, _ i: Int32) -> String { sqlite3_column_text(s,i).map { String(cString: $0) } ?? "" }
+    /// Filename scans never prepare content proofs or enqueue extraction.
+    public func stageFilename(_ record: FileIndexRecord, root: String, epoch: String, force: Bool = false) throws {
+        if !force, try touchUnchanged(record, root: root, epoch: epoch, contentSearch: false) { return }
+        try put(record, root: root, epoch: epoch)
+        writeDiagnostics.metadataWrites &+= 1
+    }
+
     public func put(_ record: FileIndexRecord, body: String = "", root: String, epoch: String) throws {
         try putRecord(record, body: body, root: root, epoch: epoch, preservingBody: false)
     }
@@ -340,8 +347,7 @@ public final class FileSearchIndex {
         return sqlite3_column_int(s, 0) != 0
     }
 
-    /// Compatibility path for Core callers and fixtures. Product scan workers
-    /// obtain their certificate off the writer queue and submit it as data.
+    /// Explicit local extraction only. Normal file discovery uses stageFilename.
     public func stageMetadata(_ record: FileIndexRecord, root: String, epoch: String,
                               contentSearch: Bool, force: Bool = false, revalidateUnchangedBody: Bool = false,
                               wakeFromEvent: Bool = false, certification: FileContentReader.Session? = nil, allowCertification: Bool = true,
@@ -995,7 +1001,12 @@ public final class FileSearchIndex {
         guard let a = try? decoder.decode(NativeIndexConfiguration.self, from: Data(previous.utf8)),
               let b = try? decoder.decode(NativeIndexConfiguration.self, from: Data(next.utf8)),
               a.version == 2, b.version == 2, a.rootIdentities.isEmpty, b.rootIdentities.isEmpty,
-              a.options == b.options, a.restored == b.restored else { return nil }
+              a.restored == b.restored else { return nil }
+        // Old Spotlight builds included the body toggle in filename checkpoints.
+        // Only allow migration toward filename-only coverage, never the reverse.
+        var previousOptions = a.options
+        if !b.options.contentSearch { previousOptions.contentSearch = false }
+        guard previousOptions == b.options else { return nil }
         let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library").path
         func applies(_ path: String) -> Bool {
             FileSearchLocation.contains(root, in: path)
@@ -1089,7 +1100,7 @@ public final class FileSearchIndex {
         return isCancelled() ? [] : Array(results.sorted { $0.precedes($1) }.prefix(limit))
     }
 
-    public func searchRanked(_ query: String, options: FileSearchOptions, excluded: [String] = [], limit: Int = 200, within: String? = nil, pathAllowed: ((String, Bool) -> Bool)? = nil, onNameMatches: (([RankedFile]) -> Void)? = nil, isCancelled: @escaping () -> Bool = { false }) throws -> [RankedFile] {
+    public func searchRanked(_ query: String, options: FileSearchOptions, excluded: [String] = [], limit: Int = 200, within: String? = nil, pathAllowed: ((String, Bool) -> Bool)? = nil, nameOffset: Int? = nil, nextOffset: ((Int) -> Void)? = nil, onNameMatches: (([RankedFile]) -> Void)? = nil, isCancelled: @escaping () -> Bool = { false }) throws -> [RankedFile] {
         guard !isCancelled() else { return [] }
         let cancellation = QueryCancellation(isCancelled)
         sqlite3_progress_handler(db, 1000, { raw in
@@ -1119,11 +1130,12 @@ public final class FileSearchIndex {
                                         limit: max(1, min(200, limit)), isCancelled: isCancelled)
         }
         return try rankedSQL(query, words: words, options: options, excluded: excluded, limit: limit,
-                             within: within, pathAllowed: pathAllowed, isCancelled: isCancelled)
+                             within: within, pathAllowed: pathAllowed, nameOffset: options.contentSearch ? nil : nameOffset, nextOffset: nextOffset, isCancelled: isCancelled)
     }
 
     private func rankedSQL(_ query: String, words: [String], options: FileSearchOptions, excluded: [String],
                            limit: Int, within: String?, pathAllowed: ((String, Bool) -> Bool)?,
+                           nameOffset: Int? = nil, nextOffset: ((Int) -> Void)? = nil,
                            isCancelled: @escaping () -> Bool) throws -> [RankedFile] {
         var conditions: [String] = []; var values: [String] = []
         var shortContentMatches: [String] = []
@@ -1161,7 +1173,7 @@ public final class FileSearchIndex {
             }
             conditions.append("(" + ranges.joined(separator: " OR ") + ")")
         }
-        // Filter saved ancestors in SQLite before either candidate or result cap.
+        // Apply the same policy before accepting rows in either query plan.
         // The context checks paths without opening files, retaining offline rows.
         let pathFilter = QueryPathFilter(options: options, excluded: excluded, pathAllowed: pathAllowed, isCancelled: isCancelled)
         guard sqlite3_create_function_v2(db, "keylane_search_path_allowed", 3, SQLITE_UTF8,
@@ -1182,9 +1194,9 @@ public final class FileSearchIndex {
             withExtendedLifetime(pathFilter) {}
         }
         let pathAllowedSQL = "keylane_search_path_allowed(path,directory,root)"
-        if shortContentMatches.isEmpty {
+        if options.contentSearch && shortContentMatches.isEmpty {
             conditions.append(pathAllowedSQL + "=1")
-        } else {
+        } else if !shortContentMatches.isEmpty {
             // SQLite can reorder AND terms. CASE guarantees that an unmatched
             // short substring never walks ancestors or reads ignore rules.
             // Keep FTS and indexed scope predicates outside this expression.
@@ -1200,33 +1212,95 @@ public final class FileSearchIndex {
         let phrase = FileSearchRules.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
         let allNameWords = words.map { _ in "instr(name, ?) > 0" }.joined(separator: " AND ")
         let relevance = "CASE WHEN name=? THEN 0 WHEN instr(name,?)=1 THEN 1 WHEN instr(name,?)>0 THEN 2 WHEN (" + allNameWords + ") THEN 3 ELSE 4 END"
-        values += [phrase, phrase, phrase] + words
+        let rankingValues = [phrase, phrase, phrase] + words
         // Use the covering index only when a name scan is unavoidable. FTS
         // queries should intersect their row IDs with the root index.
         let shortNameScan = !options.contentSearch && words.allSatisfy { $0.count < 3 }
         let searchIndex = shortNameScan ? "files_name_search" : "files_root"
         let source = "files INDEXED BY " + searchIndex
-        let sql = "SELECT path,modified,directory FROM " + source + " WHERE " + conditions.joined(separator: " AND ")
-            + " ORDER BY " + relevance + ",modified DESC,path LIMIT 2000"
-        let s = try statement(sql, values)
-        defer { sqlite3_finalize(s) }
-        var results: [RankedFile] = []
+        let target = nameOffset == nil ? max(1, min(200, limit)) : max(1, limit)
         let rank = FileSearchRules.ranker(for: query)
         let ignored = FileSearchRules.pathFilter(options.ignorePatterns)
-        while true {
-            let status = sqlite3_step(s); if status == SQLITE_DONE { break }; if isCancelled() { return [] }; guard status == SQLITE_ROW else { throw FileIndexError.database }
-            let url = URL(fileURLWithPath: text(s,0)); let path = url.path
-            guard options.includeHidden || !path.split(separator:"/").contains(where: { $0.hasPrefix(".") }),
-                  !excluded.contains(where: { path == $0 || path.hasPrefix($0 + "/") }),
-                  !ignored(path,url.lastPathComponent) else { continue }
-            let name = url.lastPathComponent
-            let score = rank(name)
-            let file = SpotlightFile(url: url, name: name, modified: Date(timeIntervalSince1970: sqlite3_column_double(s, 1)),
-                                     isDirectory: sqlite3_column_int(s, 2) != 0,
-                                     matchesContent: options.contentSearch && score == 0)
-            results.append(RankedFile(file: file, score: score))
+        let whereSQL = conditions.joined(separator: " AND ")
+        // Page offsets count raw SQL candidates, including rejected paths. Never
+        // keep a read transaction open while waiting for the next scroll.
+        let windowSize = nameOffset == nil ? 256 : target
+        var offset = max(0, nameOffset ?? 0)
+        var page: [RankedFile] = []
+        let tierScores = [1000, 800, 600, 500, 0]
+        // Keep the sort bounded even for a very common substring. Fetch the
+        // directory bit only for the shortlist so short scans stay covering.
+        func read(shortlist: Bool) throws -> [RankedFile]? {
+            let sql: String
+            if shortlist {
+                sql = "SELECT path,modified,(SELECT directory FROM files WHERE rowid=candidate.id),root,tier FROM ("
+                    + "SELECT rowid AS id,path,modified,root," + relevance + " AS tier FROM " + source
+                    + " WHERE " + whereSQL + " ORDER BY tier,modified DESC,path LIMIT \(windowSize) OFFSET \(offset)) AS candidate"
+                    + " ORDER BY tier,modified DESC,path"
+            } else {
+                let policy = options.contentSearch ? "" : " AND " + pathAllowedSQL + "=1"
+                sql = "SELECT path,modified,directory FROM " + source + " WHERE " + whereSQL + policy
+                    + " ORDER BY " + relevance + ",modified DESC,path LIMIT 2000"
+            }
+            let s = try statement(sql, shortlist ? rankingValues + values : values + rankingValues)
+            defer { sqlite3_finalize(s) }
+            var results: [RankedFile] = []
+            var visited = 0
+            while true {
+                let status = sqlite3_step(s)
+                if isCancelled() { return [] }
+                if status == SQLITE_DONE { break }
+                guard status == SQLITE_ROW else { throw FileIndexError.database }
+                visited += 1
+                if nameOffset != nil { offset += 1 }
+                let modified = Date(timeIntervalSince1970: sqlite3_column_double(s, 1))
+                let directory = sqlite3_column_int(s, 2) != 0
+                let raw = text(s, 0)
+                let expected = shortlist ? tierScores[Int(sqlite3_column_int(s, 4))] : 0
+                if shortlist {
+                    // Finish ties using Swift's canonical path ordering, which
+                    // can differ from SQLite byte order for Unicode paths.
+                    if results.count >= target {
+                        let last = results[target - 1]
+                        if expected < last.score || (expected == last.score && modified < last.file.modified) {
+                            return Array(results.sorted { $0.precedes($1) }.prefix(target))
+                        }
+                    }
+                    guard pathFilter.allows(raw, directory: directory, owner: text(s, 3)) else { continue }
+                }
+                let url = URL(fileURLWithPath: raw, isDirectory: directory)
+                let path = url.path
+                guard options.includeHidden || !path.split(separator:"/").contains(where: { $0.hasPrefix(".") }),
+                      !excluded.contains(where: { path == $0 || path.hasPrefix($0 + "/") }),
+                      !ignored(path,url.lastPathComponent) else { continue }
+                let name = url.lastPathComponent
+                let score = rank(name)
+                if shortlist && nameOffset == nil && score != expected { return nil }
+                let file = SpotlightFile(url: url, name: name, modified: modified, isDirectory: directory,
+                                         matchesContent: options.contentSearch && score == 0)
+                if nameOffset != nil {
+                    page.append(RankedFile(file: file, score: score))
+                    if page.count == target {
+                        nextOffset?(offset)
+                        return page
+                    }
+                } else {
+                    results.append(RankedFile(file: file, score: score))
+                }
+            }
+            if nameOffset != nil { return visited == windowSize ? nil : page }
+            // Never impose an unfiltered cutoff on denied paths or an open tie.
+            if shortlist && visited == windowSize { return nil }
+            return Array(results.sorted { $0.precedes($1) }.prefix(target))
         }
-        return Array(results.sorted { $0.precedes($1) }.prefix(max(1, min(200, limit))))
+        if nameOffset != nil {
+            while !isCancelled() {
+                if let rows = try read(shortlist: true) { return rows }
+            }
+            return []
+        }
+        if !options.contentSearch, let rows = try read(shortlist: true) { return rows }
+        return try read(shortlist: false) ?? []
     }
     public static func content(at url: URL) -> String {
         guard let values = try? url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isUbiquitousItemKey,.isSymbolicLinkKey]), values.isRegularFile == true, values.isSymbolicLink != true,

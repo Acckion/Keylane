@@ -7,6 +7,7 @@ import QuickLookThumbnailing
 @main
 struct ScreenshotLibraryCheck {
     @MainActor static func main() async {
+        if CommandLine.arguments.dropFirst() == [ImageRecognitionWorkerEntry.argument] { ImageRecognitionWorkerEntry.run() }
         do { try await run() }
         catch { fputs("Screenshot check failed: \(error)\n", stderr); exit(1) }
     }

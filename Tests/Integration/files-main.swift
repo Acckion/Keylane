@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import KeylaneCore
 import UniformTypeIdentifiers
+import CoreServices
 
 let app = NSApplication.shared
 let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["KEYLANE_FILE_TEST_ROOT"]!)
@@ -87,15 +88,30 @@ func wait(_ label: String, _ condition: () -> Bool) {
     while !condition(), Date() < deadline { RunLoop.current.run(until:Date().addingTimeInterval(0.03)) }
     precondition(condition(), label + " status=" + controller.indexStatus + " results=" + results.map(\.id).description + " detail=" + resultStatus)
 }
+func verifyBatchPages(_ label: String) {
+    let query = "batch-fixture"
+    let expected = Set((0..<130).map { wideDirectory.appendingPathComponent("batch-fixture-\($0).txt").path })
+    controller.search(query)
+    wait(label + " first page") {
+        !controller.indexing && !controller.isSearching && controller.lastPublishedQuery == query && results.count == 100
+    }
+    let first = results.map(\.id)
+    precondition(controller.hasMoreFiles && Set(first).count == 100 && Set(first).isSubset(of: expected), label)
+    controller.loadMoreFiles(for: query, displayedCount: first.count)
+    wait(label + " final page") { !controller.isSearching && results.count == 130 && !controller.hasMoreFiles }
+    let all = results.map(\.id)
+    precondition(all.starts(with: first) && all.dropFirst(first.count).count == 30, label)
+    precondition(Set(all) == expected && Set(all).count == all.count, label)
+    print("PASS \(label): 100 + 30 distinct files, stable prefix and complete directory")
+}
+
 controller.search("")
 precondition(!controller.indexing, "Opening an empty search should not start a full scan")
-controller.search("batch-fixture")
-wait("Wide directory across index batches") { !controller.indexing && results.count == 130 }
+verifyBatchPages("Wide directory across index batches")
 precondition(!controller.automaticExclusions.contains { $0.path == pythonCache.path }, "Python caches must not become automatic exclusion rows")
 controller.search("python-bytecode-fixture")
 wait("Default Python cache rule skips files") { !controller.isSearching && results.isEmpty }
-controller.search("batch-fixture")
-wait("Restore batch query") { !controller.isSearching && results.count == 130 }
+verifyBatchPages("Restore batch query")
 controller.options.ignorePatterns.removeAll { $0 == "__pycache__" }
 controller.startIndex(force: true)
 controller.search("python-bytecode-fixture")
@@ -109,8 +125,7 @@ if ProcessInfo.processInfo.environment["KEYLANE_VERIFY_PYCACHE_ONLY"] == "1" {
 // Restore the fixture before unrelated file-content and disconnected-scope scenarios.
 controller.options.ignorePatterns.append("__pycache__")
 controller.startIndex(force: true)
-controller.search("batch-fixture")
-wait("Restore batch query after editable cache rule") { !controller.indexing && !controller.isSearching && results.count == 130 }
+verifyBatchPages("Restore batch query after editable cache rule")
 let toolPageQuery = controller.lastPublishedQuery
 let toolPageRows = results
 var toolSearchFinished = false
@@ -152,11 +167,56 @@ controller.search("skip.log")
 wait("Ignored log query settles") { !controller.isSearching && controller.lastPublishedQuery == "skip.log" }
 precondition(results.isEmpty, "An ignored log must not appear in its settled query")
 controller.search("keep.log"); wait("Ignore negation") { results.first?.name == "keep.log" }
+// Exercise retained readers on explicit fixtures only. Inject the resulting paths
+// at the system query boundary so this test does not depend on Spotlight timing.
+let fixtureDB = try FileSearchIndex(url: root.appendingPathComponent("readers/index.sqlite"))
+for name in ["报告 预算2026.txt", "作业-2.pdf", "预算-fixture.md", "synopsis.txt", "invalid.txt",
+             "unknown.docx", "invalid.pdf", "long-body.txt", "max-bytes.txt", "oversized.txt"] {
+    let url = scope.appendingPathComponent(name)
+    let modified = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
+    try fixtureDB.stageMetadata(.init(path: url.path, name: name, volume: "/", modified: modified.timeIntervalSince1970,
+                                      directory: false, symlink: false), root: scope.path, epoch: "c:test", contentSearch: true)
+}
+var fixtureTexts: [String: String] = [:]
+while let job = try fixtureDB.nextContentJob() {
+    let text = (try? FileContentReader.read(job)) ?? ""
+    fixtureTexts[job.path] = text
+    let wrote = try fixtureDB.completeContent(job, body: text)
+    precondition(wrote == !text.isEmpty)
+}
+// Exercise the real MDQuery expression, independently of the legacy SQL search.
+let expression = IncrementalBody.predicate(for: "预算 季度材料")!
+precondition(expression.hasPrefix(#"(kMDItemFSName == "*预算*"cd || kMDItemTextContent == "*预算*"cd) && (kMDItemFSName == "*季度材料*"cd || "#))
+precondition(expression.contains(#"kMDItemTextContent == "*季度材料*"cd"#))
+precondition(MDQueryCreate(nil, expression as CFString, nil, nil) != nil)
+let split = IncrementalBody.predicate(for: "alpha beta")!
+precondition(split == #"(kMDItemFSName == "*alpha*"cd || kMDItemTextContent == "*alpha*"cd) && (kMDItemFSName == "*beta*"cd || kMDItemTextContent == "*beta*"cd)"#)
+for invalid in ["pr", "a", "foo*", "foo?", "foo\\bar", "foo\"bar", "foo\nbar"] {
+    precondition(IncrementalBody.predicate(for: invalid) == nil)
+}
+let candidates = (0...204).map { index in
+    IncrementalBody.hit(path: scope.appendingPathComponent(String(format: "%03d.txt", index)).path) { key in
+        guard key as String == kMDItemFSContentChangeDate as String else { return nil }
+        return Date(timeIntervalSince1970: Double(index))
+    }
+}.sorted { $0.precedes($1) }
+let topBodies = FileSearchMerge.top(local: [], system: candidates, acceptsLocal: { _ in true },
+                                    acceptsSystem: { $0.file.name != "203.txt" })!
+precondition(topBodies.count == 200 && topBodies.first?.file.name == "204.txt" && topBodies.last?.file.name == "004.txt")
+precondition(!topBodies.contains { $0.file.name == "203.txt" })
+print("PASS Spotlight predicates, short-word and literal guards, date ordering before filtered top 200")
+controller.testSpotlight = { term, _, reply in
+    let words = FileSearchRules.tokens(term)
+    reply(fixtureTexts.compactMap { path, text in
+        let name = (path as NSString).lastPathComponent
+        return words.allSatisfy { name.localizedCaseInsensitiveContains($0) || text.localizedCaseInsensitiveContains($0) } ? path : nil
+    })
+}
 controller.search("LOCAL CONTENT")
 wait("Body query settles before opting into content search") { !controller.isSearching && controller.lastPublishedQuery == "LOCAL CONTENT" }
 precondition(results.isEmpty, "A body-only query must not match before content search is enabled")
 controller.options.contentSearch = true
-wait("Opt-in content index") { !controller.indexing && results.first?.name == "报告 预算2026.txt" }
+wait("Opt-in body query") { !controller.indexing && results.first?.name == "报告 预算2026.txt" }
 controller.search("PDF DOCUMENT NEEDLE"); wait("PDF text extraction") { results.first?.name == "作业-2.pdf" }
 controller.search("PDF DOCUMENT NEEDLE", includeContents: false)
 wait("Same query restricted to file names") { !controller.isSearching && results.isEmpty }
@@ -203,11 +263,11 @@ controller.search("PDF DOCUMENT NEEDLE")
 wait("Content is disabled while index is paused") { !controller.isSearching && results.isEmpty }
 controller.options.contentSearch = true
 controller.setIndexPaused(false)
-wait("Resuming re-extracts bodies cleared while paused") {
+wait("Resuming restores system results") {
     !controller.indexing && !resultStatus.contains("已暂停") && results.first?.name == "作业-2.pdf"
 }
 precondition(results.first?.matchesContent == true)
-print("PASS body-only and mixed hits, UTF-8 and PDF boundaries, query cancellation, and body re-extraction after pause")
+print("PASS body-only and mixed hits, UTF-8 and PDF boundaries, query cancellation, and system query after pause")
 controller.options.includeHidden = true
 wait("Hidden index scan") { !controller.indexing }
 controller.search("隐藏文件"); wait("Hidden name search") { results.first?.name == ".隐藏文件.txt" }
@@ -515,3 +575,48 @@ do {
 } catch {}
 blocked.stopRuntime()
 print("PASS file controller: stable refresh/no empty frames, stale-query cancellation, launcher preference, Chinese filename, multiple keywords, ignore/negation, opt-in text/PDF content, low-space pause, hidden files, ignore toggle, FSEvents refresh, real stats, offline retention/removal")
+
+// Production defaults: use the system body query only inside an authorized scope.
+do {
+    let settings = UserDefaults(suiteName: suite + ".spotlight")!
+    defer { settings.removePersistentDomain(forName: suite + ".spotlight") }
+    let scope = root.appendingPathComponent("spotlight-fixture")
+    try FileManager.default.createDirectory(at: scope, withIntermediateDirectories: true)
+    let folder = scope.appendingPathComponent("offline.noindex")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let offline = folder.appendingPathComponent("offline-item.txt")
+    try Data("offlinebodyfixture".utf8).write(to: offline)
+    let file = scope.appendingPathComponent("spotlight-name.txt")
+    try Data("syntheticbody".utf8).write(to: file)
+    var defaults = FileSearchController.defaults
+    precondition(defaults.contentSearch && !defaults.enabled)
+    defaults.enabled = true
+    defaults.roots = [scope.path]
+    defaults.ignorePatterns = []
+    settings.set(defaults.roots, forKey: "fileSearchSelectedScopes")
+    let store = root.appendingPathComponent("spotlight-store")
+    let search = FileSearchController(directory: store, preferences: settings, defaultOptions: defaults, watchChanges: false)
+    defer { search.stopRuntime() }
+    var ids = [String]()
+    search.updated = { rows,_ in ids = rows.map(\.id) }
+    for standalone in [true, false] {
+        search.search("spotlight-name", standalone: standalone)
+        wait("Filename in Spotlight mode") { !search.indexing && !search.isSearching && ids == [file.path] }
+        search.cancel()
+    }
+    let database = try FileSearchIndex(url: store.appendingPathComponent("index.sqlite"))
+    let job = try database.nextContentJob()
+    let proof = try database.verifiedBodyProof(path: file.path, root: scope.path)
+    precondition(job == nil && proof == nil)
+    search.testSpotlight = { _, _, reply in reply([]) }
+    search.search("offline-item")
+    wait("Excluded system folder retains filenames") { !search.isSearching && ids == [offline.path] }
+    search.search("offlinebodyfixture")
+    wait("No automatic local fallback") { !search.isSearching && ids.isEmpty }
+    precondition(try! database.verifiedBodyProof(path: offline.path, root: scope.path) == nil)
+    precondition(try! database.nextContentJob() == nil)
+    search.options.contentSearch = false
+    let restored = try JSONDecoder().decode(FileSearchOptions.self, from: settings.data(forKey: "fileSearchOptions")!)
+    precondition(!restored.contentSearch)
+    print("PASS Spotlight defaults, both filename routes, no regular local body, explicit opt-out")
+}

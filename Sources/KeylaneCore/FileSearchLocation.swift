@@ -32,6 +32,9 @@ public struct FileSearchLocation {
     private let restored: Set<String>
     private let ignoresFile: (String, String) -> Bool
     private let ignoresFolder: (String, String) -> Bool
+    // Only fully checked ancestors, scoped to this policy snapshot. A leaf
+    // (notably an app bundle) cannot grant access to its descendants.
+    private var checkedAncestors = Set<String>()
     private var rulesByParent: [String: [FileSearchRules.IgnoreRule]] = [:]
 
     public init(options: FileSearchOptions, automaticExclusions: [String], restored: Set<String> = []) {
@@ -50,6 +53,19 @@ public struct FileSearchLocation {
 
     public static func contains(_ path: String, in root: String) -> Bool {
         path == root || path.hasPrefix(root == "/" ? "/" : root + "/")
+    }
+
+    /// Explicit navigation works even when automatic launcher search is off.
+    public static func allowsRootSearch(_ query: String, enabled: Bool) -> Bool {
+        if typedURL(query) != nil { return true }
+        guard enabled else { return false }
+        var count = 0
+        for character in query where character.isLetter || character.isNumber {
+            count += 1
+            if count == 3 { return true }
+        }
+        return count == 2 && query.range(of: #"[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]"#,
+                                         options: .regularExpression) != nil
     }
 
     public static func typedURL(_ text: String) -> URL? {
@@ -82,7 +98,7 @@ public struct FileSearchLocation {
         var ancestors = [url]
         while let last = ancestors.last {
             let parent = last.deletingLastPathComponent()
-            if parent.path == root { break }
+            if parent.path == root || checkedAncestors.contains(root + "\0" + parent.path) { break }
             ancestors.append(parent)
         }
         for item in ancestors.reversed() {
@@ -96,6 +112,9 @@ public struct FileSearchLocation {
                 || (folder && FileIndexExclusionPolicy.isKnownCache(item) && !restored.contains(item.path))
                 || (folder && item.pathExtension.lowercased() == "app" && item.path != path) {
                 throw Failure.excluded
+            }
+            if item.path != path, checkedAncestors.count < 2048 {
+                checkedAncestors.insert(root + "\0" + item.path)
             }
         }
     }

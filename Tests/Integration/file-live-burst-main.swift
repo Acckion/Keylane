@@ -33,7 +33,8 @@ controller.search("seed")
 wait("warm baseline") { controller.testEventPipelineIdle && offered.count == 1 && controller.testFullIndexScans == 1 }
 let ready = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
 controller.testCheckpointBarrier = { _ in ready.signal(); _ = gate.wait(timeout: .now() + 25) }
-controller.search("burst-fixture-")
+let burstQuery = "burst-fixture-"
+controller.search(burstQuery)
 controller.startIndex()
 var held = false
 wait("warm scan reached barrier") { if !held { held = ready.wait(timeout: .now()) == .success }; return held && controller.indexing }
@@ -51,7 +52,20 @@ let beforeWAL = walBytes()
 let start = ProcessInfo.processInfo.systemUptime
 let change = FSEventStreamEventFlags(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsFile)
 controller.testEventEmitter()!(items.map(\.path), Array(repeating: change, count: n), 110)
-wait("live query offers the fixed burst") { controller.indexing && controller.lastPublishedQuery == "burst-fixture-" && offered.count == n }
+wait("live query offers the first burst page during the held scan") {
+    controller.indexing && !controller.isSearching && controller.lastPublishedQuery == burstQuery && offered.count == 100
+}
+let firstPage = offered.map(\.id)
+let expected = Set(items.map(\.path))
+precondition(controller.hasMoreFiles && Set(firstPage).count == 100 && Set(firstPage).isSubset(of: expected))
+controller.loadMoreFiles(for: burstQuery, displayedCount: firstPage.count)
+wait("live query offers the remaining burst during the held scan") {
+    controller.indexing && !controller.isSearching && controller.lastPublishedQuery == burstQuery &&
+        offered.count == n && !controller.hasMoreFiles
+}
+let complete = offered.map(\.id)
+precondition(complete.starts(with: firstPage) && complete.dropFirst(firstPage.count).count == 28)
+precondition(Set(complete).count == n && Set(complete) == expected, "Burst pages must contain every created file exactly once")
 let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
 let transactions = controller.testWriterTransactions - beforeCount
 let growth = walBytes() - beforeWAL

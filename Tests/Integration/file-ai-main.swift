@@ -702,6 +702,77 @@ try MainActor.assumeIsolated {
 }
 print("PASS Agents: shared role persistence, isolated tool catalog, model and instructions, live approval across handoff, revoked approval and deleted role fail closed")
 
+try MainActor.assumeIsolated {
+    for fullChat in [false, true] {
+        let domain = suite + ".long-context." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: domain)!
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            preferences.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let settings = AIConfiguration(preferences: preferences)
+        var connection = second
+        connection.mode = .complete
+        precondition(settings.save(connection))
+        settings.setEnabled(true)
+        let history = AIConversationRepository(url: directory.appendingPathComponent("context.sqlite"))
+        let id = UUID()
+        let oldAttachment = AIConversationAttachment(title: "Old fixture", text: "Old archived context", symbol: "doc")
+        var oldest = AIConversationTurn(question: "Old question", attachments: [oldAttachment])
+        oldest.answer = "Old answer"; oldest.complete = true
+        var cutoff = AIConversationTurn(question: "Cutoff question")
+        cutoff.answer = "Cutoff answer"; cutoff.complete = true
+        let recentAttachment = AIConversationAttachment(title: "Recent fixture", text: "Recent selected context", symbol: "doc")
+        var recent = AIConversationTurn(question: "Recent question", attachments: [recentAttachment])
+        let remaining = 32_000 - recent.requestText.utf8.count
+        recent.answer = String(repeating: "界", count: remaining / 3) + String(repeating: "x", count: remaining % 3)
+        recent.complete = true
+        var incomplete = AIConversationTurn(question: "Interrupted question")
+        incomplete.answer = "Interrupted partial answer"
+        let seed = [oldest, cutoff, recent, incomplete]
+        try history.save(.init(id: id, content: .init(model: .init(connection), turns: seed)))
+
+        let chat = AIConversationSession(configuration: settings, runtime: AIRuntime(configuration: configuration),
+                                          history: history, readKey: { _ in nil })
+        if fullChat { chat.beginChat() }
+        chat.openChat(id)
+        wait("Restore synthetic long chat") { chat.chatID == id && !chat.loadingChat }
+        precondition(chat.isInChat == fullChat && chat.turns == seed)
+
+        let attachment = AIConversationAttachment(title: "New fixture", text: "Current draft attachment", symbol: "doc")
+        let draftID = chat.composer.draftID
+        precondition(chat.composer.appendAttachment(attachment, for: draftID))
+        let overhead = AIConversationAttachment.requestText(question: "x", attachments: [attachment]).utf8.count - 1
+        let exact = String(repeating: "q", count: 32_000 - overhead)
+        chat.composer.text = exact + "界"
+        let overLimitDraft = chat.composer.text
+        let requestsBefore = FixtureProtocol.requests.count
+        precondition(!chat.submit(overLimitDraft) && chat.status.contains("问题太长"))
+        precondition(FixtureProtocol.requests.count == requestsBefore && chat.turns == seed && chat.chatID == id)
+        precondition(chat.composer.text == overLimitDraft && chat.composer.attachments == [attachment] && chat.composer.draftID == draftID)
+
+        chat.composer.text = exact
+        FixtureProtocol.mode = "ok"
+        precondition(chat.submit(exact))
+        wait("Synthetic long-chat continuation completed") { !chat.running }
+        let messages = FixtureProtocol.lastMessages
+        precondition(FixtureProtocol.requests.count == requestsBefore + 1)
+        precondition(messages.compactMap { $0["role"] } == ["user", "assistant", "user"])
+        let expectedCurrent = AIConversationAttachment.requestText(question: exact, attachments: [attachment])
+        precondition(expectedCurrent.utf8.count == 32_000)
+        precondition(messages.compactMap { $0["content"] } == [recent.requestText, recent.answer, expectedCurrent])
+        precondition(Array(chat.turns.prefix(seed.count)) == seed && chat.turns.last?.complete == true)
+        chat.reset()
+        chat.openChat(id)
+        wait("Reopen after synthetic long-chat continuation") { chat.chatID == id && !chat.loadingChat }
+        precondition(Array(chat.turns.prefix(seed.count)) == seed && chat.turns.last?.attachments == [attachment])
+    }
+}
+print("PASS long context: 32 KB UTF-8 send boundary and 64 KB request window in Quick AI and Chat; over-limit draft retained and omitted turns/attachments remain in history")
+
 let quick = AIConversationSession(configuration: settings, runtime: AIRuntime(configuration: configuration), readKey: { _ in nil })
 FixtureProtocol.mode = "stream"
 precondition(!quick.submit("  "))
