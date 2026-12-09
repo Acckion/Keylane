@@ -192,6 +192,7 @@ struct LauncherPage {
     var badgeActions: (() -> [LauncherAction])?
     var releasePreview: (() -> Void)?
     var actionShortcutsEnabled = false
+    var actionMenuRowLimit: Int?
     var loading: AnyPublisher<Bool, Never>?
     var fullBleed = false
     var actionSnapshot: (() -> ActionSnapshot)?
