@@ -79,7 +79,7 @@ struct ExtensionPageIcon: View {
             if let source, Self.isEmojiGlyph(source) {
                 Text(source).font(.system(size: size.isFinite ? size * 0.9 : 32))
             } else if let source, let (key, image) = decoded, key == source {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
+                ResultTileArtwork(content: .raster(image, mode: fill ? .fill : .fit))
             } else {
                 Image(systemName: Self.symbol(source) ?? Self.symbol(artwork?.fallback) ?? fallback)
                     .font(.system(size: (size.isFinite ? size : 42) * 0.73))

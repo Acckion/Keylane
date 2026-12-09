@@ -64,6 +64,7 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
     var reachedEnd: ((Item) -> Void)? = nil
     var caption: ((Item) -> String)? = nil
     var subtitle: ((Item) -> String?)? = nil
+    var loadingTitle: String? = nil
     let itemTitle: (Item) -> String
     var activate: ((Item) -> Void)? = nil
     @ViewBuilder let tile: (Item) -> Tile
@@ -126,6 +127,9 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
                     }
                     .padding(.vertical, spacing)
                 }
+                if !visibleSections.isEmpty, let loadingTitle {
+                    ResultContentLoadingLabel(title: loadingTitle)
+                }
             }
             .onChange(of: selection) { _, value in
                 if let value { proxy.scrollTo(value) }
@@ -134,6 +138,31 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
                 if let selection { proxy.scrollTo(selection) }
             }
         }
+    }
+}
+
+/// Paints host-owned media only. Loading and authorization remain with its caller.
+struct ResultTileArtwork: View {
+    enum Content {
+        case glyph(String, size: CGFloat)
+        case raster(NSImage, mode: ContentMode)
+        case swatch(Color)
+    }
+
+    let content: Content
+
+    var body: some View {
+        Group {
+            switch content {
+            case .glyph(let text, let size):
+                Text(verbatim: text).font(.system(size: size)).lineLimit(1).minimumScaleFactor(0.55)
+            case .raster(let image, let mode):
+                Image(nsImage: image).resizable().aspectRatio(contentMode: mode)
+            case .swatch(let color):
+                Rectangle().fill(color)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 

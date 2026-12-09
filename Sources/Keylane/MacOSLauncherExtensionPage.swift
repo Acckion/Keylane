@@ -1038,43 +1038,44 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 columnCount: grid.columns, showsCounts: false, contentInset: state.gridInsets[grid.inset] ?? 8,
                 tileAspectRatio: grid.aspectRatio, reachedEnd: { state.loadMore(endingAt: $0.id) },
                 caption: { $0.title }, subtitle: { $0.subtitle },
+                loadingTitle: list.paginationStartCount != nil && state.frame?.detail.isLoading == true ? "正在载入更多…" : nil,
                 itemTitle: { row in
                     guard let subtitle = row.subtitle, !subtitle.isEmpty else { return row.title }
                     return row.title + "，" + subtitle
                 }) { row in
-                    if let glyph = row.glyph { Text(glyph).font(.system(size: 36)) }
-                    else if let color = ExtensionPageIcon.color(row.color) { Rectangle().fill(color) }
+                    if let glyph = row.glyph { ResultTileArtwork(content: .glyph(glyph, size: 36)) }
+                    else if let color = ExtensionPageIcon.color(row.color) { ResultTileArtwork(content: .swatch(color)) }
                     else {
                         ExtensionPageIcon(artwork: row.icon, access: state.artwork, cache: state.images, size: .infinity,
                                           fill: fits[row.id] == "fill")
                     }
                 } emptyState: {
-                    if state.frame?.detail.isLoading == true { ProgressView().controlSize(.small).padding(30) }
-                    else {
-                        ResultDetailEmptyState(title: snapshot.empty?.title ?? "没有匹配结果",
-                            customIcon: snapshot.empty?.icon.map { AnyView(art($0, size: 52)) },
-                            message: snapshot.empty?.description).padding(.top, 50)
-                    }
+                    emptyResults(snapshot)
                 }
+        }
+
+        private func emptyResults(_ snapshot: List) -> some View {
+            let loading = state.frame?.detail.isLoading == true
+            return ResultContentStatus(kind: loading ? .loading : .empty,
+                title: loading ? "正在载入结果…" : snapshot.empty?.title ?? "没有匹配结果",
+                customIcon: loading ? nil : snapshot.empty?.icon.map { AnyView(art($0, fallback: "magnifyingglass", size: 52)) },
+                message: loading ? nil : snapshot.empty?.description)
+                .frame(maxWidth: .infinity).padding(.top, 50)
         }
 
         private func rows(_ snapshot: List, list: ListState) -> some View {
             SelectableResultList(selection: list.selected, query: list.query, firstResult: list.rowIDs.first,
                                  revealInitialSelection: true) {
-                if state.frame?.detail.isLoading == true { ProgressView().controlSize(.small).padding(8) }
-                if list.rowIDs.isEmpty, state.frame?.detail.isLoading != true {
-                    let empty = snapshot.empty
-                    ResultDetailEmptyState(title: empty?.title ?? "没有匹配结果",
-                        customIcon: empty?.icon.map { icon in AnyView(art(icon, fallback: "magnifyingglass", size: 52)) },
-                        message: empty?.description)
-                        .frame(maxWidth: .infinity).padding(.top, 50)
-                }
+                let loading = state.frame?.detail.isLoading == true
+                if list.rowIDs.isEmpty { emptyResults(snapshot) }
+                else if loading, list.paginationStartCount == nil { ResultContentLoadingLabel() }
                 ForEach(Array(list.sections.enumerated()), id: \.offset) { index, section in
                     if let title = section.title {
                         ResultListSection(title: title, isFirst: index == 0, subtitle: section.subtitle) { rowViews(section.rows, list: list) }
                     } else { rowViews(section.rows, list: list) }
                 }
-                if list.paginationStartCount != nil, state.frame?.detail.isLoading == true {
+                if !list.rowIDs.isEmpty, list.paginationStartCount != nil, loading {
+                    ResultContentLoadingLabel(title: "正在载入更多…")
                     ForEach(0..<min(snapshot.pageSize ?? 1, 6), id: \.self) { _ in
                         ResultListLoadingRow()
                     }

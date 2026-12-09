@@ -223,6 +223,20 @@ struct ResultRowAccessory<Icon: View>: View {
     }
 }
 
+/// Compact activity indication while the previously published results remain usable.
+struct ResultContentLoadingLabel: View {
+    var title = "正在载入结果…"
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small).accessibilityHidden(true)
+            Text(title).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+    }
+}
+
 struct ResultListLoadingRow: View {
     var body: some View {
         ResultListRow(selected: false) {

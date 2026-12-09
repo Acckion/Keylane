@@ -180,7 +180,8 @@ private struct BrowserBookmarksView: View {
                 }.id(row.id)
             }
         } emptyState: {
-            ResultDetailEmptyState(title: controller.loading ? "正在读取书签…" : "没有匹配的书签",
+            ResultContentStatus(kind: controller.loading ? .loading : .empty,
+                title: controller.loading ? "正在读取书签…" : "没有匹配的书签",
                 message: notices.isEmpty ? nil : notices.joined(separator: "\n"))
         }
     }

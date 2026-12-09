@@ -340,19 +340,20 @@ struct EmojiSearchPage: View {
     var body: some View {
         ResultGrid(sections: controller.sections, selection: $controller.selection,
                    columnCount: controller.columns, itemTitle: { $0.title }, activate: activate) { item in
-            Text(controller.glyph(for: item))
-                .font(.system(size: 42))
-                .lineLimit(1)
-                .minimumScaleFactor(0.55)
+            ResultTileArtwork(content: .glyph(controller.glyph(for: item), size: 42))
         } emptyState: {
             Group {
-                if controller.isLoading || controller.isSearching { Text(EmojiCatalog.label("正在加载…", "Loading…")) }
-                else if controller.loadFailed {
-                    Button(EmojiCatalog.label("重新加载符号目录", "Reload Symbol Catalog")) { controller.start() }
-                        .buttonStyle(ContentActionButtonStyle())
+                if controller.isLoading || controller.isSearching {
+                    ResultContentStatus(kind: .loading, title: EmojiCatalog.label("正在加载…", "Loading…"))
+                } else if controller.loadFailed {
+                    ResultContentStatus(kind: .failure,
+                        title: EmojiCatalog.label("符号目录加载失败", "Failed to Load Symbol Catalog"),
+                        action: .init(title: EmojiCatalog.label("重新加载符号目录", "Reload Symbol Catalog"),
+                                      perform: { controller.start() }))
                 } else {
-                    ContentUnavailableView(EmojiCatalog.label("没有匹配的 Emoji 或符号", "No Matching Emoji or Symbols"),
-                                           systemImage: "face.smiling")
+                    ResultContentStatus(kind: .empty,
+                        title: EmojiCatalog.label("没有匹配的 Emoji 或符号", "No Matching Emoji or Symbols"),
+                        customIcon: AnyView(Image(systemName: "face.smiling").font(.system(size: 48)).foregroundStyle(.secondary)))
                 }
             }.padding(.top, 50)
         }

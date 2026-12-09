@@ -56,6 +56,14 @@ struct EmojiCheck {
         controller.category = "flags"
         try await wait { !controller.isSearching }
         precondition(controller.sections.isEmpty && controller.selected == nil)
+        let emptyHost = NSHostingView(rootView: EmojiSearchPage(controller: controller, activate: { _ in
+            preconditionFailure("An empty result surface must not activate an item")
+        }))
+        emptyHost.frame = NSRect(x: 0, y: 0, width: 740, height: 440)
+        emptyHost.layoutSubtreeIfNeeded()
+        guard let emptyBitmap = emptyHost.bitmapImageRepForCachingDisplay(in: emptyHost.bounds) else { fatalError("No rendered empty grid") }
+        emptyHost.cacheDisplay(in: emptyHost.bounds, to: emptyBitmap)
+        precondition(emptyBitmap.pixelsWide > 0 && emptyBitmap.pixelsHigh > 0)
         controller.category = "all"
 
         for glyph in ["👩🏽‍💻", "👨‍👩‍👧‍👦", "🇨🇳", "❤️", "👩🏽‍💻"] {
