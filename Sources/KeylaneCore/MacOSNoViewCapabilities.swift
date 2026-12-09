@@ -118,10 +118,31 @@ package enum MacOSNoViewCapabilities {
         case `default`, immediate, suspended
     }
 
+    // Synthesized by the native host, never decoded from a guest Toast.
+    package struct FeedbackSettingsLink: Equatable, Sendable {
+        package let installationID: UUID
+        package let generation: UInt64
+        package let commandID: String
+
+        static func reviewed(commandID: String, installation: StoreRuntimeBridge.Installation,
+                             grants: Set<String>, invocation: MacOSReviewedCommandLifecycle.Input) -> Self? {
+            guard commandID == MacOSReviewedCustomDice.commandID,
+                  grants == MacOSReviewedCustomDice.entry.capabilities,
+                  invocation.type == .userInitiated, !invocation.forwarded,
+                  let id = UUID(uuidString: installation.id) else { return nil }
+            return .init(installationID: id, generation: installation.generation, commandID: commandID)
+        }
+
+        package func isCurrent(in registry: RaycastStoreDiskRegistry) async -> Bool {
+            (try? await registry.validate(installationID: installationID, generation: generation, commandID: commandID,
+                                          capabilities: MacOSReviewedCustomDice.entry.capabilities)) != nil
+        }
+    }
+
     package enum Presentation: Sendable {
         case toast(RaycastStoreToastState.Presentation)
         case liveToast(UUID, RaycastStoreToastState.Presentation?, starts: Bool)
-        case finishLiveToast(UUID, keepFinal: Bool)
+        case finishLiveToast(UUID, keepFinal: Bool, settings: FeedbackSettingsLink? = nil)
         case copy(String)
         case desktop(MacOSReviewedDesktopAction)
         case launchCommand(installationID: String, generation: UInt64, source: String, launch: MacOSReviewedCommandLifecycle.Launch)

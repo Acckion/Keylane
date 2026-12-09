@@ -241,6 +241,10 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         try await registry.uninstall(installationID: installationID, expectedGeneration: receipt.generation)
     }
 
+    package func isFeedbackSettingsCurrent(_ link: MacOSNoViewCapabilities.FeedbackSettingsLink) async -> Bool {
+        await link.isCurrent(in: registry)
+    }
+
     public func launchReadiness(installationID: UUID, commandID: String) async throws -> RaycastStoreLaunchReadiness {
         do {
             let context = try await runContext(installationID: installationID, commandID: commandID)

@@ -325,8 +325,17 @@ import Foundation
                 try await registry.validate(installationID: id, generation: upgraded.generation, commandID: custom.id, capabilities: [])
                 fatalError("Default-off dice command ran")
             } catch RaycastStoreDiskRegistry.Failure.inactive {}
+            func settingsLink(_ receipt: RaycastStoreInstallation) -> MacOSNoViewCapabilities.FeedbackSettingsLink {
+                .reviewed(commandID: custom.id, installation: .init(id: id.uuidString, generation: receipt.generation),
+                          grants: grants[custom.id]!, invocation: .init())!
+            }
+            let wasDisabled = await settingsLink(upgraded).isCurrent(in: registry)
+            precondition(!wasDisabled)
             let enabled = try await registry.setDefaultOffCommand(upgraded, commandID: custom.id, enabled: true)
             precondition(enabled.allowsCommand(custom))
+            let offered = settingsLink(enabled)
+            let canOpen = await offered.isCurrent(in: registry)
+            precondition(canOpen)
             let minKey = RaycastStorePreferenceKey(scope: .command(custom.id), name: "min")
             let maxKey = RaycastStorePreferenceKey(scope: .command(custom.id), name: "max")
             let before = try await registry.load(installationID: id, generation: enabled.generation)
@@ -353,13 +362,21 @@ import Foundation
                 commandID: custom.id, capabilities: grants[custom.id]!)
             let opened = try seal.open(launch, installation: restored, commandID: custom.id)
             try opened.bytes.write(to: output.appendingPathComponent(custom.name + ".js"))
-            installed = try await reopened.setDefaultOffCommand(restored, commandID: custom.id, enabled: false)
-            precondition(!installed.allowsCommand(custom) && oldCommands.allSatisfy { installed.allowsCommand($0) })
+            let disabled = try await reopened.setDefaultOffCommand(restored, commandID: custom.id, enabled: false)
+            precondition(!disabled.allowsCommand(custom) && oldCommands.allSatisfy { disabled.allowsCommand($0) })
+            let oldLinkAfterDisable = await offered.isCurrent(in: reopened)
+            precondition(!oldLinkAfterDisable)
             do {
                 try await reopened.validate(installationID: id, generation: restored.generation, commandID: custom.id, capabilities: [])
                 fatalError("Old custom dice generation ran after disable")
             } catch RaycastStoreDiskRegistry.Failure.stale {}
-            print("PASS Dice & Coin: 2→3 same-version update, default off, preferences, reopen, and stale-generation rejection")
+            let reenabled = try await reopened.setDefaultOffCommand(disabled, commandID: custom.id, enabled: true)
+            let oldLinkAfterReenable = await offered.isCurrent(in: reopened)
+            let newOffer = settingsLink(reenabled)
+            let newLinkAfterReenable = await newOffer.isCurrent(in: reopened)
+            precondition(!oldLinkAfterReenable && newLinkAfterReenable)
+            installed = try await reopened.setDefaultOffCommand(reenabled, commandID: custom.id, enabled: false)
+            print("PASS Dice & Coin: 2→3 same-version update, default off, preferences, reopen, and feedback link generation")
         } else {
             let candidate = try await registry.prepare(bytes: sealed.bytes, expectedDigest: sealed.digest, source: source,
                 grantedCapabilities: capabilities, installationID: id)

@@ -738,7 +738,7 @@ import os
             case .liveToast(_, let presentation, _):
                 history.append("live:" + (presentation?.title ?? "<hide>"))
                 if let onLive { onLive() }
-            case .finishLiveToast(_, let keep): history.append("finish:" + String(keep))
+            case .finishLiveToast(_, let keep, _): history.append("finish:" + String(keep))
             }
         }
     }

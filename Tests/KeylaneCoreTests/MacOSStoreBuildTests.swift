@@ -54,6 +54,30 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
 }
 
 @MainActor final class MacOSStoreBuildTests: XCTestCase {
+    func testCustomDiceSettingsLinkIsBoundToReviewedForegroundInvocation() throws {
+        let id = UUID()
+        let installation = StoreRuntimeBridge.Installation(id: id.uuidString, generation: 42)
+        let entry = MacOSReviewedCustomDice.entry
+        func link(_ command: String, _ grants: Set<String>, _ input: MacOSReviewedCommandLifecycle.Input = .init(),
+                  _ target: StoreRuntimeBridge.Installation? = nil) -> MacOSNoViewCapabilities.FeedbackSettingsLink? {
+            .reviewed(commandID: command, installation: target ?? installation, grants: grants, invocation: input)
+        }
+
+        let active = try XCTUnwrap(link(entry.commandID, entry.capabilities))
+        XCTAssertEqual(active.installationID, id)
+        XCTAssertEqual(active.generation, 42)
+        XCTAssertEqual(active.commandID, entry.commandID)
+        XCTAssertNil(link("extension:raycast:yonbergman/dice-and-coin/throw-dice", entry.capabilities))
+        XCTAssertNil(link(entry.commandID, entry.capabilities.subtracting(["preferences.read"])))
+        XCTAssertNil(link(entry.commandID, entry.capabilities, .init(type: .background)))
+        XCTAssertNil(link(entry.commandID, entry.capabilities, .init(forwarded: true)))
+        XCTAssertNil(link(entry.commandID, entry.capabilities, .init(), .init(id: "invalid", generation: 42)))
+
+        var toast = RaycastStoreToastState()
+        let forged = #"{"operation":"show","id":1,"title":"Oops","style":"FAILURE","settings":{"commandID":"other"}}"#
+        XCTAssertThrowsError(try toast.apply(forged, from: id))
+    }
+
     let key = P256.Signing.PrivateKey()
     func testReviewedCommandCohortsBindRevisionVersionModeAndGrants() throws {
         typealias Group = (names: [String], mode: RaycastExtensionManifest.Mode, grants: Set<String>)

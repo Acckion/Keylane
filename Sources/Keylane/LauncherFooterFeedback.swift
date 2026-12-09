@@ -37,8 +37,15 @@ final class LauncherFooterFeedbackPresenter {
 
     func endExtensionFeedback(_ owner: UUID, keepFinal: Bool) {
         guard extensionOwner == owner else { return }
-        if keepFinal, current?.style != .neutral { extensionOwner = nil }
+        if keepFinal, let current, current.style != .neutral { extensionOwner = nil }
         else { clear() }
+    }
+
+    // An action is offered only after the extension successfully finishes with
+    // its own failure feedback still on screen. A newer toast cannot inherit it.
+    func offerExtensionFailureAction(_ owner: UUID, in window: NSWindow, message: String, title: String, action: @escaping () -> Void) {
+        guard extensionOwner == owner, current?.style == .failure else { return }
+        show(message, style: .failure, in: window, actionTitle: title, action: action)
     }
 
     func clear() {

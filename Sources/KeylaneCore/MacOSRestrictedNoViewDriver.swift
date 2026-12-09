@@ -423,7 +423,13 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         do {
             try await runCommand(bytes: bytes, ticket: ticket, liveFeedback: wantsLiveFeedback)
             if wantsLiveFeedback {
-                await MainActor.run { deliver?(.finishLiveToast(ticket.id, keepFinal: ticket.isCurrent() && !Task.isCancelled)) }
+                await MainActor.run {
+                    let keepFinal = ticket.isCurrent() && !Task.isCancelled
+                    let settings = keepFinal ? MacOSNoViewCapabilities.FeedbackSettingsLink.reviewed(
+                        commandID: ticket.commandID, installation: ticket.installation,
+                        grants: ticket.capabilities, invocation: ticket.launchContext.invocation) : nil
+                    deliver?(.finishLiveToast(ticket.id, keepFinal: keepFinal, settings: settings))
+                }
             }
         } catch {
             if wantsLiveFeedback { await MainActor.run { deliver?(.finishLiveToast(ticket.id, keepFinal: false)) } }

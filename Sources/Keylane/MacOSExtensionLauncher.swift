@@ -148,6 +148,19 @@ extension Delegate {
         }
     }
 
+    @MainActor private func openMacOSExtensionFeedbackSettings(_ link: MacOSNoViewCapabilities.FeedbackSettingsLink) {
+        guard let backend = model.extensionStore.backend else { return }
+        Task { @MainActor [weak self] in
+            guard await backend.isFeedbackSettingsCurrent(link), let self,
+                  self.window?.isVisible == true, self.model.extensionStore.backend === backend,
+                  self.model.extensionStore.activeInstallation(commandID: link.commandID, id: link.installationID.uuidString,
+                                                               generation: link.generation) != nil,
+                  self.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: link.commandID)) == true else { return }
+            self.model.extensionStore.showPreferences(installationID: link.installationID.uuidString,
+                                                       generation: link.generation, commandID: link.commandID, model: self.model)
+        }
+    }
+
     @MainActor private func extensionToast(_ toast: RaycastStoreToastState.Presentation) -> (String, ToastStyle) {
         let style: ToastStyle
         switch toast.style {
@@ -172,7 +185,12 @@ extension Delegate {
             } else {
                 model.footerFeedback.endExtensionFeedback(owner, keepFinal: false)
             }
-        case .finishLiveToast(let owner, let keepFinal):
+        case .finishLiveToast(let owner, let keepFinal, let settings):
+            if keepFinal, let settings, let window, window.isVisible {
+                model.footerFeedback.offerExtensionFailureAction(owner, in: window, message: "骰子范围无效", title: "打开命令设置") { [weak self] in
+                    self?.openMacOSExtensionFeedbackSettings(settings)
+                }
+            }
             model.footerFeedback.endExtensionFeedback(owner, keepFinal: keepFinal)
         case .closeWindow(let clearSearch, let behavior):
             guard MacOSNoViewCapabilities.navigationCommitted else { return }
