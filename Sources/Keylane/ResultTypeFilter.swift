@@ -127,6 +127,8 @@ struct ResultFilterPanel: View {
     var width: CGFloat = 220
     var maximumVisibleRows = 8
     var showsProgress = false
+    var checkedIDs: Set<String>? = nil
+    var preservesHighlightOnChoose = false
     let choose: (ResultFilterOption) -> Void
     let dismiss: () -> Void
     @State private var highlighted = 0
@@ -179,7 +181,7 @@ struct ResultFilterPanel: View {
                                     Text(subtitle).font(.caption).foregroundStyle(.secondary)
                                         .lineLimit(1).truncationMode(.middle)
                                         .frame(maxWidth: width / 2, alignment: .trailing)
-                                } else if selection == option.id { Image(systemName: "checkmark").font(.caption) }
+                                } else if checkedIDs?.contains(option.id) ?? (selection == option.id) { Image(systemName: "checkmark").font(.caption) }
                             }.id(option.id)
                             if option.separatesFollowingGroup && index + 1 < options.count {
                                 Divider().padding(.vertical, 6)
@@ -197,7 +199,8 @@ struct ResultFilterPanel: View {
             }.frame(width: width, alignment: .top)
                 .onChange(of: options.map(\.id)) { previous, current in
                     let previousID = previous.indices.contains(highlighted) ? previous[highlighted] : nil
-                    highlighted = min(highlighted, max(0, current.count - 1))
+                    highlighted = previousID.flatMap { current.firstIndex(of: $0) }
+                        ?? min(highlighted, max(0, current.count - 1))
                     if current.indices.contains(highlighted), previousID != current[highlighted] {
                         proxy.scrollTo(current[highlighted])
                     }
@@ -213,8 +216,10 @@ struct ResultFilterPanel: View {
         // Multi-select callers keep the panel mounted and may remove this row.
         // Reset the index actually used by its keyboard navigation, even when
         // the empty query remains unchanged after a selection.
-        highlighted = 0
-        selectionReset &+= 1
+        if !preservesHighlightOnChoose {
+            highlighted = 0
+            selectionReset &+= 1
+        }
         choose(option)
     }
 }

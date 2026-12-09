@@ -257,13 +257,16 @@ struct LauncherFormSeparator: View {
     var body: some View { Divider().accessibilityHidden(true) }
 }
 
-/// A full-width field whose searchable menu is hosted above the scroll content.
-struct LauncherCreationPicker<Value: Hashable>: View {
+/// Form trigger and floating menu shared by single and multiple selection.
+struct LauncherFormChoicePicker: View {
+    let id: String
     let label: String
-    @Binding var selection: Value
-    let values: [Value]
+    let displayTitle: String
+    let options: [ResultFilterOption]
+    let selectedIDs: Set<String>
     @Binding var open: Bool
-    let title: (Value) -> String
+    var keepsOpen = false
+    let choose: (String) -> Void
     @FocusState private var triggerFocused: Bool
 
     var body: some View {
@@ -276,7 +279,7 @@ struct LauncherCreationPicker<Value: Hashable>: View {
         } label: {
             LauncherCreationControl(focused: open || triggerFocused) {
                 HStack {
-                    Text(title(selection))
+                    Text(displayTitle).lineLimit(1)
                     Spacer()
                     Image(systemName: open ? "chevron.up" : "chevron.down")
                         .font(.system(size: 10, weight: .semibold))
@@ -289,12 +292,15 @@ struct LauncherCreationPicker<Value: Hashable>: View {
         .focusable()
         .focused($triggerFocused)
         .accessibilityLabel(label)
-        .accessibilityValue(title(selection))
+        .accessibilityValue(displayTitle)
         .anchorPreference(key: CreationPickerMenuPreference.self, value: .bounds) { anchor in
             guard open else { return nil }
-            return CreationPickerMenu(id: label, anchor: anchor, dismiss: dismiss) { width, rows in
-                AnyView(CreationPickerOptions(selection: $selection, values: values, title: title,
-                                              width: width, rows: rows, dismiss: dismiss))
+            return CreationPickerMenu(id: id, anchor: anchor, dismiss: dismiss) { width, rows in
+                AnyView(CreationPickerOptions(options: options, selectedIDs: selectedIDs,
+                    width: width, rows: rows, keepsOpen: keepsOpen, choose: { option in
+                        choose(option.id)
+                        if !keepsOpen { dismiss() }
+                    }, dismiss: dismiss))
             }
         }
     }
@@ -305,27 +311,45 @@ struct LauncherCreationPicker<Value: Hashable>: View {
     }
 }
 
-private struct CreationPickerOptions<Value: Hashable>: View {
+/// Adapter for existing fixed, typed choices.
+struct LauncherCreationPicker<Value: Hashable>: View {
+    let label: String
     @Binding var selection: Value
     let values: [Value]
+    @Binding var open: Bool
     let title: (Value) -> String
-    let width: CGFloat
-    let rows: Int
-    let dismiss: () -> Void
-    @State private var query = ""
 
     var body: some View {
         let options = values.indices.map { index in
             ResultFilterOption(id: String(index), title: title(values[index]), symbol: "")
         }
-        ResultFilterPanel(selection: values.firstIndex(of: selection).map(String.init) ?? "",
+        let selected = values.firstIndex(of: selection).map { Set([String($0)]) } ?? []
+        LauncherFormChoicePicker(id: label, label: label, displayTitle: title(selection),
+            options: options, selectedIDs: selected, open: $open) { id in
+                guard let index = Int(id), values.indices.contains(index) else { return }
+                selection = values[index]
+            }
+    }
+}
+
+private struct CreationPickerOptions: View {
+    let options: [ResultFilterOption]
+    let selectedIDs: Set<String>
+    let width: CGFloat
+    let rows: Int
+    let keepsOpen: Bool
+    let choose: (ResultFilterOption) -> Void
+    let dismiss: () -> Void
+    @State private var query = ""
+
+    var body: some View {
+        let firstSelected = options.first { selectedIDs.contains($0.id) }?.id ?? ""
+        ResultFilterPanel(selection: firstSelected,
                           options: ResultFilterPanel.matches(options, query: query),
                           query: $query, searchPlaceholder: "搜索…", emptyTitle: "没有匹配选项",
-                          width: width, maximumVisibleRows: rows, choose: { option in
-            guard let index = Int(option.id), values.indices.contains(index) else { return }
-            selection = values[index]
-            dismiss()
-        }, dismiss: dismiss)
+                          width: width, maximumVisibleRows: rows, checkedIDs: selectedIDs,
+                          preservesHighlightOnChoose: keepsOpen,
+                          choose: choose, dismiss: dismiss)
         .onKeyPress(.escape) {
             guard !SearchField.isComposing else { return .ignored }
             dismiss()

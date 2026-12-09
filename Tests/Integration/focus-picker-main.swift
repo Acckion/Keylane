@@ -287,6 +287,68 @@ show(MacOSLauncherExtensionForm(form: try decodeForm(multiline: false), values: 
 expect((window.firstResponder as? NSTextView)?.isFieldEditor == true, "single line receives the native field editor")
 key(36, "\r")
 expect(extensionSubmits == 1, "single-line Return submits once")
+// Exercise actual extension dropdown and tag adapters with stable option values.
+// The values arrive from a synthetic snapshot and no extension service is started.
+func decodePicker<T: Decodable>(_ kind: String) throws -> T {
+    let initial = kind == "tags" ? "[]" : #""first""#
+    let json = """
+    {"fields":[{"id":"choice","kind":"\(kind)","title":"Synthetic choice",
+      "value":\(initial),"observesChange":true,"observesBlur":false,
+      "options":[{"value":"first","title":"Alpha","group":"One"},
+                 {"value":"second","title":"Beta","group":"Two"}]}]}
+    """
+    return try JSONDecoder().decode(T.self, from: Data(json.utf8))
+}
+struct PickerDraftFixture<Value, Content: View>: View {
+    @State private var values: [String: Value] = [:]
+    let content: ([String: Value], @escaping (String, Value) -> Void) -> Content
+
+    var body: some View { content(values, { values[$0] = $1 }) }
+}
+var pickerEvents: [(String, Data)] = []
+func renderPicker(_ kind: String) throws {
+    pickerEvents.removeAll()
+    show(PickerDraftFixture { values, writeBack in
+        MacOSLauncherExtensionForm(form: try! decodePicker(kind), values: values,
+            change: { id, value in
+                writeBack(id, value)
+                if let encoded = try? JSONEncoder().encode(value) { pickerEvents.append((id, encoded)) }
+            }, focusChanged: { _, _ in }, open: { _ in }, submitTextField: {},
+            selectFiles: { _ in }, clearFiles: { _ in }, selectedFiles: [:])
+    })
+}
+try renderPicker("dropdown")
+click(.init(x: 380, y: 470 - 90))
+expect(boundary() != nil, "extension dropdown opens the shared floating menu")
+key(125, "\u{F701}") // Selected first; move to the second option.
+key(36, "\r")
+expect(pickerEvents.count == 1 && pickerEvents[0].0 == "choice" &&
+       (try? JSONDecoder().decode(String.self, from: pickerEvents[0].1)) == "second",
+       "extension dropdown keyboard selection returns the stable value")
+expect(boundary() == nil, "extension dropdown selection dismisses the menu")
+click(.init(x: 380, y: 470 - 90))
+expect(boundary() != nil, "extension dropdown can reopen")
+escape()
+expect(boundary() == nil && pickerEvents.count == 1, "extension dropdown Escape closes without another change")
+
+try renderPicker("tags")
+click(.init(x: 380, y: 470 - 90))
+expect(boundary() != nil, "extension tags open the shared floating menu")
+key(36, "\r")
+expect(pickerEvents.count == 1 && pickerEvents[0].0 == "choice" &&
+       (try? JSONDecoder().decode([String].self, from: pickerEvents[0].1)) == ["first"],
+       "extension tags keyboard selection returns the stable value")
+expect(boundary() != nil, "extension tags retain the menu after selection")
+key(125, "\u{F701}")
+key(36, "\r")
+expect(pickerEvents.last.flatMap { try? JSONDecoder().decode([String].self, from: $0.1) } == ["first", "second"],
+       "extension tags retain prior selections and append the next stable ID")
+key(126, "\u{F700}")
+key(36, "\r")
+expect(pickerEvents.last.flatMap { try? JSONDecoder().decode([String].self, from: $0.1) } == ["second"],
+       "extension tags toggle a selected ID off without closing")
+escape()
+expect(boundary() == nil && pickerEvents.count == 3, "extension tags Escape closes without another change")
 window.close(); registry.shutdown(); defaults.removePersistentDomain(forName: suite)
 try? FileManager.default.removeItem(at: directory)
 print("FOCUS_PICKER_UI_PASS")

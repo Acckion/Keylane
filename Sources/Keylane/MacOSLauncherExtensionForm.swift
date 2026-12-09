@@ -13,6 +13,9 @@ struct MacOSLauncherExtensionForm: View {
     let selectFiles: (String) -> Void
     let clearFiles: (String) -> Void
     let selectedFiles: [String: [String]]
+    var pickerVisibilityChanged: (Bool) -> Void = { _ in }
+    var pickerDismissal: Int = 0
+    @State private var openPicker: String?
     @FocusState private var focused: String?
 
     @State private var didAutofocus = false
@@ -50,6 +53,12 @@ struct MacOSLauncherExtensionForm: View {
                 }
             }
             .onChange(of: focused, focusChanged)
+            .onChange(of: openPicker) { _, value in pickerVisibilityChanged(value != nil) }
+            .onChange(of: pickerDismissal) { _, _ in openPicker = nil }
+            .onChange(of: form.fields.filter { $0.kind == .dropdown || $0.kind == .tags }.map(\.id)) { _, ids in
+                if let openPicker, !ids.contains(openPicker) { self.openPicker = nil }
+            }
+            .onDisappear { pickerVisibilityChanged(false) }
             .task(id: FocusIntent(revision: requestedField?.focusRequest, initial: initialField)) {
                 if let field = requestedField, let request = field.focusRequest, request > appliedFocusRequest {
                     appliedFocusRequest = request
@@ -76,6 +85,17 @@ struct MacOSLauncherExtensionForm: View {
         Binding(get: { value(field).text }, set: { change(field.id, .text($0)) })
     }
 
+    private func pickerBinding(_ id: String) -> Binding<Bool> {
+        Binding(get: { openPicker == id }, set: { isOpen in
+            if isOpen { openPicker = id }
+            else if openPicker == id { openPicker = nil }
+        })
+    }
+
+    private func pickerOptions(_ field: Session.FormSnapshot.Field) -> [ResultFilterOption] {
+        (field.options ?? []).map { .init(id: $0.value, title: $0.title, symbol: "", keywords: $0.group.map { [$0] } ?? [], sectionTitle: $0.group) }
+    }
+
     @ViewBuilder
     private func control(_ field: Session.FormSnapshot.Field) -> some View {
         switch field.kind {
@@ -100,30 +120,28 @@ struct MacOSLauncherExtensionForm: View {
                 return false
             }, set: { change(field.id, .toggle($0)) })).focused($focused, equals: field.id)
         case .dropdown:
-            Picker(field.title ?? "", selection: text(field)) {
-                Text("未选择").tag("")
-                ForEach(field.options ?? []) { option in
-                    Text(option.group.map { $0 + " · " + option.title } ?? option.title).tag(option.value)
-                }
-            }.labelsHidden().focused($focused, equals: field.id)
+            let current = value(field).text
+            let options = pickerOptions(field)
+            LauncherFormChoicePicker(id: field.id, label: field.title ?? "选择",
+                displayTitle: options.first(where: { $0.id == current })?.title ?? field.placeholder ?? "未选择",
+                options: [.init(id: "", title: "未选择", symbol: "")] + options,
+                selectedIDs: [current], open: pickerBinding(field.id)) { id in
+                    guard id != current else { return }
+                    change(field.id, .text(id))
+                }.focused($focused, equals: field.id)
         case .tags:
-            Menu {
-                ForEach(field.options ?? []) { option in
-                    Toggle(option.title, isOn: Binding(get: {
-                        if case .tags(let ids) = value(field) { return ids.contains(option.value) }
-                        return false
-                    }, set: { enabled in
-                        var ids: [String] = []
-                        if case .tags(let current) = value(field) { ids = current }
-                        ids.removeAll { $0 == option.value }
-                        if enabled, ids.count < 16 { ids.append(option.value) }
-                        change(field.id, .tags(ids))
-                    }))
-                }
-            } label: {
-                let ids = if case .tags(let ids) = value(field) { ids } else { [String]() }
-                Text(ids.isEmpty ? field.placeholder ?? "选择标签" : (field.options ?? []).filter { ids.contains($0.value) }.map(\.title).joined(separator: "、"))
-            }.focused($focused, equals: field.id)
+            let ids = if case .tags(let current) = value(field) { current } else { [String]() }
+            let options = pickerOptions(field)
+            let display = options.filter { ids.contains($0.id) }.map(\.title).joined(separator: "、")
+            LauncherFormChoicePicker(id: field.id, label: field.title ?? "选择标签",
+                displayTitle: display.isEmpty ? field.placeholder ?? "选择标签" : display,
+                options: options, selectedIDs: Set(ids), open: pickerBinding(field.id), keepsOpen: true) { id in
+                    var updated = ids
+                    if let index = updated.firstIndex(of: id) { updated.remove(at: index) }
+                    else if updated.count < 16 { updated.append(id) }
+                    guard updated != ids else { return }
+                    change(field.id, .tags(updated))
+                }.focused($focused, equals: field.id)
         case .date:
             if let date = field.date {
                 ExtensionDateControl(date: date, value: text(field), focus: $focused, fieldID: field.id)

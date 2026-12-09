@@ -20,6 +20,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private enum FieldEventKind { case edit, blur, focus }
     private var fieldEvents: [(id: String, value: FieldValue, kind: FieldEventKind)] = []
     @Published private var focusedFormField: String?
+    @Published private var formPickerOpen = false
+    @Published private var formPickerDismissal = 0
     @Published private var submitID: String?
     @Published private var sentFormRevision: Int?
     private var externalSelection = MacOSReviewedFileSelection()
@@ -146,7 +148,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         result.actionShortcutsEnabled = true
         result.actionSnapshot = { self.actionSnapshot() }
         result.returnBindings.primary = .plain
-        result.textInputOwnsPlainReturn = { self.focusedTextKind != nil }
+        result.textInputOwnsPlainReturn = { self.focusedTextKind != nil || self.formPickerOpen }
         result.returnBindings.alternates[.command] = .init { self.leafActions.dropFirst().first?.id ?? "" }
         result.startSession = { self.start($0) }
         return result
@@ -239,6 +241,11 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private func dismissTransientUI() -> Bool {
+        if formPickerOpen {
+            formPickerOpen = false
+            formPickerDismissal &+= 1
+            return true
+        }
         if aiApproval.pending != nil { aiApproval.cancel(); return true }
         if picking != nil { picking = nil; return true }
         if let frame, frame.detail.confirmation != nil {
@@ -285,7 +292,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private var actions: [LauncherAction] {
-        guard aiApproval.pending == nil, picking == nil, let frame, frame.detail.confirmation == nil else { return [] }
+        guard aiApproval.pending == nil, picking == nil, !formPickerOpen,
+              let frame, frame.detail.confirmation == nil else { return [] }
         if let snapshot = frame.detail.list {
             guard let list, snapshot.selectedID == list.selected, !list.selectionPending, list.queuedQuery == nil,
                   list.queuedDropdown == nil else { return [] }
@@ -326,7 +334,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             shortcut: descriptor.shortcut.flatMap(Self.keyboardShortcut), submenu: submenu, group: descriptor.group ?? 0,
             enabled: descriptor.submitsForm != true || self.canQueueFormSubmission(frame),
             destructive: descriptor.style == .destructive, perform: {
-                guard self.aiApproval.pending == nil, self.picking == nil, self.visit == frame.id,
+                guard self.aiApproval.pending == nil, self.picking == nil, !self.formPickerOpen, self.visit == frame.id,
                       self.frame?.revision == frame.revision, self.actionsReady(frame) else { return }
                 if descriptor.submitsForm == true {
                     guard self.canQueueFormSubmission(frame) else { return }
@@ -613,6 +621,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         submitID = nil
         sentFormRevision = nil
         focusedFormField = nil
+        formPickerOpen = false
         picking = nil
     }
 
@@ -942,7 +951,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                                       state.focusedTextKind == .text || state.focusedTextKind == .password else { return }
                                 state.actionSnapshot().primary.invoke()
                             }, selectFiles: { state.chooseFiles($0) },
-                            clearFiles: { state.setFiles($0, urls: []) }, selectedFiles: state.selectedFiles)
+                            clearFiles: { state.setFiles($0, urls: []) }, selectedFiles: state.selectedFiles,
+                            pickerVisibilityChanged: { isOpen in
+                                guard state.frame?.id == frame.id,
+                                      state.frame?.detail.pageID == frame.detail.pageID else { return }
+                                state.formPickerOpen = isOpen
+                            }, pickerDismissal: state.formPickerDismissal)
                         .id(frame.detail.pageID)
                     } else if let snapshot = frame.detail.list, let list = state.list {
                         listContent(snapshot, list: list, frame: frame).id(list.id)

@@ -120,6 +120,7 @@ struct CalendarEventForm: View {
     @ObservedObject var controller: CalendarController
     let back: () -> Void
     @FocusState private var titleFocused: Bool
+    @State private var calendarPickerOpen = false
 
     var body: some View {
         LauncherCreationForm(back: back) { EmptyView() } fields: {
@@ -129,11 +130,14 @@ struct CalendarEventForm: View {
                 }
             }
             LauncherCreationField("日历") {
-                LauncherCreationControl {
-                    Picker("日历", selection: $controller.draft.calendarID) {
-                        Text("默认日历").tag("")
-                        ForEach(controller.calendars.filter(\.writable)) { Text($0.title).tag($0.id) }
-                    }.labelsHidden()
+                let writable = controller.calendars.filter(\.writable)
+                let selected = controller.draft.calendarID
+                LauncherFormChoicePicker(id: "calendar-event-calendar", label: "日历",
+                    displayTitle: selected.isEmpty ? "默认日历" : (writable.first { $0.id == selected }?.title ?? selected),
+                    options: [ResultFilterOption(id: "", title: "默认日历", symbol: "calendar")]
+                        + writable.map { ResultFilterOption(id: $0.id, title: $0.title, symbol: "calendar") },
+                    selectedIDs: [selected], open: $calendarPickerOpen) { value in
+                    controller.draft.calendarID = value
                 }
             }
             dateField("开始", date: Binding(get: { controller.draft.start }, set: { start in
