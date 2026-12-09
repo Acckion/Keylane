@@ -142,22 +142,29 @@ package enum MacOSReviewedRaycastCommand {
     package static let commandID = entries[0].commandID
     package static let argument = entries[0].argument!
 
+    private static let bySlug = Dictionary(grouping: entries, by: \.slug)
+    private static let byCommandID = Dictionary(uniqueKeysWithValues: entries.map { ($0.commandID, $0) })
+
+    static func commands(for source: RaycastStoreSource) -> [Entry] {
+        bySlug[source.slug, default: []].filter { $0.revision == source.revision }
+    }
+
     package static func entry(for source: RaycastStoreSource) -> Entry? {
-        entries.first { $0.slug == source.slug && $0.revision == source.revision }
+        commands(for: source).first
     }
 
     static func buildEntries(for source: RaycastStoreSource, apiVersion: String) throws -> [Entry] {
-        let reviewed = entries.filter { $0.slug == source.slug && $0.revision == source.revision }
+        let reviewed = commands(for: source)
         guard !reviewed.isEmpty, reviewed.allSatisfy({ $0.apiVersion == apiVersion }) else { throw RaycastStoreBuildDependencies.Failure.unsupportedRuntimeAPI(apiVersion) }
         return reviewed
     }
 
     package static func entry(forCommandID commandID: String) -> Entry? {
-        entries.first { $0.commandID == commandID }
+        byCommandID[commandID]
     }
 
     package static func entry(forSlug slug: String) -> Entry? {
-        entries.first { $0.slug == slug }
+        bySlug[slug]?.first
     }
 
     package static func supports(_ source: RaycastStoreSource) -> Bool {
