@@ -6,6 +6,7 @@ import SwiftUI
 /// Window-level state. Launcher queries and feature progress are observed by their own views.
 final class SettingsWindowState: ObservableObject {
     @Published private(set) var page: String
+    @Published private(set) var commandReveal: SettingsRevealRequest?
     @Published private(set) var navigationKeys: PageNavigationKeys
     @Published private(set) var colorScheme: ColorScheme?
     @Published private(set) var catalog: SettingsWindowCatalog
@@ -17,6 +18,7 @@ final class SettingsWindowState: ObservableObject {
     init(model: Model) {
         self.model = model
         page = model.settingsPage
+        commandReveal = model.settingsCommandReveal
         navigationKeys = model.pageNavigationKeys
         colorScheme = model.colorScheme
         let registry = model.launcherModules
@@ -27,6 +29,7 @@ final class SettingsWindowState: ObservableObject {
             if let registry { self?.catalog = registry.settingsCatalog }
         }.store(in: &changes)
         model.$settingsPage.removeDuplicates().dropFirst().sink { [weak self] in self?.page = $0 }.store(in: &changes)
+        model.$settingsCommandReveal.dropFirst().sink { [weak self] in self?.commandReveal = $0 }.store(in: &changes)
         model.$pageNavigationKeys.removeDuplicates().dropFirst().sink { [weak self] in self?.navigationKeys = $0 }.store(in: &changes)
         model.$appearance.removeDuplicates().dropFirst().sink { [weak self] in
             self?.colorScheme = $0 == "dark" ? .dark : $0 == "light" ? .light : nil
@@ -94,6 +97,11 @@ final class SettingsWindowState: ObservableObject {
                 self?.permissionRecovery[page] = nil
                 self?.model?.setModuleEnabled(module, true)
             }
+    }
+
+    func commandSettingsFallback(_ request: SettingsRevealRequest) -> AnyView {
+        guard let model, let command = request.command else { return AnyView(EmptyView()) }
+        return AnyView(ContextualCommandSettings(model: model, command: command))
     }
 
     func select(_ page: String) { model?.settingsPage = page }

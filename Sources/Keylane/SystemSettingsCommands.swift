@@ -4,14 +4,24 @@ import SwiftUI
 
 enum SystemSettingsCommands {
     static func provider(model: Model) -> LauncherModule.Provider {
-        LauncherModule.Provider(namespace: .prefix("system-setting:"), entries: { input in
+        // Localized row metadata is identical across queries. Only favorite visibility is query-specific.
+        var localizedRows: (chinese: Bool, rows: [Entry])?
+        return LauncherModule.Provider(namespace: .prefix("system-setting:"), entries: { input in
             let hasQuery = !SystemSettingsCatalog.pageQuery(input.query).isEmpty
-            return SystemSettingsCatalog.pages.compactMap { page in
-                guard hasQuery || input.favorites.contains(page.id) else { return nil }
-                return Entry(id: page.id, commandID: .init(rawValue: page.id), name: page.title(),
-                             detail: SystemSettingsCatalog.resultKind, symbol: page.symbol, aliases: page.searchNames,
-                             rankingKind: .systemSetting)
+            if !hasQuery && input.favorites.isEmpty { return [] }
+            let languages = Locale.preferredLanguages
+            let chinese = SystemSettingsCatalog.prefersChinese(languages)
+            let rows: [Entry]
+            if let cached = localizedRows, cached.chinese == chinese { rows = cached.rows }
+            else {
+                rows = SystemSettingsCatalog.pages.map { page in
+                    Entry(id: page.id, commandID: .init(rawValue: page.id), name: page.title(languages: languages),
+                          detail: SystemSettingsCatalog.resultKind, symbol: page.symbol, aliases: page.searchNames,
+                          rankingKind: .systemSetting)
+                }
+                localizedRows = (chinese, rows)
             }
+            return hasQuery ? rows : rows.filter { input.favorites.contains($0.id) }
         }, resolve: { [weak model] id, _ in
             guard let page = SystemSettingsCatalog.pages.first(where: { $0.id == id.rawValue }) else { return nil }
             return { [weak model] in
@@ -54,17 +64,22 @@ struct SystemCommandPreferences: View {
         ]))
     }
 
+    static func matches(_ query: String, id: String, names: [String], aliases: [String: String]) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty || names.contains { $0.localizedCaseInsensitiveContains(term) }
+            || aliases[id]?.localizedCaseInsensitiveContains(term) == true
+    }
+
+    static func visibleSettings(query: String, aliases: [String: String]) -> [SystemSettingsPage] {
+        SystemSettingsCatalog.pages.filter { matches(query, id: $0.id, names: $0.searchNames, aliases: aliases) }
+    }
+
     var body: some View {
-        let query = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        func matches(_ id: String, names: [String]) -> Bool {
-            query.isEmpty || names.contains { $0.localizedCaseInsensitiveContains(query) }
-                || model.aliases[id]?.localizedCaseInsensitiveContains(query) == true
-        }
         let actions = commands.filter { command in
             let declaration = command.declaration
-            return matches(declaration.id.rawValue, names: declaration.keywords)
+            return Self.matches(search.query, id: declaration.id.rawValue, names: declaration.keywords, aliases: model.aliases)
         }
-        let settings = SystemSettingsCatalog.pages.filter { matches($0.id, names: $0.searchNames) }
+        let settings = Self.visibleSettings(query: search.query, aliases: model.aliases)
         return SettingsPageSections {
             VStack(alignment: .leading, spacing: 8) {
                 SettingsSectionTitle(title: actionsItem.title).settingsAnchor(actionsItem)

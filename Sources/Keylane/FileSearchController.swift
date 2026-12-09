@@ -125,6 +125,8 @@ final class FileSearchController: ObservableObject {
     private var includesQueryContents = true
     private var standalone = true
     private var showPathItself = false
+    private var queryResultsVisible = true
+    private var indexRefreshDeferred = false
     private var hasQuery = false
     private var recentPaths: [String]
     private var recentOpenDates: [String: Date]
@@ -132,6 +134,7 @@ final class FileSearchController: ObservableObject {
     private var recentlyRemoved = Set<String>()
     private var preparedRecents: (roots: [String], expires: ContinuousClock.Instant, files: [RecentlyUsedFile])?
     private var usePreparedRecents = false
+    private var queryStartedAt = 0.0
     private var localQueryResolved = false
     private var didStart = false
     private var restoringIndex = false
@@ -665,6 +668,7 @@ final class FileSearchController: ObservableObject {
         options = Self.defaults
     }
     func cancel() {
+        indexRefreshDeferred = false
         cancelMerge()
         let wasSearching = hasQuery
         hasQuery = false
@@ -680,6 +684,7 @@ final class FileSearchController: ObservableObject {
     func search(_ text: String, includeContents: Bool = true, standalone: Bool = true, showPathItself: Bool = false) {
         let scopeChanged = includesQueryContents != includeContents || self.standalone != standalone
         let changed = !hasQuery || currentQuery != text || scopeChanged || self.showPathItself != showPathItself
+        if changed { indexRefreshDeferred = false }
         hasQuery = true
         currentQuery = text
         includesQueryContents = includeContents
@@ -704,6 +709,7 @@ final class FileSearchController: ObservableObject {
         }
         if !didStart && !restoringIndex { startInitialIndex() }
         guard changed else { return }
+        queryStartedAt = ProcessInfo.processInfo.systemUptime
         stopSearchJobs()
         isSearching = true
         if scopeChanged { emit([], "正在搜索…") }
@@ -927,6 +933,26 @@ final class FileSearchController: ObservableObject {
             }
         }
     }
+    func setQueryResultsVisible(_ visible: Bool) {
+        queryResultsVisible = visible
+        if visible && indexRefreshDeferred {
+            indexRefreshDeferred = false
+            refreshIndexedResults()
+        }
+    }
+
+    // Index maintenance continues while the launcher is covered. Only the
+    // presentation query can wait until its results are visible again.
+    private func refreshIndexedResults() {
+        guard hasQuery, !queryIsBlank else { return }
+        guard queryResultsVisible else {
+            indexRefreshDeferred = true
+            return
+        }
+        if FileSearchLocation.typedURL(currentQuery) == nil { refreshQuery() }
+        else { reloadSearch() }
+    }
+
     private func refreshQuery(delay: Double = 0) {
         guard isRunning, options.enabled, !queryIsBlank else { return }
         pendingQuery?.cancel()
@@ -939,6 +965,8 @@ final class FileSearchController: ObservableObject {
         // match from cached body text while an unverified baseline is rebuilding.
         config.contentSearch = config.contentSearch && includesQueryContents && !reconcilingUnprovedStartup
         let queryOptions = config
+        let showNamesFirst = standalone && isSearching && !localQueryResolved && config.contentSearch
+            && FileSearchRules.tokens(text).allSatisfy { FileSearchRules.fold($0).count < 3 }
         let excluded = options.excludedPaths + automaticExclusions.map(\.path)
         let restoredPaths = restored
         let work = DispatchWorkItem { [weak self] in
@@ -951,14 +979,39 @@ final class FileSearchController: ObservableObject {
                 guard !cancellation.cancelled, !latest.isCancelled else { return }
                 do {
                     var locations = FileSearchLocation(options: queryOptions, automaticExclusions: excluded, restored: restoredPaths)
+                    let databaseStart = ProcessInfo.processInfo.systemUptime
+                    let preview: ([RankedFile]) -> Void = { names in
+                        guard showNamesFirst else { return }
+                        if !names.isEmpty {
+                            DispatchQueue.main.async {
+                                guard self.queryVersion == ticket, !cancellation.cancelled, !latest.isCancelled,
+                                      !self.localQueryResolved else { return }
+                                self.localResults = names
+                                self.publish()
+                            }
+                        }
+                        #if KEYLANE_FILE_EVENT_TESTING
+                        self.testBeforeShortContentSearch?()
+                        #endif
+                    }
+                    let words = FileSearchRules.tokens(text)
+                    if showNamesFirst, !(words.count == 1 && FileSearchRules.fold(words[0]).count == 2) {
+                        var namesOnly = queryOptions
+                        namesOnly.contentSearch = false
+                        preview(try self.readDB?.searchRanked(text, options: namesOnly, excluded: excluded,
+                            pathAllowed: { locations.includesSavedResult(at: $0, directory: $1) },
+                            isCancelled: { cancellation.cancelled || latest.isCancelled }) ?? [])
+                    }
                     let result = try self.readDB?.searchRanked(text, options: queryOptions, excluded: excluded,
                         pathAllowed: { locations.includesSavedResult(at: $0, directory: $1) },
+                        onNameMatches: preview,
                         isCancelled: { cancellation.cancelled || latest.isCancelled }) ?? []
+                    let databaseMS = Int((ProcessInfo.processInfo.systemUptime - databaseStart) * 1000)
                     DispatchQueue.main.async {
                         guard self.queryVersion == ticket, !cancellation.cancelled, !latest.isCancelled else { return }
                         self.localResults = result
                         self.localQueryResolved = true
-                        self.publish()
+                        self.publish(databaseMS: databaseMS)
                     }
                 } catch {
                     DispatchQueue.main.async {
@@ -985,12 +1038,13 @@ final class FileSearchController: ObservableObject {
         mergeVersion += 1
     }
 
-    private func publish() {
+    private func publish(databaseMS: Int? = nil) {
         guard isRunning, options.enabled, !queryIsBlank else { return }
         let ticket = mergeVersion
         let query = currentQuery
         let config = authorizedOptions
         let exclusions = config.excludedPaths + automaticExclusions.map(\.path)
+        let resolved = localQueryResolved
         let local = localResults
         let removed = recentlyRemoved
         let system = config.useIgnoreFiles ? [] : spotlightResults
@@ -1014,6 +1068,7 @@ final class FileSearchController: ObservableObject {
             let truncated = ordered.count >= 200
             DispatchQueue.main.async {
                 guard let self, !latest.isCancelled, self.mergeVersion == ticket, self.currentQuery == query else { return }
+                guard resolved || !best.isEmpty else { return }
                 var rows = best
                 if self.lastPublishedQuery == query {
                     let byID = Dictionary(uniqueKeysWithValues: best.map { ($0.id, $0) })
@@ -1039,7 +1094,14 @@ final class FileSearchController: ObservableObject {
                     status = "请检查搜索范围、忽略规则或文件夹授权。"
                 }
                 self.emit(rows, status)
-                if self.isSearching && self.localQueryResolved { self.isSearching = false }
+                if self.isSearching && resolved {
+                    self.isSearching = false
+                    if let databaseMS, self.standalone {
+                        let elapsed = Int((ProcessInfo.processInfo.systemUptime - self.queryStartedAt) * 1000)
+                        Logger(subsystem: "org.keylane.launcher", category: "file-search-timing")
+                            .debug("completed total_ms=\(elapsed) database_ms=\(databaseMS) rows=\(rows.count)")
+                    }
+                }
             }
         }
     }
@@ -1085,10 +1147,17 @@ final class FileSearchController: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self, !token.cancelled else { return }
             self.pendingContentRefresh = nil
-            if self.hasQuery, !self.queryIsBlank, self.includesQueryContents { self.refreshQuery() }
+            if self.hasQuery, !self.queryIsBlank, self.includesQueryContents { self.refreshIndexedResults() }
         }
         pendingContentRefresh = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private var isContentIndexForeground: Bool {
+        // The launcher can be visible without activating the application.
+        NSApp?.windows.contains {
+            $0.isVisible && !$0.isMiniaturized && $0.canBecomeKey && $0.occlusionState.contains(.visible)
+        } == true
     }
 
     private func drainContent(after delay: Double = 0) {
@@ -1107,6 +1176,9 @@ final class FileSearchController: ObservableObject {
             return
         }
         contentBusy = true
+        let limit = FileContentPacing.batchLimit(foreground: isContentIndexForeground,
+                                                lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+        let startedAt = ProcessInfo.processInfo.systemUptime
         let config = eventConfiguration
         let contentRoots = contentAuthorizedRoots
         #if KEYLANE_FILE_EVENT_TESTING
@@ -1118,7 +1190,7 @@ final class FileSearchController: ObservableObject {
                 guard !token.cancelled, let db = self.writeDB else {
                     DispatchQueue.main.async { self.contentBusy = false; self.drainContent() }; return
                 }
-                let jobs = try db.nextContentJobs(certifiedOnly: true)
+                let jobs = try db.nextContentJobs(limit: limit, certifiedOnly: true)
                 guard !jobs.isEmpty else {
                     let next = try db.nextContentRetry(certifiedOnly: true)
                     let blocked = try db.hasEventDeferredContent()
@@ -1146,38 +1218,59 @@ final class FileSearchController: ObservableObject {
                     }
                 }
                 self.contentQueue.async {
-                    let session = FileContentReader.Session()
-                    var locations = FileSearchLocation(options: config.options, automaticExclusions: config.exclusions.map(\.path), restored: config.restored)
+                    var session = FileContentReader.Session()
                     var updates: [FileSearchIndex.ContentUpdate] = []
+                    var bodyBytes = 0
+                    let readStarted = ProcessInfo.processInfo.systemUptime
                     for job in jobs {
                         if token.cancelled { break }
-                        do {
-                            let body = try autoreleasepool { () throws -> String in
-                                guard !token.cancelled else { throw CancellationError() }
-                                guard contentRoots.contains(job.root),
-                                      FileSearchLocation.contains(job.path, in: job.root),
-                                      job.path != job.root else { throw FileContentReader.Failure.unproved }
+                        // Bounded by each file's own extraction limit plus the
+                        // group budget. Never split a document or drop a job.
+                        if !updates.isEmpty && (bodyBytes >= FileContentPacing.softBodyByteLimit
+                            || ProcessInfo.processInfo.systemUptime - readStarted >= FileContentPacing.softReadSeconds) { break }
+                        if updates.count.isMultiple(of: FileContentPacing.readLimit), !updates.isEmpty {
+                            session = FileContentReader.Session()
+                        }
+                        let update = autoreleasepool { () -> FileSearchIndex.ContentUpdate in
+                            do {
                                 let custom = self.contentExtractor.map { extractor in { try extractor(job, { token.cancelled }) } }
-                                return try session.read(job, cancelled: { token.cancelled }, allows: {
-                                    var locations = FileSearchLocation(options: config.options, automaticExclusions: config.exclusions.map(\.path), restored: config.restored)
-                                    return locations.includesDeferredContent(at: job.path, ownedBy: job.root)
-                                }, externalVolumes: config.options.externalVolumes, extraction: custom)
+                                return .init(job: job, result: try Self.readIndexedBody(
+                                    job, token: token, contentRoots: contentRoots, config: config, session: session, extraction: custom))
+                            } catch {
+                                let failure = FileContentReader.classify(error)
+                                return .init(job: job, body: nil, failure: failure == .cancelled ? .transient : failure)
                             }
-                            updates.append(.init(job: job, body: body))
-                        } catch {
-                            let failure = FileContentReader.classify(error)
+                        }
+                        if token.cancelled { break }
+                        bodyBytes += update.body?.utf8.count ?? 0
+                        updates.append(update)
+                    }
+                    #if KEYLANE_FILE_EVENT_TESTING
+                    beforeCommit?(updates)
+                    #endif
+                    // Early results in an extended group wait longer. Recheck
+                    // the named entry and open permission off the SQLite writer
+                    // without re-reading any text. SQL still checks revisions.
+                    if updates.count > FileContentPacing.readLimit {
+                        for index in updates.indices {
                             if token.cancelled { break }
-                            updates.append(.init(job: job, body: nil, failure: failure == .cancelled ? .transient : failure))
+                            let update = updates[index]
+                            if index.isMultiple(of: FileContentPacing.readLimit) { session = FileContentReader.Session() }
+                            updates[index] = autoreleasepool {
+                                do {
+                                    try session.validateForCommit(update, cancelled: { token.cancelled })
+                                    return update
+                                } catch {
+                                    return .init(job: update.job, body: nil, failure: FileContentReader.classify(error))
+                                }
+                            }
                         }
                     }
                     let completed = updates
-                    #if KEYLANE_FILE_EVENT_TESTING
-                    beforeCommit?(completed)
-                    #endif
                     self.writer.async {
                         if self.activeContentBatch === batch { self.activeContentBatch = nil }
                         var applied = false
-                        var retryDelay = 0.025
+                        var failed = false
                         if !token.cancelled, let db = self.writeDB {
                             do {
                                 // The row is still eligible. Ignore only its
@@ -1192,16 +1285,21 @@ final class FileSearchController: ObservableObject {
                                 }
                                 db.releaseCachedPages()
                             } catch {
-                                retryDelay = 60
+                                failed = true
                                 DispatchQueue.main.async { if !token.cancelled { self.reportContentFailure(error) } }
                             }
                         }
                         let changed = applied
-                        let delay = retryDelay
+                        let writeFailed = failed
                         DispatchQueue.main.async {
                             self.contentBusy = false
-                            if !token.cancelled, changed { self.scheduleContentRefresh() }
-                            self.drainContent(after: delay)
+                            guard !token.cancelled else { self.drainContent(); return }
+                            if changed { self.scheduleContentRefresh() }
+                            let delay = FileContentPacing.delay(
+                                batchSeconds: ProcessInfo.processInfo.systemUptime - startedAt,
+                                foreground: self.isContentIndexForeground,
+                                lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, jobs: completed.count)
+                            self.drainContent(after: writeFailed ? max(60, delay) : delay)
                         }
                     }
                 }
@@ -1213,6 +1311,20 @@ final class FileSearchController: ObservableObject {
                 }
             }
         }
+    }
+
+    private static func readIndexedBody(_ job: FileSearchIndex.ContentJob, token: FileScanCancellation,
+                                        contentRoots: Set<String>, config: IndexEventConfiguration,
+                                        session: FileContentReader.Session,
+                                        extraction: (() throws -> String)?) throws -> FileContentReader.ReadResult {
+        guard !token.cancelled else { throw CancellationError() }
+        guard contentRoots.contains(job.root), FileSearchLocation.contains(job.path, in: job.root),
+              job.path != job.root else { throw FileContentReader.Failure.unproved }
+        return try session.readResult(job, cancelled: { token.cancelled }, allows: {
+            var locations = FileSearchLocation(options: config.options, automaticExclusions: config.exclusions.map(\.path),
+                                               restored: config.restored)
+            return locations.includesDeferredContent(at: job.path, ownedBy: job.root)
+        }, externalVolumes: config.options.externalVolumes, extraction: extraction)
     }
 
     private static func ownsScanPath(_ path: String, root: String, homeLibrary: String) -> Bool {
@@ -1482,28 +1594,34 @@ final class FileSearchController: ObservableObject {
         restoringIndex = false
         indexFailure = nil
         indexing = true; indexStatus = paths == nil ? "正在建立文件索引…" : "正在更新文件索引…"; inaccessible = []
-        // Real shallow notifications still reconcile removed/replaced paths, so
-        // keep the same transactional marks, but never persist the scratch rows.
+        // The shallow predicate still gates cursor retention; broader scans
+        // use the same scratch storage without changing recovery semantics.
         let shallowLiveScan = reason == "file-events" && startupVolumes == nil && !force
             && paths != nil && recursivePaths?.isEmpty == true
             && paths?.isDisjoint(with: config.roots) == true
-        // Mixed startup recovery can enumerate an entire unproved root even
-        // though the scan is reported as incremental. Its markers are scratch.
+        // Seen markers are needed only while this scan is alive. A cancelled
+        // or interrupted reconciliation is recovered by its guarded checkpoint,
+        // never by resuming scratch marks from a previous process.
         let revalidatesStartupBodies = startupVolumes != nil && paths != nil
+        // A real write can preserve size and mtime. Check identity only for
+        // explicit live paths, not every unchanged descendant of a repair.
+        let exactLiveTargets = reason == "file-events" && startupVolumes == nil ? paths ?? [] : []
         let session = FileScanSession(token: token, options: config,
-                                      usesTransientSeen: paths == nil || shallowLiveScan || revalidatesStartupBodies,
+                                      usesTransientSeen: true,
                                       protectsVolumeRecovery: usesNativeVolumeRecoveryForScan,
                                       revalidatesBodies: revalidatesStartupBodies)
         scanSession = session
         scanWork.submit { [weak self] _ in
             guard let self else { return }
+            var endBulkWrite: (() -> Void)?
             defer {
-                if session.usesTransientSeen {
-                    self.writer.sync {
+                self.writer.sync {
+                    if session.usesTransientSeen {
                         session.transientSeenFinished = true
                         try? self.writeDB?.discardTransientSeen(epoch: session.epoch)
-                        self.writeDB?.releaseCachedPages()
                     }
+                    endBulkWrite?()
+                    if session.usesTransientSeen { self.writeDB?.releaseCachedPages() }
                 }
             }
             guard !token.cancelled else { return }
@@ -1511,6 +1629,12 @@ final class FileSearchController: ObservableObject {
                 try self.writer.sync {
                     guard !token.cancelled, let db = self.writeDB else { throw CancellationError() }
                     return try body(db)
+                }
+            }
+            if paths == nil, !config.contentSearch {
+                endBulkWrite = try? write { db -> (() -> Void)? in
+                    guard let old = db.beginFilenameBulkWrite() else { return nil }
+                    return { [weak db] in db?.endFilenameBulkWrite(restoring: old) }
                 }
             }
             // Coalesce startup targets only after routing them to their owner.
@@ -1766,16 +1890,23 @@ final class FileSearchController: ObservableObject {
                                 #endif
                                 // Snapshot metadata needs on the serial writer, but
                                 // certify directory/file identities on this scan queue.
-                                let needsProof: [Bool] = canCertify ? try write { db in
+                                typealias Preparation = (needsProof: Bool, reuseCandidate: FileContentReader.Proof?)
+                                let preparation: [Preparation] = canCertify ? try write { db in
                                     try staged.map { record in
-                                        if session.supersedes(record.path) { return false }
-                                        return try db.needsContentProof(record, root: root, contentSearch: config.contentSearch,
-                                                                        force: force || revalidatesStartupBodies)
+                                        if session.supersedes(record.path) { return (false, nil) }
+                                        let revalidate = revalidatesStartupBodies || exactLiveTargets.contains(record.path)
+                                        let needs = try db.needsContentProof(record, root: root, contentSearch: config.contentSearch,
+                                                                             force: force || revalidate)
+                                        let candidate = needs && revalidate && !force
+                                            ? try db.verifiedBodyProof(path: record.path, root: root) : nil
+                                        return (needs, candidate)
                                     }
-                                } : Array(repeating: false, count: staged.count)
-                                let prepared = zip(staged, needsProof).map { record, needs in
-                                    (record, needs ? certification.certify(path: record.path, owner: root, modified: record.modified,
-                                                                              cancelled: { token.cancelled }) : nil)
+                                } : Array(repeating: (false, nil), count: staged.count)
+                                let prepared = zip(staged, preparation).map { record, preparation in
+                                    (record, preparation.needsProof ? certification.certify(
+                                        path: record.path, owner: root, modified: record.modified,
+                                        reuseCandidate: preparation.reuseCandidate, externalVolumes: config.externalVolumes,
+                                        cancelled: { token.cancelled }) : nil)
                                 }
                                 try write { db in
                                     try db.transaction {
@@ -1783,7 +1914,7 @@ final class FileSearchController: ObservableObject {
                                             guard !token.cancelled else { throw CancellationError() }
                                             try db.stagePreparedMetadata(record, root: root, epoch: epoch,
                                                                  contentSearch: config.contentSearch, force: force,
-                                                                 revalidateUnchangedBody: revalidatesStartupBodies,
+                                                                 revalidateUnchangedBody: revalidatesStartupBodies || exactLiveTargets.contains(record.path),
                                                                  wakeFromEvent: subtree == record.path, proof: proof,
                                                                  isCancelled: { token.cancelled })
                                             processed += 1
@@ -1862,7 +1993,7 @@ final class FileSearchController: ObservableObject {
                                 self.pendingContentDrain?.cancel(); self.pendingContentDrain = nil
                                 self.drainContent()
                                 if self.lastPublished.isEmpty && !self.queryIsBlank && FileSearchLocation.typedURL(self.currentQuery) == nil
-                                    && !self.isSearching { self.refreshQuery() }
+                                    && !self.isSearching { self.refreshIndexedResults() }
                             } }
                         }
                     }
@@ -1952,10 +2083,7 @@ final class FileSearchController: ObservableObject {
                         self.saveAutomatic()
                     }
                     self.indexStatus = denied.isEmpty ? "索引已更新" : "部分目录无法访问，请重新授权搜索范围。"
-                    if self.hasQuery, !self.queryIsBlank {
-                        if FileSearchLocation.typedURL(self.currentQuery) == nil { self.refreshQuery() }
-                        else { self.reloadSearch() }
-                    }
+                    self.refreshIndexedResults()
                     self.scheduleRefresh()
                     self.saveIdleRecoveryPoint()
                     // Newly staged work must wake a queue waiting on an older
@@ -2061,7 +2189,7 @@ final class FileSearchController: ObservableObject {
                                 if let record = change.record {
                                     try db.stagePreparedMetadata(record, root: change.root, epoch: session.epoch,
                                                                  contentSearch: config.contentSearch,
-                                                                 revalidateUnchangedBody: session.revalidatesBodies,
+                                                                 revalidateUnchangedBody: session.revalidatesBodies || change.wakeFromEvent,
                                                                  wakeFromEvent: change.wakeFromEvent,
                                                                  proof: change.proof, isCancelled: { session.token.cancelled })
                                 } else {
@@ -2120,16 +2248,22 @@ final class FileSearchController: ObservableObject {
                 if config.enforceDiskSpace,
                    self.availableCapacity(self.databaseURL.deletingLastPathComponent()) <= 128 * 1024 * 1024 + 102_400 { continue }
                 do {
-                    let proof: FileContentReader.Proof?
+                    var proof: FileContentReader.Proof?
                     if let record, config.contentSearch, contentRoots.contains(root),
-                       certification.pinScope(root, cancelled: { session.token.cancelled }),
-                       try self.writer.sync(execute: {
-                           guard !session.token.cancelled, let db = self.writeDB else { throw CancellationError() }
-                           return try db.needsContentProof(record, root: root, contentSearch: config.contentSearch,
-                                                           force: session.revalidatesBodies)
-                       }) {
-                        proof = certification.certify(path: record.path, owner: root, modified: record.modified, cancelled: { session.token.cancelled })
-                    } else { proof = nil }
+                       !record.directory, !record.symlink, FileContentReader.supports(record.path) {
+                        let revalidate = session.revalidatesBodies || request.paths.contains(path)
+                        let (needs, candidate) = try self.writer.sync { () -> (Bool, FileContentReader.Proof?) in
+                            guard !session.token.cancelled, let db = self.writeDB else { throw CancellationError() }
+                            let needs = try db.needsContentProof(record, root: root, contentSearch: config.contentSearch,
+                                                                 force: revalidate)
+                            return (needs, needs && revalidate ? try db.verifiedBodyProof(path: record.path, root: root) : nil)
+                        }
+                        if needs {
+                            proof = certification.certify(path: record.path, owner: root, modified: record.modified,
+                                                          reuseCandidate: candidate, externalVolumes: config.externalVolumes,
+                                                          cancelled: { session.token.cancelled })
+                        }
+                    }
                     batch.append(.init(path: path, root: root, record: record, proof: proof,
                                        wakeFromEvent: request.paths.contains(path)))
                     if !sentFirst || batch.count == 32 {
@@ -2150,7 +2284,7 @@ final class FileSearchController: ObservableObject {
             flush()
             DispatchQueue.main.async {
                 guard self.scanSession === session, !session.token.cancelled else { return }
-                if self.hasQuery, !self.queryIsBlank, FileSearchLocation.typedURL(self.currentQuery) == nil { self.refreshQuery() }
+                if self.hasQuery, !self.queryIsBlank, FileSearchLocation.typedURL(self.currentQuery) == nil { self.refreshIndexedResults() }
                 self.pendingContentDrain?.cancel(); self.pendingContentDrain = nil
                 self.drainContent()
             }
@@ -2503,6 +2637,7 @@ final class FileSearchController: ObservableObject {
     var testDidDecideLivePatch: (([String], Set<String>) -> Void)?
     var testBeforeClassifyingEvents: (() -> Void)?
     var testPendingRepairPaths: Set<String> { pendingRepairPaths }
+    var testBeforeShortContentSearch: (() -> Void)?
     var testBeforeLocalQuery: ((String) -> Void)?
     var testBeforeScanDirectory: ((String) -> Void)?
     var testBeforeEnumeratingDirectory: ((String) -> Void)?
@@ -2511,7 +2646,7 @@ final class FileSearchController: ObservableObject {
     var testBeforeCommitMetadata: ((String) -> Void)?
     var testEventsIdle: Bool { !processingEvents && pendingEvents.isEmpty && pendingRefresh == nil && !indexing }
     var testQueryDiagnostics: LatestWorkQueue.Diagnostics { queryWork.diagnostics }
-    func testRefreshQuery() { refreshQuery() }
+    func testRefreshQuery() { refreshIndexedResults() }
     var testHasNativeFileWatcher: Bool { watch != nil && watchLifetime != nil }
     var testEventPipelineIdle: Bool {
         !indexing && !processingEvents && !localBacklogPending && pendingEvents.isEmpty && pendingRefresh == nil && dirtyPaths.isEmpty

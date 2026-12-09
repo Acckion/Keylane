@@ -160,6 +160,7 @@ enum UtilityLauncherModules {
                                             trailingToolbar: {
                                                 AnyView(SettingsToolbarSearch(title: "搜索快捷指令", selection: search))
                                             },
+                                            commandRevealSearch: search,
                                             loading: controller.$loading.combineLatest(controller.$entries)
                                                 .map { $0 && $1.isEmpty }.removeDuplicates().eraseToAnyPublisher(),
                                             content: { [weak model] in

@@ -325,7 +325,7 @@ struct ShortcutKeyboardPage: View {
                     let matches = entries.filter { $0.shortcut == chord }
                     let name = matches.first.map { $0.title + (matches.count > 1 ? " +\(matches.count - 1)" : "") }
                     let active = cap.modifier != 0 && displayedModifiers & cap.modifier != 0
-                    let selected = selection.previewModifiers == nil && cap.code != nil && cap.code == shortcut?.key
+                    let selected = selection.previewModifiers == nil && shortcut?.gesture == nil && cap.code != nil && cap.code == shortcut?.key
                     Group {
                         if cap.code != nil || cap.modifier != 0 {
                             Button {

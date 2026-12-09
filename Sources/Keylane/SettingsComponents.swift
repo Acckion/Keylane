@@ -612,11 +612,13 @@ struct SettingsShortcutBindingRow: View {
     let title: String
     let shortcut: Shortcut?
     var symbol = "keyboard"
+    var appearance: ShortcutRecorder.Appearance = .standard
     let change: (Shortcut?) -> Void
 
     var body: some View {
         SettingsRow(title) {
-            ShortcutRecorder(shortcut: shortcut, title: title, icon: { AnyView(Image(systemName: symbol)) }, changed: change)
+            ShortcutRecorder(shortcut: shortcut, title: title, icon: { AnyView(Image(systemName: symbol)) },
+                             appearance: appearance, changed: change)
         }
     }
 }
