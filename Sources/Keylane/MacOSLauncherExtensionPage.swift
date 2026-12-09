@@ -996,10 +996,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
 
         private func reading<Body: View>(@ViewBuilder _ body: () -> Body) -> some View {
-            ScrollView {
-                body().frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.bottom, VisualStyle.launcherEdgeInset)
-            }.launcherScrollInsets().launcherScrollEdgeFade()
+            LauncherReadingSurface(content: body)
         }
 
         private func listContent(_ snapshot: List, list: ListState, frame: Frame) -> some View {
@@ -1138,8 +1135,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     if row.kind == .separator { Divider() }
                     else {
-                        VStack(alignment: .leading, spacing: 5) {
-                            if let title = row.title { Text(title).font(VisualStyle.sectionText).foregroundStyle(.secondary) }
+                        DetailPropertyRow(title: row.title, arrangement: .stacked) {
                             switch row.kind {
                             case .label:
                                 HStack(spacing: 4) {
@@ -1160,7 +1156,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                                 }
                             case .separator: EmptyView()
                             }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                 }
             }

@@ -283,14 +283,7 @@ struct Launcher: View {
                             switch page.contentPlacement {
                             case .underChrome: content()
                             case .readingDetail:
-                                ScrollView {
-                                    content()
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 20)
-                                        .padding(.bottom, VisualStyle.launcherEdgeInset)
-                                }
-                                .launcherScrollInsets()
-                                .launcherScrollEdgeFade()
+                                LauncherReadingSurface(content: content)
                             case .form, .conversation:
                                 content()
                                     .environment(\.conversationInputEnabled, menu == nil)

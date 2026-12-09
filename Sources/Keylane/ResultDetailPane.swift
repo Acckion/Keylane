@@ -95,6 +95,33 @@ struct DetailInformationSection: View {
     }
 }
 
+/// The host owns labels and layout. The caller owns any image, link or other interactive value.
+struct DetailPropertyRow<Value: View>: View {
+    enum Arrangement { case inline, stacked }
+    let title: String?
+    let arrangement: Arrangement
+    @ViewBuilder let value: () -> Value
+
+    var body: some View {
+        Group {
+            switch arrangement {
+            case .inline:
+                HStack(alignment: .top, spacing: 12) {
+                    if let title { Text(title).foregroundStyle(.secondary) }
+                    Spacer(minLength: 8)
+                    value()
+                }
+            case .stacked:
+                VStack(alignment: .leading, spacing: 5) {
+                    if let title { Text(title).font(VisualStyle.sectionText).foregroundStyle(.secondary) }
+                    value()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct DetailInformationRows: View {
     let rows: [DetailInformationValue]
     var verticalPadding: CGFloat = 9
@@ -102,12 +129,10 @@ struct DetailInformationRows: View {
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                HStack(alignment: .top, spacing: 12) {
-                    Text(row.title).foregroundStyle(.secondary)
-                    Spacer(minLength: 8)
+                DetailPropertyRow(title: row.title, arrangement: .inline) {
                     if let icon = row.icon { Image(nsImage: icon).resizable().scaledToFit().frame(width: 15, height: 15) }
                     Text(row.value).multilineTextAlignment(.trailing).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(row.value)
-                }.font(.system(size: 12)).padding(.horizontal, 9).padding(.vertical, verticalPadding).frame(maxWidth: .infinity, alignment: .leading)
+                }.font(.system(size: 12)).padding(.horizontal, 9).padding(.vertical, verticalPadding)
                     .background(index.isMultiple(of: 2) ? Color.primary.opacity(0.035) : .clear, in: RoundedRectangle(cornerRadius: 6))
             }
         }

@@ -167,7 +167,7 @@ struct ExtensionPageMarkdown: View {
             ForEach(blocks) { block in
                 if let source = block.source { DocumentImage(source: source, alt: block.text, access: access, cache: cache) }
                 else if !block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ReleaseNotesBody(notes: block.text, textScale: 1, openLink: link).font(.system(size: 14))
+                    LauncherMarkdownBody(text: block.text, textScale: 1, links: .host(link)).font(.system(size: 14))
                 }
             }
         }
