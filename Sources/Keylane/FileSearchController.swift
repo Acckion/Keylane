@@ -661,7 +661,11 @@ final class FileSearchController: ObservableObject {
     func search(_ text: String, includeContents: Bool = true, standalone: Bool = true, showPathItself: Bool = false) {
         let scopeChanged = includesQueryContents != includeContents || self.standalone != standalone
         let changed = !hasQuery || currentQuery != text || scopeChanged || self.showPathItself != showPathItself
-        if changed { indexRefreshDeferred = false }
+        if changed {
+            indexRefreshDeferred = false
+            // A → B → A must publish again even when the second A has identical rows.
+            if !standalone { lastPublishedQuery = "" }
+        }
         hasQuery = true
         currentQuery = text
         includesQueryContents = includeContents
@@ -1059,9 +1063,10 @@ final class FileSearchController: ObservableObject {
                 } else {
                     status = "请检查搜索范围、忽略规则或文件夹授权。"
                 }
+                let completed = self.isSearching && resolved
+                if completed { self.isSearching = false }
                 self.emit(rows, status)
-                if self.isSearching && resolved {
-                    self.isSearching = false
+                if completed {
                     if let databaseMS, self.standalone {
                         let elapsed = Int((ProcessInfo.processInfo.systemUptime - self.queryStartedAt) * 1000)
                         Logger(subsystem: "org.keylane.launcher", category: "file-search-timing")

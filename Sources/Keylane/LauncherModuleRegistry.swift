@@ -327,6 +327,8 @@ struct LauncherModule {
         var permission: (CommandID) -> PermissionFeature? = { _ in nil }
         var fallback: Fallback?
         var isAICommand = false
+        var rootSource: RootSource = .commands
+        enum RootSource { case commands, files }
     }
 
     /// Runtime-discovered modules expose their current presence from validated in-memory metadata.
@@ -1114,7 +1116,8 @@ final class LauncherModuleRegistry {
     private static let profilesCandidates = CommandLine.arguments.contains("--launcher-candidate-profile")
     private static let profileLog = Logger(subsystem: "org.keylane.launcher", category: "candidate-profile")
 
-    func enumerateCandidates(for input: LauncherCommandSearch.Input, visit: (Entry, ModuleID) -> Void) {
+    func enumerateCandidates(for input: LauncherCommandSearch.Input,
+                             source: LauncherModule.Provider.RootSource? = nil, visit: (Entry, ModuleID) -> Void) {
         // A permission can guard many commands. Share its passive OS check only
         // during this synchronous enumeration. Execution always verifies again.
         var permissions: [ObjectIdentifier: (feature: PermissionFeature, available: Bool)] = [:]
@@ -1137,7 +1140,7 @@ final class LauncherModuleRegistry {
                 }
             }
         }
-        for owned in commands {
+        for owned in commands where source != .files {
             let start = profile ? CACurrentMediaTime() : 0
             defer { if profile { costs[owned.module, default: (0, 0, 0)].declared += CACurrentMediaTime() - start } }
             let command = owned.value
@@ -1151,6 +1154,7 @@ final class LauncherModuleRegistry {
         }
         for owned in providers {
             let provider = owned.value
+            guard source == nil || provider.rootSource == source else { continue }
             guard isModuleEnabled(owned.module), input.namespace?.overlaps(provider.namespace) != false else { continue }
             let start = profile ? CACurrentMediaTime() : 0
             let entries = provider.entries(input)

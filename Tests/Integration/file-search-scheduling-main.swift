@@ -94,6 +94,18 @@ pump(0.1)
 obsoleteGate.signal()
 wait("New input wins") { controller.lastPublishedQuery == "match-latest" && results.map(\.name) == ["match-latest.txt"] && !controller.isSearching }
 print("PASS changed input cancels obsolete work and never publishes the old query")
+controller.search("match-latest", standalone: false)
+wait("Root A settles") { !controller.isSearching && controller.lastPublishedQuery == "match-latest" }
+var repeatedRoot = 0
+controller.updated = { rows, _ in
+    results = rows
+    if controller.lastPublishedQuery == "match-latest" && !controller.isSearching { repeatedRoot += 1 }
+}
+controller.search("match-other", standalone: false)
+controller.search("match-latest", standalone: false)
+wait("Second A republishes identical files") { repeatedRoot == 1 && results.map(\.name) == ["match-latest.txt"] }
+controller.updated = { rows, _ in results = rows }
+print("PASS root A-B-A republishes identical files with completion")
 // Start with the real page empty, then delete and retype the same Chinese term.
 for (name, body) in [("进程说明.txt", ""), ("notes.txt", "后台进程")] {
     let url = scope.appendingPathComponent(name)
