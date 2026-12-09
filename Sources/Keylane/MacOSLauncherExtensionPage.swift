@@ -1034,7 +1034,11 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                                    set: { if let id = $0?.itemID { state.select(id) } }),
                 columnCount: grid.columns, showsCounts: false, contentInset: state.gridInsets[grid.inset] ?? 8,
                 tileAspectRatio: grid.aspectRatio, reachedEnd: { state.loadMore(endingAt: $0.id) },
-                caption: { $0.title }, itemTitle: { $0.subtitle ?? $0.title }) { row in
+                caption: { $0.title }, subtitle: { $0.subtitle },
+                itemTitle: { row in
+                    guard let subtitle = row.subtitle, !subtitle.isEmpty else { return row.title }
+                    return row.title + "，" + subtitle
+                }) { row in
                     if let glyph = row.glyph { Text(glyph).font(.system(size: 36)) }
                     else if let color = ExtensionPageIcon.color(row.color) { Rectangle().fill(color) }
                     else {
@@ -1069,11 +1073,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 }
                 if list.paginationStartCount != nil, state.frame?.detail.isLoading == true {
                     ForEach(0..<min(snapshot.pageSize ?? 1, 6), id: \.self) { _ in
-                        ResultListRow(selected: false, icon: {
-                            Image(systemName: "doc.text").foregroundStyle(.tertiary)
-                        }, content: {
-                            Text("载入中").font(VisualStyle.rowText).redacted(reason: .placeholder)
-                        }).accessibilityHidden(true)
+                        ResultListLoadingRow()
                     }
                 }
             }
@@ -1085,18 +1085,15 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                     ResultListRow(selected: row.id == list.selected, icon: {
                         art(row.icon, fallback: "doc.text")
                     }, content: {
-                        HStack(spacing: 8) {
+                        ResultRowText(subtitle: row.subtitle) {
                             Text(row.title).font(VisualStyle.rowText).lineLimit(1)
-                            if let subtitle = row.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                            Spacer(minLength: 2)
+                        } accessories: {
                             ForEach(Array((row.accessories ?? []).enumerated()), id: \.offset) { _, item in
-                                HStack(spacing: 3) {
+                                ResultRowAccessory(text: item.text, help: item.tooltip ?? item.text,
+                                                   tint: ExtensionPageIcon.color(item.color),
+                                                   isTag: item.kind == .tag) {
                                     if let icon = item.icon { art(icon, size: 14) }
-                                    if let text = item.text {
-                                        Text(text).font(.caption).lineLimit(1)
-                                            .foregroundStyle(ExtensionPageIcon.color(item.color) ?? .secondary)
-                                    }
-                                }.help(item.tooltip ?? item.text ?? "")
+                                }
                             }
                         }
                     })

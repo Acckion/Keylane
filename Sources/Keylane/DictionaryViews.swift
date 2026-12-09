@@ -10,17 +10,16 @@ struct DictionaryResultList: View {
                 ResultListSection(title: "结果", isFirst: true) {
                     ForEach(controller.words) { word in
                         ResultListButton(id: word.id, action: { controller.select(word.id) }) {
-                            HStack(spacing: 8) {
-                                HighlightedResultText(text: word.word, query: controller.term)
-                                    .font(VisualStyle.rowText.weight(.semibold)).lineLimit(1).layoutPriority(1)
-                                Text(word.preview).font(VisualStyle.rowText).foregroundStyle(.secondary).lineLimit(1)
+                            ResultListRow(selected: controller.selectedID == word.id, showsIcon: false) {
+                                EmptyView()
+                            } content: {
+                                ResultRowText(subtitle: word.preview, placement: .inline, subtitleFont: VisualStyle.rowText) {
+                                    HighlightedResultText(text: word.word, query: controller.term)
+                                        .font(VisualStyle.rowText.weight(.semibold)).lineLimit(1).layoutPriority(1)
+                                } accessories: {
+                                    EmptyView()
+                                }
                             }
-                            .padding(.horizontal, 10)
-                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                            .background(.primary.opacity(controller.selectedID == word.id ? 0.10 : 0),
-                                        in: RoundedRectangle(cornerRadius: VisualStyle.selectionRadius))
-                            .contentShape(Rectangle())
-                            .accessibilityAddTraits(controller.selectedID == word.id ? .isSelected : [])
                         }
                     }
                 }

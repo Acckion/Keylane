@@ -59,6 +59,8 @@ extension MacOSReviewedViewSession {
     package struct ListSnapshot: Decodable, Equatable, Sendable {
         package struct Row: Decodable, Equatable, Identifiable, Sendable {
             package struct Accessory: Decodable, Equatable, Sendable {
+                package enum Kind: String, Decodable, Sendable { case tag, date, text }
+                package let kind: Kind?
                 package let text: String?
                 package let color: String?
                 package let tooltip: String?

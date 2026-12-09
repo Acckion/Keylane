@@ -151,12 +151,15 @@ private struct BrowserBookmarksView: View {
                             ResultListRow(selected: row.id == selected?.id) {
                                 SettingsIcon(symbol: "bookmark")
                             } content: {
-                                VStack(alignment: .leading, spacing: 2) {
+                                ResultRowText(
+                                    subtitle: [row.browser.rawValue, row.profile, row.folder.isEmpty ? row.url.host : row.folder]
+                                        .compactMap { $0 }.joined(separator: " · "),
+                                    placement: .below
+                                ) {
                                     HighlightedResultText(text: row.title, query: controller.query)
                                         .font(VisualStyle.rowText).lineLimit(1)
-                                    Text([row.browser.rawValue, row.profile, row.folder.isEmpty ? row.url.host : row.folder]
-                                        .compactMap { $0 }.joined(separator: " · "))
-                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                } accessories: {
+                                    EmptyView()
                                 }
                             }
                         }

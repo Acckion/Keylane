@@ -63,6 +63,7 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
     var tileAspectRatio: CGFloat = 1
     var reachedEnd: ((Item) -> Void)? = nil
     var caption: ((Item) -> String)? = nil
+    var subtitle: ((Item) -> String?)? = nil
     let itemTitle: (Item) -> String
     var activate: ((Item) -> Void)? = nil
     @ViewBuilder let tile: (Item) -> Tile
@@ -105,8 +106,12 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
                                     }
                                     .accessibilityLabel(itemTitle(item))
                                     if let caption {
-                                        Text(caption(item)).font(VisualStyle.rowText).lineLimit(1)
-                                            .accessibilityHidden(true)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(caption(item)).font(VisualStyle.rowText).lineLimit(1)
+                                            if let text = subtitle?(item), !text.isEmpty {
+                                                Text(verbatim: text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            }
+                                        }.accessibilityHidden(true)
                                     }
                                 }
                                 .help(itemTitle(item))
@@ -146,7 +151,10 @@ private struct ResultGridTile<Content: View>: View {
             Color.clear
                 .aspectRatio(aspectRatio, contentMode: .fit)
                 .overlay { content().padding(inset) }
-                .background(.primary.opacity(selected ? 0.14 : hovered ? 0.10 : 0.05), in: shape)
+                .background {
+                    if selected { shape.fill(ThemeSelectionStyle(normalOpacity: 0.14, increasedOpacity: 0.24)) }
+                    else { shape.fill(.primary.opacity(hovered ? 0.10 : 0.05)) }
+                }
                 .clipShape(shape)
                 .overlay {
                     if selected { shape.strokeBorder(.primary.opacity(0.85), lineWidth: 2) }
