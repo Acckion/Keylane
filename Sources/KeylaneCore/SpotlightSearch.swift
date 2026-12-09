@@ -210,7 +210,7 @@ public final class SpotlightSearch {
             guard !latest.isCancelled else { return }
             let status: String
             if results.isEmpty { status = "正在收集Spotlight结果…" }
-            else { status = truncated ? "显示\(results.count)项（候选较多）；请增加关键词缩小范围。" : "\(results.count)项 · Spotlight\(finished ? "" : " · 正在收集")" }
+            else { status = "Spotlight\(truncated ? " · 候选较多" : "")\(finished ? "" : " · 正在收集")" }
             DispatchQueue.main.async {
                 guard let self, !latest.isCancelled, self.generation == version, self.snapshotVersion == snapshot else { return }
                 self.updated?(results, status)
@@ -254,7 +254,7 @@ public final class SpotlightSearch {
                 self.compatibilityProcess = nil
                 guard self.snapshotVersion == self.compatibilitySnapshot else { return }
                 if failed { self.updated?([], "系统Spotlight查询失败，请检查索引与文件访问权限。"); return }
-                self.updated?(results, results.isEmpty ? "没有匹配项。系统未索引或隐私排除的文件不会出现。" : "\(results.count)项 · Spotlight兼容查询\(suffix)")
+                self.updated?(results, results.isEmpty ? "没有匹配项。系统未索引或隐私排除的文件不会出现。" : "Spotlight兼容查询\(suffix)")
             }
         }
     }
