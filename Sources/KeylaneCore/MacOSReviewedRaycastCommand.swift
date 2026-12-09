@@ -149,7 +149,7 @@ package enum MacOSReviewedRaycastCommand {
               revision: MacOSReviewedIdentifierGeneration.revision,
               apiVersion: "1.93.2", commandID: MacOSReviewedIdentifierHistory.commandID,
               argument: nil, capabilities: ["view.render", "clipboard.write", "storage.request"])
-    ] + MacOSReviewedUnixTimestamp.entries + MacOSReviewedBatch18.entries + MacOSReviewedBatch19.entries + MacOSReviewedChangeCase.entries + [MacOSReviewedMarkdownPlainText.entry, MacOSReviewedJSONFormat.entry, MacOSReviewedJSONFormat.clipboard, MacOSReviewedJSONFormat.selection, MacOSReviewedJSONFormat.lines]
+    ] + MacOSReviewedUnixTimestamp.entries + MacOSReviewedBatch18.entries + MacOSReviewedBatch19.entries + MacOSReviewedChangeCase.entries + [MacOSReviewedMarkdownPlainText.entry, MacOSReviewedJSONFormat.entry, MacOSReviewedJSONFormat.clipboard, MacOSReviewedJSONFormat.selection, MacOSReviewedJSONFormat.lines, MacOSReviewedJSONFormat.form, MacOSReviewedJSONFormat.selectionPreview]
 
     package static let slug = entries[0].slug
     package static let revision = entries[0].revision
@@ -525,10 +525,12 @@ package enum MacOSReviewedRaycastCommand {
             }
             for index in selectedCommands.indices {
                 switch selectedCommands[index]["name"] as? String {
-                case "formatClipboard", "formatSelection":
+                case "formatClipboard", "formatSelection", "index":
                     selectedCommands[index]["preferences"] = transformPreferences
                 case "formatJsonLines":
                     selectedCommands[index]["preferences"] = transformPreferences.filter { $0["name"] as? String == "autopaste" }
+                case "formatSelectionAndShow":
+                    selectedCommands[index]["preferences"] = transformPreferences.filter { $0["name"] as? String == "indent" }
                 default: break
                 }
             }

@@ -13,8 +13,11 @@ package enum MacOSReviewedStoreUpdates {
             let form = MacOSReviewedJSONFormat.entry.commandID
             let clipboard = MacOSReviewedJSONFormat.clipboard.commandID
             let selection = MacOSReviewedJSONFormat.selection.commandID
-            guard installed == [form] || installed == [form, clipboard] || installed == [form, clipboard, selection] else { return [] }
-            return [clipboard, selection, MacOSReviewedJSONFormat.lines.commandID].filter { !installed.contains($0) }
+            let lines = MacOSReviewedJSONFormat.lines.commandID
+            let prior: [String] = [form, clipboard, selection, lines, MacOSReviewedJSONFormat.form.commandID]
+            guard (1...prior.count).contains(installed.count),
+                  installed == Set(prior.prefix(installed.count)) else { return [] }
+            return (prior + [MacOSReviewedJSONFormat.selectionPreview.commandID]).filter { !installed.contains($0) }
         }
         return []
     }

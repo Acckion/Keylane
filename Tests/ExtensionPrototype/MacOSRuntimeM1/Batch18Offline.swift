@@ -99,13 +99,19 @@ import Foundation
                 }
             }
         case MacOSReviewedJSONFormat.slug:
-            expected = ["formatToJsonValue", "formatClipboard", "formatSelection", "formatJsonLines"]
+            expected = ["formatToJsonValue", "formatClipboard", "formatSelection", "formatJsonLines", "index", "formatSelectionAndShow"]
             precondition(selection.runtimeAPIVersion == "1.81.2" && selection.packages.map(\.name) == ["js-beautify"])
             precondition(Set(staging.archives.map(\.name)) == ["react", "react-reconciler", "scheduler", "js-beautify"])
             precondition(manifest.preferences.isEmpty)
             let view = manifest.commands.first { $0.name == "formatToJsonValue" }!
             let lines = manifest.commands.first { $0.name == "formatJsonLines" }!
             precondition(Set(lines.preferences.map(\.name)) == ["autopaste"])
+            let formatter = manifest.commands.first { $0.name == "index" }!
+            precondition(Set(formatter.preferences.map(\.name)) == ["indent", "autopaste"])
+            precondition(grants[formatter.id] == ["view.render", "clipboard.write", "clipboard.paste", "preferences.read"])
+            let selectionPreview = manifest.commands.first { $0.name == "formatSelectionAndShow" }!
+            precondition(Set(selectionPreview.preferences.map(\.name)) == ["indent"])
+            precondition(grants[selectionPreview.id] == ["view.render", "clipboard.write", "desktop.selection.read", "preferences.read"])
             precondition(grants[lines.id] == ["view.render", "clipboard.write", "clipboard.paste", "preferences.read"])
             let clipboard = manifest.commands.first { $0.name == "formatClipboard" }!
             let selected = manifest.commands.first { $0.name == "formatSelection" }!
@@ -215,13 +221,19 @@ import Foundation
         if slug == MacOSReviewedJSONFormat.slug {
             let form = manifest.commands.first { $0.name == "formatToJsonValue" }!
             let environment = ProcessInfo.processInfo.environment
-            let previousHadSelection = environment["KEYLANE_JSON_PREVIOUS_SELECTION"] == "1"
+            let previousHadFormatter = environment["KEYLANE_JSON_PREVIOUS_FORMATTER"] == "1"
+            let previousHadLines = previousHadFormatter || environment["KEYLANE_JSON_PREVIOUS_LINES"] == "1"
+            let previousHadSelection = previousHadLines || environment["KEYLANE_JSON_PREVIOUS_SELECTION"] == "1"
             let previousHadClipboard = previousHadSelection || environment["KEYLANE_JSON_PREVIOUS_CLIPBOARD"] == "1"
             let clipboard = manifest.commands.first { $0.name == "formatClipboard" }!
             let selected = manifest.commands.first { $0.name == "formatSelection" }!
             let lines = manifest.commands.first { $0.name == "formatJsonLines" }!
             var previousCommands = previousHadClipboard ? [form, clipboard] : [form]
             if previousHadSelection { previousCommands.append(selected) }
+            if previousHadLines { previousCommands.append(lines) }
+            let formatter = manifest.commands.first { $0.name == "index" }!
+            let selectionPreview = manifest.commands.first { $0.name == "formatSelectionAndShow" }!
+            if previousHadFormatter { previousCommands.append(formatter) }
             let oldManifest = try manifest.selectingStoreEntries(Set(previousCommands.map(\.entry)))
             let oldArtifact = try build(oldManifest)
             let previousGrants = grants.filter { id, _ in previousCommands.contains { $0.id == id } }
@@ -232,13 +244,17 @@ import Foundation
             let original = try await registry.activate(registry.prepare(bytes: old.bytes, expectedDigest: old.digest,
                 source: source, grantedCapabilities: oldGrants, installationID: id))
             precondition(Set(original.manifest.commands.map(\.id)) == Set(previousCommands.map(\.id)))
+            let priorIDs = Set(previousCommands.map(\.id))
             precondition(MacOSReviewedStoreUpdates.additions(original) ==
-                (previousHadSelection ? [lines.id] : previousHadClipboard ? [selected.id, lines.id] : [clipboard.id, selected.id, lines.id]))
+                [clipboard.id, selected.id, lines.id, formatter.id, selectionPreview.id].filter { !priorIDs.contains($0) })
             let clipboardIndent = RaycastStorePreferenceKey(scope: .command(clipboard.id), name: "indent")
             let clipboardPaste = RaycastStorePreferenceKey(scope: .command(clipboard.id), name: "autopaste")
             let selectionPaste = RaycastStorePreferenceKey(scope: .command(selected.id), name: "autopaste")
             let selectionIndent = RaycastStorePreferenceKey(scope: .command(selected.id), name: "indent")
             let linesPaste = RaycastStorePreferenceKey(scope: .command(lines.id), name: "autopaste")
+            let formatterPaste = RaycastStorePreferenceKey(scope: .command(formatter.id), name: "autopaste")
+            let formatterIndent = RaycastStorePreferenceKey(scope: .command(formatter.id), name: "indent")
+            let previewIndent = RaycastStorePreferenceKey(scope: .command(selectionPreview.id), name: "indent")
             if previousHadClipboard {
                 var changes = RaycastStorePreferenceChanges()
                 changes.values[clipboardIndent] = .set(.string("8"))
@@ -246,6 +262,11 @@ import Foundation
                 if previousHadSelection {
                     changes.values[selectionIndent] = .set(.string("2"))
                     changes.values[selectionPaste] = .set(.bool(true))
+                }
+                if previousHadLines { changes.values[linesPaste] = .set(.bool(true)) }
+                if previousHadFormatter {
+                    changes.values[formatterPaste] = .set(.bool(true))
+                    changes.values[formatterIndent] = .set(.string("4"))
                 }
                 try await registry.save(installationID: id, generation: original.generation, changes: changes)
             }
@@ -266,7 +287,10 @@ import Foundation
             let kept = try storage.read(for: storageTicket(installed.generation), cache: false, localStorage: true).localStorage
             precondition(kept == String(decoding: snapshot, as: UTF8.self))
             let restoredPreferences = try await registry.load(installationID: id, generation: installed.generation)
-            precondition(restoredPreferences.values[linesPaste] == nil)
+            precondition(restoredPreferences.values[linesPaste] == (previousHadLines ? .bool(true) : nil))
+            precondition(restoredPreferences.values[formatterPaste] == (previousHadFormatter ? .bool(true) : nil))
+            precondition(restoredPreferences.values[formatterIndent] == (previousHadFormatter ? .string("4") : nil))
+            precondition(restoredPreferences.values[previewIndent] == nil)
             precondition(restoredPreferences.values[selectionPaste] == (previousHadSelection ? .bool(true) : nil))
             precondition(restoredPreferences.values[selectionIndent] == (previousHadSelection ? .string("2") : nil))
             if previousHadClipboard {

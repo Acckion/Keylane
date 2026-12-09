@@ -17,6 +17,14 @@ enum MacOSReviewedJSONFormat {
     static let lines = MacOSReviewedRaycastCommand.Entry(mode: .view, slug: slug, revision: revision, apiVersion: sdk,
         commandID: "extension:raycast:destiner/json-format/formatJsonLines", argument: nil,
         capabilities: ["view.render", "clipboard.write", "clipboard.paste", "preferences.read"])
+    static let form = MacOSReviewedRaycastCommand.Entry(mode: .view, slug: slug, revision: revision, apiVersion: sdk,
+        commandID: "extension:raycast:destiner/json-format/index", argument: nil,
+        capabilities: ["view.render", "clipboard.write", "clipboard.paste", "preferences.read"])
+    static let selectionPreview = MacOSReviewedRaycastCommand.Entry(mode: .view, slug: slug, revision: revision, apiVersion: sdk,
+        commandID: "extension:raycast:destiner/json-format/formatSelectionAndShow", argument: nil,
+        capabilities: ["view.render", "desktop.selection.read", "clipboard.write", "preferences.read"])
+    private static let selectionPreviewPath = "src/formatSelectionAndShow.tsx"
+    private static let formPath = "src/index.tsx"
     private static let linesPath = "src/formatJsonLines.tsx"
     private static let clipboardPath = "src/formatClipboard.tsx"
     private static let selectionPath = "src/formatSelection.tsx"
@@ -72,7 +80,7 @@ enum MacOSReviewedJSONFormat {
     static func buildFiles(_ files: [MacOSExtensionBuild.File], entries: [String],
                            source: RaycastStoreSource) throws -> [MacOSExtensionBuild.File] {
         guard source.slug == slug, source.revision == revision else { return files }
-        let selected = Set(entries).intersection([clipboardPath, selectionPath, linesPath])
+        let selected = Set(entries).intersection([clipboardPath, selectionPath, linesPath, formPath, selectionPreviewPath])
         guard !selected.isEmpty else { return files }
         let pin = try snapshot(for: source)
         guard selected.allSatisfy({ path in
@@ -82,20 +90,34 @@ enum MacOSReviewedJSONFormat {
         // Do not import upstream utils.ts: its JavaScript object fallback evaluates input.
         return files.map {
             guard selected.contains($0.path) else { return $0 }
-            let replacement = $0.path == linesPath ? linesSource : commandSource(fromSelection: $0.path == selectionPath)
+            let replacement: String
+            switch $0.path {
+            case linesPath: replacement = formSource(lines: true)
+            case formPath: replacement = formSource(lines: false)
+            case selectionPreviewPath: replacement = [strictFormattingSource, sharedOutputSource, selectionPreviewSource].joined(separator: "\n")
+            default: replacement = commandSource(fromSelection: $0.path == selectionPath)
+            }
             return .init(path: $0.path, body: Data(replacement.utf8))
         }
     }
 
     static func permitsPreference(_ entry: RaycastStorePreferenceSchema.Entry, commandID: String) -> Bool {
-        commandID == lines.commandID && entry.id.scope == .command(commandID) && entry.id.name == "autopaste"
-            && entry.field.type == "checkbox" && entry.field.required != true
+        guard entry.id.scope == .command(commandID), entry.field.required != true else { return false }
+        switch (commandID, entry.id.name, entry.field.type) {
+        case (lines.commandID, "autopaste", "checkbox"), (form.commandID, "autopaste", "checkbox"),
+             (form.commandID, "indent", "dropdown"), (selectionPreview.commandID, "indent", "dropdown"): return true
+        default: return false
+        }
     }
 
-    private static let linesSource = #"""
-    import { Action, ActionPanel, Clipboard, Detail, Form, Toast, getPreferenceValues,
-             showToast, useNavigation } from "@raycast/api";
+    private static func formSource(lines: Bool) -> String {
+        let config = lines
+            ? #"const previewTitle = "Formatted JSON Lines", documentName = "JSON Lines", inputHint = "Paste JSON Array here…", invalidTitle = "Enter a Valid Nonempty JSON Array"; const convert = compactLines;"#
+            : #"const previewTitle = "Formatted JSON", documentName = "JSON", inputHint = "Paste JSON here…", invalidTitle = "Enter Valid JSON"; const convert = formatStrictJSON;"#
+        return [lines ? compactLinesSource : strictFormattingSource, config, sharedOutputSource, sharedFormSource].joined(separator: "\n")
+    }
 
+    private static let compactLinesSource = #"""
     // Strict JSON.parse checks the whole array before returning any row. Keep
     // each validated token verbatim instead of round-tripping through JS Number.
     function compactLines(input) {
@@ -118,82 +140,132 @@ enum MacOSReviewedJSONFormat {
         else if (" \t\n\r".includes(character)) continue;
         output += character;
       }
-      if (new TextEncoder().encode(output).length > 4096) throw new Error("Result too large");
       return output;
     }
+    """#
 
-    async function writeLines(output, paste) {
+    private static let sharedOutputSource = #"""
+    import { Action, ActionPanel, Clipboard, Detail, Toast, showToast, getPreferenceValues,
+             useNavigation } from "@raycast/api";
+
+    async function writeOutput(output, paste, documentName) {
       try {
         if (paste) await Clipboard.paste(output);
         else await Clipboard.copy(output);
       } catch {
-        await showToast({ style: Toast.Style.Failure, title: paste ? "Could Not Paste JSON Lines" : "Could Not Copy JSON Lines" });
+        await showToast({ style: Toast.Style.Failure, title: (paste ? "Could Not Paste " : "Could Not Copy ") + documentName });
         return;
       }
-      await showToast({ style: Toast.Style.Success, title: paste ? "Pasted JSON Lines" : "Copied JSON Lines" });
+      await showToast({ style: Toast.Style.Success, title: (paste ? "Pasted " : "Copied ") + documentName });
     }
 
-    function Preview({ output, paste }) {
-      return <Detail navigationTitle="Formatted JSON Lines" markdown={"```json\n" + output + "\n```"}
+    function Preview({ output, paste, title, documentName }) {
+      return <Detail navigationTitle={title} markdown={"```json\n" + output + "\n```"}
         actions={<ActionPanel>
-          <Action title={paste ? "Paste" : "Copy to Clipboard"} onAction={() => writeLines(output, paste)} />
+          <Action title={paste ? "Paste" : "Copy to Clipboard"} onAction={() => writeOutput(output, paste, documentName)} />
         </ActionPanel>} />;
     }
+    """#
+
+    private static let sharedFormSource = #"""
+    import { Form } from "@raycast/api";
 
     export default function Command() {
       const { push } = useNavigation();
-      const paste = getPreferenceValues().autopaste === true;
+      const { indent = "tab", autopaste = false } = getPreferenceValues();
+      const paste = autopaste === true;
       async function submit(input, preview) {
         let output;
-        try { output = compactLines(input); }
+        try { output = convert(input, indent); }
         catch {
-          await showToast({ style: Toast.Style.Failure, title: "Enter a Valid Nonempty JSON Array" });
+          await showToast({ style: Toast.Style.Failure, title: invalidTitle });
           return;
         }
-        if (preview) push(<Preview output={output} paste={paste} />);
-        else await writeLines(output, paste);
+        if (new TextEncoder().encode(output).length > 4096) {
+          await showToast({ style: Toast.Style.Failure, title: "Formatted Result Is Too Large" });
+          return;
+        }
+        if (preview) push(<Preview output={output} paste={paste} title={previewTitle} documentName={documentName} />);
+        else await writeOutput(output, paste, documentName);
       }
       return <Form actions={<ActionPanel>
         <Action.SubmitForm title="Format" onSubmit={({ input }) => submit(input, false)} />
         <Action.SubmitForm title="View Result" shortcut={{ modifiers: ["cmd", "shift"], key: "return" }}
           onSubmit={({ input }) => submit(input, true)} />
       </ActionPanel>}>
-        <Form.TextArea id="input" title="Input" placeholder="Paste JSON Array here…" />
+        <Form.TextArea id="input" title="Input" placeholder={inputHint} />
         <Form.Description text="Press Command + Shift + Enter to view result." />
       </Form>;
     }
     """#
 
+    private static let selectionPreviewSource = #"""
+    import { getSelectedText } from "@raycast/api";
+
+    export default function Command() {
+      const { push } = useNavigation();
+      const { indent = "tab" } = getPreferenceValues();
+      async function readSelection() {
+        let input;
+        try { input = await getSelectedText(); }
+        catch {
+          await showToast({ style: Toast.Style.Failure, title: "Could Not Read Selection" });
+          return;
+        }
+        let output;
+        try { output = formatStrictJSON(input, indent); }
+        catch {
+          await showToast({ style: Toast.Style.Failure, title: "Selection Does Not Contain Valid JSON" });
+          return;
+        }
+        if (new TextEncoder().encode(output).length > 4096) {
+          await showToast({ style: Toast.Style.Failure, title: "Formatted Result Is Too Large" });
+          return;
+        }
+        push(<Preview output={output} paste={false} title="Formatted JSON Selection" documentName="JSON" />);
+      }
+      return <Detail navigationTitle="Format Selection and Show Result"
+        markdown="Choose Read Selection to preview JSON selected in the previous application."
+        actions={<ActionPanel><Action title="Read Selection" onAction={readSelection} /></ActionPanel>} />;
+    }
+    """#
+
     private static func commandSource(fromSelection: Bool) -> String {
-        formatSource + "\n" + (fromSelection
+        [strictFormattingSource, noViewSource, (fromSelection
             ? #"export default () => formatReviewedJSON(getSelectedText, "Selection Does Not Contain Valid JSON");"#
-            : #"export default () => formatReviewedJSON(Clipboard.readText, "Clipboard Does Not Contain Valid JSON");"#)
+            : #"export default () => formatReviewedJSON(Clipboard.readText, "Clipboard Does Not Contain Valid JSON");"#)].joined(separator: "\n")
     }
 
-    private static let formatSource = #"""
-    import { Clipboard, getSelectedText, getPreferenceValues, closeMainWindow, showToast, Toast } from "@raycast/api";
+    private static let strictFormattingSource = #"""
     import { js_beautify } from "js-beautify/js/lib/beautify.js";
 
+    function formatStrictJSON(input, indent) {
+      if (typeof input !== "string" || !input.trim()) throw new Error("No JSON input");
+      let source = input.trim();
+      const value = JSON.parse(source);
+      if (typeof value === "string" && value.trim()) {
+        // Decode a quoted JSON document without changing ordinary JSON strings.
+        const inner = value.trim();
+        if (inner.startsWith("{") || inner.startsWith("[")) {
+          try { JSON.parse(inner); source = inner; } catch {}
+        }
+      }
+      if (!["tab", "2", "4", "8"].includes(indent)) throw new Error("Invalid indentation");
+      const formatted = js_beautify(source, { indent_size: indent === "tab" ? 1 : Number(indent),
+        indent_with_tabs: indent === "tab", space_in_empty_paren: true });
+      JSON.parse(formatted);
+      return formatted;
+    }
+    """#
+
+    private static let noViewSource = #"""
+    import { Clipboard, getSelectedText, getPreferenceValues, closeMainWindow, showToast, Toast } from "@raycast/api";
+
     async function formatReviewedJSON(readText, invalidTextTitle) {
-      let source, formatted;
+      let formatted;
       const { indent = "tab", autopaste = false } = getPreferenceValues();
       try {
-        const input = await readText();
-        if (typeof input !== "string" || !input.trim()) throw new Error("No JSON input");
-        source = input.trim();
-        const value = JSON.parse(source);
-        if (typeof value === "string" && value.trim()) {
-          // A quoted JSON document is useful too, but an ordinary JSON string
-          // remains a string unless the inner text is itself an object or array.
-          const inner = value.trim();
-          if (inner.startsWith("{") || inner.startsWith("[")) {
-            try { JSON.parse(inner); source = inner; } catch {}
-          }
-        }
-        if (!["tab", "2", "4", "8"].includes(indent)) throw new Error("Invalid indentation");
-        formatted = js_beautify(source, { indent_size: indent === "tab" ? 1 : Number(indent),
-          indent_with_tabs: indent === "tab", space_in_empty_paren: true });
-        JSON.parse(formatted);
+        formatted = formatStrictJSON(await readText(), indent);
       } catch {
         await showToast({ style: Toast.Style.Failure, title: invalidTextTitle });
         return;
