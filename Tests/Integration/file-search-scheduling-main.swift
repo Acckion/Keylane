@@ -15,6 +15,7 @@ prefs.set(try JSONEncoder().encode(options), forKey: "fileSearchOptions")
 prefs.set(options.roots, forKey: "fileSearchSelectedScopes")
 let store = base.appendingPathComponent("index")
 let controller = FileSearchController(directory: store, preferences: prefs, watchChanges: false)
+controller.testSpotlight = { _, _, reply in reply([]) }
 var results: [SpotlightFile] = []
 controller.updated = { rows, _ in results = rows }
 func pump(_ seconds: Double) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
@@ -102,16 +103,15 @@ for (name, body) in [("进程说明.txt", ""), ("notes.txt", "后台进程")] {
 }
 for _ in 0..<2 {
     controller.search("")
-    let bodyGate = DispatchSemaphore(value: 0)
-    controller.testBeforeShortContentSearch = { bodyGate.wait() }
+    var finish: (([String]) -> Void)?
+    controller.testSpotlight = { _, _, reply in finish = reply }
     controller.search("进程")
     wait("Name visible before body scan completes") {
         controller.lastPublishedQuery == "进程" && controller.isSearching && results.map(\.name) == ["进程说明.txt"]
     }
-    bodyGate.signal()
+    finish?([scope.appendingPathComponent("notes.txt").path])
     wait("Body results included") { !controller.isSearching && results.map(\.name) == ["进程说明.txt", "notes.txt"] }
 }
-controller.testBeforeShortContentSearch = nil
 print("PASS short Chinese name appears before content search; deletion and retyping preserve final hits")
 // Resume the same short query against a changed body index.
 controller.setQueryResultsVisible(false)
@@ -123,6 +123,7 @@ try db.put(.init(path: bodyOnly.path, name: bodyOnly.lastPathComponent, volume: 
 controller.testRefreshQuery()
 controller.testRefreshQuery()
 precondition(controller.testQueryDiagnostics.submitted == beforeBodyChange)
+controller.testSpotlight = { _, _, reply in reply([bodyOnly.path, scope.appendingPathComponent("notes.txt").path]) }
 controller.setQueryResultsVisible(true)
 wait("Resumed short query includes the new body match") {
     Set(results.map(\.name)) == ["进程说明.txt", "notes.txt", "another-note.txt"]

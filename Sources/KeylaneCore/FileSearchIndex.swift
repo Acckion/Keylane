@@ -202,6 +202,13 @@ public final class FileSearchIndex {
         guard sqlite3_step(s) == SQLITE_DONE else { throw FileIndexError.database }
     }
     private func text(_ s: OpaquePointer, _ i: Int32) -> String { sqlite3_column_text(s,i).map { String(cString: $0) } ?? "" }
+    /// Filename scans never prepare content proofs or enqueue extraction.
+    public func stageFilename(_ record: FileIndexRecord, root: String, epoch: String, force: Bool = false) throws {
+        if !force, try touchUnchanged(record, root: root, epoch: epoch, contentSearch: false) { return }
+        try put(record, root: root, epoch: epoch)
+        writeDiagnostics.metadataWrites &+= 1
+    }
+
     public func put(_ record: FileIndexRecord, body: String = "", root: String, epoch: String) throws {
         try putRecord(record, body: body, root: root, epoch: epoch, preservingBody: false)
     }
@@ -340,8 +347,7 @@ public final class FileSearchIndex {
         return sqlite3_column_int(s, 0) != 0
     }
 
-    /// Compatibility path for Core callers and fixtures. Product scan workers
-    /// obtain their certificate off the writer queue and submit it as data.
+    /// Explicit local extraction only. Normal file discovery uses stageFilename.
     public func stageMetadata(_ record: FileIndexRecord, root: String, epoch: String,
                               contentSearch: Bool, force: Bool = false, revalidateUnchangedBody: Bool = false,
                               wakeFromEvent: Bool = false, certification: FileContentReader.Session? = nil, allowCertification: Bool = true,
@@ -995,7 +1001,12 @@ public final class FileSearchIndex {
         guard let a = try? decoder.decode(NativeIndexConfiguration.self, from: Data(previous.utf8)),
               let b = try? decoder.decode(NativeIndexConfiguration.self, from: Data(next.utf8)),
               a.version == 2, b.version == 2, a.rootIdentities.isEmpty, b.rootIdentities.isEmpty,
-              a.options == b.options, a.restored == b.restored else { return nil }
+              a.restored == b.restored else { return nil }
+        // Old Spotlight builds included the body toggle in filename checkpoints.
+        // Only allow migration toward filename-only coverage, never the reverse.
+        var previousOptions = a.options
+        if !b.options.contentSearch { previousOptions.contentSearch = false }
+        guard previousOptions == b.options else { return nil }
         let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library").path
         func applies(_ path: String) -> Bool {
             FileSearchLocation.contains(root, in: path)

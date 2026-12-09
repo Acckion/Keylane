@@ -17,27 +17,18 @@ prefs.set(try JSONEncoder().encode(options), forKey: "fileSearchOptions")
 prefs.set(options.roots, forKey: "fileSearchSelectedScopes")
 let dir = base.appendingPathComponent("index")
 let observer = try FileSearchIndex(url: dir.appendingPathComponent("index.sqlite"))
-let controller = FileSearchController(directory: dir, preferences: prefs, watchChanges: false, startImmediately: false)
-let lock = NSLock(), gate = DispatchSemaphore(value: 0)
-var heldPaths: [String] = []
-controller.testBeforeContentBatchCommit = { updates in
-    guard updates.count > FileContentPacing.readLimit else { return }
-    let shouldHold = lock.withLock {
-        guard heldPaths.isEmpty else { return false }
-        heldPaths = updates.prefix(2).map { $0.job.path }
-        return true
-    }
-    if shouldHold { precondition(gate.wait(timeout: .now() + 15) == .success) }
+let reader = FileContentReader.Session()
+for i in 0..<24 {
+    let url = scope.appendingPathComponent("branch-\(i)/group-\(i).txt")
+    let modified = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
+    try observer.stageMetadata(.init(path: url.path, name: url.lastPathComponent, volume: "/", modified: modified.timeIntervalSince1970,
+                                     directory: false, symlink: false), root: scope.path, epoch: "c:test", contentSearch: true)
 }
-func wait(_ message: String, _ condition: () throws -> Bool) {
-    let deadline = Date().addingTimeInterval(15)
-    while !(try! condition()), Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
-    precondition(try! condition(), message)
+let batch = try observer.nextContentJobs(limit: 24).map {
+    try FileSearchIndex.ContentUpdate(job: $0, result: reader.readResult($0))
 }
-controller.startRuntime()
-controller.search("group-")
-wait("Extended body group reached commit seam") { lock.withLock { heldPaths.count == 2 } }
-let targets = lock.withLock { heldPaths }
+precondition(batch.count == 24)
+let targets = batch.prefix(2).map { $0.job.path }
 let changed = URL(fileURLWithPath: targets[0])
 let denied = URL(fileURLWithPath: targets[1]).deletingLastPathComponent()
 defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: denied.path) }
@@ -45,15 +36,16 @@ let oldTime = try changed.resourceValues(forKeys: [.contentModificationDateKey])
 try Data("replacementmarker new".utf8).write(to: changed, options: .atomic)
 try FileManager.default.setAttributes([.modificationDate: oldTime], ofItemAtPath: changed.path)
 try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: denied.path)
-gate.signal()
-wait("Other group members commit while replaced body remains unavailable") {
-    try observer.search("groupbodymarker", options: options).count == 22
+let verified = batch.map { update -> FileSearchIndex.ContentUpdate in
+    do { try reader.validateForCommit(update); return update }
+    catch { return .init(job: update.job, body: nil, failure: FileContentReader.classify(error)) }
 }
+precondition(try! observer.applyContent(verified))
+precondition(try! observer.search("groupbodymarker", options: options).count == 22)
 precondition(try! observer.search("groupbodymarker", options: options).allSatisfy { !targets.contains($0.url.path) })
 precondition(try! observer.search("group-", options: options).count == 24)
 precondition(try! observer.search("replacementmarker", options: options).isEmpty)
 precondition(try! observer.hasEventDeferredContent())
-controller.stopRuntime()
 print("PASS grouped commit revalidates early same-mtime replacement and native read-permission loss without hiding unaffected rows")
 
 // A cancellation after several SQL statements must roll back the whole group,
