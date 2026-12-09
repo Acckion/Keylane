@@ -402,15 +402,19 @@ final class ExtensionStoreController: ObservableObject {
                     Task { @MainActor in await self.mutate(source, operation: .reviewedUpdate(receipt)) }
                 }
             ]
-            return commands + [.init(id: "store-settings", title: "配置扩展", icon: "gearshape", group: 1) {
+            return commands + [.init(id: "store-settings", title: "配置扩展", icon: "gearshape", shortcut: .init(",", modifiers: [.option, .command])) {
                 guard self.isCurrent(receipt) else { return }
                 self.focusedPreferences = nil
                 (NSApp.delegate as? Delegate)?.model.openSettings(page: Self.settingsID(receipt.id))
             }] + refresh + [
-                .init(id: "store-toggle", title: receipt.enabled ? "停用扩展" : "启用扩展", icon: "power", enabled: available) {
-                    Task { @MainActor in await self.mutate(source, operation: .toggle(!receipt.enabled)) }
-                },
-                .init(id: "store-uninstall", title: "卸载扩展", icon: "trash", group: 1, enabled: available, destructive: true) {
+                .init(id: "store-uninstall", title: "卸载扩展", icon: "trash", shortcut: .init("x", modifiers: .control),
+                      enabled: available, destructive: true) {
+                    guard self.isCurrent(receipt) else { return }
+                    let alert = NSAlert()
+                    alert.messageText = "卸载“" + receipt.manifest.title + "”？"
+                    alert.addButton(withTitle: "取消")
+                    alert.addButton(withTitle: "卸载")
+                    guard alert.runModal() == .alertSecondButtonReturn, self.isCurrent(receipt) else { return }
                     Task { @MainActor in await self.mutate(source, operation: .uninstall) }
                 }
             ]
@@ -480,6 +484,7 @@ final class ExtensionStoreController: ObservableObject {
             },
             move: { self.move($0) }, submit: { self.submit() },
             returnBindings: .init(primary: .plain),
+            actionSelectionID: { self.selection }, actionContextTitle: { self.selection.map(self.title) },
             primaryTitle: { self.detail.flatMap { self.primaryAction($0)?.title } ?? "查看详情" },
             primaryEnabled: { self.detail.map { self.primaryAction($0)?.enabled == true } ?? (self.selection != nil) },
             actions: { self.actions() },
@@ -500,17 +505,17 @@ final class ExtensionStoreController: ObservableObject {
                     selection: Binding(get: { self.category }, set: { self.setCategory($0) }),
                     options: self.categories, open: open, navigation: model?.navigation ?? "arrows",
                     width: width, searchPlaceholder: "搜索分类…"))
-            }
+            }, actionShortcutsEnabled: true
         )
         let overview = LauncherPage(id: Self.detailID, placeholder: "", badge: ("扩展", "puzzlepiece.extension"),
             contentPlacement: .underChrome, content: { AnyView(ExtensionStoreView(store: self, showsDetail: true)) },
             leave: { [weak model] in
                 if model?.pageID != Self.pageID && model?.pageID != Self.detailID { self.closeDetail() }
             }, keepsStateWhenHidden: true, parent: Self.pageID, submit: { self.submit() }, returnBindings: .init(primary: .plain),
-            actionContextTitle: { self.detail.map(self.title) }, primaryTitle: { self.detail.flatMap { self.primaryAction($0)?.title } ?? "" },
+            actionSelectionID: { self.detail }, actionContextTitle: { self.detail.map(self.title) }, primaryTitle: { self.detail.flatMap { self.primaryAction($0)?.title } ?? "" },
             primaryEnabled: { self.detail.flatMap { self.primaryAction($0)?.enabled } == true }, actions: { self.actions() },
             updates: objectWillChange.eraseToAnyPublisher(), headerInput: .backOnly,
-            badgeTitle: { self.detail.map(self.title) ?? "扩展" }, badgeArtwork: { self.detailIcon })
+            badgeTitle: { self.detail.map(self.title) ?? "扩展" }, badgeArtwork: { self.detailIcon }, actionShortcutsEnabled: true)
         return [directory, overview]
     }
 
@@ -556,6 +561,22 @@ final class ExtensionStoreController: ObservableObject {
         if installed[slug]?.id == receipt.id && installed[slug]?.generation == receipt.generation {
             presentation.readinessMessages[slug] = unavailable.isEmpty ? nil : unavailable.joined(separator: "\n")
         }
+    }
+
+    private let listingCache: NSCache<NSString, RaycastPublicCatalog.Listing> = {
+        let cache = NSCache<NSString, RaycastPublicCatalog.Listing>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    @MainActor fileprivate func listing(for slug: String, owner: String) async -> RaycastPublicCatalog.Listing? {
+        let key = (owner + "/" + slug) as NSString
+        if let cached = listingCache.object(forKey: key) { return cached }
+        // Rows leaving the viewport during a quick scroll never start a network request.
+        guard (try? await Task.sleep(for: .milliseconds(120))) != nil,
+              let listing = try? await catalog.listing(slug: slug, author: owner), !Task.isCancelled else { return nil }
+        listingCache.setObject(listing, forKey: key)
+        return listing
     }
 
     private var categories: [ResultFilterOption] {
@@ -647,9 +668,12 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     private func primaryAction(_ slug: String) -> LauncherAction? {
-        let actions = installationActions(slug)
-        return actions.first { $0.id.hasPrefix("store-run-") && $0.enabled } ?? actions.first { $0.id == "store-install" || $0.id == "store-settings" || $0.id == "store-reconcile" }
-            ?? LauncherAction(id: "source", title: "查看源码", icon: "arrow.up.right.square") { self.openSource(slug) }
+        return primaryAction(slug, among: installationActions(slug))
+    }
+
+    private func primaryAction(_ slug: String, among actions: [LauncherAction]) -> LauncherAction? {
+        actions.first { $0.id.hasPrefix("store-run-") && $0.enabled } ?? actions.first { $0.id == "store-install" || $0.id == "store-settings" || $0.id == "store-reconcile" }
+            ?? LauncherAction(id: "source", title: "在浏览器中打开", icon: "globe", enabled: sourceURL(slug) != nil) { self.openSource(slug) }
     }
 
     private func submit() {
@@ -658,10 +682,10 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     private func sourceURL(_ slug: String) -> URL? {
-        guard let pinned = source(slug) else { return nil }
-        let base = URL(string: "https://github.com/raycast/extensions/tree")!
-        return base.appendingPathComponent(pinned.revision).appendingPathComponent("extensions")
-            .appendingPathComponent(slug)
+        guard let info = metadata[slug], let owner = info.owner ?? info.author,
+              !owner.isEmpty, owner.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) ||
+                (48...57).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
+        return URL(string: "https://www.raycast.com")!.appendingPathComponent(owner).appendingPathComponent(slug)
     }
 
     private func openSource(_ slug: String) {
@@ -672,18 +696,27 @@ final class ExtensionStoreController: ObservableObject {
         var actions: [LauncherAction] = []
         if let slug = detail ?? selection {
             if detail == nil {
-                actions.append(.init(id: "details", title: "查看详情", icon: "info.circle",
+                actions.append(.init(id: "details", title: "查看详情", icon: "info.circle", shortcut: .init(.return, modifiers: []),
                                      perform: { self.showDetails(slug) }))
             }
-            actions += installationActions(slug)
-            actions.append(.init(id: "source", title: "在浏览器中打开", icon: "globe", group: 2,
+            var operations = installationActions(slug)
+            if detail != nil, let primary = primaryAction(slug, among: operations), let index = operations.firstIndex(where: { $0.id == primary.id }) {
+                var first = operations.remove(at: index)
+                first.shortcut = .init(.return, modifiers: [])
+                if first.id.hasPrefix("store-run-") { first.artwork = detailIcon }
+                operations.insert(first, at: 0)
+            }
+            actions += operations
+            actions.append(.init(id: "source", title: "在浏览器中打开", icon: "globe", shortcut: .init("o", modifiers: .command), group: 1, enabled: sourceURL(slug) != nil,
                                  perform: { self.openSource(slug) }))
-            actions.append(.init(id: "copy-url", title: "复制扩展链接", icon: "link", group: 2) {
+            actions.append(.init(id: "copy-url", title: "复制扩展链接", icon: "link", shortcut: .init("c", modifiers: [.option, .command]), group: 1, enabled: sourceURL(slug) != nil) {
                 guard let url = self.sourceURL(slug) else { return }
                 _ = ExtensionClipboardContent(text: url.absoluteString).write(to: .general)
             })
         }
-        actions.append(.init(id: "refresh", title: "刷新目录", icon: "arrow.clockwise", perform: {
+        guard detail == nil else { return actions }
+        actions.append(.init(id: "refresh", title: "刷新目录", icon: "arrow.clockwise", group: 2, perform: {
+            self.listingCache.removeAllObjects()
             self.loadedDirectory = false
             self.unavailableDetails.removeAll()
             self.refresh += 1
@@ -893,20 +926,8 @@ private struct ExtensionStoreView: View {
             ResultListRow(selected: selected, height: 58) {
                 ExtensionStoreIcon(store: store, slug: slug, name: info?.icon, revision: store.revision(slug))
             } content: {
-                HStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(store.title(slug)).font(VisualStyle.rowText.weight(.medium)).lineLimit(1)
-                        if let description = info?.description {
-                            Text(description).font(VisualStyle.rowText).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    if store.isInstalled(slug) {
-                        Label("已安装", systemImage: "checkmark.circle").foregroundStyle(.secondary)
-                    } else if let author = info?.author {
-                        Text(author).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
+                StoreDirectoryRow(store: store, slug: slug, title: store.title(slug), info: info,
+                                  installed: store.isInstalled(slug), refresh: store.refresh)
             }
         }
         .task(id: store.revision(slug) + "/\(store.refresh)") { await store.loadDetails(slug) }
@@ -917,6 +938,45 @@ private struct ExtensionStoreView: View {
             if store.canInstall(slug) { runtimeSetup }
         }.id(slug)
 
+    }
+}
+
+private struct StoreDirectoryRow: View {
+    let store: ExtensionStoreController
+    let slug: String
+    let title: String
+    let info: RaycastPublicCatalog.Details?
+    let installed: Bool
+    let refresh: Int
+    @State private var listing: RaycastPublicCatalog.Listing?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(VisualStyle.rowText.weight(.medium))
+                if let description = listing?.description ?? info?.description {
+                    Text(description).font(VisualStyle.rowText).foregroundStyle(.secondary)
+                }
+            }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 10) {
+                if installed { Image(systemName: "checkmark.circle").accessibilityLabel("已安装") }
+                if listing?.tools?.isEmpty == false { Image(systemName: "sparkles.rectangle.stack").help("提供 AI 工具") }
+                if listing?.has_mcp == true { Image(systemName: "cpu").help("提供 MCP 服务") }
+                if let count = listing?.download_count {
+                    Label(count.formatted(.number.notation(.compactName)), systemImage: "arrow.down.circle")
+                        .accessibilityLabel("安装次数 \(count)")
+                }
+                if let avatar = listing?.author.avatar {
+                    StoreMedia(url: avatar, catalog: store.catalog, pixels: 40)
+                        .frame(width: 17, height: 17).clipShape(Circle())
+                }
+            }.font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary).fixedSize()
+        }
+        .task(id: "\(info?.owner ?? info?.author ?? "")/\(refresh)") {
+            guard let owner = info?.owner ?? info?.author else { return }
+            let value = await store.listing(for: slug, owner: owner)
+            if !Task.isCancelled { listing = value }
+        }
     }
 }
 
@@ -1037,8 +1097,8 @@ private struct StoreProductOverview<Setup: View>: View {
         }
         .task(id: store.revision(slug)) {
             await store.loadDetails(slug)
-            guard !Task.isCancelled, let author = info?.author else { return }
-            async let product = try? store.catalog.listing(slug: slug, author: author)
+            guard !Task.isCancelled, let author = info?.owner ?? info?.author else { return }
+            async let product = store.listing(for: slug, owner: author)
             if let name = info?.icon {
                 let icon = await store.icon(name, slug: slug, revision: store.revision(slug))
                 if !Task.isCancelled { store.setDetailIcon(icon, slug: slug) }
@@ -1060,6 +1120,12 @@ private struct StoreExternalLinkLabel: LabelStyle {
 }
 
 private struct StoreMedia: View {
+    private static let thumbnails: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+
     let url: URL
     let catalog: RaycastPublicCatalog
     let pixels: Int
@@ -1072,7 +1138,9 @@ private struct StoreMedia: View {
                 Image(decorative: thumbnail, scale: 1).resizable().scaledToFill()
             } else { Image(systemName: "photo").foregroundStyle(.tertiary) }
         }.clipped().task(id: url) {
-            thumbnail = nil
+            let key = (url.absoluteString + "#thumbnail-\(pixels)") as NSString
+            thumbnail = Self.thumbnails.object(forKey: key)
+            guard thumbnail == nil else { return }
             guard let data = try? await catalog.listingImage(url),
                   let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -1080,6 +1148,7 @@ private struct StoreMedia: View {
                     kCGImageSourceCreateThumbnailWithTransform: true,
                     kCGImageSourceThumbnailMaxPixelSize: pixels
                   ] as CFDictionary), !Task.isCancelled else { return }
+            Self.thumbnails.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
             thumbnail = image
         }
     }

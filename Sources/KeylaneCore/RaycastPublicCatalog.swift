@@ -22,6 +22,7 @@ public struct RaycastPublicCatalog {
         public let title: String
         public let description: String?
         public let author: String?
+        public let owner: String?
         public let icon: String?
         public let keywords: [String]?
         public let license: String?
@@ -97,8 +98,11 @@ public struct RaycastPublicCatalog {
     }
 
     /// Live display metadata only. Installation and command dispatch use the pinned source.
-    public struct Listing: Decodable {
-        public struct Author: Decodable { public let name: String; public let handle: String; public let avatar: URL? }
+    public final class Listing: Decodable, Sendable {
+        public struct Tool: Decodable, Sendable {}
+        public let tools: [Tool]?
+        public let has_mcp: Bool?
+        public struct Author: Decodable, Sendable { public let name: String; public let handle: String; public let avatar: URL? }
         public let name: String
         public let description: String?
         public let author: Author
