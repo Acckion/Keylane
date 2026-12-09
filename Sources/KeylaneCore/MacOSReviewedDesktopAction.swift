@@ -25,7 +25,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
     ]
 
     package enum Query: String, Sendable {
-        case clipboard, clipboardText, selectedText, selectedFinderItems, frontmostApplication, applications, defaultApplication, readFile, activeWindow, visibleWindows
+        case clipboard, clipboardText, selectedText, transformSelection, selectedFinderItems, frontmostApplication, applications, defaultApplication, readFile, activeWindow, visibleWindows
         var capability: String {
             switch self {
             case .clipboard: "clipboard.read"
@@ -33,6 +33,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
             case .readFile: "files.selection.read"
             case .selectedFinderItems: "desktop.finder.selection"
             case .selectedText: "desktop.selection.read"
+            case .transformSelection: MacOSVerifiedTextPaste.selectionCapability
             case .activeWindow: "desktop.windows.active.read"
             case .visibleWindows: "desktop.windows.visible.read"
             default: "desktop.applications.read"
@@ -158,7 +159,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
 
         package static let noViewCapabilities: Set<String> = ["clipboard.write", "clipboard.paste", "clipboard.clear",
             "clipboard.read", MacOSClipboardTextTransform.capability, "desktop.web.open", "files.selection.open", "desktop.applications.read",
-            "desktop.selection.read", "desktop.finder.selection", "clipboard.history.read", "files.selection.trash",
+            "desktop.selection.read", MacOSVerifiedTextPaste.selectionCapability, "desktop.finder.selection", "clipboard.history.read", "files.selection.trash",
             Query.activeWindow.capability, Query.visibleWindows.capability, MacOSReviewedWindowChange.capability,
             MacOSReviewedBrowserSession.tabsCapability, MacOSReviewedBrowserSession.contentCapability]
 
