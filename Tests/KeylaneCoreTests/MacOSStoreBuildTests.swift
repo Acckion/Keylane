@@ -109,6 +109,9 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
                   "convert-upper-first"], .noView, clipboardTransformGrants.union(
                     ["desktop.selection.transform", "clipboard.paste", "preferences.read", "navigation.popToRoot"])),
             ]),
+            ("skyline-123/markdown-to-plain-text", batch18And19Revision, "1.104.25", [
+                (["index"], .noView, ["clipboard.text.read", "clipboard.paste", "feedback.toast"]),
+            ]),
         ]
         var allExpectedIDs = Set<String>()
         for cohort in cohorts {

@@ -47,7 +47,10 @@ public struct RaycastStoreDependencyArchive: Sendable {
         }
         // Do not resolve Node conditions or guess generated output. Every concrete
         // declared export must already exist; wildcard/directory targets fail closed.
-        let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        let manifestJSON = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        let projected = try MacOSReviewedMarkdownPlainText.archiveManifest(manifestJSON, node: node,
+                                                                            source: reviewedSource, target: target)
+        let raw = projected ?? manifestJSON
         var targets: [String] = []
         func exports(_ value: Any, depth: Int) throws {
             guard depth <= 16, targets.count <= 256 else { throw Failure.runtimeEntry }
@@ -69,10 +72,12 @@ public struct RaycastStoreDependencyArchive: Sendable {
         }
         hasInertPrepareMetadata = manifest.scripts?["prepare"] != nil
         installationPath = node.path; name = node.name; version = node.version
-        self.files = countdownESM ? files.filter { path, _ in
+        var staged = files
+        if let projected { staged["package.json"] = try JSONSerialization.data(withJSONObject: projected, options: [.sortedKeys]) }
+        self.files = countdownESM ? staged.filter { path, _ in
             path == "package.json" || path == "LICENSE.md" ||
                 (path.hasPrefix("esm/") && (path.hasSuffix(".js") || path.hasSuffix("/package.json")))
-        } : files
+        } : staged
     }
     private struct Manifest: Decodable {
         struct PeerMetadata: Decodable { let optional: Bool? }

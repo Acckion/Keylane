@@ -69,6 +69,20 @@ import Foundation
             precondition(expected.count == 21 && !expected.contains("change-case"))
             precondition(manifest.commands.allSatisfy(\.disabledByDefault))
             precondition(Set(staging.archives.map(\.name)) == ["change-case", "swap-case", "title-case"])
+        case MacOSReviewedMarkdownPlainText.slug:
+            expected = ["index"]
+            precondition(Set(staging.archives.map(\.name)) ==
+                ["argparse", "entities", "linkify-it", "markdown-it", "markdown-it-plain-text", "mdurl", "punycode.js", "uc.micro"])
+            let unrelated = try RaycastStoreSource(slug: "base64", catalog: .init(revision: revision, slugs: ["base64"]))
+            let otherRevision = try RaycastStoreSource(slug: slug, catalog: .init(revision: String(repeating: "0", count: 40), slugs: [slug]))
+            for node in staging.archives where ["markdown-it", "linkify-it", "mdurl", "uc.micro"].contains(node.name) {
+                for other in [unrelated, otherRevision] {
+                    do {
+                        _ = try RaycastStoreDependencyArchive(tarball: archives[node.path]!, node: node, target: .macOSArm64, reviewedSource: other)
+                        fatalError("Unreviewed wildcard accepted")
+                    } catch RaycastStoreDependencyArchive.Failure.runtimeEntry {}
+                }
+            }
         default: expected = ["generate"]
         }
         precondition(Set(manifest.commands.map(\.name)) == expected)

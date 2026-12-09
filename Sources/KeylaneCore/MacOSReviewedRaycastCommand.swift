@@ -149,7 +149,7 @@ package enum MacOSReviewedRaycastCommand {
               revision: MacOSReviewedIdentifierGeneration.revision,
               apiVersion: "1.93.2", commandID: MacOSReviewedIdentifierHistory.commandID,
               argument: nil, capabilities: ["view.render", "clipboard.write", "storage.request"])
-    ] + MacOSReviewedUnixTimestamp.entries + MacOSReviewedBatch18.entries + MacOSReviewedBatch19.entries + MacOSReviewedChangeCase.entries
+    ] + MacOSReviewedUnixTimestamp.entries + MacOSReviewedBatch18.entries + MacOSReviewedBatch19.entries + MacOSReviewedChangeCase.entries + [MacOSReviewedMarkdownPlainText.entry]
 
     package static let slug = entries[0].slug
     package static let revision = entries[0].revision
@@ -199,6 +199,7 @@ package enum MacOSReviewedRaycastCommand {
             return try MacOSReviewedBatch18.snapshot(for: source)
         }
         if entry.slug == MacOSReviewedChangeCase.slug { return try MacOSReviewedChangeCase.snapshot(for: source) }
+        if entry.slug == MacOSReviewedMarkdownPlainText.slug { return try MacOSReviewedMarkdownPlainText.snapshot(for: source) }
         if [MacOSReviewedBatch19.base64, MacOSReviewedBatch19.slugify].contains(entry.slug) {
             return try MacOSReviewedBatch19.snapshot(for: source)
         }
@@ -506,6 +507,10 @@ package enum MacOSReviewedRaycastCommand {
         object["commands"] = commands.filter { ($0["name"] as? String).map(reviewedNames.contains) == true }
         if entry.slug == MacOSReviewedChangeCase.slug {
             guard try MacOSReviewedChangeCase.snapshot(for: source).files.first(where: { $0.path == "package.json" })?.verifies(data) == true
+            else { throw RaycastStoreArtifactSeal.Failure.integrity }
+        }
+        if entry.slug == MacOSReviewedMarkdownPlainText.slug {
+            guard try MacOSReviewedMarkdownPlainText.snapshot(for: source).files.first(where: { $0.path == "package.json" })?.verifies(data) == true
             else { throw RaycastStoreArtifactSeal.Failure.integrity }
         }
         if entry.slug == MacOSReviewedBatch19.base64 {
