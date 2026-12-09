@@ -33,12 +33,19 @@ public struct LauncherPaste {
 /// Selection survives a reordered result snapshot. A removed selection remains
 /// unresolved until the user selects another result or starts a new query.
 public struct LauncherResultSelection {
-    public var id: CommandID?
+    public var id: CommandID? { didSet { automatic = false } }
+    private var automatic = false
 
     public init(id: CommandID? = nil) { self.id = id }
 
+    public mutating func preferCommand(over files: Set<CommandID>, first: CommandID?) {
+        guard automatic, let id, files.contains(id), let first, !files.contains(first) else { return }
+        self.id = first
+        automatic = true
+    }
+
     public mutating func selectDefault(_ first: CommandID?) {
-        if id == nil { id = first }
+        if id == nil { id = first; automatic = true }
     }
 
     public func index<Item>(in results: [Item], identifiedBy key: KeyPath<Item, CommandID>) -> Int? {
