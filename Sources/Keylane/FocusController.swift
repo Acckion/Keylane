@@ -119,8 +119,10 @@ final class FocusController: ObservableObject {
         browser.restore()
         permissionObservation = permission.updates.receive(on: DispatchQueue.main).sink { [weak self] in
             guard let self else { return }
-            if !self.permission.available { self.revision += 1; self.starting = false; self.pause(initiatedByUser: false) }
-            else if self.observeSystemFocus { FocusFilterRuntime.refresh() }
+            if !self.permission.available {
+                if self.observeSystemFocus { FocusFilterRuntime.permissionUnavailable() }
+                self.revision += 1; self.starting = false; self.pause(initiatedByUser: false)
+            } else if self.observeSystemFocus { FocusFilterRuntime.refresh(.permissionRestored) }
         }
         let center = NSWorkspace.shared.notificationCenter
         for notification in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didLaunchApplicationNotification,
@@ -133,7 +135,7 @@ final class FocusController: ObservableObject {
                     if self.beforeSleepRunning { self.pause(initiatedByUser: false) }
                 case NSWorkspace.didWakeNotification:
                     if self.beforeSleepRunning {
-                        if self.systemManaged && self.observeSystemFocus { FocusFilterRuntime.refresh(recovering: true) }
+                        if self.systemManaged && self.observeSystemFocus { FocusFilterRuntime.refresh(.recovery) }
                         else { self.resume() }
                     }
                     self.beforeSleepRunning = false
@@ -304,19 +306,14 @@ final class FocusController: ObservableObject {
         guard running, loaded else { throw FocusSystemFilterError.unavailable }
         let request = incoming.active ? incoming : FocusSystemFilter()
         let decision = archive.systemLink.decision(for: request, session: session, recovering: recovering)
-        if decision == .preserveManual {
-            let previous = archive
-            archive.systemLink.selection = request
-            archive.systemLink.sessionID = nil; archive.systemLink.userPaused = false
-            guard persist() else { archive = previous; throw FocusError.storage }
-            return
-        }
-        if !request.active {
+        if decision == .preserveManual || !request.active {
             if decision == .finish { finish(completed: true) }
             guard !systemManaged else { throw FocusError.storage }
+            var link = FocusSystemLink()
+            link.selection = request
+            guard link != archive.systemLink else { return }
             let previous = archive
-            archive.systemLink.selection = request
-            archive.systemLink.sessionID = nil; archive.systemLink.userPaused = false
+            archive.systemLink = link
             guard persist() else { archive = previous; throw FocusError.storage }
             return
         }
