@@ -503,9 +503,9 @@ final class ExtensionStoreController: ObservableObject {
             typeFilter: { [weak model] open in
                 AnyView(ResultTypeFilter(
                     selection: Binding(get: { self.category }, set: { self.setCategory($0) }),
-                    options: self.categories, open: open, navigation: model?.navigation ?? "arrows",
-                    width: width, searchPlaceholder: "搜索分类…"))
-            }, actionShortcutsEnabled: true
+                    options: Self.categories, open: open, navigation: model?.navigation ?? "arrows",
+                    width: width, searchPlaceholder: "搜索分类…", emptyTitle: "没有匹配的分类", maximumVisibleRows: 6))
+            }, actionShortcutsEnabled: true, actionMenuRowLimit: 5
         )
         let overview = LauncherPage(id: Self.detailID, placeholder: "", badge: ("扩展", "puzzlepiece.extension"),
             contentPlacement: .underChrome, content: { AnyView(ExtensionStoreView(store: self, showsDetail: true)) },
@@ -515,7 +515,7 @@ final class ExtensionStoreController: ObservableObject {
             actionSelectionID: { self.detail }, actionContextTitle: { self.detail.map(self.title) }, primaryTitle: { self.detail.flatMap { self.primaryAction($0)?.title } ?? "" },
             primaryEnabled: { self.detail.flatMap { self.primaryAction($0)?.enabled } == true }, actions: { self.actions() },
             updates: objectWillChange.eraseToAnyPublisher(), headerInput: .backOnly,
-            badgeTitle: { self.detail.map(self.title) ?? "扩展" }, badgeArtwork: { self.detailIcon }, actionShortcutsEnabled: true)
+            badgeTitle: { self.detail.map(self.title) ?? "扩展" }, badgeArtwork: { self.detailIcon }, actionShortcutsEnabled: true, actionMenuRowLimit: 5)
         return [directory, overview]
     }
 
@@ -563,6 +563,12 @@ final class ExtensionStoreController: ObservableObject {
         }
     }
 
+    fileprivate let rowIcons: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 128
+        return cache
+    }()
+
     private let listingCache: NSCache<NSString, RaycastPublicCatalog.Listing> = {
         let cache = NSCache<NSString, RaycastPublicCatalog.Listing>()
         cache.countLimit = 256
@@ -579,11 +585,53 @@ final class ExtensionStoreController: ObservableObject {
         return listing
     }
 
-    private var categories: [ResultFilterOption] {
-        let names = Set(metadata.values.flatMap { $0.categories ?? [] })
-        return [.init(id: "all", title: "全部分类", symbol: "list.bullet.rectangle"),
-                .init(id: "__installed", title: "已安装", symbol: "checkmark.circle")] +
-            names.sorted().map { .init(id: $0, title: $0, symbol: "tag") }
+    // Display-only fallback for rows whose manifest has not been loaded yet.
+    private static let categoryIndex: [String: Set<String>] = {
+        guard let url = Bundle.main.url(forResource: "StoreCategories", withExtension: "tsv"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
+        var result: [String: Set<String>] = [:]
+        for line in text.split(separator: "\n") {
+            let pair = line.split(separator: "\t", maxSplits: 1)
+            if pair.count == 2 { result[String(pair[0])] = Set(pair[1].split(separator: ",").map(String.init)) }
+        }
+        return result
+    }()
+
+    private static let categories: [ResultFilterOption] = [
+        .init(id: "__installed", title: "已安装", symbol: "checkmark.circle", keywords: ["Installed"], separatesFollowingGroup: true),
+        .init(id: "all", title: "全部分类", symbol: "list.bullet.rectangle", keywords: ["All Categories"]),
+        .init(id: "AI Extensions", title: "AI 扩展", symbol: "sparkles.rectangle.stack"),
+        .init(id: "Applications", title: "应用程序", symbol: "macwindow"),
+        .init(id: "Communication", title: "通讯", symbol: "megaphone", keywords: ["沟通", "通信"]),
+        .init(id: "Data", title: "数据", symbol: "cpu"),
+        .init(id: "Design Tools", title: "设计工具", symbol: "paintpalette"),
+        .init(id: "Developer Tools", title: "开发者工具", symbol: "chevron.left.forwardslash.chevron.right", keywords: ["开发工具"]),
+        .init(id: "Documentation", title: "文档", symbol: "book"),
+        .init(id: "Finance", title: "金融", symbol: "banknote"),
+        .init(id: "Fun", title: "娱乐", symbol: "gamecontroller"),
+        .init(id: "Media", title: "媒体", symbol: "play.rectangle"),
+        .init(id: "News", title: "新闻", symbol: "newspaper"),
+        .init(id: "Other", title: "其他", symbol: "ellipsis.circle"),
+        .init(id: "Productivity", title: "效率", symbol: "bolt", keywords: ["生产力"]),
+        .init(id: "Security", title: "安全", symbol: "lock"),
+        .init(id: "System", title: "系统", symbol: "gearshape"),
+        .init(id: "Web", title: "网络", symbol: "globe")
+    ]
+
+    var categoryTitle: String {
+        category == "all" ? "全部扩展" : Self.categories.first { $0.id == category }?.title ?? category
+    }
+
+    fileprivate func hasTools(_ slug: String) -> Bool {
+        metadata[slug]?.tools?.isEmpty == false || Self.categoryIndex[slug]?.contains("AI Extensions") == true
+    }
+
+    private func matchesCategory(_ slug: String) -> Bool {
+        switch category {
+        case "all", "__installed": return true
+        case "AI Extensions": return hasTools(slug)
+        default: return metadata[slug]?.categories?.contains(category) ?? Self.categoryIndex[slug]?.contains(category) ?? false
+        }
     }
 
     var results: [String] {
@@ -593,7 +641,7 @@ final class ExtensionStoreController: ObservableObject {
             : Set((index?.slugs ?? []) + installed.keys + reviewed).sorted()
         return names.filter { slug in
             let info = metadata[slug]
-            if category != "all" && category != "__installed", info?.categories?.contains(category) != true { return false }
+            guard matchesCategory(slug) else { return false }
             guard !query.isEmpty else { return true }
             return ([slug, title(slug)] + [info?.description, info?.author].compactMap { $0 } + (info?.keywords ?? []))
                 .contains { $0.localizedStandardContains(query) }
@@ -696,7 +744,7 @@ final class ExtensionStoreController: ObservableObject {
         var actions: [LauncherAction] = []
         if let slug = detail ?? selection {
             if detail == nil {
-                actions.append(.init(id: "details", title: "查看详情", icon: "info.circle", shortcut: .init(.return, modifiers: []),
+                actions.append(.init(id: "details", title: "查看详情", icon: "sidebar.left", shortcut: .init(.return, modifiers: []),
                                      perform: { self.showDetails(slug) }))
             }
             var operations = installationActions(slug)
@@ -706,22 +754,22 @@ final class ExtensionStoreController: ObservableObject {
                 if first.id.hasPrefix("store-run-") { first.artwork = detailIcon }
                 operations.insert(first, at: 0)
             }
+            if detail == nil {
+                let artwork = rowIcons.object(forKey: (revision(slug) + "/" + slug) as NSString)
+                operations = ExtensionStoreMenu.directoryOperations(operations, installed: isInstalled(slug), artwork: artwork)
+            }
             actions += operations
-            actions.append(.init(id: "source", title: "在浏览器中打开", icon: "globe", shortcut: .init("o", modifiers: .command), group: 1, enabled: sourceURL(slug) != nil,
-                                 perform: { self.openSource(slug) }))
-            actions.append(.init(id: "copy-url", title: "复制扩展链接", icon: "link", shortcut: .init("c", modifiers: [.option, .command]), group: 1, enabled: sourceURL(slug) != nil) {
-                guard let url = self.sourceURL(slug) else { return }
-                _ = ExtensionClipboardContent(text: url.absoluteString).write(to: .general)
-            })
+            actions += ExtensionStoreMenu.webActions(source: source(slug), storeURL: sourceURL(slug))
         }
-        guard detail == nil else { return actions }
-        actions.append(.init(id: "refresh", title: "刷新目录", icon: "arrow.clockwise", group: 2, perform: {
-            self.listingCache.removeAllObjects()
-            self.loadedDirectory = false
-            self.unavailableDetails.removeAll()
-            self.refresh += 1
-        }))
         return actions
+    }
+
+    func refreshDirectory() {
+        listingCache.removeAllObjects()
+        rowIcons.removeAllObjects()
+        loadedDirectory = false
+        unavailableDetails.removeAll()
+        refresh += 1
     }
 
     @MainActor func loadDirectory() async {
@@ -733,7 +781,6 @@ final class ExtensionStoreController: ObservableObject {
             if next.revision != index?.revision {
                 metadata = metadata.filter { $0.key == detailSource?.slug }
                 unavailableDetails.removeAll()
-                if category != "__installed" { category = "all" }
             }
             index = next
             loadedDirectory = true
@@ -901,7 +948,7 @@ private struct ExtensionStoreView: View {
         let selection = store.selection(in: results)
         return SelectableResultList(selection: selection, query: store.query, firstResult: results.first,
                                     revealInitialSelection: true) {
-            Text(store.category == "all" ? "全部扩展" : (store.category == "__installed" ? "已安装" : store.category))
+            Text(store.categoryTitle)
                 .font(VisualStyle.sectionText).foregroundStyle(.secondary)
                 .padding(.horizontal, 9).padding(.top, 8).padding(.bottom, 7)
                 .accessibilityAddTraits(.isHeader)
@@ -909,10 +956,13 @@ private struct ExtensionStoreView: View {
                 Text(status).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9)
             }
             if let status = store.status {
-                Text(status).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9).padding(.bottom, 7)
+                HStack {
+                    Text(status).font(.caption).foregroundStyle(.secondary)
+                    Button("刷新目录", action: store.refreshDirectory).controlSize(.small)
+                }.padding(.horizontal, 9).padding(.bottom, 7)
             }
             if results.isEmpty {
-                Text(store.category == "__installed" ? "暂无匹配的已安装扩展" : (store.results.isEmpty && store.query.isEmpty ? "目录加载中或暂不可用" : "没有匹配的扩展")).foregroundStyle(.secondary).padding(9)
+                Text(store.category == "__installed" ? "暂无匹配的已安装扩展" : (store.category == "all" && store.query.isEmpty ? "目录加载中或暂不可用" : "没有匹配的扩展")).foregroundStyle(.secondary).padding(9)
             }
             ForEach(results, id: \.self) { slug in
                 row(slug, selected: slug == selection)
@@ -959,8 +1009,8 @@ private struct StoreDirectoryRow: View {
                 }
             }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 10) {
-                if installed { Image(systemName: "checkmark.circle").accessibilityLabel("已安装") }
-                if listing?.tools?.isEmpty == false { Image(systemName: "sparkles.rectangle.stack").help("提供 AI 工具") }
+                if installed { Image(systemName: "checkmark.circle").foregroundStyle(.mint).accessibilityLabel("已安装") }
+                if listing?.tools?.isEmpty == false || store.hasTools(slug) { Image(systemName: "sparkles.rectangle.stack").help("提供 AI 工具") }
                 if listing?.has_mcp == true { Image(systemName: "cpu").help("提供 MCP 服务") }
                 if let count = listing?.download_count {
                     Label(count.formatted(.number.notation(.compactName)), systemImage: "arrow.down.circle")
@@ -1003,7 +1053,10 @@ private struct ExtensionStoreIcon: View {
             image = nil
             guard let name else { return }
             let loaded = await store.icon(name, slug: slug, revision: revision)
-            if !Task.isCancelled { image = loaded }
+            if !Task.isCancelled {
+                image = loaded
+                if let loaded { store.rowIcons.setObject(loaded, forKey: (revision + "/" + slug) as NSString) }
+            }
         }
     }
 }
@@ -1077,9 +1130,7 @@ private struct StoreProductOverview<Setup: View>: View {
                         VStack(alignment: .leading, spacing: 9) {
                             if let source = store.source(slug) {
                                 sectionTitle("README")
-                                Link(destination: URL(string: "https://github.com/raycast/extensions/blob")!
-                                    .appendingPathComponent(source.revision).appendingPathComponent("extensions")
-                                    .appendingPathComponent(slug).appendingPathComponent("README.md")) {
+                                Link(destination: StoreLinks(source: source, storeURL: nil).readme) {
                                     Label { Text("Open README") } icon: { Image(systemName: "arrow.up.right") }
                                         .labelStyle(StoreExternalLinkLabel())
                                 }.foregroundStyle(.primary)

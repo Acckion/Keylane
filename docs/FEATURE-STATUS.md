@@ -154,7 +154,7 @@
 | EXT-04 | 存储、网络、文件、系统工具和 Utilities | 部分实现 | 用公开契约和隔离运行证据缩小 partial 项 | [API 表](RAYCAST-API-COVERAGE.csv) |
 | EXT-05 | 扩展 AI / Tool API | 未实现 | 当前兼容说明列为待覆盖，单独核对授权与执行 | [API 说明](RAYCAST-API-COVERAGE.md) |
 | EXT-06 | OAuth 与依赖 OAuth 的命令 | 待确认范围 | 现有兼容目标明确列为例外，保留差异并在开发前确认范围 | [兼容目标](RAYCAST-COMPATIBILITY.md) |
-| EXT-07 | 扩展商店、发布、更新与开发工具链 | 商店详情、设置入口与统一命令管理待合并 | 分开调查本地开发、市场元数据、分发和版本更新 | [原型](EXTENSION-PROTOTYPE.md)、[开发者文档](https://developers.raycast.com) |
+| EXT-07 | 扩展商店、发布、更新与开发工具链 | 商店详情、分类筛选与分组动作菜单、设置入口与统一命令管理待合并 | 分开调查本地开发、市场元数据、分发和版本更新 | [原型](EXTENSION-PROTOTYPE.md)、[开发者文档](https://developers.raycast.com) |
 
 ## 同步、发行与长期范围
 
@@ -732,3 +732,5 @@
 维护记录：2026-12-09，EXT-01-a／EXT-03／EXT-07，PR #261 同步 dev b4e893f0。补入[非 OAuth 接口状态快照](MACOS-RAYCAST-API-STATUS.md)，逐项核对 1,007 个唯一接口与原批次清单一致。商店按固定修订和命令审核，6 个扩展共 21 条普通命令，Duck Facts 另有 1 个 AI 工具。14b3ca17 使用更新后的 Apple Development 签名完成本地安装与启动复核，前述 163 未再出现。此结果不涵盖后续合并版本的装机与完整交互验收。
 
 维护记录：2026-12-06，FOCUS-02：专注过滤器合并重叠查询、限制普通激活兜底，并跳过未改变的联动状态保存。合成启动与 40 次激活由 41 次查询降为 1 次；真实高读峰值栈主要是按卷索引恢复，不归入本修复。待合并与安装复验。
+
+维护记录：2026-12-09，EXT-07，`fix/store-navigation-categories` 基于 #261。商店列表和详情共用圆形返回按钮。分类按[官方清单](https://www.raycast.com/schemas/extension.json)和商店 AI 分组排列，已安装单列。随包索引由 `python3 scripts/update-store-categories.py` 刷新，仅作筛选，可能滞后于在线目录。列表 ⌘↩ 根据安装状态请求安装或展开命令。网页、源码和反馈动作分组，Fork 进入 GitHub 仓库派生页。35 项启动器集成、86 项发布相关测试和 ARM64 Release 构建通过，实机键鼠与外观待验收。

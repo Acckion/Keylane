@@ -30,6 +30,8 @@ public struct RaycastPublicCatalog {
         /// The public Raycast manifest defaults to macOS only when the key is absent.
         public var supportsMacOS: Bool { RaycastPublicCatalog.declaresMacOS(platforms) }
         public let categories: [String]?
+        public struct Tool: Decodable, Sendable {}
+        public let tools: [Tool]?
         public let commands: [Command]
     }
 
@@ -233,5 +235,37 @@ public struct RaycastPublicCatalog {
         !value.isEmpty && value.utf8.count <= 128 && value != "." && value != ".." && value.utf8.allSatisfy {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 95].contains($0)
         }
+    }
+}
+
+/// Only the pinned source supplies repository paths. Remote listing URLs never select a host.
+package struct StoreLinks {
+    let source: RaycastStoreSource
+    let storeURL: URL?
+    private let repository = URL(string: "https://github.com/raycast/extensions")!
+
+    package init(source: RaycastStoreSource, storeURL: URL?) {
+        self.source = source
+        self.storeURL = storeURL
+    }
+
+    private func path(_ kind: String) -> URL {
+        repository.appendingPathComponent(kind).appendingPathComponent(source.revision)
+            .appendingPathComponent("extensions").appendingPathComponent(source.slug)
+    }
+
+    package var readme: URL { path("blob").appendingPathComponent("README.md") }
+    package var code: URL { path("tree") }
+    package var fork: URL { repository.appendingPathComponent("fork") }
+
+    package func issue(feature: Bool) -> URL? {
+        guard let storeURL else { return nil }
+        var parts = URLComponents(url: repository.appendingPathComponent("issues/new"), resolvingAgainstBaseURL: false)
+        parts?.queryItems = [
+            .init(name: "template", value: feature ? "extension_feature_request.yml" : "extension_bug_report.yml"),
+            .init(name: "extension-url", value: storeURL.absoluteString),
+            .init(name: "title", value: "[\(source.slug)] ")
+        ]
+        return parts?.url
     }
 }

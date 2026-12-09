@@ -13,6 +13,7 @@ struct ResultFilterOption: Identifiable {
     var destructive = false
     var keywords: [String] = []
     var sectionTitle: String? = nil
+    var separatesFollowingGroup = false
     static let clipboard: [Self] = [
         .init(id: "all", title: "全部类型", symbol: "list.bullet"),
         .init(id: "text", title: "仅文字", symbol: "textformat"),
@@ -43,6 +44,7 @@ struct ResultTypeFilter: View {
     var width: CGFloat = 138
     var searchPlaceholder = "搜索类型…"
     var emptyTitle = "没有匹配类型"
+    var maximumVisibleRows = 8
     var shortcut: KeyEquivalent? = nil
     var filtersLocally = true
     var showsProgress = false
@@ -55,7 +57,7 @@ struct ResultTypeFilter: View {
             if open {
                 ResultFilterPanel(selection: selection, options: matches, query: $query,
                                   searchPlaceholder: searchPlaceholder, emptyTitle: emptyTitle, navigation: navigation,
-                                  showsProgress: showsProgress, choose: { open = false; selection = $0.id }, dismiss: { open = false })
+                                  maximumVisibleRows: maximumVisibleRows, showsProgress: showsProgress, choose: { open = false; selection = $0.id }, dismiss: { open = false })
                     .transition(.opacity)
             } else {
                 LauncherHeaderMenuButton(title: current.title, symbol: current.symbol, width: width,
@@ -64,7 +66,7 @@ struct ResultTypeFilter: View {
             }
         }
         .frame(width: open ? 220 : width,
-               height: open ? 62 + CGFloat(min(8, max(1, matches.count))) * 43 : VisualStyle.launcherControlDiameter,
+               height: open ? 62 + ResultFilterPanel.rowsHeight(matches, limit: maximumVisibleRows) : VisualStyle.launcherControlDiameter,
                alignment: .topTrailing)
         .onChange(of: query) { _, query in onQueryChanged?(query) }
         .modifier(LauncherMenuSurface(open: open))
@@ -130,6 +132,12 @@ struct ResultFilterPanel: View {
     @State private var highlighted = 0
     @State private var selectionReset = 0
 
+    static func rowsHeight(_ options: [ResultFilterOption], limit: Int) -> CGFloat {
+        let visible = options.prefix(limit)
+        let separators = visible.dropLast().filter(\.separatesFollowingGroup).count
+        return CGFloat(max(1, visible.count) * 43 + separators * 16)
+    }
+
     static func matches(_ options: [ResultFilterOption], query: String) -> [ResultFilterOption] {
         options.filter {
             query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)
@@ -173,10 +181,13 @@ struct ResultFilterPanel: View {
                                         .frame(maxWidth: width / 2, alignment: .trailing)
                                 } else if selection == option.id { Image(systemName: "checkmark").font(.caption) }
                             }.id(option.id)
+                            if option.separatesFollowingGroup && index + 1 < options.count {
+                                Divider().padding(.vertical, 6)
+                            }
                         }
                         if options.isEmpty { Text(emptyTitle).foregroundStyle(.secondary).padding(14) }
                     }.padding(8)
-                }.frame(height: CGFloat(min(maximumVisibleRows, max(1, options.count))) * 43 + 16)
+                }.frame(height: Self.rowsHeight(options, limit: maximumVisibleRows) + 16)
                     .onAppear {
                         if let index = options.firstIndex(where: { $0.id == selection }) {
                             highlighted = index
