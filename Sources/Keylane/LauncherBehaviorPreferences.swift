@@ -56,7 +56,7 @@ struct LauncherBehaviorPreferences: View {
                         .disabled(!model.fileSearch.options.enabled)
                 }.settingsAnchor(.fileSearchInline)
                 Divider()
-                SettingsRow("在主搜索中匹配文件内容", detail: "需要在文件搜索中开启内容搜索。") {
+                SettingsRow("在主搜索中匹配文件内容", detail: "默认只匹配文件名。开启后也会通过 Spotlight 搜索正文。") {
                     Toggle("在主搜索中匹配文件内容", isOn: Binding(
                         get: { model.rootFileContentSearch },
                         set: { model.rootFileContentSearch = $0 }

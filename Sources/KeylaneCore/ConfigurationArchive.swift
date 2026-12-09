@@ -46,7 +46,7 @@ public struct ConfigurationArchive: Codable {
             "windowMode": .string("expanded"), "applicationHotkeyAction": .string("toggle"),
             "navigation": .string("arrows"), "windowActivationBehavior": .string("systemDefault"),
             "launcherEscapeBehavior": .string("backOrClose"), "pageNavigationKeys": .string("brackets"),
-            "rootFileContentSearch": .bool(true),
+            "rootFileContentSearch": .bool(false),
             "applicationsEnabled": .bool(true), "escapeClosesUtilityWindows": .bool(true),
             "replaceHyperKeycaps": .bool(false), "launcherReturnDelay": .integer(90)
         ]
