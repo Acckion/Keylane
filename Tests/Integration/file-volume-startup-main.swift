@@ -131,6 +131,9 @@ if mode == nil {
         var traversed = Set<String>()
         controller.testBeforeEnumeratingDirectory = { path in _ = lock.withLock { traversed.insert(path) } }
         var scans = 0
+        // Exercise staged recovery with a real device stream and no synthetic
+        // mass filesystem writes. The first scope has an offline rename and add.
+        if mode == "restart" { controller.testStartupReplayPageSize = 2 }
         controller.testScanCompleted = { _, _ in scans += 1 }
         let db = try FileSearchIndex(url: dbURL)
         controller.startRuntime()
