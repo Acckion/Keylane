@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import Vision
 import ImageIO
 import KeylaneCore
 
@@ -98,7 +97,7 @@ enum AIChatImageContext {
                           let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
                           width.doubleValue > 0, height.doubleValue > 0,
                           width.doubleValue * height.doubleValue <= 40_000_000 else { throw CocoaError(.fileReadTooLarge) }
-                    return try ImageTextRecognition.ocr.recognize(in: VNImageRequestHandler(url: url), accurate: true, work: work)
+                    return try ImageRecognitionWorker.shared.recognize(file: url, accurate: true, work: work)
                 }
             }.value
         } onCancel: { work.cancel() }
