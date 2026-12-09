@@ -10,7 +10,8 @@ final class ExtensionStoreController: ObservableObject {
 
     fileprivate let catalog = RaycastPublicCatalog()
     @Published private var index: RaycastPublicCatalog.Index?
-    @Published private(set) var metadata: [String: RaycastPublicCatalog.Details] = [:]
+    private let details = RaycastPublicCatalog.DetailCache()
+    var metadata: [String: RaycastPublicCatalog.Details] { details.metadata }
     @Published private(set) var selected: String?
     @Published private(set) var detail: String?
     @Published private(set) var focusedPreferences: String?
@@ -27,7 +28,6 @@ final class ExtensionStoreController: ObservableObject {
     @Published private(set) var category = "all"
     @Published private(set) var status: String?
     @Published private(set) var refresh = 0
-    @Published private(set) var unavailableDetails: Set<String> = []
     private var loadedDirectory = false
     private var installer = RaycastStoreInstaller()
     private(set) var backend: RaycastStoreInstallCoordinator?
@@ -528,8 +528,7 @@ final class ExtensionStoreController: ObservableObject {
             guard pendingInstallations.isEmpty, savingToolAuthorization == nil,
                   toolAuthorizationRevision == authorizationRevision, !Task.isCancelled else { return }
             for receipt in receipts where source(receipt.source.slug)?.revision != receipt.source.revision {
-                metadata.removeValue(forKey: receipt.source.slug)
-                unavailableDetails.remove(receipt.source.slug)
+                details.invalidate(receipt.source.slug)
             }
             installed = Dictionary(uniqueKeysWithValues: receipts.map { ($0.source.slug, $0) })
             presentation.inventoryRestored()
@@ -695,7 +694,7 @@ final class ExtensionStoreController: ObservableObject {
 
     private func closeDetail() {
         focusedPreferences = nil
-        if let pinned = detailSource, pinned.revision != index?.revision { metadata.removeValue(forKey: pinned.slug) }
+        if let pinned = detailSource, pinned.revision != index?.revision { details.invalidate(pinned.slug) }
         detail = nil
         detailSource = nil
         detailIcon = nil
@@ -768,7 +767,7 @@ final class ExtensionStoreController: ObservableObject {
         listingCache.removeAllObjects()
         rowIcons.removeAllObjects()
         loadedDirectory = false
-        unavailableDetails.removeAll()
+        details.clearFailures()
         refresh += 1
     }
 
@@ -779,8 +778,7 @@ final class ExtensionStoreController: ObservableObject {
             let next = try await catalog.loadIndex()
             try Task.checkCancellation()
             if next.revision != index?.revision {
-                metadata = metadata.filter { $0.key == detailSource?.slug }
-                unavailableDetails.removeAll()
+                details.reset(keeping: detailSource?.slug)
             }
             index = next
             loadedDirectory = true
@@ -790,18 +788,18 @@ final class ExtensionStoreController: ObservableObject {
         }
     }
 
-    @MainActor func loadDetails(_ slug: String) async {
-        let revision = revision(slug)
-        guard metadata[slug] == nil, !unavailableDetails.contains(slug) else { return }
-        do {
-            let info = try await catalog.loadDetails(slug: slug, revision: revision)
-            guard !Task.isCancelled, self.revision(slug) == revision, metadata[slug] == nil else { return }
-            unavailableDetails.remove(slug)
-            metadata[slug] = info
-        } catch {
-            guard !Task.isCancelled, self.revision(slug) == revision, metadata[slug] == nil else { return }
-            unavailableDetails.insert(slug)
-        }
+    func detailsFailed(_ slug: String) -> Bool {
+        source(slug).map(details.failed) ?? false
+    }
+
+    @MainActor func loadDetails(_ slug: String, forOverview: Bool = false, retry: Bool = false) async {
+        guard let pinned = source(slug) else { return }
+        let changed = await details.load(pinned, retry: retry, isCurrent: {
+            self.source(slug) == pinned && (!forOverview || self.detailSource == pinned)
+        }, fetch: {
+            try await self.catalog.loadDetails(slug: slug, revision: pinned.revision)
+        })
+        if changed { objectWillChange.send() }
     }
 
     func icon(_ name: String, slug: String, revision: String) async -> NSImage? {
@@ -1068,6 +1066,9 @@ private struct StoreProductOverview<Setup: View>: View {
     @ViewBuilder let setup: () -> Setup
     @State private var listing: RaycastPublicCatalog.Listing?
 
+    @State private var retryCount = 0
+    @State private var retrying = false
+
     private var info: RaycastPublicCatalog.Details? { store.metadata[slug] }
 
     var body: some View {
@@ -1105,6 +1106,13 @@ private struct StoreProductOverview<Setup: View>: View {
                                 .foregroundStyle(installed ? Color.mint : .secondary)
                                 .padding(.horizontal, 8).padding(.vertical, 4)
                                 .background((installed ? Color.mint : .secondary).opacity(0.1), in: Capsule())
+                        }
+                    }
+                    if store.detailsFailed(slug) {
+                        HStack {
+                            Text("暂时无法加载扩展详情。").foregroundStyle(.secondary)
+                            Button(retrying ? "正在重试…" : "重试") { retryCount += 1 }
+                                .controlSize(.small).disabled(retrying)
                         }
                     }
                     if let media = listing?.metadata, !media.isEmpty {
@@ -1146,16 +1154,23 @@ private struct StoreProductOverview<Setup: View>: View {
                 .padding(.horizontal, 24).padding(.top, 64).padding(.bottom, 56)
             }
         }
-        .task(id: store.revision(slug)) {
-            await store.loadDetails(slug)
-            guard !Task.isCancelled, let author = info?.owner ?? info?.author else { return }
+        .task(id: "\(store.revision(slug))/\(retryCount)") {
+            let revision = store.revision(slug)
+            listing = nil
+            retrying = retryCount > 0
+            await store.loadDetails(slug, forOverview: true, retry: retrying)
+            guard !Task.isCancelled, store.detail == slug, store.revision(slug) == revision else { return }
+            retrying = false
+            guard let author = info?.owner ?? info?.author else { return }
             async let product = store.listing(for: slug, owner: author)
             if let name = info?.icon {
-                let icon = await store.icon(name, slug: slug, revision: store.revision(slug))
-                if !Task.isCancelled { store.setDetailIcon(icon, slug: slug) }
+                let icon = await store.icon(name, slug: slug, revision: revision)
+                guard !Task.isCancelled, store.detail == slug, store.revision(slug) == revision else { return }
+                store.setDetailIcon(icon, slug: slug)
             }
             let loaded = await product
-            if !Task.isCancelled { listing = loaded }
+            guard !Task.isCancelled, store.detail == slug, store.revision(slug) == revision else { return }
+            listing = loaded
         }
     }
 
