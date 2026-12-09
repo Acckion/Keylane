@@ -27,7 +27,7 @@ def verify_app(app, image, version, distribution):
     }
     validate_metadata(app / 'Contents/Resources/Metadata.appintents')
     expected.update('Contents/Resources/Metadata.appintents/' + name for name in METADATA_FILES)
-    for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'EmojiCatalog.tsv', 'Unicode-LICENSE.txt'):
+    for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'EmojiCatalog.tsv', 'StoreCategories.tsv', 'Unicode-LICENSE.txt'):
         relative = f'Contents/Resources/{name}'
         expected.add(relative)
         source = ROOT / name if name in ('LICENSE', 'THIRD_PARTY_NOTICES.md') else ROOT / 'Resources' / name
