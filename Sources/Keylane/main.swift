@@ -1872,6 +1872,21 @@ if CommandLine.arguments.dropFirst() == [DictionaryProcess.argument] { Dictionar
 
 let application = NSApplication.shared
 #if DEBUG
+if CommandLine.arguments.dropFirst() == ["--verify-launcher-registration"] {
+    let model = Model()
+    guard let registry = model.launcherModules,
+          registry.isRegisteredCommandEnabled(.init(rawValue: "settings")),
+          registry.settingsCatalog.page("general") != nil,
+          registry.settingsCatalog.page("extension-developer") != nil,
+          ["extension-developer-import", "extension-developer-diagnostics", "extension-developer-manage"].allSatisfy({
+              registry.declaration(.init(rawValue: $0))?.settingsPage == "extension-developer"
+          }) else {
+        fputs("Launcher catalog smoke test failed: command or settings registration missing.\n", stderr)
+        exit(1)
+    }
+    print("PASS application catalog, Settings and three developer commands")
+    exit(0)
+}
 if CommandLine.arguments.dropFirst() == ["--verify-theme-ui"] {
     do { try ThemeUIFixture.run(); exit(0) }
     catch { fputs("Theme UI fixture failed: \(error)\n", stderr); exit(1) }

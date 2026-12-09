@@ -17,8 +17,8 @@ enum ExtensionDeveloperModule {
             }), updates: store.$developerMode.eraseToAnyPublisher(), searchItem: anchor)
         func command(_ key: String, _ title: String, _ english: String, _ symbol: String,
                      execute: @escaping () -> Void) -> LauncherModule.Command {
-            .init(declaration: .init(id: .init(rawValue: "(id)-(key)"), title: title,
-                      detail: "开发者 · (english)", symbol: symbol, keywords: ["Developer", "API Examples", english],
+            .init(declaration: .init(id: .init(rawValue: id + "-" + key), title: title,
+                      detail: "开发者 · " + english, symbol: symbol, keywords: ["Developer", "API Examples", english],
                       destination: .action, settingsPage: id),
                   available: { store.developerMode }, execute: { _ in execute() })
         }
@@ -59,7 +59,7 @@ private struct ExtensionDeveloperPreferences: View {
     var body: some View {
         SettingsPageSections {
             SettingsGroup {
-                SettingsRow("API Examples", detail: "导入 Raycast 固定版本的 (MacOSReviewedDeveloperExamples.commandCount) 条示例，使用 Keylane 的隔离运行环境。") {
+                SettingsRow("API Examples", detail: "导入 Raycast 固定版本的 \(MacOSReviewedDeveloperExamples.commandCount) 条示例，使用 Keylane 的隔离运行环境。") {
                     if store.developerBusy || store.configuring {
                         ProgressView().controlSize(.small)
                     } else if store.developerExamples != nil {

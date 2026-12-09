@@ -41,3 +41,5 @@ PYTHONDONTWRITEBYTECODE=1 python3 Tests/ExtensionPrototype/MacOSRuntimeM1/api_ex
 目前可在设置或启动器运行 Markdown、State、Navigation、Form、JavaScript。示例不出现在商店列表或通用兜底入口。通过「管理」可使用标准命令设置，关闭开发者开关会停用示例，移除只删除这一个样例安装。完整的本地项目创建、任意项目导入、保存自动重载及 Node 模式不在当前实现中。
 
 生产构建助手与临时 P-256 收据通过五条命令的构建、登记与停用验证，助手运行断言从收据打开的产物执行。未替换本机安装，实际设置页与签名应用内导入留待手动验收。
+
+开发者页与现有命令使用同一注册表。CI 在调试构建后运行 `bash scripts/verify-launcher-registration.sh`，使用临时资料目录验证实际应用注册表、通用设置、开发者页和三条独立命令均存在。若新增模块使全表校验失败，测试会阻止交付。
