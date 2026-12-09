@@ -634,6 +634,7 @@ final class Model: ObservableObject {
         else { pageID = .root }
     }
     func cancelLauncherPage() {
+        if activeLauncherPage?.dismissTransientUI?() == true { return }
         if launcherEscapeBehavior.returnsToParent(from: pageID) { goBackInLauncher() }
         else { (NSApp.delegate as? Delegate)?.hideLauncher() }
     }

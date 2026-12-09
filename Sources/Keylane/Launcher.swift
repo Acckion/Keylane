@@ -83,7 +83,6 @@ struct Launcher: View {
     private var launcherVisible: Bool { presentation.visible }
     private var page: LauncherPage? { model.activeLauncherPage }
     private var showsFileResults: Bool { page?.contentPlacement == .fileResults }
-    private var showsReadingDetail: Bool { page?.contentPlacement == .readingDetail }
     private var showsRecentFiles: Bool {
         showsFileResults && model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -212,7 +211,7 @@ struct Launcher: View {
     private var launcherSurface: some View {
         let results = rows
         let selectedIndex = selectionIndex(in: results)
-        let showsSearchBar = argumentTarget == nil && page?.contentPlacement != .form && page?.contentPlacement != .conversation
+        let showsHostHeader = argumentTarget == nil && (page?.showsHostHeader ?? true)
         let resize = model.launcherResize
         let compactSurface = resize.isCompactSurface
         let compactMode = model.windowMode == "compact"
@@ -305,7 +304,7 @@ struct Launcher: View {
             }
             .launcherResultsFade(resize)
             if !compactSurface && page?.fullBleed != true { VStack(spacing: 0) {
-                if showsSearchBar {
+                if showsHostHeader {
                     ChromeBlur().frame(height: VisualStyle.launcherTopInset)
                         .mask(LinearGradient(stops: [.init(color: .black.opacity(0.85), location: 0),
                                                      .init(color: .black.opacity(0.7), location: 0.48),
@@ -318,7 +317,7 @@ struct Launcher: View {
                     .launcherViewportBottom(resize)
             }.launcherFrameFade(resize).allowsHitTesting(false) }
             // Keep the search field interactive while the blur's full-window spacer is inert.
-            if showsSearchBar { VStack(spacing: 0) {
+            if showsHostHeader { VStack(spacing: 0) {
                 launcherSearchBar(compactSurface: compactSurface)
                 Spacer(minLength: 0)
             } }
@@ -328,7 +327,7 @@ struct Launcher: View {
                     .launcherViewportBottom(resize)
                     .launcherFrameFade(resize)
             }
-            if showsSearchBar && showsTypeFilter {
+            if showsHostHeader && showsTypeFilter {
                 typeFilter.frame(maxWidth: .infinity, alignment: .topTrailing)
                     .padding(VisualStyle.launcherEdgeInset)
                     .launcherFrameLayer(resize) { content, geometry in
@@ -895,7 +894,7 @@ struct Launcher: View {
                 }
                 if model.pageID == .root { Image(systemName: "magnifyingglass").font(.system(size: 19, weight: .regular)).foregroundStyle(.secondary) }
                 let searchInput = page?.searchInput?()
-                switch showsReadingDetail ? .none : (searchInput != nil ? .searchField : (page?.headerInput ?? .searchField)) {
+                switch page?.resolveHeaderInput(hasSearch: searchInput != nil) ?? .searchField {
                 case let .custom(display):
                     display().frame(maxWidth: .infinity, alignment: .leading)
                 case .searchField:

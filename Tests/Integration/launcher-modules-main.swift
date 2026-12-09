@@ -5,6 +5,29 @@ import Foundation
 import SwiftUI
 import KeylaneCore
 
+do {
+    var page = LauncherPage(id: .init(rawValue: "HeaderFixture"), placeholder: "")
+    page.contentPlacement = .underChrome
+    page.headerInput = .backOnly
+    guard case .backOnly? = page.effectiveHeaderInput else { fatalError("form snapshot should provide only Back") }
+    page.searchInput = { .init(text: .constant(""), placeholder: "Find") }
+    guard case .searchField? = page.effectiveHeaderInput else { fatalError("list snapshot should provide search") }
+    page.searchInput = nil
+    page.headerInput = .none
+    guard case .some(.none) = page.effectiveHeaderInput else { fatalError("explicit empty input still preserves host chrome") }
+    page.contentPlacement = .readingDetail
+    guard case .backOnly? = page.effectiveHeaderInput else { fatalError("reading detail should provide only Back") }
+    for placement in [LauncherPage.ContentPlacement.form, .conversation] {
+        page.contentPlacement = placement
+        page.headerInput = .searchField
+        page.searchInput = { .init(text: .constant(""), placeholder: "Find") }
+        precondition(!page.showsHostHeader && page.effectiveHeaderInput == nil)
+        page.headerInput = .backOnly
+        guard page.showsHostHeader, case .backOnly? = page.effectiveHeaderInput else { fatalError("custom body may opt in to a host Back button") }
+    }
+    print("PASS host header ownership, reading detail and extension List/Form projection")
+}
+
 let formReturn = LauncherPage.ReturnBindings(primary: .command)
 precondition(formReturn.reserves(.init(.return, modifiers: .command)))
 precondition(!formReturn.reserves(.init(.return, modifiers: [])))

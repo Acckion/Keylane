@@ -47,8 +47,9 @@ enum AppleNotesModule {
             id: createPage, placeholder: "", badge: ("新建 Apple 备忘录", symbol),
             contentPlacement: .form,
             content: { [weak model] in
-                AnyView(AppleNoteForm(controller: notes) { model?.pageID = .root })
+                AnyView(AppleNoteForm(controller: notes) { model?.goBackInLauncher() })
             },
+            back: { [weak model] in model?.pageID = .root },
             submit: notes.create, returnBindings: .init(primary: .command),
             primaryTitle: { notes.createdID == nil ? "创建备忘录" : "打开备忘录" },
             primaryEnabled: { notes.canCreate && !notes.saving },
@@ -327,6 +328,5 @@ private struct AppleNoteForm: View {
             }
         }
         .task { focus = "title" }
-        .onExitCommand(perform: back)
     }
 }

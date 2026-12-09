@@ -103,7 +103,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         result.badge = (command.title, "puzzlepiece.extension")
         result.contentPlacement = .underChrome
         result.content = { AnyView(Content(state: self, approval: self.aiApproval)) }
-        result.headerInput = .none
+        result.headerInput = .backOnly
         result.searchInput = {
             guard self.aiApproval.pending == nil, self.frame?.detail.confirmation == nil, let list = self.frame?.detail.list else { return nil }
             return .init(text: Binding(get: { self.list?.query ?? "" }, set: { self.changeQuery($0) }),
@@ -116,6 +116,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         result.navigateWhileTyping = true
         result.actionSelectionID = { self.list?.selected }
         result.back = { self.back() }
+        result.dismissTransientUI = { self.dismissTransientUI() }
         result.parent = .root
         result.leave = {
             self.aiRequest?.retire()
@@ -216,12 +217,21 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         owner.onEnd { Task { @MainActor in task.cancel() } }
     }
 
+    private func dismissTransientUI() -> Bool {
+        if aiApproval.pending != nil { aiApproval.cancel(); return true }
+        if picking != nil { picking = nil; return true }
+        if let frame, frame.detail.confirmation != nil {
+            answerConfirmation(false, frame: frame, persist: false)
+            return true
+        }
+        return false
+    }
+
     private func back() {
-        if aiApproval.pending != nil { aiApproval.cancel(); return }
-        if picking != nil { picking = nil; return }
-        if let frame {
-            if frame.detail.confirmation != nil { answerConfirmation(false, frame: frame, persist: false); return }
-            if (frame.detail.depth ?? 0) > 0 { send(.back, frame: frame); return }
+        if dismissTransientUI() { return }
+        if let frame, (frame.detail.depth ?? 0) > 0 {
+            send(.back, frame: frame)
+            return
         }
         guard let model = delegate?.model else { return }
         model.pageID = parent == id || model.launcherModules?.page(parent) == nil ? .root : parent

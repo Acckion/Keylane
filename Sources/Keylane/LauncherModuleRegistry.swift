@@ -157,6 +157,8 @@ struct LauncherPage {
     var parent: PageID?
     // A custom return action for pages that can be entered from another window or multiple routes.
     var back: (() -> Void)?
+    /// Give an active confirmation or picker first refusal before applying the Escape preference.
+    var dismissTransientUI: (() -> Bool)?
     var move: ((Int) -> Void)?
     var submit: (() -> Void)?
     var returnBindings = ReturnBindings()
@@ -178,6 +180,24 @@ struct LauncherPage {
     }
     var searchInput: (() -> SearchInput?)?
     var headerInput: HeaderInput = .searchField
+    var showsHostHeader: Bool {
+        switch contentPlacement {
+        case .form, .conversation:
+            if case .backOnly = headerInput { return true }
+            return false
+        default: return true
+        }
+    }
+    /// A nil header leaves the top surface to the content.
+    var effectiveHeaderInput: HeaderInput? { resolveHeaderInput(hasSearch: searchInput?() != nil) }
+
+    func resolveHeaderInput(hasSearch: Bool) -> HeaderInput? {
+        guard showsHostHeader else { return nil }
+        switch contentPlacement {
+        case .form, .conversation, .readingDetail: return .backOnly
+        default: return hasSearch ? .searchField : headerInput
+        }
+    }
     var enter: ((String) -> String?)?
     var entryDraft: (() -> String)?
     var consumesEntryQuery = false
