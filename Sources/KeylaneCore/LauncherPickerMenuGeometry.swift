@@ -8,6 +8,17 @@ public enum LauncherPickerMenuGeometry {
         min(maximum, max(1, Int((max(0, viewport.height) - chromeHeight) / rowHeight)))
     }
 
+    /// Preserve the field and use scroll capacity on the preferred side.
+    public static func adjacentViewport(trigger: CGRect, viewport: CGRect,
+                                        minimumHeight: CGFloat = 123, gap: CGFloat = 6) -> CGRect {
+        let belowY = min(viewport.maxY, max(viewport.minY, trigger.maxY + gap))
+        let aboveEnd = max(viewport.minY, min(viewport.maxY, trigger.minY - gap))
+        let below = CGRect(x: viewport.minX, y: belowY, width: viewport.width, height: viewport.maxY - belowY)
+        let above = CGRect(x: viewport.minX, y: viewport.minY, width: viewport.width, height: aboveEnd - viewport.minY)
+        if below.height >= minimumHeight || below.height >= above.height { return below }
+        return above
+    }
+
     public static func frame(trigger: CGRect, menu: CGSize, viewport: CGRect, gap: CGFloat = 6) -> CGRect {
         let width = min(max(0, menu.width), max(0, viewport.width))
         let height = min(max(0, menu.height), max(0, viewport.height))

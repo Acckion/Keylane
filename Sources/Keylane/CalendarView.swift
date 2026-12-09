@@ -121,6 +121,7 @@ struct CalendarEventForm: View {
     let back: () -> Void
     @FocusState private var titleFocused: Bool
     @State private var calendarPickerOpen = false
+    @State private var durationPickerOpen = false
 
     var body: some View {
         LauncherCreationForm(back: back) { EmptyView() } fields: {
@@ -157,20 +158,34 @@ struct CalendarEventForm: View {
             dateField("结束", date: $controller.draft.end)
             if !controller.draft.allDay {
                 LauncherCreationField("时长") {
-                    LauncherCreationControl {
-                        Picker("时长", selection: Binding(
-                            get: { Int(controller.draft.end.timeIntervalSince(controller.draft.start) / 60) },
-                            set: { minutes in controller.draft.end = controller.draft.start.addingTimeInterval(TimeInterval(minutes) * 60) }
-                        )) {
-                            let duration = Int(controller.draft.end.timeIntervalSince(controller.draft.start) / 60)
-                            ForEach(Array(Set([15, 30, 45, 60, 90, 120, duration])).sorted(), id: \.self) {
-                                Text($0 > 0 ? "\($0) 分钟" : "未设置").tag($0)
-                            }
-                        }.labelsHidden()
+                    let duration = Int(controller.draft.end.timeIntervalSince(controller.draft.start) / 60)
+                    let presets = [15, 30, 60, 90, 120, 240].map {
+                        ResultFilterOption(id: String($0), title: calendarDurationTitle($0), symbol: "")
                     }
+                    LauncherFormChoicePicker(id: "calendar-event-duration", label: "时长",
+                        displayTitle: calendarDurationTitle(duration), options: presets,
+                        selectedIDs: [String(duration)], open: $durationPickerOpen,
+                        triggerSymbol: "clock", searchPlaceholder: "输入时长：45 分钟、1:30、2 小时",
+                        optionsForQuery: { query in
+                            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty else { return presets }
+                            let matches = ResultFilterPanel.matches(presets, query: trimmed)
+                            guard !trimmed.lowercased().hasPrefix("until "), !trimmed.hasPrefix("直到"),
+                                  let seconds = try? FocusDuration.parse(trimmed),
+                                  seconds.truncatingRemainder(dividingBy: 60) == 0 else { return matches }
+                            let minutes = Int(seconds / 60)
+                            if matches.contains(where: { $0.id == String(minutes) }) { return matches }
+                            return [ResultFilterOption(id: String(minutes), title: calendarDurationTitle(minutes), symbol: "")] + matches
+                        }) { value in
+                            guard let minutes = Int(value), minutes > 0 else { return }
+                            controller.draft.end = controller.draft.start.addingTimeInterval(TimeInterval(minutes) * 60)
+                        }
                 }
             }
-            LauncherCreationField("全天") { LauncherFormCheckbox("全天", isOn: $controller.draft.allDay, showsLabel: false) }
+            LauncherCreationField("全天") {
+                LauncherFormCheckbox("全天", isOn: $controller.draft.allDay, showsLabel: false)
+                    .frame(minHeight: 36, alignment: .leading)
+            }
             reminderField
             if controller.editingEvent?.canInvite != false {
                 LauncherCreationField("邀请参与者", detail: "保存时由 Apple 日历添加受邀人。") {
@@ -513,4 +528,13 @@ private struct CalendarSettingsGroups: View {
             }
         }
     }
+}
+
+private func calendarDurationTitle(_ minutes: Int) -> String {
+    guard minutes > 0 else { return "未设置" }
+    let hours = minutes / 60
+    let remainder = minutes % 60
+    if hours == 0 { return "\(remainder) 分钟" }
+    if remainder == 0 { return "\(hours) 小时" }
+    return "\(hours) 小时 \(remainder) 分钟"
 }

@@ -172,7 +172,9 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         let items = actions
         let primary = items.first(where: { $0.submenu == nil })
             ?? LauncherAction(id: "extension-unavailable", title: "操作", icon: "circle", enabled: false)
-        return .init(primary: primary, items: items)
+        let submitOnly = frame?.detail.form != nil && frame?.detail.actions.count == 1
+            && frame?.detail.actions.first?.submitsForm == true
+        return .init(primary: primary, items: submitOnly ? [] : items)
     }
 
     private func confirmationAction(_ confirmation: Snapshot.Confirmation, frame: Frame) -> LauncherAction {
@@ -964,7 +966,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                                       state.frame?.detail.pageID == frame.detail.pageID else { return }
                                 state.formPickerOpen = isOpen
                             }, pickerDismissal: state.formPickerDismissal,
-                            errorRevealRequest: state.formErrorRevealRequest)
+                            errorRevealRequest: state.formErrorRevealRequest,
+                            artworkAccess: state.artwork, artworkCache: state.images)
                         .id(frame.detail.pageID)
                     } else if let snapshot = frame.detail.list, let list = state.list {
                         listContent(snapshot, list: list, frame: frame).id(list.id)

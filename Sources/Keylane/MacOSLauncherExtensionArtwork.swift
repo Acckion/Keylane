@@ -76,7 +76,9 @@ struct ExtensionPageIcon: View {
 
     var body: some View {
         Group {
-            if let source, let (key, image) = decoded, key == source {
+            if let source, Self.isEmojiGlyph(source) {
+                Text(source).font(.system(size: size.isFinite ? size * 0.9 : 32))
+            } else if let source, let (key, image) = decoded, key == source {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
             } else {
                 Image(systemName: Self.symbol(source) ?? Self.symbol(artwork?.fallback) ?? fallback)
@@ -90,11 +92,17 @@ struct ExtensionPageIcon: View {
         .clipShape(RoundedRectangle(cornerRadius: artwork?.mask == "circle" ? (size.isFinite ? size / 2 : 128) : artwork?.mask == "roundedRectangle" ? 4 : 0))
         .accessibilityHidden(true)
         .task(id: source) {
-            guard let source, Self.symbol(source) == nil, let access else { return }
+            guard let source, !Self.isEmojiGlyph(source), Self.symbol(source) == nil, let access else { return }
             if let image = await cache.image(source, access: access), !Task.isCancelled {
                 decoded = (source, image)
             }
         }
+    }
+
+    static func isEmojiGlyph(_ value: String) -> Bool {
+        value.utf8.count <= 64 && value.count == 1
+            && value.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0.value == 0xFE0F || $0.value == 0x20E3 }
+            && value.unicodeScalars.contains { $0.properties.isEmoji }
     }
 
     static func symbol(_ value: String?) -> String? {

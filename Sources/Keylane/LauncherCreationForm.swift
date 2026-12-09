@@ -68,13 +68,17 @@ struct CreationPickerMenuHost: ViewModifier {
                 .overlayPreferenceValue(CreationPickerMenuPreference.self) { menu in
                     if let menu {
                         GeometryReader { geometry in
-                            let viewport = CGRect(x: VisualStyle.launcherEdgeInset,
+                            let bounds = CGRect(x: VisualStyle.launcherEdgeInset,
                                 y: VisualStyle.launcherTopInset + 6,
                                 width: max(0, geometry.size.width - VisualStyle.launcherEdgeInset * 2),
                                 height: max(0, geometry.size.height - VisualStyle.launcherTopInset - VisualStyle.launcherBottomInset - 12))
                             let trigger = geometry[menu.anchor]
+                            let viewport = menu.keepsTriggerVisible
+                                ? LauncherPickerMenuGeometry.adjacentViewport(trigger: trigger, viewport: bounds)
+                                : bounds
                             let width = min(menu.preferredWidth ?? trigger.width, viewport.width)
-                            let rows = LauncherPickerMenuGeometry.visibleRows(in: viewport)
+                            let rows = LauncherPickerMenuGeometry.visibleRows(in: viewport,
+                                chromeHeight: menu.keepsTriggerVisible ? 80 : 66)
                             ZStack(alignment: .topLeading) {
                                 // A real hit target prevents transparent window background
                                 // clicks from reaching the underlying launcher or desktop.
@@ -84,6 +88,8 @@ struct CreationPickerMenuHost: ViewModifier {
                                         .id(menu.id)
                                         .frame(width: width)
                                         .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxHeight: menu.keepsTriggerVisible ? viewport.height : nil)
+                                        .clipped()
                                         .background {
                                             MenuOutsideClickDismissal(presented: true, consumesOutsideClick: true, dismiss: menu.dismiss)
                                         }
@@ -116,6 +122,7 @@ struct CreationPickerMenu {
     let id: String
     let anchor: Anchor<CGRect>
     var preferredWidth: CGFloat? = nil
+    var keepsTriggerVisible = false
     let dismiss: () -> Void
     let content: (CGFloat, Int) -> AnyView
 }
@@ -128,39 +135,63 @@ struct CreationPickerMenuPreference: PreferenceKey {
     }
 }
 
+enum LauncherFormLayoutMetrics {
+    static let labelWidth: CGFloat = 130
+    static let columnGap: CGFloat = 22
+    static let controlWidth: CGFloat = 366
+    static let rowSpacing: CGFloat = 22
+    static let separatorSpacing: CGFloat = 12
+    static let checkboxSpacing: CGFloat = 0
+}
+
 /// The control column stays centered, with a right-aligned label and optional help below.
 struct LauncherCreationField<Control: View>: View {
+    enum Presentation {
+        case standard, description, checkbox
+        var alignment: VerticalAlignment { self == .description ? .firstTextBaseline : .top }
+        var labelMinHeight: CGFloat? {
+            switch self {
+            case .standard: 36
+            case .description: nil
+            case .checkbox: 22
+            }
+        }
+    }
+
     let title: String
     var detail: String? = nil
     var error: String? = nil
+    var presentation: Presentation
     @ViewBuilder let control: () -> Control
 
-    init(_ title: String, detail: String? = nil, error: String? = nil, @ViewBuilder control: @escaping () -> Control) {
+    init(_ title: String, detail: String? = nil, error: String? = nil, presentation: Presentation = .standard,
+         @ViewBuilder control: @escaping () -> Control) {
         self.title = title
         self.detail = detail
         self.error = error
+        self.presentation = presentation
         self.control = control
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 22) {
+        HStack(alignment: presentation.alignment, spacing: LauncherFormLayoutMetrics.columnGap) {
             Text(title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.trailing)
-                .frame(width: 130, alignment: .trailing)
-                .frame(minHeight: 36)
+                .frame(width: LauncherFormLayoutMetrics.labelWidth, alignment: .trailing)
+                .frame(minHeight: presentation.labelMinHeight)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 7) {
-                if title.isEmpty { control() }
+                if title.isEmpty || presentation == .checkbox { control() }
                 else { control().accessibilityLabel(title) }
                 if let detail { LauncherFormMessage(detail, role: .detail) }
                 if let error, !error.isEmpty { LauncherFormMessage(error, role: .error) }
             }
-            .frame(width: 366, alignment: .leading)
+            .frame(width: LauncherFormLayoutMetrics.controlWidth, alignment: .leading)
 
-            Color.clear.frame(width: 130, height: 0)
+            Color.clear.frame(width: LauncherFormLayoutMetrics.labelWidth, height: 0)
         }
     }
 }
@@ -312,17 +343,30 @@ struct LauncherFormAccessoryLink: View {
 struct LauncherFormTextArea: View {
     @Binding var text: String
     private let selection: Binding<TextSelection?>?
+    private let placeholder: String
 
-    init(text: Binding<String>, selection: Binding<TextSelection?>? = nil) {
+    init(text: Binding<String>, selection: Binding<TextSelection?>? = nil, placeholder: String = "") {
         _text = text
         self.selection = selection
+        self.placeholder = placeholder
     }
 
     var body: some View {
         Group {
             if let selection { TextEditor(text: $text, selection: selection) }
             else { TextEditor(text: $text) }
-        }.scrollContentBackground(.hidden)
+        }
+        .scrollContentBackground(.hidden)
+        .overlay(alignment: .topLeading) {
+            if text.isEmpty, !placeholder.isEmpty {
+                Text(placeholder)
+                    .foregroundStyle(.tertiary)
+                    .padding(.leading, 5)
+                    .padding(.top, 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 }
 
@@ -344,7 +388,9 @@ struct LauncherFormCheckbox: View {
 }
 
 struct LauncherFormSeparator: View {
-    var body: some View { Divider().accessibilityHidden(true) }
+    var body: some View {
+        Divider().frame(maxWidth: .infinity).accessibilityHidden(true)
+    }
 }
 
 /// Form trigger and floating menu shared by single and multiple selection.
@@ -356,6 +402,11 @@ struct LauncherFormChoicePicker: View {
     let selectedIDs: Set<String>
     @Binding var open: Bool
     var keepsOpen = false
+    var displayIcon: AnyView? = nil
+    var triggerSymbol: String? = nil
+    var searchPlaceholder = "搜索…"
+    var optionsForQuery: ((String) -> [ResultFilterOption])? = nil
+    var keepsTriggerVisible = true
     let choose: (String) -> Void
     @FocusState private var triggerFocused: Bool
 
@@ -369,10 +420,11 @@ struct LauncherFormChoicePicker: View {
         } label: {
             LauncherCreationControl(focused: open || triggerFocused) {
                 HStack {
-                    Text(displayTitle).lineLimit(1)
+                    if let displayIcon { displayIcon }
+                    if !displayTitle.isEmpty { Text(displayTitle).lineLimit(1) }
                     Spacer()
-                    Image(systemName: open ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                    Image(systemName: triggerSymbol ?? (open ? "chevron.up" : "chevron.down"))
+                        .font(.system(size: triggerSymbol == nil ? 10 : 14, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -385,9 +437,10 @@ struct LauncherFormChoicePicker: View {
         .accessibilityValue(displayTitle)
         .anchorPreference(key: CreationPickerMenuPreference.self, value: .bounds) { anchor in
             guard open else { return nil }
-            return CreationPickerMenu(id: id, anchor: anchor, dismiss: dismiss) { width, rows in
+            return CreationPickerMenu(id: id, anchor: anchor, keepsTriggerVisible: keepsTriggerVisible, dismiss: dismiss) { width, rows in
                 AnyView(CreationPickerOptions(options: options, selectedIDs: selectedIDs,
-                    width: width, rows: rows, keepsOpen: keepsOpen, choose: { option in
+                    width: width, rows: rows, keepsOpen: keepsOpen, searchPlaceholder: searchPlaceholder,
+                    optionsForQuery: optionsForQuery, choose: { option in
                         choose(option.id)
                         if !keepsOpen { dismiss() }
                     }, dismiss: dismiss))
@@ -415,7 +468,7 @@ struct LauncherCreationPicker<Value: Hashable>: View {
         }
         let selected = values.firstIndex(of: selection).map { Set([String($0)]) } ?? []
         LauncherFormChoicePicker(id: label, label: label, displayTitle: title(selection),
-            options: options, selectedIDs: selected, open: $open) { id in
+            options: options, selectedIDs: selected, open: $open, keepsTriggerVisible: false) { id in
                 guard let index = Int(id), values.indices.contains(index) else { return }
                 selection = values[index]
             }
@@ -428,6 +481,8 @@ private struct CreationPickerOptions: View {
     let width: CGFloat
     let rows: Int
     let keepsOpen: Bool
+    let searchPlaceholder: String
+    let optionsForQuery: ((String) -> [ResultFilterOption])?
     let choose: (ResultFilterOption) -> Void
     let dismiss: () -> Void
     @State private var query = ""
@@ -435,8 +490,8 @@ private struct CreationPickerOptions: View {
     var body: some View {
         let firstSelected = options.first { selectedIDs.contains($0.id) }?.id ?? ""
         ResultFilterPanel(selection: firstSelected,
-                          options: ResultFilterPanel.matches(options, query: query),
-                          query: $query, searchPlaceholder: "搜索…", emptyTitle: "没有匹配选项",
+                          options: optionsForQuery?(query) ?? ResultFilterPanel.matches(options, query: query),
+                          query: $query, searchPlaceholder: searchPlaceholder, emptyTitle: "没有匹配选项",
                           width: width, maximumVisibleRows: rows, checkedIDs: selectedIDs,
                           preservesHighlightOnChoose: keepsOpen,
                           choose: choose, dismiss: dismiss)

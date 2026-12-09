@@ -92,7 +92,7 @@ enum MacOSReviewedRaycastFormAdapter {
       const options = (node, group) => visible(node).flatMap(child => {
         if (child.type === "field-group" && group === undefined) return options(child, child.props.title ?? "");
         if (child.type !== "field-option") throw new Error("Unsupported Form child");
-        return [{ value: child.props.value, title: child.props.title, group }];
+        return [{ value: child.props.value, title: child.props.title, group, icon: artwork(child.props.icon) }];
       });
       for (const [index, node] of visible(form).entries()) {
         if (node.type === "panel" && !panel) { panel = node; continue; }
@@ -143,6 +143,7 @@ enum MacOSReviewedRaycastFormAdapter {
           ? { files: p.canChooseFiles !== false, directories: p.canChooseDirectories === true, multiple: p.allowMultipleSelection !== false }
           : undefined;
         wire.push({ filePicker, id: key, kind: p.kind, title: p.kind === "checkbox" ? p.label ?? p.title : p.title,
+          checkboxGroupTitle: p.kind === "checkbox" && p.label ? p.title : undefined,
           placeholder: p.placeholder, info: p.text ?? p.info, autoFocus: p.autoFocus,
           error: p.kind === "password" ? (p.error ? "Invalid password" : undefined) : p.error, value: rendered, date, options: choice,
           link: accessory?.target, linkText: accessory?.text, observesChange: typeof p.onChange === "function",

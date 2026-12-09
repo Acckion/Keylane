@@ -96,7 +96,7 @@ struct ScriptCreationPage: View {
                     }
                 }
             }
-            Divider()
+            LauncherFormSeparator()
             field("作者", "作者名称", $controller.draft.author)
             field("作者链接", "网站或联系地址", $controller.draft.authorURL)
             field("图标", "Emoji、图片路径或 HTTPS 链接", $controller.draft.icon)

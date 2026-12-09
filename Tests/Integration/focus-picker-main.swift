@@ -88,8 +88,12 @@ func openTargets() {
         // A restored input is intentionally closed until another user action.
         key(125, "\u{F701}")
     } else { window.makeFirstResponder(field); field.selectText(nil) }
+    let fieldFrame = field.convert(field.bounds, to: nil)
     pump(0.3)
-    expect(boundary() != nil, "targets menu opens in the existing launcher window")
+    let menu = boundary()!
+    let menuFrame = menu.convert(menu.bounds, to: nil)
+    expect(menuFrame.maxY <= fieldFrame.minY || menuFrame.minY >= fieldFrame.maxY,
+           "targets menu does not cover its input (field \(fieldFrame), menu \(menuFrame))")
 }
 func capture(_ name: String) throws {
     let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -108,7 +112,7 @@ show(sessionForm())
 openTargets()
 let menu = boundary()!
 let menuRect = menu.convert(menu.bounds, to: window.contentView!)
-expect(menuRect.height >= 320 && menuRect.width >= 360, "standard launcher exposes six full rows and a search header")
+expect(menuRect.height >= 123 && menuRect.width >= 360, "available space below the trigger holds the search header and scrollable results")
 expect(window.contentView!.bounds.contains(menuRect), "expanded menu remains inside the launcher")
 expect(menu.window === window && (backgroundOnly || window.isKeyWindow), backgroundOnly ? "menu belongs to the offscreen launcher window" : "menu retains the launcher key window instead of opening another panel")
 expect(descendants(window.contentView!).compactMap { $0 as? MenuOutsideClickDismissal.BoundaryView }.filter { $0.monitoring }.count == 1,
@@ -456,6 +460,82 @@ expect(scriptChoices.currentEditor() === window.firstResponder,
 scripts.draftChoiceText[0] = "Alpha,Beta"
 expect(scripts.validatedCreationDraft()?.arguments.first?.data?.map(\.value) == ["Alpha", "Beta"],
        "corrected script options retain their serialized values")
+func decodeDividerForm<T: Decodable>() throws -> T {
+    let json = """
+    {"fields":[
+      {"id":"above","kind":"text","placeholder":"Above divider","autoFocus":false,"observesChange":true,"observesBlur":false},
+      {"id":"section","kind":"separator","observesChange":false,"observesBlur":false},
+      {"id":"below","kind":"text","placeholder":"Below divider","autoFocus":false,"observesChange":true,"observesBlur":false}
+    ]}
+    """
+    return try JSONDecoder().decode(T.self, from: Data(json.utf8))
+}
+show(MacOSLauncherExtensionForm(form: try decodeDividerForm(), values: [:], change: { _, _ in },
+    focusChanged: { _, _ in }, open: { _ in }, submitTextField: {}, selectFiles: { _ in },
+    clearFiles: { _ in }, selectedFiles: [:]))
+let aboveDivider = fields().first { $0.placeholderString == "Above divider" }!
+let belowDivider = fields().first { $0.placeholderString == "Below divider" }!
+let dividerPitch = aboveDivider.convert(aboveDivider.bounds, to: nil).midY
+    - belowDivider.convert(belowDivider.bounds, to: nil).midY
+expect((55...70).contains(dividerPitch), "separator spacing does not reserve an extra field row")
+func showVisualFields(_ fields: String) throws {
+    let data = Data(("{\"fields\":[" + fields + "]}").utf8)
+    func decode<T: Decodable>() throws -> T { try JSONDecoder().decode(T.self, from: data) }
+    show(MacOSLauncherExtensionForm(form: try decode(),
+        values: [:], change: { _, _ in }, focusChanged: { _, _ in }, open: { _ in },
+        submitTextField: {}, selectFiles: { _ in }, clearFiles: { _ in }, selectedFiles: [:]))
+}
+try showVisualFields("""
+    {"id":"bio","kind":"area","title":"Add Bio","placeholder":"Describe who you are","observesChange":true,"observesBlur":false},
+    {"id":"date","kind":"date","title":"Date of Birth","date":{"type":"date"},"observesChange":true,"observesBlur":false},
+    {"id":"divider","kind":"separator","observesChange":false,"observesBlur":false},
+    {"id":"gender","kind":"dropdown","title":"Gender","value":"female","observesChange":true,"observesBlur":false,
+     "options":[{"value":"female","title":"Female","icon":{"source":"👩"}}]},
+    {"id":"tags","kind":"tags","value":[],"observesChange":true,"observesBlur":false,
+     "options":[{"value":"music","title":"Music","icon":{"source":"🎵"}}]}
+    """)
+expect(ExtensionPageIcon.isEmojiGlyph("👩") && ExtensionPageIcon.isEmojiGlyph("🎵")
+    && !ExtensionPageIcon.isEmojiGlyph("1") && !ExtensionPageIcon.isEmojiGlyph("https://example.invalid/icon.png"),
+    "form emoji artwork renders without treating regular text or URLs as emoji")
+try capture("extension-form-feedback")
+click(.init(x: 380, y: 147))
+expect(boundary() != nil, "empty icon-bearing tag picker opens")
+try capture("extension-form-tag-menu")
+escape()
+expect(boundary() == nil, "icon-bearing tag picker dismisses without selecting")
+try showVisualFields("""
+    {"id":"description","kind":"description","title":"Notifications","info":"We may still send you important notifications about your account and content outside of your preferred notification settings.","observesChange":false,"observesBlur":false},
+    {"id":"newsletter","kind":"checkbox","title":"Newsletter","checkboxGroupTitle":"In-app","observesChange":true,"observesBlur":false},
+    {"id":"requests","kind":"checkbox","title":"Friends Requests","observesChange":true,"observesBlur":false},
+    {"id":"mentions","kind":"checkbox","title":"Mentions","checkboxGroupTitle":"Email","observesChange":true,"observesBlur":false},
+    {"id":"events","kind":"checkbox","title":"Events","observesChange":true,"observesBlur":false},
+    {"id":"comments","kind":"checkbox","title":"New Comments","observesChange":true,"observesBlur":false}
+    """)
+try capture("extension-form-notifications")
+let calendar = CalendarController(registry: registry, preferences: defaults, authorization: .init(
+    check: { false }, request: { _ in preconditionFailure("No permission requests") }, guidance: "Fixture permission"
+), readAccess: { .denied })
+calendar.prepareDraft()
+show(CalendarEventForm(controller: calendar, back: {}))
+click(.init(x: 380, y: 322))
+expect(boundary() != nil, "calendar picker mounts in the form host")
+escape()
+expect(boundary() == nil, "calendar picker closes with Escape")
+click(.init(x: 380, y: 142))
+expect(boundary() != nil, "calendar duration opens the shared search menu")
+try capture("calendar-duration-feedback")
+let durationInput = fields().first { $0.placeholderString?.hasPrefix("输入时长") == true }!
+let durationEditor = durationInput.currentEditor() as! NSTextView
+durationEditor.insertText("1:30", replacementRange: durationEditor.selectedRange())
+pump()
+key(36, "\r")
+expect(calendar.draft.end.timeIntervalSince(calendar.draft.start) == 90 * 60 && boundary() == nil,
+       "calendar duration accepts a typed duration and updates only the draft end")
+click(.init(x: 380, y: 142))
+expect(boundary() != nil, "calendar duration can reopen")
+escape()
+expect(boundary() == nil && calendar.draft.end.timeIntervalSince(calendar.draft.start) == 90 * 60,
+       "calendar duration Escape leaves the draft intact")
 window.close(); registry.shutdown(); defaults.removePersistentDomain(forName: suite)
 try? FileManager.default.removeItem(at: directory)
 print("FOCUS_PICKER_UI_PASS")

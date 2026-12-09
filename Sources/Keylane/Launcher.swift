@@ -1178,7 +1178,7 @@ struct Launcher: View {
         let preferredApplicationWidth = conversation ? VisualStyle.launcherControlDiameter
             : feedback.map { LauncherFooterFeedbackLabel.width(for: $0.label) }
                 ?? (secondary ? min(420, SecondaryPageBadge.width(for: badgeTitle)) : 36)
-        let showsActions = rootScriptArguments == nil && (page?.contentPlacement != .form || !rootMenuItems(applicationMenu: false).isEmpty)
+        let showsActions = rootScriptArguments == nil && hasFooterActions
         let rootResults = (model.pageID == .root || showsFileResults) && argumentTarget == nil && rootScriptArguments == nil
         let actionBar = LauncherFooterActionBar(title: primaryTitle(for: rootResults ? rootRow : selectedEntry),
             keys: (page?.returnBindings.primary ?? .plain).shortcut.launcherKeycaps,
@@ -1453,12 +1453,17 @@ struct Launcher: View {
             reconcile: { actionSelectionID = LauncherActionSelection.reconcile(actionSelectionID, enabledIDs: $0) })
 
     }
+    private var hasFooterActions: Bool {
+        if let snapshot = pageActionSnapshot { return !snapshot.menuActions.isEmpty }
+        return page?.contentPlacement != .form || !rootMenuItems(applicationMenu: false).isEmpty
+    }
+
     private func toggleMenu(application: Bool) {
         if rootScriptArguments != nil {
             guard application else { return }
             cancelRootScriptArguments()
         }
-        if !application, page?.contentPlacement == .form, rootMenuItems(applicationMenu: false).isEmpty { return }
+        if !application, !hasFooterActions { return }
         model.compactExpanded = true
         let target: Menu = application ? .application : .actions
         let open = menu != target

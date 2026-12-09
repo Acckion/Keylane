@@ -10,6 +10,20 @@ final class LauncherPickerMenuGeometryTests: XCTestCase {
         XCTAssertEqual(frame.height, 324)
         XCTAssertTrue(viewport.contains(frame))
     }
+    func testFieldAnchoredListUsesAvailableAreaWithoutCoveringField() {
+        let trigger = CGRect(x: 197, y: 136, width: 366, height: 38)
+        let below = LauncherPickerMenuGeometry.adjacentViewport(trigger: trigger, viewport: viewport)
+        XCTAssertEqual(below.minY, trigger.maxY + 6)
+        let rows = LauncherPickerMenuGeometry.visibleRows(in: below, chromeHeight: 80)
+        XCTAssertEqual(rows, 3)
+        let frame = LauncherPickerMenuGeometry.frame(trigger: trigger, menu: .init(width: 366, height: CGFloat(43 * rows + 80)), viewport: below)
+        XCTAssertEqual(frame.minX, trigger.minX)
+        XCTAssertEqual(frame.minY, trigger.maxY + 6)
+        XCTAssertFalse(frame.intersects(trigger))
+        let low = CGRect(x: 197, y: 350, width: 366, height: 38)
+        let above = LauncherPickerMenuGeometry.adjacentViewport(trigger: low, viewport: viewport)
+        XCTAssertEqual(above.maxY, low.minY - 6)
+    }
     func testSmallMenusStayAdjacentWhenThereIsRoom() {
         let trigger = CGRect(x: 197, y: 135, width: 366, height: 36)
         let frame = LauncherPickerMenuGeometry.frame(trigger: trigger, menu: .init(width: 366, height: 152), viewport: viewport)

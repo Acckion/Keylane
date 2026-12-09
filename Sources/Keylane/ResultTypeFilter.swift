@@ -10,6 +10,7 @@ struct ResultFilterOption: Identifiable {
     var iconPath: String? = nil
     var subtitle: String? = nil
     var artwork: NSImage? = nil
+    var customIcon: AnyView? = nil
     var destructive = false
     var keywords: [String] = []
     var sectionTitle: String? = nil
@@ -173,7 +174,7 @@ struct ResultFilterPanel: View {
                                     .accessibilityAddTraits(.isHeader)
                             }
                             LauncherMenuRow(title: option.title, symbol: option.symbol, selected: highlighted == index,
-                                            style: .filter, destructive: option.destructive, artwork: option.artwork, iconPath: option.iconPath,
+                                            style: .filter, destructive: option.destructive, artwork: option.artwork, iconPath: option.iconPath, customIcon: option.customIcon,
                                             activate: { activate(option) }, highlight: { highlighted = index }) {
                                 if let help = option.help {
                                     Image(systemName: "info.circle").help(help).accessibilityLabel(help)
@@ -255,6 +256,7 @@ struct LauncherMenuRow<Trailing: View>: View {
     var compact = false
     var artwork: NSImage? = nil
     var iconPath: String? = nil
+    var customIcon: AnyView? = nil
     let activate: () -> Void
     let highlight: () -> Void
     @ViewBuilder let trailing: () -> Trailing
@@ -262,9 +264,10 @@ struct LauncherMenuRow<Trailing: View>: View {
     var body: some View {
         Button(action: activate) {
             HStack(spacing: style == .action ? VisualStyle.actionSpacing : 11) {
-                if artwork != nil || iconPath != nil || !symbol.isEmpty {
+                if customIcon != nil || artwork != nil || iconPath != nil || !symbol.isEmpty {
                     Group {
-                        if let iconPath { WorkspaceItemIcon(path: iconPath).frame(width: 18, height: 18) }
+                        if let customIcon { customIcon }
+                        else if let iconPath { WorkspaceItemIcon(path: iconPath).frame(width: 18, height: 18) }
                         else if let artwork { Image(nsImage: artwork).resizable().scaledToFit().frame(width: 18, height: 18) }
                         else { Image(systemName: symbol).font(compact ? .system(size: 12) : VisualStyle.actionSymbol).symbolRenderingMode(.monochrome) }
                     }

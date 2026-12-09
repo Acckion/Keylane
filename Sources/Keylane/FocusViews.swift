@@ -198,7 +198,7 @@ private struct FocusTargets: View {
     }
     var body: some View {
         LauncherCreationControl(focused: open) {
-            HStack(alignment: .top, spacing: 4) {
+            HStack(alignment: .center, spacing: 4) {
                 FocusFlowLayout {
                     ForEach(websites, id: \.self) { site in chip(site, symbol: "link") { websites.removeAll { $0 == site } } }
                     ForEach(applications) { app in
@@ -223,12 +223,17 @@ private struct FocusTargets: View {
                             guard open, !SearchField.isComposing else { return .ignored }; dismiss(); return .handled
                         }
                 }
-                Button { if open { dismiss() } else { open = true } } label: { Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption2) }
-                    .buttonStyle(.plain).help("选择应用与网站")
+                Button { if open { dismiss() } else { open = true } } label: {
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("选择应用与网站").accessibilityLabel("选择应用与网站")
             }
         }.anchorPreference(key: CreationPickerMenuPreference.self, value: .bounds) { anchor in
             guard open else { return nil }
-            return CreationPickerMenu(id: "focus-targets", anchor: anchor, dismiss: dismiss) { width, rows in
+            return CreationPickerMenu(id: "focus-targets", anchor: anchor, keepsTriggerVisible: true, dismiss: dismiss) { width, rows in
                 AnyView(ResultFilterPanel(selection: "", options: options, query: $query,
                                           searchPlaceholder: "搜索应用、网站或分类…", emptyTitle: "没有匹配项，输入完整域名以添加网站",
                                           width: width, maximumVisibleRows: rows,
