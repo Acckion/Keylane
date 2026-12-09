@@ -2447,6 +2447,16 @@ FixtureProtocol.mode = "catalog-empty"
 Task { @MainActor in catalogSync!.refresh(force: true) }
 RunLoop.current.run(until: Date().addingTimeInterval(0.2))
 precondition(catalogConfiguration.state == validCatalogState)
+// The periodic refresh recovers from a temporary failure without a manual retry.
+FixtureProtocol.mode = "catalog-large"
+let retryDate = catalogClock.addingTimeInterval(5 * 60 + 1)
+catalogClock = retryDate
+Task { @MainActor in catalogSync!.refresh() }
+wait("Automatic retry refreshes the provider catalog") {
+    catalogConfiguration.state.providerCatalogs?[catalogOwner.catalogIdentity]?.updatedAt == retryDate
+}
+precondition(catalogConfiguration.state.connections.first { $0.id == visionModel.id }?.hiddenFromPicker == true)
+precondition(catalogConfiguration.state.selectedID == catalogOwner.id)
 FixtureProtocol.mode = "ok"
 var newlySaved = catalogOwner
 newlySaved.id = UUID()
@@ -2455,6 +2465,13 @@ precondition(catalogConfiguration.save(newlySaved, selectAsDefault: false))
 wait("Saving a new provider automatically schedules discovery") {
     catalogConfiguration.state.connections.contains { $0.catalogIdentity == newlySaved.catalogIdentity && $0.model == "b" }
 }
+let ollamaSelection = AIConnection(name: "Ollama · selected", endpoint: "http://127.0.0.1:11434/v1",
+                                   model: "selected", providerID: "ollama")
+precondition(catalogConfiguration.save(ollamaSelection, selectAsDefault: false))
+precondition(catalogConfiguration.applyProviderCatalog([.init(id: "selected", contextLength: 4096), .init(id: "unselected")],
+                                                      snapshot: ollamaSelection, at: catalogClock))
+let savedOllama = catalogConfiguration.state.connections.filter { $0.providerID == "ollama" }
+precondition(savedOllama.map(\.id) == [ollamaSelection.id] && savedOllama.first?.contextTokens == 4096)
 let beforeDisabledCatalog = catalogConfiguration.state.connections
 // Disabling AI cancels outstanding catalog work and discards late results.
 FixtureProtocol.mode = "slow"
