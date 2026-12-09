@@ -88,15 +88,30 @@ func wait(_ label: String, _ condition: () -> Bool) {
     while !condition(), Date() < deadline { RunLoop.current.run(until:Date().addingTimeInterval(0.03)) }
     precondition(condition(), label + " status=" + controller.indexStatus + " results=" + results.map(\.id).description + " detail=" + resultStatus)
 }
+func verifyBatchPages(_ label: String) {
+    let query = "batch-fixture"
+    let expected = Set((0..<130).map { wideDirectory.appendingPathComponent("batch-fixture-\($0).txt").path })
+    controller.search(query)
+    wait(label + " first page") {
+        !controller.indexing && !controller.isSearching && controller.lastPublishedQuery == query && results.count == 100
+    }
+    let first = results.map(\.id)
+    precondition(controller.hasMoreFiles && Set(first).count == 100 && Set(first).isSubset(of: expected), label)
+    controller.loadMoreFiles(for: query, displayedCount: first.count)
+    wait(label + " final page") { !controller.isSearching && results.count == 130 && !controller.hasMoreFiles }
+    let all = results.map(\.id)
+    precondition(all.starts(with: first) && all.dropFirst(first.count).count == 30, label)
+    precondition(Set(all) == expected && Set(all).count == all.count, label)
+    print("PASS \(label): 100 + 30 distinct files, stable prefix and complete directory")
+}
+
 controller.search("")
 precondition(!controller.indexing, "Opening an empty search should not start a full scan")
-controller.search("batch-fixture")
-wait("Wide directory across index batches") { !controller.indexing && results.count == 130 }
+verifyBatchPages("Wide directory across index batches")
 precondition(!controller.automaticExclusions.contains { $0.path == pythonCache.path }, "Python caches must not become automatic exclusion rows")
 controller.search("python-bytecode-fixture")
 wait("Default Python cache rule skips files") { !controller.isSearching && results.isEmpty }
-controller.search("batch-fixture")
-wait("Restore batch query") { !controller.isSearching && results.count == 130 }
+verifyBatchPages("Restore batch query")
 controller.options.ignorePatterns.removeAll { $0 == "__pycache__" }
 controller.startIndex(force: true)
 controller.search("python-bytecode-fixture")
@@ -110,8 +125,7 @@ if ProcessInfo.processInfo.environment["KEYLANE_VERIFY_PYCACHE_ONLY"] == "1" {
 // Restore the fixture before unrelated file-content and disconnected-scope scenarios.
 controller.options.ignorePatterns.append("__pycache__")
 controller.startIndex(force: true)
-controller.search("batch-fixture")
-wait("Restore batch query after editable cache rule") { !controller.indexing && !controller.isSearching && results.count == 130 }
+verifyBatchPages("Restore batch query after editable cache rule")
 let toolPageQuery = controller.lastPublishedQuery
 let toolPageRows = results
 var toolSearchFinished = false
