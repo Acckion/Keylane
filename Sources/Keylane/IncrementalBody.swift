@@ -49,8 +49,28 @@ final class IncrementalBody {
         seen = []
     }
 
+    static func predicate(for term: String) -> String? {
+        guard FileSearchRules.allowsAutomaticContent(term),
+              !term.unicodeScalars.contains(where: { [34, 42, 63, 92].contains($0.value) || $0.value < 32 }) else { return nil }
+        let words = FileSearchRules.tokens(term)
+        guard !words.isEmpty else { return nil }
+        return words.map { word in
+            let body = "kMDItemTextContent == \"*\(word)*\"cd"
+            // Single-word name hits already come from the local index.
+            if words.count == 1 { return body }
+            return "(kMDItemFSName == \"*\(word)*\"cd || \(body))"
+        }.joined(separator: " && ")
+    }
+
+    static func hit(path: String, attribute: (CFString) -> Any?) -> RankedFile {
+        let url = URL(fileURLWithPath: path, isDirectory: false)
+        let modified = attribute(kMDItemFSContentChangeDate) as? Date
+            ?? attribute(kMDItemContentModificationDate) as? Date ?? .distantPast
+        return RankedFile(file: .init(url: url, name: url.lastPathComponent, modified: modified, matchesContent: true), score: 100)
+    }
+
     func request(_ term: String, roots: [String], local: [RankedFile], changed: @escaping () -> Void) {
-        guard !scheduled, !roots.isEmpty, !term.isEmpty, !term.unicodeScalars.contains(where: { [34, 42, 63, 92].contains($0.value) || $0.value < 32 }) else { return }
+        guard !scheduled, !roots.isEmpty, let predicate = Self.predicate(for: term) else { return }
         scheduled = true
         let names = local.filter { !$0.file.matchesContent && $0.score > 100 }
         // Only skip when no body result could enter the controller's top 200.
@@ -62,9 +82,10 @@ final class IncrementalBody {
             testSearch(term, roots) { [weak self] paths in
                 DispatchQueue.main.async {
                     guard let self, self.generation == ticket else { return }
-                    self.rows = paths.map { path -> RankedFile in
-                        let url = URL(fileURLWithPath: path, isDirectory: false)
-                        return RankedFile(file: .init(url: url, name: url.lastPathComponent, modified: .distantPast, matchesContent: true), score: 100)
+                    self.rows = paths.map { path in
+                        Self.hit(path: path) { _ in
+                            try? URL(fileURLWithPath: path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                        }
                     }.sorted { $0.precedes($1) }
                     self.done = true
                     changed()
@@ -74,15 +95,15 @@ final class IncrementalBody {
         }
         #endif
         let work = DispatchWorkItem { [weak self] in
-            self?.begin(term, roots: roots, changed: changed)
+            self?.begin(predicate, roots: roots, changed: changed)
         }
         deferred = work
         if names.isEmpty { work.perform() }
         else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.025, execute: work) }
     }
 
-    private func begin(_ term: String, roots: [String], changed: @escaping () -> Void) {
-        guard let q = MDQueryCreate(nil, "kMDItemTextContent == \"*\(term)*\"cd" as CFString, nil, nil) else {
+    private func begin(_ predicate: String, roots: [String], changed: @escaping () -> Void) {
+        guard let q = MDQueryCreate(nil, predicate as CFString, nil, nil) else {
             done = true
             changed()
             return
@@ -176,8 +197,7 @@ final class IncrementalBody {
             next += 1
             guard let path = MDItemCopyAttribute(item,kMDItemPath) as? String,
                   seen.insert(path).inserted else { continue }
-            let url = URL(fileURLWithPath:path, isDirectory:false)
-            hits.append(.init(file:.init(url:url,name:url.lastPathComponent,modified:.distantPast,matchesContent:true), score:100))
+            hits.append(Self.hit(path: path) { MDItemCopyAttribute(item, $0) })
         }
     }
 }

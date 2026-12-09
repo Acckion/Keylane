@@ -1039,7 +1039,8 @@ final class FileSearchController: ObservableObject {
                 guard let self, !latest.isCancelled, self.mergeVersion == ticket, self.currentQuery == query else { return }
                 guard resolved || !best.isEmpty else { return }
                 var rows = best
-                if self.lastPublishedQuery == query {
+                // A completed Spotlight batch can contain newer documents than its preview.
+                if self.lastPublishedQuery == query && !(resolved && !bodyRows.isEmpty) {
                     let byID = Dictionary(uniqueKeysWithValues: best.map { ($0.id, $0) })
                     let previousIDs = Set(self.lastPublished.map(\.id))
                     rows = self.lastPublished.compactMap { byID[$0.id] } + best.filter { !previousIDs.contains($0.id) }
