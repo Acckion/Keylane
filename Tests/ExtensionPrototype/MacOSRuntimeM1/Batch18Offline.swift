@@ -1,0 +1,103 @@
+import CryptoKit
+import Foundation
+@testable import KeylaneCore
+
+/// Binds actual compiler output to temporary P-256 receipts, then opens it
+/// through the production registry. Does not access a system signing identity.
+@main enum Batch18Offline {
+    struct Trust: RaycastStoreArtifactTrust {
+        let seal: RaycastStoreArtifactSeal
+        func verify(bytes: Data, source: RaycastStoreSource, installationID: UUID) throws -> RaycastStoreTrustedDescription {
+            try seal.verify(bytes: bytes, source: source, installationID: installationID)
+        }
+        func revoke(installationID: UUID, before generation: UInt64) async throws {}
+    }
+
+    static func main() async throws {
+        let args = CommandLine.arguments
+        let slug = args[1]
+        let root = URL(fileURLWithPath: args[2], isDirectory: true)
+        let tools = URL(fileURLWithPath: args[3], isDirectory: true)
+        let output = URL(fileURLWithPath: args[4], isDirectory: true)
+        let read: (URL) throws -> Data = { try Data(contentsOf: $0) }
+        let revision = MacOSReviewedBatch18.revision
+        let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: revision, slugs: [slug]))
+        let snapshot = try MacOSReviewedRaycastCommand.snapshot(for: source)
+        let files = try Dictionary(uniqueKeysWithValues: snapshot.files.map {
+            ($0.path, try read(root.appendingPathComponent(slug).appendingPathComponent($0.path)))
+        })
+        let package = try RaycastStoreSourcePackage(snapshot: snapshot, files: files)
+        let versions = MacOSBuildProfile.qualifiedRuntimeSDKVersions
+        let selection = try RaycastStoreBuildDependencies(source: package, supportedRuntimeAPIVersions: versions, target: .macOSArm64)
+        let staging = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source, target: .macOSArm64, selection: selection)
+        let archives = try Dictionary(uniqueKeysWithValues: staging.archives.map {
+            ($0.path, try read(root.appendingPathComponent("archives/\($0.name).tgz")))
+        })
+        let project = try RaycastStoreBuildProject(source: package, supportedRuntimeAPIVersions: versions, tarballs: archives, target: .macOSArm64)
+        let manifestData = files["package.json"]!
+        let manifest = try MacOSReviewedRaycastCommand.manifest(data: manifestData, files: Set(project.files.map(\.path)),
+            source: source, apiVersion: project.runtimeAPIVersion)
+        let grants = Dictionary(uniqueKeysWithValues: MacOSReviewedRaycastCommand.commands(for: source).map { ($0.commandID, $0.capabilities) })
+        let expected = slug == MacOSReviewedBatch18.dice ? Set(["toss-coin", "throw-dice"]) : ["generate"]
+        precondition(Set(manifest.commands.map(\.name)) == expected)
+        precondition(manifest.commands.allSatisfy { MacOSExtensionRunAdmission.supports(command: $0, manifest: manifest, capabilities: grants[$0.id] ?? []) })
+        precondition(RaycastStorePresentationState.catalogAdmission(source: source, supportsMacOS: true) ==
+            .reviewed(commands: expected.count, tools: 0))
+        let unreviewed = try RaycastStoreSource(slug: slug, catalog: .init(revision: String(repeating: "f", count: 40), slugs: [slug]))
+        precondition(RaycastStorePresentationState.catalogAdmission(source: unreviewed, supportsMacOS: true) == .browseOnly)
+        let plan = try MacOSReviewedRaycastViewAdapter.installationPlan(project: project, manifest: manifest, commandGrants: grants)
+        let builder = tools.appendingPathComponent("keylane-extension-build")
+        let recipe = try MacOSExtensionBuild.Recipe(
+            compilerSHA256: MacOSExtensionBuild.hash(read(tools.appendingPathComponent("esbuild"))),
+            helperSHA256: MacOSExtensionBuild.hash(read(builder)))
+        let request = try MacOSExtensionBuild.Request(recipe: recipe, plan: plan)
+        let reply = try MacOSOwnedHelperProcess().run(helper: builder, input: MacOSExtensionBuild.encode(request),
+            timeout: .seconds(15), outputLimit: 16 * 1024 * 1024)
+        let artifact = try MacOSExtensionBuild.Artifact(request: request,
+            reply: JSONDecoder().decode(MacOSExtensionBuild.Reply.self, from: reply))
+        let runtime = MacOSExtensionBuild.hash(try read(tools.appendingPathComponent("keylane-extension-run")))
+        let id = UUID()
+        let digest = try StoreRuntimeBridge.projectDigest(entry: manifest.commands[0].entry,
+            files: project.files.map { .init(path: $0.path, body: $0.body) })
+        let built = artifact.commands.map {
+            StoreRuntimeBridge.BuiltCommand(receipt: .init(provenance: .init(installation: .init(id: id.uuidString, generation: 0),
+                entry: $0.path, projectDigest: digest, runtimeDigest: runtime), artifactDigest: MacOSExtensionBuild.hash($0.body)), artifact: $0.body)
+        }
+        let key = P256.Signing.PrivateKey()
+        let seal = try RaycastStoreArtifactSeal(publicKey: key.publicKey, recipe: .init(identifier: "batch-18-offline",
+            runtimeDigest: runtime, qualifiedAPIVersions: versions, buildRecipe: recipe))
+        let capabilities = Set(grants.values.flatMap { $0 })
+        let sealed = try seal.issue(source: source, installationID: id, project: project, built: built,
+            capabilities: capabilities, commandCapabilities: grants, buildArtifact: artifact, sign: { try key.signature(for: $0) })
+        let trusted = try seal.verify(bytes: sealed.bytes, source: source, installationID: id)
+        precondition(grants.allSatisfy { trusted.capabilities(for: $0.key) == $0.value })
+        do {
+            _ = try seal.verify(bytes: sealed.bytes, source: unreviewed, installationID: id)
+            fatalError("Wrong revision accepted")
+        } catch {}
+        var tampered = sealed.bytes
+        tampered[tampered.startIndex] ^= 1
+        do {
+            _ = try seal.verify(bytes: tampered, source: source, installationID: id)
+            fatalError("Tampered receipt accepted")
+        } catch {}
+        let registry = try RaycastStoreDiskRegistry(root: output.appendingPathComponent("registry"), trust: Trust(seal: seal))
+        let candidate = try await registry.prepare(bytes: sealed.bytes, expectedDigest: sealed.digest, source: source,
+            grantedCapabilities: capabilities, installationID: id)
+        let installed = try await registry.activate(candidate)
+        for command in installed.manifest.commands {
+            let launch = try await registry.validate(installationID: installed.id, generation: installed.generation,
+                commandID: command.id, capabilities: grants[command.id]!)
+            let opened = try seal.open(launch, installation: installed, commandID: command.id)
+            let url = output.appendingPathComponent(command.name + ".js")
+            try opened.bytes.write(to: url)
+        }
+        _ = try await registry.setEnabled(installationID: installed.id, expectedGeneration: installed.generation, enabled: false)
+        do {
+            _ = try await registry.validate(installationID: installed.id, generation: installed.generation,
+                commandID: installed.manifest.commands[0].id, capabilities: [])
+            fatalError("Disabled receipt accepted")
+        } catch {}
+        print("PASS \(slug) with \(expected.count) built, sealed, registered and verified commands")
+    }
+}

@@ -784,3 +784,23 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         let staged = try await registry.stagedArtifact(for:b); XCTAssertNil(staged)
     }
 }
+
+extension MacOSStoreBuildTests {
+    func testBatch18StoreAdmitsOnlyPinnedDiceAndDateCommands() throws {
+        for (slug, names) in [(MacOSReviewedBatch18.dice, Set(["toss-coin", "throw-dice"])),
+                              (MacOSReviewedBatch18.dates, Set(["generate"]))] {
+            let revision = MacOSReviewedBatch18.revision
+            let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: revision, slugs: [slug]))
+            let snapshot = try MacOSReviewedRaycastCommand.snapshot(for: source)
+            let entries = try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "1.104.25")
+            XCTAssertEqual(Set(entries.compactMap { $0.commandID.split(separator: "/").last.map(String.init) }), names)
+            XCTAssertTrue(names.allSatisfy { name in snapshot.files.contains { $0.path == "src/\(name).tsx" } })
+            XCTAssertEqual(RaycastStorePresentationState.catalogAdmission(source: source, supportsMacOS: true),
+                           .reviewed(commands: names.count, tools: 0))
+            XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "1.104.24"))
+            let other = try RaycastStoreSource(slug: slug, catalog: .init(revision: String(repeating: "f", count: 40), slugs: [slug]))
+            XCTAssertEqual(RaycastStorePresentationState.catalogAdmission(source: other, supportsMacOS: true), .browseOnly)
+            XCTAssertThrowsError(try MacOSReviewedRaycastCommand.snapshot(for: other))
+        }
+    }
+}
