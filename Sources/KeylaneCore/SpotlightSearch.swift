@@ -210,7 +210,7 @@ public final class SpotlightSearch {
             guard !latest.isCancelled else { return }
             let status: String
             if results.isEmpty { status = "正在收集Spotlight结果…" }
-            else { status = truncated ? "显示\(results.count)项（候选较多）；请增加关键词缩小范围。" : "\(results.count)项 · Spotlight\(finished ? "" : " · 正在收集")" }
+            else { status = truncated ? "显示\(results.count)项（候选较多）" : "\(results.count)项 · Spotlight\(finished ? "" : " · 正在收集")" }
             DispatchQueue.main.async {
                 guard let self, !latest.isCancelled, self.generation == version, self.snapshotVersion == snapshot else { return }
                 self.updated?(results, status)

@@ -1048,7 +1048,6 @@ final class FileSearchController: ObservableObject {
                 guard !latest.isCancelled else { return }
                 best.append(hit.file.readingResourceMetadata())
             }
-            let truncated = ordered.count >= 200
             DispatchQueue.main.async {
                 guard let self, !latest.isCancelled, self.mergeVersion == ticket, self.currentQuery == query else { return }
                 guard resolved || !best.isEmpty else { return }
@@ -1062,7 +1061,7 @@ final class FileSearchController: ObservableObject {
                 let status: String
                 if !rows.isEmpty {
                     let notice = self.indexPaused ? "本地索引已暂停" : self.indexFailure
-                    status = "\(rows.count)项\(truncated ? " · 请增加关键词" : "")"
+                    status = "\(rows.count)项"
                         + (notice.map { " · " + $0 } ?? "")
                 } else if self.indexPaused {
                     status = "本地索引已暂停。恢复索引后可搜索新增或更新的文件。"
