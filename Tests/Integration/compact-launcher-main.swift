@@ -197,6 +197,15 @@ func compareViewport(fixed: Bool, scale: CGFloat) {
         else { precondition(host.glass.superview == nil, "Launcher unexpectedly mounted a second glass surface") }
         precondition(abs(host.bounds.height - visible) < 1, "window hit bounds did not track resize")
         if fixed {
+            let input = host.subviews.compactMap { $0 as? LauncherInputBacking }.first!
+            precondition(input.isHidden == (host.bounds.height <= 61 * scale + 0.5),
+                         "Only the expanded window should have a continuous input backing")
+            precondition(abs(input.frame.height - host.bounds.height) < 1 &&
+                         input.layer?.cornerRadius == VisualStyle.launcherTopInset / 2 * scale &&
+                         (input.layer?.backgroundColor?.alpha ?? 0) > 0,
+                         "Native input pixels must follow the visible glass and scale")
+            precondition(input.hitTest(.init(x: input.bounds.midX, y: input.bounds.midY)) == nil,
+                         "Backing pixels must not replace native control hit testing")
             let clip = content.superview!
             precondition(clip.layer?.masksToBounds == true && abs(clip.bounds.height - visible) < 1,
                          "The clip must track the native window throughout shrink and reveal")

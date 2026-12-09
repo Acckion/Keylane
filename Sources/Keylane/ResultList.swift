@@ -92,18 +92,26 @@ extension View {
 
 /// Keeps mouse activation and the scroll target on the same result identity.
 struct ResultListButton<ID: Hashable, Label: View>: View {
+    @Environment(\.isEnabled) private var isEnabled
     let id: ID
     var disabled = false
+    var lightweightClick = false
     var fileDrag: ResultFileDrag? = nil
     let action: () -> Void
     @ViewBuilder let label: () -> Label
 
     var body: some View {
-        Button(action: action, label: label)
+        Button(action: action) {
+            label().frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.interaction, Rectangle())
+        }
             .buttonStyle(.plain)
+            .allowsWindowActivationEvents(lightweightClick ? true : nil)
             .disabled(disabled)
             .overlay {
-                if let fileDrag, !disabled {
+                if !disabled && isEnabled && (!lightweightClick || fileDrag != nil) {
+                    // The native receiver owns the entire row, including empty
+                    // space. It also accepts the first click in an inactive panel.
                     ResultFileDragSurface(source: fileDrag, click: action).accessibilityHidden(true)
                 }
             }

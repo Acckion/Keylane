@@ -117,13 +117,20 @@ struct DetailInformationRows: View {
 /// Both modules share the inline preview routing and missing-file fallback.
 struct ResultFilePreview: View {
     let urls: [URL]
+    let singleFileMetadata: FilePreviewMetadata?
     var body: some View {
         if urls.count == 1, let url = urls.first {
-            if FileManager.default.fileExists(atPath: url.path) {
-                if InlineTextPreview.usesSystemPreview(url) { EmbeddedFilePreview(url: url) }
-                else { InlineTextPreviewSurface(url: url) }
+            if let metadata = singleFileMetadata, metadata.url == url {
+                if !metadata.available {
+                    ContentUnavailableView("原文件不可用", systemImage: "doc.badge.ellipsis", description: Text("文件可能已移动、删除，或需要重新授权。"))
+                } else if InlineTextPreview.usesSystemPreview(url, isDirectory: metadata.isDirectory) {
+                    EmbeddedFilePreview(url: url)
+                } else {
+                    InlineTextPreviewSurface(url: url)
+                }
+            } else {
+                ProgressView().controlSize(.small)
             }
-            else { ContentUnavailableView("原文件不可用", systemImage: "doc.badge.ellipsis", description: Text("文件可能已移动、删除，或需要重新授权。")) }
         } else if urls.count > 1 {
             ZStack {
                 ForEach((0..<min(urls.count, 3)).reversed(), id: \.self) { index in
@@ -197,11 +204,16 @@ private struct EmbeddedFilePreview: NSViewRepresentable {
 }
 
 struct FilePreviewMetadata: Sendable {
+    let url: URL
+    let isDirectory: Bool
+    let available: Bool
     let type: String?
     let size: Int?
     let modified: Date?
     static func read(_ url: URL) -> Self {
-        let values = try? url.resourceValues(forKeys: [.localizedTypeDescriptionKey, .fileSizeKey, .contentModificationDateKey])
-        return Self(type: values?.localizedTypeDescription, size: values?.fileSize, modified: values?.contentModificationDate)
+        let values = try? url.resourceValues(forKeys: [.fileResourceTypeKey, .localizedTypeDescriptionKey, .fileSizeKey, .contentModificationDateKey])
+        let kind = values?.fileResourceType
+        let available = kind == nil || kind == .symbolicLink ? FileManager.default.fileExists(atPath: url.path) : true
+        return Self(url: url, isDirectory: kind == .directory, available: available, type: values?.localizedTypeDescription, size: values?.fileSize, modified: values?.contentModificationDate)
     }
 }

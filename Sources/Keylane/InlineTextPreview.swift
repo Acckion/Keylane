@@ -6,7 +6,8 @@ import UniformTypeIdentifiers
 enum InlineTextPreview {
     static let byteLimit = 64 * 1024
 
-    static func usesSystemPreview(_ url: URL) -> Bool {
+    static func usesSystemPreview(_ url: URL, isDirectory: Bool) -> Bool {
+        if isDirectory { return true }
         // Unregistered extensions can still be sniffed as text by Quick Look.
         guard !url.pathExtension.isEmpty, let type = UTType(filenameExtension: url.pathExtension),
               !type.isDynamic else { return false }

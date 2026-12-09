@@ -5,8 +5,14 @@ struct Keycap: View {
     static let side: CGFloat = 18
     let text: String
     @Environment(\.colorSchemeContrast) private var contrast
+    private var sideBadge: String? {
+        guard text.count == 2, let first = text.first, first == "L" || first == "R",
+              let last = text.last, "⌘⌥⌃⇧".contains(last) else { return nil }
+        return String(first)
+    }
     private var symbol: String? {
-        switch text.lowercased() {
+        let value = sideBadge == nil ? text : String(text.dropFirst())
+        switch value.lowercased() {
         case "⌃", "control": return "control"
         case "⌥", "option": return "option"
         case "⌘", "command": return "command"
@@ -27,16 +33,22 @@ struct Keycap: View {
     }
     var body: some View {
         Group {
-            if let symbol { Image(systemName: symbol).symbolRenderingMode(.monochrome).font(.system(size: 9.5, weight: .medium)) }
+            if let symbol {
+                HStack(spacing: 1.5) {
+                    if let sideBadge { Text(sideBadge).font(.system(size: 7, weight: .semibold, design: .monospaced)) }
+                    Image(systemName: symbol).symbolRenderingMode(.monochrome).font(.system(size: 9.5, weight: .medium))
+                }
+            }
             else { Text(text).fontDesign(.monospaced) }
         }.font(.system(size: 10, weight: .medium)).foregroundStyle(Color.primary.opacity(contrast == .increased ? 1 : 0.78))
-            .frame(width: Self.side, height: Self.side)
+            .frame(width: sideBadge == nil ? Self.side : Self.side + 5, height: Self.side)
             .overlay(RoundedRectangle(cornerRadius: 4.5).strokeBorder(.primary.opacity(contrast == .increased ? 0.65 : 0.34), lineWidth: 1))
             .accessibilityLabel(text)
     }
 }
 struct Keycaps: View {
     let keys: [String]
+    var maximumPerRow: Int? = nil
     @AppStorage("hyperkey") private var hyperEnabled = false
     @AppStorage("hyperIncludesShift") private var includesShift = true
     @AppStorage("replaceHyperKeycaps") private var replacesHyperKeycaps = false
@@ -52,8 +64,16 @@ struct Keycaps: View {
 
     var body: some View {
         let visible = visibleKeys
-        return HStack(spacing: 3) {
-            ForEach(Array(visible.enumerated()), id: \.offset) { _, key in Keycap(text: key) }
+        let strideLength = max(1, maximumPerRow ?? visible.count)
+        let rows = Array(stride(from: 0, to: visible.count, by: strideLength))
+        return VStack(alignment: .leading, spacing: 2) {
+            ForEach(rows, id: \.self) { start in
+                HStack(spacing: 3) {
+                    ForEach(start..<min(start + strideLength, visible.count), id: \.self) { index in
+                        Keycap(text: visible[index])
+                    }
+                }
+            }
         }
         .fixedSize().accessibilityElement(children: .ignore).accessibilityLabel(visible.joined(separator: " + "))
     }

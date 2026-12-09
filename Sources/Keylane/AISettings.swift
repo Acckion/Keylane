@@ -175,7 +175,8 @@ enum AIModule {
             ViewObservation.changes(interaction.$rootFallback),
             ViewObservation.changes(interaction.$rootTab)
         ], dynamicCommandSettings: .init(model: model, items: { library.commands }, title: \.title,
-                                        commandID: \.commandID, updates: { [ViewObservation.changes(library.$commands)] },
+                                        commandID: \.commandID, settingsPage: textCommandsItem.page,
+                                        updates: { [ViewObservation.changes(library.$commands)] },
                                         entry: { $0.settingsEntry(model: $1) })).withAIInstructions(toolInstructions.text)
     }
 }

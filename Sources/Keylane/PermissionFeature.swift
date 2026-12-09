@@ -20,6 +20,8 @@ final class PermissionFeature {
         var checkWhenTargetUnavailable: ((@escaping (Bool) -> Void) -> Void)?
         var enableOnReturn = false
         var privacyPane: String?
+        /// Automation and security-scoped folder probes may consult other processes or storage.
+        var reuseForSearch = false
     }
 
     @Published private(set) var enabled: Bool
@@ -29,6 +31,7 @@ final class PermissionFeature {
     private let key: String
     private var revision = 0
     private var awaitingPermission = false
+    private var searchCheck: (checkedAt: TimeInterval, allowed: Bool)?
     private var activation: AnyCancellable?
 
     init(_ key: String, authorization: Authorization, defaults: UserDefaults = .standard, observeImmediately: Bool = true) {
@@ -47,6 +50,7 @@ final class PermissionFeature {
     }
 
     func stopObserving() {
+        searchCheck = nil
         activation?.cancel()
         activation = nil
         revision += 1
@@ -55,6 +59,18 @@ final class PermissionFeature {
     }
 
     var available: Bool { enabled && authorization.check() != false }
+    /// Listing only. Execution always checks the current grant, even during this short reuse window.
+    func availableForSearch(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard enabled else { return false }
+        guard authorization.reuseForSearch else { return available }
+        if let searchCheck, now >= searchCheck.checkedAt, now - searchCheck.checkedAt < 5 {
+            return searchCheck.allowed
+        }
+        let allowed = authorization.check() != false
+        searchCheck = (now, allowed)
+        return allowed
+    }
+
     var updates: AnyPublisher<Void, Never> {
         $enabled.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher()
     }
@@ -94,6 +110,7 @@ final class PermissionFeature {
     }
 
     func setEnabled(_ value: Bool) {
+        searchCheck = nil
         if value {
             activate { _ in }
         } else {
@@ -105,6 +122,7 @@ final class PermissionFeature {
     }
 
     func activate(_ completion: @escaping (Bool) -> Void) {
+        searchCheck = nil
         guard !status.requesting else { completion(false); return }
         revision += 1
         let ticket = revision
@@ -130,8 +148,13 @@ final class PermissionFeature {
     }
 
     func recheck() {
-        guard !status.requesting, enabled || awaitingPermission,
-              let permitted = authorization.check() else { return }
+        searchCheck = nil
+        guard !status.requesting, enabled || awaitingPermission else { return }
+        let current = authorization.check()
+        if authorization.reuseForSearch {
+            searchCheck = (ProcessInfo.processInfo.systemUptime, current != false)
+        }
+        guard let permitted = current else { return }
         if permitted {
             awaitingPermission = false
             status = .init()
@@ -239,6 +262,6 @@ extension PermissionFeature.Authorization {
             return result == procNotFound ? nil : result == noErr
         }, request: { request(prompt: true, $0) },
         guidance: "请在「系统设置 → 隐私与安全性 → 自动化」允许 Keylane 控制\(appName)。",
-        checkWhenTargetUnavailable: { request(prompt: false, $0) }, privacyPane: "Automation")
+        checkWhenTargetUnavailable: { request(prompt: false, $0) }, privacyPane: "Automation", reuseForSearch: true)
     }
 }

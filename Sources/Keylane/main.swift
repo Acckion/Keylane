@@ -21,6 +21,10 @@ final class Model: ObservableObject {
         .appendingPathComponent("Keylane/data.sqlite")
     @Published var error = ""
     @Published var settingsPage = "applications"
+    @Published private(set) var settingsCommandReveal: SettingsRevealRequest? {
+        didSet { if settingsCommandReveal == nil { commandRevealSearchChanges = nil } }
+    }
+    private var commandRevealSearchChanges: AnyCancellable?
     @Published private(set) var applicationSettingsPath: String?
     @Published var appearance = UserDefaults.standard.string(forKey: "appearance") ?? "system" { didSet { UserDefaults.standard.set(appearance, forKey: "appearance") } }
     @Published var placement = UserDefaults.standard.string(forKey: "placement") ?? "activeScreen" { didSet { UserDefaults.standard.set(placement, forKey: "placement") } }
@@ -80,8 +84,20 @@ final class Model: ObservableObject {
         return progress * progress * (3 - 2 * progress)
     }
     var colorScheme: ColorScheme? { appearance == "dark" ? .dark : appearance == "light" ? .light : nil }
-    @Published var query = ""
-    @Published var pageID = PageID.root
+    @Published var query = "" {
+        didSet {
+            guard query != oldValue else { return }
+            commandSearch.cancelPending()
+            if query.isEmpty { commandSearch.clearDisplayedMatch() }
+        }
+    }
+    @Published var pageID = PageID.root {
+        didSet {
+            guard pageID != oldValue else { return }
+            commandSearch.cancelPending()
+            commandSearch.clearDisplayedMatch()
+        }
+    }
     let aiSettings = AIConfiguration()
     let aiInteraction = AIInteractionPreferences()
     var canAttachModuleAIContext: () -> Bool = { false }
@@ -115,6 +131,7 @@ final class Model: ObservableObject {
     private var moduleSearchChanges: AnyCancellable?
     private var moduleActivationRevocations: AnyCancellable?
     private var registeredPageCleanup: (page: PageID, activation: LauncherModuleRegistry.Activation, session: LauncherPageSession)?
+    let rootDisplayResultsReady = PassthroughSubject<Void, Never>()
     let rootSearchUpdates = PassthroughSubject<Void, Never>()
     let clipboard = ClipboardController(startTimer: false, presentationActive: false, startStorage: false)
     let screenshots = ScreenshotLibrary()
@@ -177,7 +194,7 @@ final class Model: ObservableObject {
     @Published var replaceHyperKeycaps = UserDefaults.standard.bool(forKey: "replaceHyperKeycaps") {
         didSet { UserDefaults.standard.set(replaceHyperKeycaps, forKey: "replaceHyperKeycaps") }
     }
-    @Published var doubleTap = UserDefaults.standard.string(forKey: "doubleTap") ?? "off"
+    @Published var hyperSource = HyperKeySource(rawValue: UserDefaults.standard.string(forKey: "hyperKeySource") ?? "") ?? .capsLock
     @Published var hyperkey = UserDefaults.standard.bool(forKey: "hyperkey")
     @Published var modifierStatus = ""
     @Published var scanStatus = "正在扫描…"
@@ -364,11 +381,45 @@ final class Model: ObservableObject {
         }
     }
     func openSettings(page: String? = nil) {
+        settingsCommandReveal = nil
         applicationSettingsPath = nil
         if let page { settingsPage = page }
         (NSApp.delegate as? Delegate)?.showSettings()
     }
+    func openCommandSettings(_ entry: Entry, destination: CommandSettingsDestination) {
+        // Clear only this destination's filter before publishing the reveal,
+        // including when the page is already active or the same row is revealed again.
+        commandRevealSearchChanges = nil
+        let search = launcherModules?.settingsCatalog.page(destination.commandPage)?.commandRevealSearch
+        search?.dismissSearch()
+        applicationSettingsPath = nil
+        settingsPage = destination.commandPage
+        let request = SettingsRevealRequest(command: .init(page: destination.commandPage, id: entry.commandID,
+            title: entry.name, symbol: entry.symbol, aliasKey: destination.aliasKey))
+        settingsCommandReveal = request
+        if let search {
+            let textChanges = search.$query.dropFirst().filter {
+                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }.map { _ in () }.eraseToAnyPublisher()
+            let categoryChanges = (search as? ShortcutSettingsControls)?.$category
+                .removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher()
+                ?? Empty<Void, Never>().eraseToAnyPublisher()
+            commandRevealSearchChanges = Publishers.Merge(textChanges, categoryChanges).sink { [weak self] in
+                // New user filtering ends this reveal at the source, before a
+                // deferred view update could accidentally cancel the next one.
+                self?.dismissCommandSettingsReveal(request.occurrence)
+            }
+        }
+        (NSApp.delegate as? Delegate)?.showSettings()
+    }
+
+    func dismissCommandSettingsReveal(_ occurrence: UUID) {
+        guard settingsCommandReveal?.occurrence == occurrence else { return }
+        settingsCommandReveal = nil
+    }
+
     func openApplicationCommandSettings(path: String) {
+        settingsCommandReveal = nil
         applicationSettingsPath = path
         settingsPage = "applications"
         (NSApp.delegate as? Delegate)?.showSettings()
@@ -425,6 +476,14 @@ final class Model: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
+        if let legacy = defaults.string(forKey: "doubleTap") {
+            if let migrated = ShortcutValidation.migratingLauncherDoubleTap(legacy, in: bindings),
+               let data = try? JSONEncoder().encode(migrated) {
+                defaults.set(data, forKey: "shortcuts")
+                bindings = migrated
+            }
+            defaults.removeObject(forKey: "doubleTap")
+        }
         // Install the documented shelf defaults once; never replace a user's existing binding
         // or occupy a combination already configured for another Keylane command.
         if !defaults.bool(forKey: "dropShelf.shortcutsInstalled") {
@@ -460,7 +519,7 @@ final class Model: ObservableObject {
             guard let self else { return }
             if self.fileResults != files { self.fileResults = files }
             else if self.pageID == .root {
-                self.commandSearch.invalidate()
+                self.commandSearch.invalidate(module: BuiltinLauncherModules.fileSearchModuleID)
                 self.rootSearchUpdates.send()
             }
             if self.fileSearchStatus != status { self.fileSearchStatus = status }
@@ -468,6 +527,7 @@ final class Model: ObservableObject {
         refreshLogin()
         moduleActivationRevocations = launcherModules?.activationRevocations.sink { [weak self] revocation in
             guard let self else { return }
+            self.commandSearch.clearDisplayedMatch()
             if let cleanup = self.registeredPageCleanup {
                 self.leaveRegisteredPage(cleanup.page, activation: revocation.activation)
             }
@@ -516,7 +576,11 @@ final class Model: ObservableObject {
         scanStatus = "正在扫描…"; discovery.configure(roots: roots, excluded: excluded, customDepth: applicationCustomDepth == 3 ? 3 : nil)
     }
     func addRoot() { let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; if panel.runModal() == .OK, let url = panel.url, !roots.contains(url.path) { roots.append(url.path); reloadCatalog() } }
-    func setAlias(_ id: String, value: String) { aliases[id] = value.trimmingCharacters(in: .whitespacesAndNewlines); UserDefaults.standard.set(aliases, forKey: "aliases") }
+    func setAlias(_ id: String, value: String) {
+        let alias = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        aliases[id] = alias.isEmpty ? nil : alias
+        UserDefaults.standard.set(aliases, forKey: "aliases")
+    }
     func perform(_ entry: Entry) {
         guard let fallbackQuery = entry.fallbackQuery else {
             runCommand(entry.commandID, origin: .search, usageKey: entry.id)
@@ -595,34 +659,33 @@ final class Model: ObservableObject {
     }
 
     func updateShortcuts(_ proposed: [String: Shortcut]) throws {
+        if proposed.contains(where: { $0.value.needsEventMonitor && bindings[$0.key] != $0.value }), !AXIsProcessTrusted() {
+            requestKeyboardAccess()
+            throw ShortcutManager.Failure("修饰键手势需要辅助功能权限，授权后请重新绑定。")
+        }
         let data = try JSONEncoder().encode(proposed)
         try (NSApp.delegate as? Delegate)?.shortcuts.apply(proposed)
         bindings = proposed
         UserDefaults.standard.set(data, forKey: "shortcuts")
     }
-    func setHyperKey(_ value: Bool) {
-        if value {
-            guard requestModifierAccess(needsInputMonitoring: true) else { return }
+    func setHyperKeySource(_ value: HyperKeySource?) {
+        if let value {
+            guard value.keyCode != nil else { return }
+            guard requestHyperKeyAccess() else { return }
+            hyperSource = value
+            UserDefaults.standard.set(value.rawValue, forKey: "hyperKeySource")
         }
-        hyperkey = value
+        hyperkey = value != nil
         configureModifiers()
     }
 
-    func setDoubleTap(_ value: String) {
-        if value != "off" {
-            guard requestModifierAccess(needsInputMonitoring: false) else { return }
-        }
-        doubleTap = value
-        configureModifiers()
-    }
-
-    private func requestModifierAccess(needsInputMonitoring: Bool) -> Bool {
+    private func requestHyperKeyAccess() -> Bool {
         guard AXIsProcessTrusted() else {
             requestKeyboardAccess()
-            modifierStatus = "请先授予辅助功能权限，再启用修饰键快捷方式。"
+            modifierStatus = "请先授予辅助功能权限，再启用 Hyper Key。"
             return false
         }
-        if needsInputMonitoring && !CGPreflightListenEventAccess() && !CGRequestListenEventAccess() {
+        if !CGPreflightListenEventAccess() && !CGRequestListenEventAccess() {
             modifierStatus = "请先授予输入监控权限，再启用 Hyper Key。"
             return false
         }
@@ -631,16 +694,18 @@ final class Model: ObservableObject {
 
     func configureModifiers() {
         guard let delegate = NSApp.delegate as? Delegate else { return }
+        if hyperSource.keyCode == nil { hyperkey = false }
         if !AXIsProcessTrusted() {
-            doubleTap = "off"
             hyperkey = false
         } else if hyperkey && !CGPreflightListenEventAccess() {
             hyperkey = false
         }
-        if let issue = delegate.modifiers.configure(doubleTap: doubleTap, hyper: hyperkey, includeShift: hyperIncludesShift) {
+        if let issue = delegate.modifiers.configure(hyper: hyperkey, hyperSource: hyperSource, includeShift: hyperIncludesShift) {
             modifierStatus = issue
-        } else { modifierStatus = doubleTap == "off" && !hyperkey ? "未启用" : "已启用（需实际键盘验证）" }
-        UserDefaults.standard.set(doubleTap, forKey: "doubleTap"); UserDefaults.standard.set(hyperkey, forKey: "hyperkey")
+        } else { modifierStatus = "" }
+        delegate.shortcuts.usePreHyperKeyboardEvents(delegate.modifiers.isRemapping)
+        delegate.shortcuts.resetPreHyperKeyboard()
+        UserDefaults.standard.set(hyperkey, forKey: "hyperkey")
     }
     func requestKeyboardAccess() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
     func refreshLogin() {
@@ -788,13 +853,27 @@ final class Model: ObservableObject {
             running.hide()
         } else { launch(url) }
     }
+    var rootSearchPending: Bool { commandSearch.isPending }
+    var lastDisplayedRootMatch: (query: String, rows: [Entry])? { commandSearch.lastDisplayedMatch }
+    var rootSuggestions: [Entry] { commandSearch.suggestions }
+    func cancelRootDisplaySearch() {
+        commandSearch.cancelPending()
+        commandSearch.discardSuggestions()
+    }
+    var displayedRootCommands: [Entry] {
+        commands(in: nil, query: query, page: pageID, forDisplay: true)
+    }
+
     var commands: [Entry] { commands(in: nil) }
 
     func commands(in namespace: LauncherCommandNamespace?) -> [Entry] {
         commands(in: namespace, query: query, page: pageID)
     }
 
-    func commands(in namespace: LauncherCommandNamespace?, query: String, page: PageID) -> [Entry] {
+    func commands(in namespace: LauncherCommandNamespace?, query: String, page: PageID, forDisplay: Bool = false) -> [Entry] {
+        let recorder = LauncherFrameTimingRecorder.enabled
+        let start = recorder?.phaseStart()
+        defer { if let start { recorder?.interval(.commands, from: start, to: CACurrentMediaTime()) } }
         guard let launcherModules else { return [] }
         let input = LauncherCommandSearch.Input(query: query, page: page,
                                                 aliases: aliases, favorites: favorites, usage: usage,
@@ -803,6 +882,17 @@ final class Model: ObservableObject {
                                                 fallbackOrder: fallbackCommandOrder,
                                                 allowsFallback: !searchesFilesHere ||
                                                     (!fileSearch.isSearching && fileSearch.lastPublishedQuery == query))
+        if forDisplay {
+            let measured: ((TimeInterval) -> Void)? = recorder.map { recorder in
+                { duration in
+                    if let end = recorder.phaseStart() { recorder.interval(.commandSnapshot, from: end - duration, to: end) }
+                }
+            }
+            return commandSearch.displayResults(for: input, registry: launcherModules, snapshotMeasured: measured) { [weak self] in
+                if let end = recorder?.phaseStart() { recorder?.interval(.resultsReady, from: end, to: end) }
+                self?.rootDisplayResultsReady.send()
+            }
+        }
         return commandSearch.results(for: input, registry: launcherModules)
     }
 }
@@ -1132,8 +1222,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var geometrySubscription: AnyCancellable?
     private var dragGuides: LauncherDragGuides?
     private var resizeLink: CADisplayLink?
-    private let frameTiming = CommandLine.arguments.contains("--launcher-frame-timing")
-        ? LauncherFrameTimingRecorder() : nil
+    private let frameTiming = LauncherFrameTimingRecorder.enabled
     private var resizeTarget: NSRect?
     private var launcherHiddenAt: TimeInterval?
     private var idleMemoryTrim: DispatchWorkItem?
@@ -1156,9 +1245,13 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        model.fileSearch.setQueryResultsVisible(false)
         resourceWindowObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification,
-                                                                        object: nil, queue: .main) { [weak self] _ in
+                                                                        object: nil, queue: .main) { [weak self] note in
             guard let self else { return }
+            if let changed = note.object as? NSWindow, changed === self.window {
+                self.model.fileSearch.setQueryResultsVisible(changed.isVisible && changed.occlusionState.contains(.visible))
+            }
             if self.hasVisibleContentWindow { self.prepareUIResources() }
             else { self.scheduleIdleMemoryTrim() }
         }
@@ -1187,7 +1280,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.hasShadow = false
         window.level = FloatingWindowVisibility.panelLevel; window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isMovableByWindowBackground = true
-        let hosting = NSHostingView(rootView: Launcher(model: model))
+        let root = Launcher(model: model)
+        let hosting = frameTiming == nil ? LauncherHostingView(rootView: root) : TimedLauncherHostingView(rootView: root)
         // The panel owns the viewport, including fractional interface scales.
         hosting.sizingOptions = []
         let backing = LauncherGlassHostView(content: hosting, canvasSize: model.launcherCanvasSize, includesGlass: false)
@@ -1281,10 +1375,23 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if ["dictate", "dictate-to-note", "dictate-to-ai"].contains(action) { self?.model.dictation.releaseShortcut() }
         }
         do { try shortcuts.restore(model.bindings); hotkeyStatus = 0 } catch { hotkeyStatus = -1; model.error = error.localizedDescription }
-        modifiers.activate = { [weak self] in self?.show() }
+        modifiers.observePreHyperKeyboard = { [weak self] event in
+            self?.shortcuts.observePreHyperKeyboard(event)
+        }
+        modifiers.resetPreHyperKeyboard = { [weak self] in self?.shortcuts.resetPreHyperKeyboard() }
+        modifiers.remappingSuspended = { [weak self] in self?.shortcuts.gestureDispatchSuspended ?? true }
         model.configureModifiers()
         model.launcherModules?.startServices()
         model.updates.start()
+        if CommandLine.arguments.contains("--candidate-fixture-input") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                guard let registry = self?.model.launcherModules else { return }
+                for query in ["a", "", "a", "", "a"] {
+                    let input = LauncherCommandSearch.Input(query: query, page: .root, aliases: [:], favorites: [], usage: [:])
+                    registry.enumerateCandidates(for: input) { _, _ in }
+                }
+            }
+        }
         if onboarding.isComplete { show() }
         else { showOnboarding() }
     }
