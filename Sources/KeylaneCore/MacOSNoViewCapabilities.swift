@@ -8,6 +8,7 @@ package enum MacOSNoViewCapabilities {
     static let secretPreferences = "preferences.secrets.read"
     static let sqlite = "data.sqlite.read"
     static let toast = "feedback.toast"
+    static let timers = "runtime.short-timers"
     static let clipboard = "clipboard.write"
     static let closeWindow = "navigation.close"
     static let clearSearch = "navigation.clearSearch"
@@ -35,7 +36,7 @@ package enum MacOSNoViewCapabilities {
     @TaskLocal package static var displayPreferences: DisplayPreferences?
     package typealias Desktop = @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data?
     @TaskLocal package static var desktop: Desktop?
-    static let supported = navigation.union(lifecycle).union(MacOSReviewedDesktopAction.Interaction.noViewCapabilities).union([preferences, selectedPreferences, secretPreferences, toast, clipboard, openPreferences, diagnostics, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
+    static let supported = navigation.union(lifecycle).union(MacOSReviewedDesktopAction.Interaction.noViewCapabilities).union([preferences, selectedPreferences, secretPreferences, toast, timers, clipboard, openPreferences, diagnostics, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
                                              MacOSReviewedRaycastLocalStorage.capability, sqlite])
 
     struct Request: Encodable {
@@ -50,6 +51,7 @@ package enum MacOSNoViewCapabilities {
         var sqlite: Bool? = nil
         let supportFiles: [String: Data]?
         let toast: Bool
+        var shortTimers: Bool? = nil
         let clipboard: Bool
         let closeWindow: Bool
         let clearSearch: Bool

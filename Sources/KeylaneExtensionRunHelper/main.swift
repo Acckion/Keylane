@@ -279,9 +279,10 @@ private func evaluate() throws -> Bool {
     context.setObject(api, forKeyedSubscript: "keylane" as NSString)
     context.evaluateScript("Object.freeze(globalThis.keylane)")
     installRuntimeTextEncoder(in: context)
+    let timers = request["shortTimers"] as? Bool == true ? ShortCommandTimers() : nil
+    if let timers { timers.install(in: context) }
     // Capture the Promise and property primitives before running guest code.
-    // Calling through JavaScriptCore services resolved Promise jobs; this
-    // runtime supplies no external event source for a promise left pending.
+    // The optional timer queue is pumped only while this command is pending.
     let invokeCommand = context.evaluateScript("""
         (() => {
             const hasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
@@ -305,11 +306,14 @@ private func evaluate() throws -> Bool {
     context.evaluateScript(script)
     guard !failed, let invokeCommand,
           let namespace = context.objectForKeyedSubscript("__keylaneCommandExports") else { return false }
-    var completed = false
+    var completed: Bool?
     let finish: @convention(block) (Bool) -> Void = { success in completed = success }
     guard let callback = JSValue(object: finish, in: context) else { return false }
     invokeCommand.call(withArguments: [namespace, argumentObject, invocationObject, !arguments.isEmpty, callback])
-    guard !failed, completed else { return false }
+    while !failed && completed == nil {
+        guard timers?.fireNext() == true else { return false }
+    }
+    guard !failed, completed == true else { return false }
     var response: [String: Any] = ["effects": effects]
     if !diagnosticSamples.isEmpty { response["diagnostics"] = diagnosticSamples }
     if let cacheUpdate {

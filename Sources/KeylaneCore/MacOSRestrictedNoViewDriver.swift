@@ -375,6 +375,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             sqlite: ticket.capabilities.contains(MacOSNoViewCapabilities.sqlite) ? true : nil,
             supportFiles: snapshots.supportFiles,
             toast: ticket.capabilities.contains(MacOSNoViewCapabilities.toast),
+            shortTimers: foregroundDesktop != nil && ticket.capabilities.contains(MacOSNoViewCapabilities.timers) ? true : nil,
             clipboard: ticket.capabilities.contains(MacOSNoViewCapabilities.clipboard)
                 && ticket.commandID != MacOSReviewedUnixTimestamp.currentCommandID,
             closeWindow: ticket.capabilities.contains(MacOSNoViewCapabilities.closeWindow),

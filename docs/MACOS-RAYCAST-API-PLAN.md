@@ -721,3 +721,9 @@ python3 scripts/verify-macos-run-m2.py --products "$PRODUCTS" \
 - 优先验证 Dice and Coin 的两条基础命令及受控异步反馈，然后复用现有详情组件验证 Random Date Generator。自定义骰子还要核对偏好、元数据更新和 Toast 动作。剪贴板读写迁移从 Base64、Slugify 起步，Change Case 的 21 条无界面入口共用一条读写路径。JSON Format 另需 SDK 1.81.2 的资格和旧收据回归。
 
 离线报告以 Raycast 官方提交 a35d16d7452ec42feaa1a1b7a62ba0fbceaf8ed6 为输入，覆盖 Base64、Slugify、Dice and Coin、Random Date Generator、Change Case 和 JSON Format 的 37 条命令。该记录仅描述静态分析，没有构建或执行第三方命令。
+
+## 第 18 批首段：无界面命令的短计时器
+
+- 在现有受监督的 JavaScriptCore 助手内加入单次计时器队列。只在宿主为前台调用显式授予 runtime.short-timers 时注入 setTimeout 与 clearTimeout。每次调用最多登记 32 个计时器，单个最多 2 秒，总窗口 2.5 秒。队列在命令完成、失败或助手终止时一起结束。
+- 保持无界面结果的现有提交规则。结果仍需经过宿主当前代次和授权检查，计时器不新增桌面操作接口。验证使用首方合成硬币流程和已编译的实际助手，覆盖延迟顺序、清除、完成后不回调、缺少授权、超限与丢失进程所有权后的静默退出。
+- 生产审核清单未授予该权限。无界面 Toast 目前仍在命令成功后合并为最终提示。实时 Toast、Dice and Coin 真实源码构建与准入，以及 Random Date Generator 的原生详情操作仍待后续。普通旧命令不会得到计时器。尚未做签名安装版或旧运行助手收据升级验收。
