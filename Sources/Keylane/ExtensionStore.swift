@@ -413,6 +413,8 @@ final class ExtensionStoreController: ObservableObject {
                     alert.messageText = "更新“" + receipt.manifest.title + "”的命令？"
                     alert.informativeText = slug == "json-format"
                         ? "加入此版本新增审核的 JSON 格式化命令。默认复制结果，可在命令设置中开启自动粘贴。原命令、设置和已保存的文本保留。"
+                        : slug == "dice-and-coin"
+                        ? "新增自定义骰子。安装后默认关闭，可在扩展设置逐条启用并填写整数范围。原有抛硬币和六面骰不变。"
                         : "加入当前版本新增审核的命令。历史页可读取、复制、删除或清空此扩展自己的历史。原命令、设置和历史保留。"
                     alert.addButton(withTitle: "更新")
                     alert.addButton(withTitle: "取消")

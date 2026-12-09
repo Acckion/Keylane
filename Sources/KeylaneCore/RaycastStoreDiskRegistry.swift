@@ -94,7 +94,7 @@ public actor RaycastStoreDiskRegistry {
         func allows(_ command: RaycastExtensionManifest.Command) throws -> Bool {
             guard command.disabledByDefault else { return true }
             return try enabledDefaultOffCommands?.contains(command.id) == true
-                && MacOSReviewedChangeCase.permitsOptIn(command, source: source)
+                && MacOSReviewedDefaultOffCommand.permitsOptIn(command, source: source)
         }
 
         var aiRequestAuthorizations: [String: RaycastStoreInstallation.AIRequestAuthorization]? = nil
@@ -329,7 +329,7 @@ public actor RaycastStoreDiskRegistry {
         }
         if let ids = record.enabledDefaultOffCommands {
             let source = try record.source
-            let permitted = description.manifest.commands.filter { MacOSReviewedChangeCase.permitsOptIn($0, source: source) }
+            let permitted = description.manifest.commands.filter { MacOSReviewedDefaultOffCommand.permitsOptIn($0, source: source) }
             guard record.phase != .prepared, ids.isSubset(of: Set(permitted.map(\.id))) else { throw Failure.capability }
         }
         _ = try preferenceValues(record, manifest: description.manifest)
@@ -832,7 +832,7 @@ public actor RaycastStoreDiskRegistry {
             guard anchor != nil, record.phase == .active, record.enabled else { throw Failure.inactive }
             let source = try record.source
             guard let command = try verified(record).manifest.commands.first(where: { $0.id == commandChange.id }),
-                  MacOSReviewedChangeCase.permitsOptIn(command, source: source) else { throw Failure.identity }
+                  MacOSReviewedDefaultOffCommand.permitsOptIn(command, source: source) else { throw Failure.identity }
             var ids = nextEnabledCommands ?? []
             guard ids.contains(command.id) != commandChange.enabled else { return try receipt(record) }
             if commandChange.enabled { ids.insert(command.id) } else { ids.remove(command.id) }

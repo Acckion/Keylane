@@ -506,6 +506,10 @@ package enum MacOSReviewedRaycastCommand {
         }
         let reviewedNames = Set(reviewedIDs.compactMap { $0.split(separator: "/").last.map(String.init) })
         var selectedCommands = commands.filter { ($0["name"] as? String).map(reviewedNames.contains) == true }
+        if entry.slug == MacOSReviewedBatch18.dice {
+            guard try MacOSReviewedBatch18.snapshot(for: source).files.first(where: { $0.path == "package.json" })?.verifies(data) == true
+            else { throw RaycastStoreArtifactSeal.Failure.integrity }
+        }
         if entry.slug == MacOSReviewedChangeCase.slug {
             guard try MacOSReviewedChangeCase.snapshot(for: source).files.first(where: { $0.path == "package.json" })?.verifies(data) == true
             else { throw RaycastStoreArtifactSeal.Failure.integrity }
@@ -562,6 +566,7 @@ package enum MacOSReviewedRaycastCommand {
               verified.commands.allSatisfy({ command in
                   guard let review = reviewedByID[command.id], review.mode == command.mode else { return false }
                   if review.slug == MacOSReviewedChangeCase.slug { return MacOSReviewedChangeCase.supports(command) }
+                  if review.commandID == MacOSReviewedCustomDice.commandID { return MacOSReviewedCustomDice.supports(command) }
                   if let generator = MacOSReviewedIdentifierGeneration.command(command.id) {
                       let contract = generator.arguments
                       return command.arguments.map(\.name) == contract.names &&

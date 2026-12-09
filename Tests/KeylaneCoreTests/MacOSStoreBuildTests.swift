@@ -90,6 +90,8 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
             ]),
             ("yonbergman/dice-and-coin", batch18And19Revision, "1.104.25", [
                 (["toss-coin", "throw-dice"], .noView, ["feedback.toast", "feedback.toast.live", "runtime.short-timers"]),
+                (["throw-custom-dice"], .noView, ["preferences.read", "command.metadata", "feedback.toast",
+                                                 "feedback.toast.live", "runtime.short-timers"]),
             ]),
             ("yasinozmeen/random-date-generator", batch18And19Revision, "1.104.25", [
                 (["generate"], .view, ["view.render", "preferences.read", "clipboard.write", "preferences.open"]),
@@ -872,7 +874,7 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
 
 extension MacOSStoreBuildTests {
     func testBatch18StoreAdmitsOnlyPinnedDiceAndDateCommands() throws {
-        for (slug, names) in [(MacOSReviewedBatch18.dice, Set(["toss-coin", "throw-dice"])),
+        for (slug, names) in [(MacOSReviewedBatch18.dice, Set(["toss-coin", "throw-dice", "throw-custom-dice"])),
                               (MacOSReviewedBatch18.dates, Set(["generate"]))] {
             let revision = MacOSReviewedBatch18.revision
             let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: revision, slugs: [slug]))

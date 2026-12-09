@@ -71,7 +71,7 @@ import Foundation
         let grants = Dictionary(uniqueKeysWithValues: MacOSReviewedRaycastCommand.commands(for: source).map { ($0.commandID, $0.capabilities) })
         let expected: Set<String>
         switch slug {
-        case MacOSReviewedBatch18.dice: expected = ["toss-coin", "throw-dice"]
+        case MacOSReviewedBatch18.dice: expected = ["toss-coin", "throw-dice", "throw-custom-dice"]
         case MacOSReviewedBatch19.base64:
             expected = ["encode", "decode"]
             precondition(staging.archives.map(\.name) == ["js-base64"])
@@ -214,7 +214,7 @@ import Foundation
             try predecessor.initializeNewRegistry(observedRegistryDigest: nil)
             registryAnchor = predecessor
         } else {
-            registryAnchor = anchor ?? (slug == MacOSReviewedJSONFormat.slug ? Anchor() : nil)
+            registryAnchor = anchor ?? ([MacOSReviewedJSONFormat.slug, MacOSReviewedBatch18.dice].contains(slug) ? Anchor() : nil)
         }
         let registry = try RaycastStoreDiskRegistry(root: registryRoot, trust: Trust(seal: seal), anchor: registryAnchor)
         let installed: RaycastStoreInstallation
@@ -304,6 +304,62 @@ import Foundation
                 fatalError("Old JSON command generation ran")
             } catch RaycastStoreDiskRegistry.Failure.stale {}
             print("PASS JSON Format same-version update from \(previousCommands.count) commands preserves storage and preferences")
+        } else if slug == MacOSReviewedBatch18.dice {
+            let custom = manifest.commands.first { $0.id == MacOSReviewedCustomDice.commandID }!
+            let oldCommands = manifest.commands.filter { $0.id != custom.id }
+            let oldArtifact = try build(manifest.selectingStoreEntries(Set(oldCommands.map(\.entry))))
+            let oldGrants = grants.filter { $0.key != custom.id }
+            let old = try seal.issue(source: source, installationID: id, project: project, built: units(oldArtifact),
+                capabilities: Set(oldGrants.values.flatMap { $0 }), commandCapabilities: oldGrants, buildArtifact: oldArtifact,
+                sign: { try key.signature(for: $0) })
+            let original = try await registry.activate(registry.prepare(bytes: old.bytes, expectedDigest: old.digest,
+                source: source, grantedCapabilities: old.capabilities, installationID: id))
+            precondition(MacOSReviewedStoreUpdates.additions(original) == [custom.id])
+            let candidate = try await registry.replaceUpdateCandidate(nil, replacing: original, bytes: sealed.bytes,
+                expectedDigest: sealed.digest, source: source, grantedCapabilities: capabilities)
+            let upgraded = try await registry.activate(candidate)
+            precondition(upgraded.id == original.id && upgraded.generation > original.generation)
+            precondition(upgraded.canOptIn(custom) && !upgraded.allowsCommand(custom))
+            precondition(oldCommands.allSatisfy { upgraded.allowsCommand($0) })
+            do {
+                try await registry.validate(installationID: id, generation: upgraded.generation, commandID: custom.id, capabilities: [])
+                fatalError("Default-off dice command ran")
+            } catch RaycastStoreDiskRegistry.Failure.inactive {}
+            let enabled = try await registry.setDefaultOffCommand(upgraded, commandID: custom.id, enabled: true)
+            precondition(enabled.allowsCommand(custom))
+            let minKey = RaycastStorePreferenceKey(scope: .command(custom.id), name: "min")
+            let maxKey = RaycastStorePreferenceKey(scope: .command(custom.id), name: "max")
+            let before = try await registry.load(installationID: id, generation: enabled.generation)
+            let defaults = try MacOSExtensionRunAdmission.launchContext(commandID: custom.id, trusted: trusted, snapshot: before)
+            let defaultValues = defaults.ordinaryPreferences.compactMapValues {
+                if case .text(let value) = $0 { return value }
+                return nil
+            } as [String: String]
+            precondition(defaultValues == ["min": "1", "max": "6"])
+            var changes = RaycastStorePreferenceChanges()
+            changes.values[minKey] = .set(.string("-3"))
+            changes.values[maxKey] = .set(.string("9"))
+            try await registry.save(installationID: id, generation: enabled.generation, changes: changes)
+            let reopened = try RaycastStoreDiskRegistry(root: registryRoot, trust: Trust(seal: seal), anchor: registryAnchor)
+            let restored = try await reopened.installations()[0]
+            let preferences = try await reopened.load(installationID: id, generation: restored.generation)
+            let context = try MacOSExtensionRunAdmission.launchContext(commandID: custom.id, trusted: trusted, snapshot: preferences)
+            let savedValues = context.ordinaryPreferences.compactMapValues {
+                if case .text(let value) = $0 { return value }
+                return nil
+            } as [String: String]
+            precondition(restored.allowsCommand(custom) && savedValues == ["min": "-3", "max": "9"])
+            let launch = try await reopened.validate(installationID: id, generation: restored.generation,
+                commandID: custom.id, capabilities: grants[custom.id]!)
+            let opened = try seal.open(launch, installation: restored, commandID: custom.id)
+            try opened.bytes.write(to: output.appendingPathComponent(custom.name + ".js"))
+            installed = try await reopened.setDefaultOffCommand(restored, commandID: custom.id, enabled: false)
+            precondition(!installed.allowsCommand(custom) && oldCommands.allSatisfy { installed.allowsCommand($0) })
+            do {
+                try await reopened.validate(installationID: id, generation: restored.generation, commandID: custom.id, capabilities: [])
+                fatalError("Old custom dice generation ran after disable")
+            } catch RaycastStoreDiskRegistry.Failure.stale {}
+            print("PASS Dice & Coin: 2→3 same-version update, default off, preferences, reopen, and stale-generation rejection")
         } else {
             let candidate = try await registry.prepare(bytes: sealed.bytes, expectedDigest: sealed.digest, source: source,
                 grantedCapabilities: capabilities, installationID: id)
@@ -381,7 +437,7 @@ import Foundation
             activeRegistry = registry
             activeSeal = seal
         }
-        for command in installed.manifest.commands {
+        for command in installed.manifest.commands where installed.allowsCommand(command) {
             let launch = try await activeRegistry.validate(installationID: installed.id, generation: installed.generation,
                 commandID: command.id, capabilities: grants[command.id]!)
             let opened = try activeSeal.open(launch, installation: installed, commandID: command.id)

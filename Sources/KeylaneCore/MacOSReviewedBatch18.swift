@@ -14,6 +14,7 @@ enum MacOSReviewedBatch18 {
                   capabilities: [MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.liveToast,
                                  MacOSNoViewCapabilities.timers])
         } + [
+            MacOSReviewedCustomDice.entry,
             .init(mode: .view, slug: dates, revision: revision, apiVersion: sdk,
                   commandID: dateCommandID, argument: nil,
                   capabilities: [MacOSReviewedViewSession.capability, MacOSNoViewCapabilities.preferences,

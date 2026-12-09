@@ -9,6 +9,11 @@ package enum MacOSReviewedStoreUpdates {
         if source.slug == MacOSReviewedIdentifierGeneration.slug, source.revision == MacOSReviewedIdentifierGeneration.revision {
             return MacOSReviewedRaycastCommand.commands(for: source).filter { !installed.contains($0.commandID) }.map(\.commandID)
         }
+        if source.slug == MacOSReviewedBatch18.dice, source.revision == MacOSReviewedBatch18.revision {
+            let prefix = "extension:raycast:yonbergman/dice-and-coin/"
+            guard installed == [prefix + "toss-coin", prefix + "throw-dice"] else { return [] }
+            return [MacOSReviewedCustomDice.commandID]
+        }
         if source.slug == MacOSReviewedJSONFormat.slug, source.revision == MacOSReviewedJSONFormat.revision {
             let form = MacOSReviewedJSONFormat.entry.commandID
             let clipboard = MacOSReviewedJSONFormat.clipboard.commandID

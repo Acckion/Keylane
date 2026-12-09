@@ -119,7 +119,7 @@ package final class MacOSExtensionRunAdmission: Sendable {
                 }) == true
         }
         guard command.mode == .noView, command.arguments.isEmpty || MacOSReviewedRaycastCommand.entry(forCommandID: command.id)?.argument != nil,
-              (!command.disabledByDefault || MacOSReviewedChangeCase.supports(command)),
+              (!command.disabledByDefault || MacOSReviewedDefaultOffCommand.supports(command)),
               capabilities.isSubset(of: MacOSNoViewCapabilities.supported),
               let schema = try? RaycastStorePreferenceSchema(manifest: manifest, commandID: command.id) else { return false }
         return schema.entries.isEmpty || (capabilities.contains(MacOSNoViewCapabilities.preferences)

@@ -77,11 +77,11 @@ public struct RaycastStoreInstallation: Sendable {
 
     package func allowsCommand(_ command: RaycastExtensionManifest.Command) -> Bool {
         enabled && (!command.disabledByDefault ||
-            (MacOSReviewedChangeCase.permitsOptIn(command, source: source) && enabledDefaultOffCommands.contains(command.id)))
+            (MacOSReviewedDefaultOffCommand.permitsOptIn(command, source: source) && enabledDefaultOffCommands.contains(command.id)))
     }
 
     package func canOptIn(_ command: RaycastExtensionManifest.Command) -> Bool {
-        MacOSReviewedChangeCase.permitsOptIn(command, source: source)
+        MacOSReviewedDefaultOffCommand.permitsOptIn(command, source: source)
     }
     package let reviewedAICommands: Set<String>
     package let aiRequestAuthorizations: [String: AIRequestAuthorization]
