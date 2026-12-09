@@ -149,7 +149,7 @@ enum SystemActionsModule {
             subtitle: chinese ? "管理系统操作和直达 macOS 系统设置的命令。" : "Manage system actions and shortcuts to macOS settings.",
             order: 128, items: [actionsItem, settingsItem], trailingToolbar: {
                 AnyView(SettingsToolbarSearch(title: chinese ? "搜索系统命令" : "Search System Commands", selection: search))
-            }, content: { [weak model] in
+            }, commandRevealSearch: search, content: { [weak model] in
                 guard let model else { return AnyView(EmptyView()) }
                 return AnyView(SystemCommandPreferences(model: model, commands: commands, actionsItem: actionsItem,
                                                         settingsItem: settingsItem, search: search))

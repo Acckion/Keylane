@@ -12,7 +12,7 @@ enum DownloadsModule {
         let permission = PermissionFeature("downloads.optIn", authorization: .init(
             check: { controller.authorized },
             request: { controller.chooseFolder($0) },
-            guidance: "启用时选择下载文件夹，授权成功后才会开始读取。"), observeImmediately: false)
+            guidance: "启用时选择下载文件夹，授权成功后才会开始读取。", reuseForSearch: true), observeImmediately: false)
         var changes: AnyCancellable?
         let commands: [LauncherModule.Command] = [
             .init(declaration: .init(id: commandID, title: "下载", detail: "搜索、预览和管理下载文件", symbol: "arrow.down.circle",

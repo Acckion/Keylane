@@ -39,7 +39,7 @@ struct CustomAICommandSettings: View {
                 }
             }
             if !library.commands.isEmpty {
-                CommandSettingsList(items: library.commands, id: \.id, showsColumns: true) { command in
+                CommandSettingsList(items: library.commands, id: \.id, showsColumns: true, revealCommandID: \.commandID) { command in
                     command.settingsEntry(model: model, edit: { editing = command }, menu: [
                         .init(title: "复制为新命令…", perform: {
                             var copy = command

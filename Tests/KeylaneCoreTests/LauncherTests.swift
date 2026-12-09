@@ -84,6 +84,58 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(selection.id, inserted)
     }
 
+    func testPendingReturnRespectsSelectionWhileCurrentQueryIsRefreshed() {
+        let first = CommandID(rawValue: "first")
+        let picked = CommandID(rawValue: "picked")
+        let next = CommandID(rawValue: "next")
+        var selection = LauncherResultSelection()
+        var selectionQuery = "initial"
+        func target(_ results: [CommandID], current: Bool = true) -> CommandID? {
+            selection.selectPendingReturnTarget(in: results, query: current ? selectionQuery : "new",
+                                                selectionQuery: &selectionQuery, identifiedBy: \.self,
+                                                canActivate: { _ in true })
+        }
+
+        XCTAssertNil(target([]))
+        XCTAssertEqual(target([first, picked]), first)
+        selection.id = picked
+        XCTAssertEqual(target([next, first, picked]), picked)
+        XCTAssertNil(target([next, first]))
+        XCTAssertEqual(selection.id, picked)
+        XCTAssertEqual(target([next, picked], current: false), next)
+        XCTAssertNil(target([], current: false))
+    }
+
+    func testPendingColorReturnBindsMenuSelectionBeforeActivation() throws {
+        let old = CommandID(rawValue: "old")
+        let calculator = CommandID(rawValue: "calculator")
+        let rows = [calculator, old]
+        var selection = LauncherResultSelection(id: old)
+        var selectionQuery = "previous"
+        let query = "#ff0000"
+        func activate(_ results: [CommandID], allowed: Bool = true) -> CommandID? {
+            selection.selectPendingReturnTarget(in: results, query: query, selectionQuery: &selectionQuery,
+                                                identifiedBy: \.self, canActivate: { _ in allowed })
+        }
+        XCTAssertNil(activate(rows, allowed: false))
+        XCTAssertEqual(selectionQuery, "previous")
+        XCTAssertEqual(selection.id, old)
+
+        XCTAssertEqual(activate(rows), calculator)
+        XCTAssertEqual(selectionQuery, query)
+        XCTAssertEqual(rows[try XCTUnwrap(selection.index(in: rows, identifiedBy: \.self))], calculator)
+        let formats = try XCTUnwrap(CalculatorColor(selectionQuery)).formats
+        XCTAssertEqual(formats.first(where: { $0.title == "Hex" })?.text.lowercased(), "#ff0000")
+        XCTAssertTrue(formats.contains { $0.title == "RGBA" })
+        selection.selectDefault(old)
+        XCTAssertEqual(selection.id, calculator)
+
+        selection.id = old
+        XCTAssertNil(activate([calculator]))
+        XCTAssertNil(selection.index(in: [calculator], identifiedBy: \.self))
+        XCTAssertEqual(selection.id, old)
+    }
+
     func testEscapeBehaviorDependsOnPageAndPreference() {
         let detail = PageID(rawValue: "release-note-detail")
         XCTAssertTrue(LauncherEscapeBehavior.backOrClose.returnsToParent(from: detail))

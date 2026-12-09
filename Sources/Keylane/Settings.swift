@@ -86,12 +86,23 @@ struct SettingsView: View {
             dismissToolbarMenu()
             if history[historyIndex] != page { history = Array(history.prefix(historyIndex + 1)); history.append(page); historyIndex = history.count - 1 }
             if state.page != page { state.select(page) }
+            if let command = target?.command, command.page != page { target = nil }
         }
         .onChange(of: state.page) { _, page in
             guard selected != page else { return }
             selected = page
             query = ""
-            target = nil
+            if target?.command?.page != page { target = nil }
+        }
+        .onChange(of: state.commandReveal, initial: true) { _, request in
+            guard let request, let command = request.command else {
+                if target?.command != nil { target = nil }
+                return
+            }
+            selected = command.page
+            query = ""
+            searchSelection = nil
+            target = request
         }
         .onChange(of: toolbarMenuEnabled) { _, enabled in
             if !enabled { dismissToolbarMenu() }
@@ -117,7 +128,8 @@ struct SettingsView: View {
     private func dismissToolbarMenu() { toolbarMenuOpen = false }
 
     private var detailPage: some View {
-        SettingsPageContainer(pageID: selected, title: page?.title ?? "设置", symbol: page?.symbol ?? "gearshape", subtitle: page?.subtitle ?? "", target: target, showsHeader: showsPageHeader, centeredHeader: page?.centeredHeader == true, headerScrolledAway: $headerScrolledAway) {
+        SettingsPageContainer(pageID: selected, title: page?.title ?? "设置", symbol: page?.symbol ?? "gearshape", subtitle: page?.subtitle ?? "", target: target?.command.map { $0.page == selected } == false ? nil : target, showsHeader: showsPageHeader, centeredHeader: page?.centeredHeader == true,
+                              headerScrolledAway: $headerScrolledAway, commandFallback: state.commandSettingsFallback) {
             let owner = page?.parentID ?? selected
             let activation = state.titlebar(for: owner)
             if let page, let activation, activation.permissionStatus != nil {
