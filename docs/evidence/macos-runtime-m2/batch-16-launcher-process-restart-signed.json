@@ -1,0 +1,14 @@
+{
+  "fixtureOnly": true,
+  "scope": "Menu and form recovery across two signed host processes",
+  "cases": {
+    "seed": true,
+    "open": true,
+    "neverActivated": true,
+    "activated": true,
+    "disabled": true,
+    "formSaved": true,
+    "formIndependent": true
+  },
+  "gate": "incomplete"
+}

@@ -39,6 +39,18 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         public let commandID: String
         public let artifact: RaycastStoreDiskRegistry.LaunchArtifact
         let registry: RaycastStoreDiskRegistry
+        let arguments: [String: String]
+        let input: MacOSReviewedCommandLifecycle.Input
+
+        init(installation: RaycastStoreInstallation, commandID: String, artifact: RaycastStoreDiskRegistry.LaunchArtifact,
+             registry: RaycastStoreDiskRegistry, arguments: [String: String] = [:], input: MacOSReviewedCommandLifecycle.Input = .init()) {
+            self.installation = installation
+            self.commandID = commandID
+            self.artifact = artifact
+            self.registry = registry
+            self.arguments = arguments
+            self.input = input
+        }
     }
 
     private let registry: RaycastStoreDiskRegistry
@@ -52,14 +64,15 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
     }
 
     package init(root: URL, service: any RaycastStoreInstallationService, anchor: any RaycastStoreRegistryAnchor,
-                 requiresExistingRoot: Bool) throws {
+                 requiresExistingRoot: Bool, preferenceVault: MacOSReviewedPreferenceVault? = nil) throws {
         self.service = service
         registry = try RaycastStoreDiskRegistry(root: root, trust: service, anchor: anchor,
-                                              requiresExistingRoot: requiresExistingRoot)
+                                              requiresExistingRoot: requiresExistingRoot, preferenceVault: preferenceVault)
         validateSource = { _ in }
         acquireProject = { source, versions in
             let catalog = RaycastPublicCatalog()
-            let package = try await catalog.prepareSource(source)
+            let allowsToolOnly = (service as? MacOSStoreBuildInstallationService)?.allowsToolOnlySource(source) == true
+            let package = try await catalog.prepareSource(source, allowsToolOnly: allowsToolOnly)
             return try await catalog.prepareBuildProject(package, supportedRuntimeAPIVersions: versions, target: service.buildTarget)
         }
     }
@@ -75,6 +88,9 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         self.acquireProject = acquireProject
     }
 
+    package func migrateSDKQualifications() async throws {
+        _ = try await registry.migrateSDKQualifications()
+    }
     package func verifyExistingProtectedRegistry() async throws {
         try await registry.verifyExistingProtectedRegistry()
     }
@@ -105,7 +121,6 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
             previousStage = nil
             if let recovered = try await registry.recoverUpdateCandidate(for: source, replacing: expected) { return recovered }
             previousCandidate = try await registry.updateCandidate(replacing: expected)
-            if let previousCandidate, previousCandidate.source == source { return previousCandidate }
         } else {
             previousCandidate = nil
             previousStage = try await registry.initialStage(for: source.slug)
@@ -164,6 +179,53 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         try await registry.save(installationID: installationID, generation: generation, changes: changes)
     }
 
+    package func setAIRequestAuthorization(_ installation: RaycastStoreInstallation, commandID: String,
+                                           connectionID: UUID?, modelSelector: String? = nil) async throws -> RaycastStoreInstallation {
+        guard service is MacOSStoreBuildInstallationService else { throw RaycastStoreInstaller.Failure.unavailable }
+        return try await registry.setAIRequestAuthorization(installation: installation, commandID: commandID,
+                                                            connectionID: connectionID, modelSelector: modelSelector)
+    }
+
+    package func isAIRequestCurrent(_ installation: RaycastStoreInstallation, commandID: String,
+                                    authorization: RaycastStoreInstallation.AIRequestAuthorization) async -> Bool {
+        (try? await registry.validateAIRequestAuthorization(installation: installation, commandID: commandID,
+                                                             authorization: authorization)) != nil
+    }
+
+    package func setToolAuthorization(_ installation: RaycastStoreInstallation, name: String,
+                                     granted: Bool) async throws -> RaycastStoreInstallation {
+        guard let service = service as? MacOSStoreBuildInstallationService else { throw RaycastStoreInstaller.Failure.unavailable }
+        let (receipt, revoked) = try await registry.setToolAuthorization(installationID: installation.id, generation: installation.generation,
+                                                                     name: name, granted: granted)
+        if let revoked { await service.revokeTool(installationID: installation.id, authorization: revoked) }
+        return receipt
+    }
+
+    package func isToolCurrent(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool) async -> Bool {
+        guard let authorization = tool.authorization else { return false }
+        return (try? await registry.validateToolAuthorization(installationID: installation.id, generation: installation.generation,
+                                                              name: tool.name, authorization: authorization)) != nil
+    }
+
+    package func runTool(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
+                         call: AIToolCall, approvedPrompt: String? = nil,
+                         generate: (@Sendable () async throws -> String)? = nil) async throws -> AIToolResult {
+        guard let service = service as? MacOSStoreBuildInstallationService else { throw AIToolContractError.unavailable }
+        return try await service.runTool(installation, tool: tool, call: call, registry: registry, approvedPrompt: approvedPrompt, generate: generate)
+    }
+
+    package func prepareToolAI(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
+                               call: AIToolCall) async throws -> String {
+        guard let service = service as? MacOSStoreBuildInstallationService else { throw AIToolContractError.unavailable }
+        return try await service.prepareToolAI(installation, tool: tool, call: call, registry: registry)
+    }
+
+    package func toolConfirmation(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
+                                  call: AIToolCall) async throws -> String? {
+        guard let service = service as? MacOSStoreBuildInstallationService else { throw AIToolContractError.unavailable }
+        return try await service.toolConfirmation(installation, tool: tool, call: call, registry: registry)
+    }
+
     public func setEnabled(installationID: UUID, enabled: Bool) async throws -> RaycastStoreInstallation {
         let receipt = try await installation(id: installationID)
         return try await registry.setEnabled(installationID: installationID, expectedGeneration: receipt.generation, enabled: enabled)
@@ -187,6 +249,16 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         let context = try await runContext(installationID: installationID, commandID: commandID)
         try Task.checkCancellation()
         try await service.runCurrent(context)
+    }
+
+    /// Invoke the generation represented by the Launcher declaration. An update
+    /// must never turn a shortcut for an old declaration into a different run.
+    package func launch(_ installation: RaycastStoreInstallation, commandID: String, arguments: [String: String] = [:],
+                        input: MacOSReviewedCommandLifecycle.Input = .init()) async throws {
+        let artifact = try await registry.validate(installationID: installation.id, generation: installation.generation,
+                                                   commandID: commandID, capabilities: [])
+        try Task.checkCancellation()
+        try await service.runCurrent(.init(installation: installation, commandID: commandID, artifact: artifact, registry: registry, arguments: arguments, input: input))
     }
 
     private func installation(id: UUID) async throws -> RaycastStoreInstallation {

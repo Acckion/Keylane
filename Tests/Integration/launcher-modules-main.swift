@@ -362,10 +362,11 @@ print("PASS explicit dictionary result outranks matching commands")
 let permissionSuite = "org.keylane.permission-activation-test." + UUID().uuidString
 let permissionDefaults = UserDefaults(suiteName: permissionSuite)!
 defer { permissionDefaults.removePersistentDomain(forName: permissionSuite) }
+var passiveChecks = 0
 var systemGrant = false
 var requests = 0
 var permissionResponse: ((Bool) -> Void)?
-let permission = PermissionFeature("enabled", authorization: .init(check: { systemGrant }, request: {
+let permission = PermissionFeature("enabled", authorization: .init(check: { passiveChecks += 1; return systemGrant }, request: {
     requests += 1
     permissionResponse = $0
 }, guidance: "Fixture permission"), defaults: permissionDefaults)
@@ -404,9 +405,54 @@ permissionResponse?(true)
 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 precondition(permission.enabled && requests == 2 && opened == 1)
 precondition(gated.candidates(for: permissionInput).map(\.commandID) == [gatedID])
+// A static command and a dynamic group share an OS permission.
+let sharedIDs = (0..<64).map { CommandID(rawValue: "shared-access:\($0)") }
+let sharedPermissionCatalog = try LauncherModuleRegistry(modules: [
+    .init(id: .init(rawValue: "fixture.shared-access"), commands: [
+        .init(declaration: .init(id: gatedID, title: "Static", detail: "", symbol: "lock", keywords: []),
+              permission: permission, execute: { _ in })
+    ], providers: [.init(namespace: .prefix("shared-access:"), entries: { _ in
+        sharedIDs.map { Entry(id: $0.rawValue, commandID: $0, name: "Dynamic", detail: "", symbol: "lock") }
+    }, resolve: { _, _ in nil }, permission: { _ in permission })])
+])
+let checksBefore = passiveChecks
+precondition(sharedPermissionCatalog.candidates(for: permissionInput).map(\.commandID) == [gatedID] + sharedIDs)
+precondition(passiveChecks - checksBefore == 1)
 systemGrant = false
+let revokedChecks = passiveChecks
+precondition(sharedPermissionCatalog.candidates(for: permissionInput).isEmpty && passiveChecks - revokedChecks == 1)
+precondition(sharedPermissionCatalog.resolve(gatedID, origin: .search, navigate: { _ in }) == nil)
+print("PASS shared permission: 65 candidate rows, one passive check per enumeration, immediate revocation at execution")
 permission.recheck()
 precondition(gated.resolve(gatedID, origin: .shortcut, navigate: { _ in }) == nil && !permission.enabled)
+// Reuse only the presentation result. A revoked authorization must still stop selection/hotkeys immediately.
+let expensiveKey = "expensive-scope"
+permissionDefaults.set(true, forKey: expensiveKey)
+var liveGrant = true
+var scopeChecks = 0
+let costly = PermissionFeature(expensiveKey, authorization: .init(check: { scopeChecks += 1; return liveGrant },
+    request: { $0(false) }, guidance: "fixture", reuseForSearch: true), defaults: permissionDefaults, observeImmediately: false)
+precondition(costly.availableForSearch(at: 1) && costly.availableForSearch(at: 5.9) && scopeChecks == 1)
+precondition(costly.availableForSearch(at: 6) && scopeChecks == 2)
+let item = CommandID(rawValue: "scope-probe-command")
+var ranScopeCommand = false
+let scopeRegistry = try LauncherModuleRegistry(modules: [.init(id: .init(rawValue: "scope-probe"), commands: [
+    .init(declaration: .init(id: item, title: "Scope", detail: "", symbol: "folder", keywords: []),
+          permission: costly, execute: { _ in ranScopeCommand = true })
+])], preferences: permissionDefaults)
+precondition(scopeRegistry.candidates(for: permissionInput).count == 1)
+let enumerated = scopeChecks
+precondition(scopeRegistry.candidates(for: emptyPermissionInput).count == 1 && scopeChecks == enumerated)
+liveGrant = false
+precondition(!scopeRegistry.invoke(item, origin: .shortcut, navigate: { _ in }) && !ranScopeCommand)
+precondition(scopeRegistry.candidates(for: permissionInput).isEmpty)
+liveGrant = true
+costly.activate { precondition($0) }
+precondition(scopeRegistry.candidates(for: permissionInput).count == 1)
+costly.stopObserving()
+liveGrant = false
+precondition(scopeRegistry.candidates(for: permissionInput).isEmpty)
+print("PASS display permission reuse, expiry, revocation before invoke, and lifecycle reset")
 print("PASS disabled permission commands hidden; authorization and revocation update availability")
 
 let registeredModuleID = ModuleID(rawValue: "fixture.registered")
@@ -989,6 +1035,129 @@ precondition(performanceSearch.results(for: newRankingInput, registry: performan
 precondition(performanceSearch.diagnostics.scored == 2000)
 print("PASS global invalidation and query changes discard scoped scores")
 
+// Drive the same asynchronous entry point as the visible launcher with interleaved edits.
+let displaySearch = LauncherCommandSearch()
+var displayed = 0
+let beforeDisplay = ProcessInfo.processInfo.systemUptime
+precondition(displaySearch.displayResults(for: performanceInput, registry: performanceRegistry) {
+    preconditionFailure("Obsolete query published after clearing")
+}.isEmpty)
+let emptyInput = LauncherCommandSearch.Input(query: "", page: .root, aliases: [:], favorites: [], usage: [:])
+_ = displaySearch.displayResults(for: emptyInput, registry: performanceRegistry) {
+    preconditionFailure("Cleared query published after retyping")
+}
+let previewSearch = LauncherCommandSearch()
+let suggestions = previewSearch.results(for: emptyInput, registry: performanceRegistry)
+precondition(previewSearch.suggestions.map(\.id) == Array(suggestions.prefix(5)).map(\.id))
+precondition(previewSearch.displayResults(for: newRankingInput, registry: performanceRegistry) { }.isEmpty)
+precondition(!previewSearch.suggestions.isEmpty && previewSearch.isPending)
+precondition(previewSearch.results(for: newRankingInput, registry: performanceRegistry).isEmpty)
+previewSearch.invalidate(module: fileOwner)
+precondition(!previewSearch.suggestions.isEmpty)
+previewSearch.invalidate(module: appOwner)
+precondition(previewSearch.suggestions.isEmpty)
+_ = previewSearch.results(for: emptyInput, registry: performanceRegistry)
+previewSearch.discardSuggestions()
+precondition(previewSearch.suggestions.isEmpty)
+_ = previewSearch.results(for: emptyInput, registry: performanceRegistry)
+precondition(!previewSearch.suggestions.isEmpty)
+print("PASS warm suggestions stay out of live results and respect module invalidation and reopening")
+// Only rows actually returned for display survive a pending edit; synchronous Return is independent.
+let continuity = LauncherCommandSearch()
+_ = continuity.results(for: performanceInput, registry: performanceRegistry)
+let originalDisplay = continuity.displayResults(for: performanceInput, registry: performanceRegistry) {}
+precondition(!originalDisplay.isEmpty)
+for edit in [nextTextInput, newRankingInput, nextTextInput] {
+    precondition(continuity.displayResults(for: edit, registry: performanceRegistry) {}.isEmpty)
+    precondition(continuity.lastDisplayedMatch?.query == performanceInput.query)
+    precondition(continuity.lastDisplayedMatch?.rows.map(\.id) == originalDisplay.map(\.id))
+}
+precondition(continuity.results(for: newRankingInput, registry: performanceRegistry).isEmpty)
+_ = continuity.displayResults(for: newRankingInput, registry: performanceRegistry) {}
+precondition(continuity.lastDisplayedMatch?.rows.isEmpty == true)
+_ = continuity.displayResults(for: emptyInput, registry: performanceRegistry) {}
+precondition(continuity.lastDisplayedMatch == nil)
+continuity.cancelPending()
+print("PASS pending edits retain presented matches through retyping and backspace, clear on empty and accept final no-match")
+// Commands and files publish independently. A command-only intermediate batch must not erase visible files.
+do {
+    let search = LauncherCommandSearch()
+    var fileReady = true
+    let provider = LauncherModule.Provider(namespace: .prefix("mixed:"), entries: { _ in
+        var rows = [Entry(id: "mixed:command", commandID: .init(rawValue: "mixed:command"), name: "文件搜索命令", detail: "", symbol: "app")]
+        if fileReady { rows.append(Entry(id: "mixed:file", commandID: .init(rawValue: "mixed:file"), name: "文件搜索资料", detail: "File", symbol: "doc", rankingKind: .file)) }
+        return rows
+    }, resolve: { _,_ in nil })
+    let registry = try! LauncherModuleRegistry(modules: [.init(id: appOwner, providers: [provider])], preferences: extensionPreferences)
+    func display(_ query: String, complete: Bool) -> [Entry] {
+        var input = LauncherCommandSearch.Input(query: query, page: .root, aliases: [:], favorites: [], usage: [:])
+        input.allowsFallback = complete
+        _ = search.results(for: input, registry: registry)
+        return search.displayResults(for: input, registry: registry) {}
+    }
+    for (old, new) in [("文件", "文件搜索"), ("文件搜索", "文件")] {
+        fileReady = true
+        precondition(display(old, complete: true).count == 2)
+        fileReady = false
+        let current = display(new, complete: false)
+        precondition(!search.isPending && current.map(\.id) == ["mixed:command"])
+        var selection = LauncherResultSelection(id: .init(rawValue: "mixed:file"))
+        var selectionQuery = new
+        func pressReturn() -> String? {
+            selection.selectPendingReturnTarget(in: current, query: new, selectionQuery: &selectionQuery,
+                identifiedBy: \.commandID, canActivate: { $0.detail != "File" })?.id
+        }
+        precondition(pressReturn() == nil)
+        selection.id = .init(rawValue: "obsolete-command")
+        precondition(pressReturn() == nil)
+        selectionQuery = old
+        precondition(pressReturn() == "mixed:command" && selectionQuery == new)
+        precondition(search.lastDisplayedMatch?.rows.count == 2 && search.lastDisplayedMatch?.query == old)
+        precondition(display(new, complete: true).map(\.id) == ["mixed:command"])
+        search.invalidate(module: appOwner)
+        fileReady = true
+        let finished = display(new, complete: true)
+        selection.id = .init(rawValue: "mixed:file")
+        let file = selection.selectPendingReturnTarget(in: finished, query: new, selectionQuery: &selectionQuery,
+            identifiedBy: \.commandID, canActivate: { _ in fileReady })
+        precondition(search.lastDisplayedMatch?.query == new && file?.id == "mixed:file")
+        search.invalidate(module: appOwner)
+    }
+    print("PASS mixed file section survives typing and backspace until current file results finish")
+}
+var snapshotSeconds = 0.0
+_ = displaySearch.displayResults(for: performanceInput, registry: performanceRegistry, snapshotMeasured: {
+    precondition(Thread.isMainThread)
+    snapshotSeconds = $0
+}) { displayed += 1 }
+let submittedIn = ProcessInfo.processInfo.systemUptime - beforeDisplay
+let deadline = Date().addingTimeInterval(10)
+while displayed == 0 && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.002)) }
+precondition(displayed == 1 && !displaySearch.isPending && snapshotSeconds > 0)
+let visibleOrder = displaySearch.displayResults(for: performanceInput, registry: performanceRegistry) { preconditionFailure() }
+precondition(visibleOrder.map(\.id) == LauncherCommandSearch().results(for: performanceInput, registry: performanceRegistry).map(\.id))
+displaySearch.invalidate(module: appOwner)
+_ = displaySearch.displayResults(for: performanceInput, registry: performanceRegistry) { preconditionFailure("Invalidated module published") }
+appAvailable = false
+displaySearch.invalidate(module: appOwner)
+precondition(displaySearch.results(for: performanceInput, registry: performanceRegistry).isEmpty)
+appAvailable = true
+RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+// Queue the edit before the worker can publish back to main. A prior worker must not replace its successor.
+let overlapSearch = LauncherCommandSearch()
+var replacementReady = false
+_ = overlapSearch.displayResults(for: performanceInput, registry: performanceRegistry, snapshotMeasured: { _ in
+    DispatchQueue.main.async {
+        _ = overlapSearch.displayResults(for: nextTextInput, registry: performanceRegistry) { replacementReady = true }
+    }
+}) { preconditionFailure("In-flight obsolete result was published") }
+let overlapDeadline = Date().addingTimeInterval(10)
+while !replacementReady && Date() < overlapDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.002)) }
+precondition(replacementReady && !overlapSearch.isPending)
+precondition(overlapSearch.displayResults(for: nextTextInput, registry: performanceRegistry) { preconditionFailure() }.map(\.id)
+    == LauncherCommandSearch().results(for: nextTextInput, registry: performanceRegistry).map(\.id))
+print("PASS display ordering, cancellation, module invalidation; submit_ms=\(submittedIn * 1000) snapshot_ms=\(snapshotSeconds * 1000)")
+
 // Menu and primary invocation share one definition; refresh derives from live state.
 var actionReady = false
 var actionRuns = 0
@@ -1266,3 +1435,63 @@ do {
     precondition(bStops == bStarts)
 }
 print("PASS retiring-module stop preserves another module's transient registration revocation")
+
+// The Store retains a settings-only module for a disabled installation.
+do {
+    let registry = try LauncherModuleRegistry(modules: [], preferences: extensionPreferences)
+    let id = ModuleID(rawValue: "store:fixture")
+    let command = CommandID(rawValue: "fixture:lookup")
+    let page = LauncherSettingsPage(id: id.rawValue, title: "Lookup", symbol: "gear", subtitle: "",
+                                   order: 10000, items: [], content: { AnyView(EmptyView()) })
+    func snapshot(_ enabled: Bool, _ generation: UInt64) -> LauncherModule {
+        let declaration = LauncherCommandDeclaration(id: command, title: "Lookup", detail: "", symbol: "gear",
+                                                    keywords: [], settingsPage: page.id)
+        return .init(id: id, origin: .installedExtension, commands: enabled ? [.init(declaration: declaration)] : [],
+                     settings: [page], registration: .init(isPresent: { true }, updates: Empty().eraseToAnyPublisher(),
+                                                          isEnabled: { enabled }, generation: { generation }))
+    }
+    try registry.install(snapshot(true, 1))
+    precondition(registry.shortcutCommandGroups.flatMap(\.commands).map(\.declaration.id) == [command])
+    precondition(registry.isRegisteredCommandEnabled(command))
+    try registry.install(snapshot(false, 2))
+    precondition(registry.settingsCatalog.sidebarGroups.first?.pages.map(\.id) == [page.id])
+    precondition(registry.shortcutCommandGroups.isEmpty && !registry.invoke(command, origin: .menu) { _ in })
+    try registry.install(snapshot(true, 3))
+    precondition(registry.isRegisteredCommandEnabled(command))
+    try registry.uninstall(id)
+    precondition(registry.settingsCatalog.pages.isEmpty && registry.shortcutCommandGroups.isEmpty)
+}
+print("PASS Store settings and command directory across disable, enable and uninstall")
+
+do {
+    let install = LauncherAction(id: "store-install", title: "安装扩展", icon: "arrow.down.circle")
+    let unopened = ExtensionStoreMenu.directoryOperations([install], installed: false, artwork: nil)
+    precondition(unopened.map(\.id) == ["store-install"] && unopened[0].displayedKeys == ["⌘", "↩"])
+    let blocked = ExtensionStoreMenu.directoryOperations([], installed: false, artwork: nil)
+    precondition(blocked.count == 1 && !blocked[0].invoke())
+    let run = LauncherAction(id: "store-run-demo", title: "Demo", icon: "play", enabled: false)
+    let settings = LauncherAction(id: "store-settings", title: "配置扩展", icon: "gearshape")
+    let uninstall = LauncherAction(id: "store-uninstall", title: "卸载扩展", icon: "trash", destructive: true)
+    let installed = ExtensionStoreMenu.directoryOperations([run, settings, uninstall], installed: true, artwork: nil)
+    precondition(installed.map(\.id) == ["store-commands", "store-settings", "store-uninstall"])
+    precondition(installed[0].displayedKeys == ["⌘", "↩"] && installed[2].destructive)
+    precondition(installed[0].submenu?.items.first?.enabled == false)
+    precondition(ExtensionStoreMenu.directoryOperations([settings], installed: true, artwork: nil).map(\.id) == ["store-settings"])
+    let revision = String(repeating: "a", count: 40)
+    let source = try RaycastStoreSource(slug: "example", catalog: .init(revision: revision, slugs: ["example"]))
+    let url = URL(string: "https://www.raycast.com/fixture/example")!
+    let web = ExtensionStoreMenu.webActions(source: source, storeURL: url)
+    precondition(web.map(\.id) == ["source", "copy-url", "developer", "readme", "code", "fork", "bug", "feature"])
+    precondition(web.map(\.group) == [1, 1, 1, 1, 1, 1, 2, 2])
+    precondition(web.map { $0.displayedKeys.joined() } == ["⌘O", "⌥⌘C", "⌥⇧⌘O", "⌥⇧⌘R", "⇧⌘O", "", "⌥⌘B", "⌥⌘F"])
+    let links = StoreLinks(source: source, storeURL: url)
+    precondition(links.readme.path == "/raycast/extensions/blob/\(revision)/extensions/example/README.md")
+    precondition(links.code.path == "/raycast/extensions/tree/\(revision)/extensions/example")
+    for feature in [true, false] {
+        let query = URLComponents(url: links.issue(feature: feature)!, resolvingAgainstBaseURL: false)!.queryItems!
+        precondition(query.contains(.init(name: "extension-url", value: url.absoluteString)))
+        precondition(query.contains(.init(name: "template", value: feature ? "extension_feature_request.yml" : "extension_bug_report.yml")))
+    }
+    precondition(ExtensionStoreMenu.webActions(source: nil, storeURL: nil).allSatisfy { !$0.enabled })
+}
+print("PASS Store menu groups, shortcuts, disabled commands, Tool-only installs and pinned destinations")

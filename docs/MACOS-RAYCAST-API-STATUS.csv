@@ -1,0 +1,1008 @@
+package,interface,batch,legacy_status,macos_status,evidence_level,evidence_ref,scope_and_limits
+@raycast/api,Alert,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Alert.ActionStyle,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Alert.ActionStyle.Cancel,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Alert.ActionStyle.Default,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Alert.ActionStyle.Destructive,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,AlertActionStyle,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Color,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Color.Blue,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Color.Brown,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Color.Green,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Color.Magenta,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Color.Orange,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Color.PrimaryText,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Color.Purple,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Color.Red,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Color.SecondaryText,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Color.Yellow,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Icon,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AddPerson,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Airplane,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AirplaneFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AirplaneLanding,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AirplaneTakeoff,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Airpods,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Alarm,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AlarmRinging,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AlignCentre,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AlignLeft,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AlignRight,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AmericanFootball,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Anchor,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AppWindow,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AppWindowGrid2x2,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AppWindowGrid3x3,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AppWindowList,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AppWindowSidebarLeft,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AppWindowSidebarRight,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowClockwise,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowCounterClockwise,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowDown,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowDownCircle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowDownCircleFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowLeft,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowLeftCircle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowLeftCircleFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowNe,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowRight,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowRightCircle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowRightCircleFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowUp,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowUpCircle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowUpCircleFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowsContract,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ArrowsExpand,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.AtSymbol,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.BandAid,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.BankNote,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.BarChart,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.BarCode,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.BathTub,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Battery,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.BatteryCharging,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.BatteryDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Bell,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.BellDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Bike,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Binoculars,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Bird,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.BlankDocument,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Bluetooth,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Boat,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Bold,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Bolt,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.BoltDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Book,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Bookmark,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Box,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Brush,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Bubble,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Bug,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Building,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.BulletPoints,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.BullsEye,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.BullsEyeMissed,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Buoy,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Calculator,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Calendar,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Camera,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Car,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Cart,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Cd,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Center,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Check,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CheckCircle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CheckList,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CheckRosette,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Checkmark,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ChessPiece,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ChevronDown,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ChevronDownSmall,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ChevronLeft,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ChevronLeftSmall,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ChevronRight,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ChevronRightSmall,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ChevronUp,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ChevronUpDown,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ChevronUpSmall,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Circle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CircleDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CircleEllipsis,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CircleFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CircleProgress,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CircleProgress100,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CircleProgress25,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CircleProgress50,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CircleProgress75,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ClearFormatting,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Clipboard,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Clock,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Cloud,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CloudLightning,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CloudRain,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CloudSnow,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CloudSun,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Code,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CodeBlock,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Cog,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Coin,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Coins,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CommandSymbol,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Compass,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ComputerChip,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Contrast,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CopyClipboard,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CreditCard,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.CricketBall,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Crop,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Crown,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Crypto,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.DeleteDocument,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Desktop,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Devices,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Dna,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Document,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Dot,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Download,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Droplets,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Duplicate,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.EditShape,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Eject,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Ellipsis,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.EllipsisVertical,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Emoji,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.EmojiSad,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Envelope,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Eraser,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ExclamationMark,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Exclamationmark,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Exclamationmark2,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Exclamationmark3,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Eye,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.EyeDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.EyeDropper,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.EyeSlash,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Female,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.FilmStrip,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Filter,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Finder,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Fingerprint,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Flag,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Folder,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Footprints,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Forward,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ForwardFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.FountainTip,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.FullSignal,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.GameController,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Gauge,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Gear,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Geopin,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Germ,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Gift,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Glasses,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Globe,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Goal,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Hammer,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.HardDrive,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Hashtag,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Heading,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Headphones,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Heart,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.HeartDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Heartbeat,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Highlight,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Hourglass,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.House,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Humidity,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Image,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Important,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Info,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Italics,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Key,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Keyboard,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Layers,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Leaderboard,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Leaf,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.LevelMeter,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.LightBulb,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.LightBulbOff,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.LineChart,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Link,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.List,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Livestream,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.LivestreamDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Lock,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.LockDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.LockUnlocked,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Logout,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Lorry,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Lowercase,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.MagnifyingGlass,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Male,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Map,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Mask,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Maximize,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.MedicalSupport,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Megaphone,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.MemoryChip,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.MemoryStick,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Message,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Microphone,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.MicrophoneDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Minimize,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Minus,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.MinusCircle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.MinusCircleFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Mobile,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Monitor,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Moon,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.MoonDown,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.MoonUp,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Moonrise,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Mountain,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Mouse,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Move,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Mug,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.MugSteam,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Multiply,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Music,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Network,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.NewDocument,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.NewFolder,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number00,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number01,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number02,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number03,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number04,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number05,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number06,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number07,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number08,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number09,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number10,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number11,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number12,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number13,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number14,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number15,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number16,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number17,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number18,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number19,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number20,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number21,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number22,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number23,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number24,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number25,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number26,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number27,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number28,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number29,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number30,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number31,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number32,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number33,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number34,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number35,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number36,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number37,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number38,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number39,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number40,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number41,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number42,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number43,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number44,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number45,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number46,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number47,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number48,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number49,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number50,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number51,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number52,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number53,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number54,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number55,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number56,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number57,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number58,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number59,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number60,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number61,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number62,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number63,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number64,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number65,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number66,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number67,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number68,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number69,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number70,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number71,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number72,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number73,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number74,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number75,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number76,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number77,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number78,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number79,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number80,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number81,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number82,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number83,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number84,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number85,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number86,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number87,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number88,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number89,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number90,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number91,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number92,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number93,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number94,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number95,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number96,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number97,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number98,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Number99,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.NumberList,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Paperclip,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Paragraph,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Patch,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Pause,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.PauseFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Pencil,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Person,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.PersonCircle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.PersonLines,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Phone,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.PhoneRinging,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.PieChart,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Pill,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Pin,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.PinDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Play,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.PlayFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Plug,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Plus,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.PlusCircle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.PlusCircleFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.PlusMinusDivideMultiply,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.PlusSquare,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.PlusTopRightSquare,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Power,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Print,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.QuestionMark,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.QuestionMarkCircle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Quicklink,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.QuotationMarks,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.QuoteBlock,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Racket,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Raindrop,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.RaycastLogoNeg,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.RaycastLogoPos,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Receipt,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Redo,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.RemovePerson,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Repeat,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Replace,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ReplaceOne,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Reply,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Rewind,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.RewindFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Rocket,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Rosette,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.RotateAntiClockwise,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.RotateClockwise,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Rss,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Ruler,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SaveDocument,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Shield,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ShortParagraph,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Shuffle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Sidebar,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Signal0,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Signal1,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Signal2,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Signal3,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Snippets,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Snowflake,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SoccerBall,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Speaker,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SpeakerArrowDown,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SpeakerArrowUp,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SpeakerDown,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SpeakerHigh,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SpeakerLow,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SpeakerOff,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SpeakerOn,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SpeakerSlash,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SpeakerUp,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SpeechBubble,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SpeechBubbleActive,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SpeechBubbleImportant,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.SquareEllipsis,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.StackedBars1,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.StackedBars2,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.StackedBars3,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.StackedBars4,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Star,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.StarCircle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.StarDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Stars,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Stop,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.StopFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Stopwatch,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Store,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.StrikeThrough,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Sun,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Sunrise,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Swatch,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Switch,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Syringe,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Tack,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.TackDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Tag,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Temperature,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.TennisBall,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Terminal,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Text,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.TextCursor,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.TextDocument,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.TextInput,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.TextSelection,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ThumbsDown,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ThumbsDownFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ThumbsUp,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.ThumbsUpFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Ticket,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Torch,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Train,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Trash,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Tray,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Tree,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Trophy,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.TwoArrowsClockwise,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.TwoPeople,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Umbrella,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Underline,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Undo,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Upload,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Uppercase,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Video,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.VideoDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Wallet,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Wand,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Warning,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Waveform,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Weights,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Wifi,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.WifiDisabled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Wind,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Window,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Windsock,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.WrenchScrewdriver,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.WristWatch,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.XMarkCircle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.XMarkCircleFilled,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.XMarkCircleHalfDash,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.XMarkTopRightSquare,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.Xmark,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Icon.XmarkCircle,01,supported,已接通,签名来宾逐值验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,公共图标值；不代表每个图标已在原生界面逐一实测。
+@raycast/api,Image,01,supported,仅离线验证,签名来宾与原生离线验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:178-190,仅描述值和已支持的原生绘制路径；不推断 SVG、任意图像类型或远程资源普遍可用。
+@raycast/api,Image.Mask,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Image.Mask.Circle,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Image.Mask.RoundedRectangle,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,ImageMask,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,ImageMask.Circle,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,ImageMask.RoundedRectangle,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.Copy,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.CopyDeeplink,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.CopyName,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.CopyPath,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.Duplicate,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.Edit,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.MoveDown,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.MoveUp,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.New,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.Open,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.OpenWith,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.Pin,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.Refresh,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.Remove,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.RemoveAll,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.Save,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Keyboard.Shortcut.Common.ToggleQuickLook,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,LaunchType,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,LaunchType.Background,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,LaunchType.UserInitiated,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,PopToRootType,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,PopToRootType.Default,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,PopToRootType.Immediate,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,PopToRootType.Suspended,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Toast.Style,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Toast.Style.Animated,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Toast.Style.Failure,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,Toast.Style.Success,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,ToastStyle,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,ToastStyle.Animated,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,ToastStyle.Failure,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,ToastStyle.Success,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,environment,01,partial,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,environment.appearance,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,environment.canAccess,01,partial,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,只报告当前命令实际获取的已实现能力，不代表完整的 Raycast 权限模型。
+@raycast/api,environment.commandMode,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,environment.commandName,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,environment.entryPointMode,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,environment.entryPointName,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,environment.extensionName,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,environment.isDevelopment,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,environment.ownerOrAuthorName,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,environment.raycastVersion,01,missing,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,返回 Keylane 宿主版本，不是 Raycast 版本或能力声明。
+@raycast/api,environment.textSize,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,当前宿主字号映射，不保证上游所有值和外观语义。
+@raycast/api,environment.theme,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,randomId,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,已验证长度、字符范围、空值和错误输入；遵守受限运行器的资源上限。
+@raycast/api,specialKeys,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.arrowDown,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.arrowLeft,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.arrowRight,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.arrowUp,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.backspace,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.delete,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.deleteForward,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.end,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.enter,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.escape,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.home,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.pageDown,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.pageUp,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.return,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.space,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/api,specialKeys.tab,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/utils,DeeplinkType,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:209-222,只生成 Raycast 格式字符串；Keylane 不注册 raycast://，原生启动不计在本行。
+@raycast/utils,DeeplinkType.Extension,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:209-222,只生成 Raycast 格式字符串；Keylane 不注册 raycast://，原生启动不计在本行。
+@raycast/utils,DeeplinkType.ScriptCommand,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:209-222,只生成 Raycast 格式字符串；Keylane 不注册 raycast://，原生启动不计在本行。
+@raycast/utils,FormValidation,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/utils,FormValidation.Required,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json,枚举、纯辅助函数或宿主注入字段；只计该值或已验子集，不计相关原生交互。
+@raycast/utils,createDeeplink,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:209-222,只生成 Raycast 格式字符串；Keylane 不注册 raycast://，原生启动不计在本行。
+@raycast/utils,createExtensionDeeplink,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:209-222,只生成 Raycast 格式字符串；Keylane 不注册 raycast://，原生启动不计在本行。
+@raycast/utils,createScriptCommandDeeplink,01,supported,已接通,签名来宾验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:209-222,只生成 Raycast 格式字符串；Keylane 不注册 raycast://，原生启动不计在本行。
+@raycast/utils,getAvatarIcon,01,partial,仅离线验证,签名来宾与原生离线验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:178-190,仅描述值和已支持的原生绘制路径；不推断 SVG、任意图像类型或远程资源普遍可用。
+@raycast/utils,getProgressIcon,01,partial,仅离线验证,签名来宾与原生离线验证,evidence/macos-runtime-m2/batch-01-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:178-190,仅描述值和已支持的原生绘制路径；不推断 SVG、任意图像类型或远程资源普遍可用。
+@raycast/api,Cache,02,partial,仅离线验证,缓存签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,限当前安装、/support 内和 32 KiB 预算；目录为来宾投影，不是通用文件系统。
+@raycast/api,Cache#clear,02,supported,仅离线验证,缓存签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,限当前安装、/support 内和 32 KiB 预算；目录为来宾投影，不是通用文件系统。
+@raycast/api,Cache#get,02,supported,仅离线验证,缓存签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,限当前安装、/support 内和 32 KiB 预算；目录为来宾投影，不是通用文件系统。
+@raycast/api,Cache#has,02,supported,仅离线验证,缓存签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,限当前安装、/support 内和 32 KiB 预算；目录为来宾投影，不是通用文件系统。
+@raycast/api,Cache#isEmpty,02,supported,仅离线验证,缓存签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,限当前安装、/support 内和 32 KiB 预算；目录为来宾投影，不是通用文件系统。
+@raycast/api,Cache#remove,02,supported,仅离线验证,缓存签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,限当前安装、/support 内和 32 KiB 预算；目录为来宾投影，不是通用文件系统。
+@raycast/api,Cache#set,02,partial,仅离线验证,缓存签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,限当前安装、/support 内和 32 KiB 预算；目录为来宾投影，不是通用文件系统。
+@raycast/api,Cache#storageDirectory,02,missing,仅离线验证,缓存签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,限当前安装、/support 内和 32 KiB 预算；目录为来宾投影，不是通用文件系统。
+@raycast/api,Cache#subscribe,02,supported,仅离线验证,缓存签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,限当前安装、/support 内和 32 KiB 预算；目录为来宾投影，不是通用文件系统。
+@raycast/api,Cache.DEFAULT_CAPACITY,02,supported,仅离线验证,缓存签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,限当前安装、/support 内和 32 KiB 预算；目录为来宾投影，不是通用文件系统。
+@raycast/api,Cache.STORAGE_DIRECTORY_NAME,02,missing,仅离线验证,缓存签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,限当前安装、/support 内和 32 KiB 预算；目录为来宾投影，不是通用文件系统。
+@raycast/api,Cache.constructor,02,partial,仅离线验证,缓存签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,限当前安装、/support 内和 32 KiB 预算；目录为来宾投影，不是通用文件系统。
+@raycast/api,LocalStorage,02,partial,已接通,持久化签名夹具及样本,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:623-634,按安装隔离的有限存储与别名；UUID 样本复验写入、跨重启与同版本更新，不保证上游全部容量和类型。
+@raycast/api,LocalStorage.allItems,02,supported,已接通,持久化签名夹具及样本,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:623-634,按安装隔离的有限存储与别名；UUID 样本复验写入、跨重启与同版本更新，不保证上游全部容量和类型。
+@raycast/api,LocalStorage.clear,02,supported,已接通,持久化签名夹具及样本,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:623-634,按安装隔离的有限存储与别名；UUID 样本复验写入、跨重启与同版本更新，不保证上游全部容量和类型。
+@raycast/api,LocalStorage.getItem,02,supported,已接通,持久化签名夹具及样本,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:623-634,按安装隔离的有限存储与别名；UUID 样本复验写入、跨重启与同版本更新，不保证上游全部容量和类型。
+@raycast/api,LocalStorage.removeItem,02,supported,已接通,持久化签名夹具及样本,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:623-634,按安装隔离的有限存储与别名；UUID 样本复验写入、跨重启与同版本更新，不保证上游全部容量和类型。
+@raycast/api,LocalStorage.setItem,02,partial,已接通,持久化签名夹具及样本,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:623-634,按安装隔离的有限存储与别名；UUID 样本复验写入、跨重启与同版本更新，不保证上游全部容量和类型。
+@raycast/api,allLocalStorageItems,02,supported,已接通,持久化签名夹具及样本,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:623-634,按安装隔离的有限存储与别名；UUID 样本复验写入、跨重启与同版本更新，不保证上游全部容量和类型。
+@raycast/api,captureException,02,partial,仅离线验证,诊断签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,只记录类别或助手驻留内存；无等价 JS 堆统计或开发者中心上传。
+@raycast/api,captureMemorySnapshot,02,partial,仅离线验证,诊断签名夹具,evidence/macos-runtime-m2/batch-02-preferences-cache-diagnostics-runtime.json,只记录类别或助手驻留内存；无等价 JS 堆统计或开发者中心上传。
+@raycast/api,clearLocalStorage,02,supported,已接通,持久化签名夹具及样本,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:623-634,按安装隔离的有限存储与别名；UUID 样本复验写入、跨重启与同版本更新，不保证上游全部容量和类型。
+@raycast/api,environment.assetsPath,02,supported,仅离线验证,受控目录签名夹具,evidence/macos-runtime-m2/batch-02-scoped-files-runtime.json,仅签名 /assets 与安装隔离 /support；无真实宿主路径或完整 Node 文件语义。
+@raycast/api,environment.supportPath,02,partial,仅离线验证,受控目录签名夹具,evidence/macos-runtime-m2/batch-02-scoped-files-runtime.json,仅签名 /assets 与安装隔离 /support；无真实宿主路径或完整 Node 文件语义。
+@raycast/api,getLocalStorageItem,02,supported,已接通,持久化签名夹具及样本,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:623-634,按安装隔离的有限存储与别名；UUID 样本复验写入、跨重启与同版本更新，不保证上游全部容量和类型。
+@raycast/api,getPreferenceValues,02,partial,已接通,审核样本及签名夹具,MACOS-RAYCAST-API-PLAN.md:107-116; MACOS-RAYCAST-API-PLAN.md:636-639,普通偏好已有真实样本；密码需要受保护配置和独立授权，选择型偏好只提供受控值。
+@raycast/api,openCommandPreferences,02,partial,仅离线验证,偏好或路由签名夹具,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:107-116,按安装、命令和能力路由；实际设置定位未在装机版验证。
+@raycast/api,openExtensionPreferences,02,partial,仅离线验证,偏好或路由签名夹具,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:107-116,按安装、命令和能力路由；实际设置定位未在装机版验证。
+@raycast/api,preferences,02,partial,仅离线验证,偏好或路由签名夹具,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:107-116,按安装、命令和能力路由；实际设置定位未在装机版验证。
+@raycast/api,removeLocalStorageItem,02,supported,已接通,持久化签名夹具及样本,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:623-634,按安装隔离的有限存储与别名；UUID 样本复验写入、跨重启与同版本更新，不保证上游全部容量和类型。
+@raycast/api,setLocalStorageItem,02,partial,已接通,持久化签名夹具及样本,evidence/macos-runtime-m2/batch-02-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:623-634,按安装隔离的有限存储与别名；UUID 样本复验写入、跨重启与同版本更新，不保证上游全部容量和类型。
+@raycast/api,Action,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:2,已验：有界标题、回调、危险样式和修订绑定；限制：图标与其他标准动作由第 07 批负责
+@raycast/api,Action.Push,03,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:3,已验：Push＋Back、保留父页状态、onPop；限制：当前宿主只呈现 Detail
+@raycast/api,Action.Style,03,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:4,已验：沿用固定 regular／destructive 值及原生危险样式；限制：签名样板核对别名或样式与公共实现一致
+@raycast/api,Action.Style.Destructive,03,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:5,已验：沿用固定 regular／destructive 值及原生危险样式；限制：签名样板核对别名或样式与公共实现一致
+@raycast/api,Action.Style.Regular,03,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:6,已验：沿用固定 regular／destructive 值及原生危险样式；限制：签名样板核对别名或样式与公共实现一致
+@raycast/api,ActionPanel,03,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:7,已验：菜单数据、首要／次要操作、静态及动态分组；限制：安装版键鼠视觉待验收
+@raycast/api,ActionPanel.Item,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:8,已验：与 Action 共用同一实现和事件路径；限制：签名样板核对别名或样式与公共实现一致
+@raycast/api,ActionPanel.Item.Push,03,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:9,已验：与 Action.Push 共用同一实现和事件路径；限制：签名样板核对别名或样式与公共实现一致
+@raycast/api,ActionPanel.Item.Style,03,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:10,已验：沿用固定 regular／destructive 值及原生危险样式；限制：签名样板核对别名或样式与公共实现一致
+@raycast/api,ActionPanel.Item.Style.Destructive,03,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:11,已验：沿用固定 regular／destructive 值及原生危险样式；限制：签名样板核对别名或样式与公共实现一致
+@raycast/api,ActionPanel.Item.Style.Regular,03,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:12,已验：沿用固定 regular／destructive 值及原生危险样式；限制：签名样板核对别名或样式与公共实现一致
+@raycast/api,ActionPanel.Section,03,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:13,已验：组号通过宿主帧传递；限制：不呈现组标题
+@raycast/api,ActionPanel.Submenu,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:14,已验：静态子菜单、有界搜索回调和动态结果；限制：自定义搜索占位等外观属性待验收
+@raycast/api,ActionPanelItem,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:15,已验：与 Action 共用同一实现和事件路径；限制：签名样板核对别名或样式与公共实现一致
+@raycast/api,ActionPanelSection,03,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:16,已验：与 ActionPanel.Section 共用同一实现和事件路径；限制：签名样板核对别名或样式与公共实现一致
+@raycast/api,ActionPanelSubmenu,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:17,已验：与 ActionPanel.Submenu 共用同一实现和事件路径；限制：签名样板核对别名或样式与公共实现一致
+@raycast/api,PushAction,03,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:18,已验：与 Action.Push 共用同一实现和事件路径；限制：签名样板核对别名或样式与公共实现一致
+@raycast/api,Toast,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:19,已验：会话内显示、更新、撤回及双按钮；限制：每会话一个当前 Toast，非页面命令没有按钮回调通道
+@raycast/api,Toast#hide,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:20,已验：会话内显示、更新、撤回及双按钮；限制：每会话一个当前 Toast，非页面命令没有按钮回调通道
+@raycast/api,Toast#message,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:21,已验：会话内显示、更新、撤回及双按钮；限制：每会话一个当前 Toast，非页面命令没有按钮回调通道
+@raycast/api,Toast#primaryAction,03,missing,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:22,已验：会话内显示、更新、撤回及双按钮；限制：每会话一个当前 Toast，非页面命令没有按钮回调通道
+@raycast/api,Toast#secondaryAction,03,missing,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:23,已验：会话内显示、更新、撤回及双按钮；限制：每会话一个当前 Toast，非页面命令没有按钮回调通道
+@raycast/api,Toast#show,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:24,已验：会话内显示、更新、撤回及双按钮；限制：每会话一个当前 Toast，非页面命令没有按钮回调通道
+@raycast/api,Toast#style,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:25,已验：会话内显示、更新、撤回及双按钮；限制：每会话一个当前 Toast，非页面命令没有按钮回调通道
+@raycast/api,Toast#title,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:26,已验：会话内显示、更新、撤回及双按钮；限制：每会话一个当前 Toast，非页面命令没有按钮回调通道
+@raycast/api,Toast.constructor,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:27,已验：会话内显示、更新、撤回及双按钮；限制：每会话一个当前 Toast，非页面命令没有按钮回调通道
+@raycast/api,clearSearchBar,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:28,已验：显式导航授权，清除保存的根查询；限制：原生安装版键鼠交互待验收
+@raycast/api,closeMainWindow,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:29,已验：显式导航授权及默认／立即／暂缓返回策略；限制：关闭页面终止会话，暂缓返回不保留旧进程
+@raycast/api,confirmAlert,03,partial,仅样板可用,UUID 历史公开源码离线；原生夹具,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:30; MACOS-RAYCAST-API-PLAN.md:332-340; MACOS-RAYCAST-API-PLAN.md:630-634,固定样本验证确认和取消；宿主已接可记忆选项和图标，安装版未验。
+@raycast/api,popToRoot,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:31,已验：显式导航授权，可选清除根查询；限制：原生安装版键鼠交互待验收
+@raycast/api,render,03,missing,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:32,已验：旧版入口可在模块求值时挂载 Detail；限制：不支持任意组件类型或 JSX 运行环境以外的入口
+@raycast/api,showHUD,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:33,已验：单独提示授权与可选关闭窗口授权；限制：复用 Keylane 提示样式，不保证 Raycast 外观
+@raycast/api,showToast,03,partial,已接通,审核命令离线及会话签名夹具,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:34; MACOS-RAYCAST-API-PLAN.md:623-628,审核命令可用原生反馈；双按钮限当前视图会话，安装版交互未验。
+@raycast/api,useActionPanel,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:35,已验：update(actionPanel) 更新当前页动作；限制：仅挂载在受监督页面
+@raycast/api,useId,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:36,已验：真实 React useId，对既有组件的重新渲染保持稳定；限制：仅挂载在受监督页面
+@raycast/api,useNavigation,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:37,已验：Push／Pop、父状态、受监督返回；限制：当前宿主只呈现 Detail
+@raycast/utils,showFailureToast,03,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-03-interface-evidence.csv:38,已验：失败样式及选填按钮进入相同 Toast 会话；限制：签名样板核对失败样式、消息与恢复按钮；只覆盖所列子集
+@raycast/utils,executeSQL,04,partial,仅离线验证,签名数据夹具,evidence/macos-runtime-m2/batch-04-selected-sqlite-signed.json; MACOS-RAYCAST-API-PLAN.md:137-176; MACOS-RAYCAST-API-PLAN.md:261-305,签名资源或明确选择的 SQLite，只读有界查询；不会打开任意系统数据库。
+@raycast/utils,getFavicon,04,missing,仅离线验证,签名数据夹具,evidence/macos-runtime-m2/batch-04-data-access-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:137-176; MACOS-RAYCAST-API-PLAN.md:261-305,同源图标描述及受控获取；不推断任意远程资源均可用。
+@raycast/utils,useCachedPromise,04,partial,仅离线验证,签名数据夹具,evidence/macos-runtime-m2/batch-04-data-hooks-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:137-176; MACOS-RAYCAST-API-PLAN.md:261-305,安装内有界缓存、JSON 或会话钩子；非完整上游调度及持久化。
+@raycast/utils,useCachedState,04,partial,仅离线验证,签名数据夹具,evidence/macos-runtime-m2/batch-04-data-hooks-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:137-176; MACOS-RAYCAST-API-PLAN.md:261-305,安装内有界缓存、JSON 或会话钩子；非完整上游调度及持久化。
+@raycast/utils,useFetch,04,partial,仅离线验证,签名数据夹具,evidence/macos-runtime-m2/batch-04-http-auth-signed.json; MACOS-RAYCAST-API-PLAN.md:137-176; MACOS-RAYCAST-API-PLAN.md:261-305,能力限定的 HTTP(S)、取消和授权；不等同通用 Fetch 或 Node 网络。
+@raycast/utils,useFrecencySorting,04,partial,仅离线验证,签名数据夹具,evidence/macos-runtime-m2/batch-04-data-hooks-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:137-176; MACOS-RAYCAST-API-PLAN.md:261-305,安装内有界缓存、JSON 或会话钩子；非完整上游调度及持久化。
+@raycast/utils,useLocalStorage,04,partial,仅离线验证,签名数据夹具,evidence/macos-runtime-m2/batch-04-data-hooks-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:137-176; MACOS-RAYCAST-API-PLAN.md:261-305,安装内有界缓存、JSON 或会话钩子；非完整上游调度及持久化。
+@raycast/utils,usePromise,04,partial,仅离线验证,签名数据夹具,evidence/macos-runtime-m2/batch-04-data-hooks-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:137-176; MACOS-RAYCAST-API-PLAN.md:261-305,安装内有界缓存、JSON 或会话钩子；非完整上游调度及持久化。
+@raycast/utils,useSQL,04,partial,仅离线验证,签名数据夹具,evidence/macos-runtime-m2/batch-04-selected-sqlite-signed.json; MACOS-RAYCAST-API-PLAN.md:137-176; MACOS-RAYCAST-API-PLAN.md:261-305,复用只读 SQLite 和请求代次；不申请通用文件权限。
+@raycast/utils,useStreamJSON,04,partial,仅离线验证,签名数据夹具,evidence/macos-runtime-m2/batch-04-http-stream-signed.json; MACOS-RAYCAST-API-PLAN.md:137-176; MACOS-RAYCAST-API-PLAN.md:261-305,受控数组读取与分页；不等同无界流式文件读写。
+@raycast/utils,withCache,04,partial,仅离线验证,签名数据夹具,evidence/macos-runtime-m2/batch-04-data-hooks-signed-runtime.json; MACOS-RAYCAST-API-PLAN.md:137-176; MACOS-RAYCAST-API-PLAN.md:261-305,安装内有界缓存、JSON 或会话钩子；非完整上游调度及持久化。
+@raycast/api,Detail,05,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:2,已验：独立 Markdown 与元数据、子页面返回；限制：安装版排版与媒体、完整 Markdown 差异
+@raycast/api,Detail.Metadata,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:3,已验：共享元数据组件和原生投影；限制：未验收安装版
+@raycast/api,Detail.Metadata.Label,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:4,已验：标题、值和可选图标；限制：未验收安装版
+@raycast/api,Detail.Metadata.Link,05,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:5,已验：投影 HTTP(S) 链接并校验本机点击目标；限制：实际浏览器导航待验，文件链接第 08 批
+@raycast/api,Detail.Metadata.Separator,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:6,已验：元数据分隔线、顺序不变；限制：未验收安装版
+@raycast/api,Detail.Metadata.TagList,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:7,已验：有界标签组；限制：未验收安装版
+@raycast/api,Detail.Metadata.TagList.Item,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:8,已验：色值、图标与当前标签动作；限制：完整色彩与安装版未验收
+@raycast/api,List,05,partial,仅样板可用,CHMOD／UUID 历史固定源码离线,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:9; MACOS-RAYCAST-API-PLAN.md:597-601; MACOS-RAYCAST-API-PLAN.md:630-634,已验：分组、查询及下拉、选中项、分页和跨层返回；限制：安装版键盘与 IME、滚动，Raycast 排序差异
+@raycast/api,List.Dropdown,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:10,已验：动态搜索、选择、授权后重开恢复；限制：原生菜单按键与细节
+@raycast/api,List.Dropdown.Item,05,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:11,已验：标题、值和有界图标描述符；限制：非符号下拉项图片、完整色彩与媒体
+@raycast/api,List.Dropdown.Section,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:12,已验：标题与分组；限制：未验收安装版
+@raycast/api,List.EmptyView,05,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:13,已验：空状态描述、自有动作和重置；限制：未验收安装版
+@raycast/api,List.Item,05,partial,仅样板可用,CHMOD／UUID 历史固定源码离线,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:14; MACOS-RAYCAST-API-PLAN.md:597-601; MACOS-RAYCAST-API-PLAN.md:630-634,已验：稳定 ID、文本、关键词、附件、独立动作；限制：完整富文本与原生高亮待验收
+@raycast/api,List.Item.Detail,05,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:15,已验：选中项详情、异步更新和元数据；限制：未验收安装版
+@raycast/api,List.Item.Detail.Metadata,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:16,已验：共享元数据组件和原生投影；限制：未验收安装版
+@raycast/api,List.Item.Detail.Metadata.Label,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:17,已验：标题、值和可选图标；限制：未验收安装版
+@raycast/api,List.Item.Detail.Metadata.Link,05,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:18,已验：投影 HTTP(S) 链接并校验本机点击目标；限制：实际浏览器导航待验，文件链接第 08 批
+@raycast/api,List.Item.Detail.Metadata.Separator,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:19,已验：元数据分隔线、顺序不变；限制：未验收安装版
+@raycast/api,List.Item.Detail.Metadata.TagList,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:20,已验：有界标签组；限制：未验收安装版
+@raycast/api,List.Item.Detail.Metadata.TagList.Item,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:21,已验：色值、图标与当前标签动作；限制：完整色彩与安装版未验收
+@raycast/api,List.Section,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:22,已验：标题、副标题、行分组；限制：未验收安装版
+@raycast/api,ListItem,05,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:23,已验：旧别名与 List.Item 对象相同，样板用其建行；限制：继承 List.Item 差异
+@raycast/api,ListSection,05,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-05-interface-evidence.csv:24,已验：旧别名与 List.Section 对象相同，样板用其分组；限制：继承 List.Section 差异
+@raycast/api,Action.PickDate,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:2,安装版弹窗和时区交互待验收
+@raycast/api,Action.PickDate.Type,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:3,安装版弹窗和时区交互待验收
+@raycast/api,Action.PickDate.Type.Date,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:4,安装版弹窗和时区交互待验收
+@raycast/api,Action.PickDate.Type.DateTime,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:5,安装版弹窗和时区交互待验收
+@raycast/api,Action.PickDate.isFullDay,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:6,安装版弹窗和时区交互待验收
+@raycast/api,Action.SubmitForm,06,supported,仅样板可用,Unix Timestamp 固定源码离线,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:7; MACOS-RAYCAST-API-PLAN.md:636-639,安装版交互和完整边界兼容待验收
+@raycast/api,ActionPanel.Item.PickDate,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:8,安装版弹窗和时区交互待验收
+@raycast/api,ActionPanel.Item.PickDate.Type,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:9,安装版弹窗和时区交互待验收
+@raycast/api,ActionPanel.Item.PickDate.Type.Date,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:10,安装版弹窗和时区交互待验收
+@raycast/api,ActionPanel.Item.PickDate.Type.DateTime,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:11,安装版弹窗和时区交互待验收
+@raycast/api,ActionPanel.Item.PickDate.isFullDay,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:12,安装版弹窗和时区交互待验收
+@raycast/api,ActionPanel.Item.SubmitForm,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:13,安装版交互和完整边界兼容待验收
+@raycast/api,Form,06,partial,仅样板可用,Unix Timestamp 固定源码离线,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:14; MACOS-RAYCAST-API-PLAN.md:636-639,安装版交互和完整边界兼容待验收
+@raycast/api,Form.Checkbox,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:15,安装版交互和完整边界兼容待验收
+@raycast/api,Form.DatePicker,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:16,安装版弹窗和时区交互待验收
+@raycast/api,Form.DatePicker.Type,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:17,安装版弹窗和时区交互待验收
+@raycast/api,Form.DatePicker.Type.Date,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:18,安装版弹窗和时区交互待验收
+@raycast/api,Form.DatePicker.Type.DateTime,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:19,安装版弹窗和时区交互待验收
+@raycast/api,Form.DatePicker.isFullDay,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:20,安装版弹窗和时区交互待验收
+@raycast/api,Form.Description,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:21,安装版交互和完整边界兼容待验收
+@raycast/api,Form.Dropdown,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:22,安装版交互和完整边界兼容待验收
+@raycast/api,Form.Dropdown.Item,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:23,安装版交互和完整边界兼容待验收
+@raycast/api,Form.Dropdown.Section,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:24,安装版交互和完整边界兼容待验收
+@raycast/api,Form.DropdownItem,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:25,安装版交互和完整边界兼容待验收
+@raycast/api,Form.DropdownSection,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:26,安装版交互和完整边界兼容待验收
+@raycast/api,Form.FilePicker,06,partial,仅离线验证,第 08 批选择面板签名夹具,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:27; evidence/macos-runtime-m2/batch-08-interface-evidence.csv; MACOS-RAYCAST-API-PLAN.md:226-239,第 06 批拒绝记录已被第 08 批受控文件选择替代；仅当次临时文件引用，装机面板未验。
+@raycast/api,Form.LinkAccessory,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:28,安装版交互和完整边界兼容待验收
+@raycast/api,Form.PasswordField,06,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:29,仅用户提交传值，无预填或逐键回调
+@raycast/api,Form.Separator,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:30,安装版交互和完整边界兼容待验收
+@raycast/api,Form.TagPicker,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:31,安装版交互和完整边界兼容待验收
+@raycast/api,Form.TagPicker.Item,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:32,安装版交互和完整边界兼容待验收
+@raycast/api,Form.TagPickerItem,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:33,安装版交互和完整边界兼容待验收
+@raycast/api,Form.TextArea,06,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:34,安装版交互和完整边界兼容待验收
+@raycast/api,Form.TextField,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:35,安装版交互和完整边界兼容待验收
+@raycast/api,FormCheckbox,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:36,安装版交互和完整边界兼容待验收
+@raycast/api,FormDatePicker,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:37,安装版弹窗和时区交互待验收
+@raycast/api,FormDropdown,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:38,安装版交互和完整边界兼容待验收
+@raycast/api,FormDropdownItem,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:39,安装版交互和完整边界兼容待验收
+@raycast/api,FormDropdownSection,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:40,安装版交互和完整边界兼容待验收
+@raycast/api,FormSeparator,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:41,安装版交互和完整边界兼容待验收
+@raycast/api,FormTagPicker,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:42,安装版交互和完整边界兼容待验收
+@raycast/api,FormTagPickerItem,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:43,安装版交互和完整边界兼容待验收
+@raycast/api,FormTextArea,06,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:44,安装版交互和完整边界兼容待验收
+@raycast/api,FormTextField,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:45,安装版交互和完整边界兼容待验收
+@raycast/api,Grid,06,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:46,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.Dropdown,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:47,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.Dropdown.Item,06,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:48,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.Dropdown.Section,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:49,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.EmptyView,06,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:50,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.Fit,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:51,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.Fit.Contain,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:52,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.Fit.Fill,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:53,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.Inset,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:54,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.Inset.Large,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:55,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.Inset.Medium,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:56,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.Inset.Small,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:57,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.Inset.Zero,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:58,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.Item,06,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:59,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.ItemSize,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:60,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.ItemSize.Large,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:61,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.ItemSize.Medium,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:62,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.ItemSize.Small,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:63,安装版布局、滚动与高级装饰待验收
+@raycast/api,Grid.Section,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:64,安装版布局、滚动与高级装饰待验收
+@raycast/api,SubmitFormAction,06,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:65,安装版交互和完整边界兼容待验收
+@raycast/utils,useForm,06,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-06-interface-evidence.csv:66,安装版交互和完整边界兼容待验收
+@raycast/api,MenuBarExtra,07,partial,仅样板可用,Work Time Countdown 固定源码与签名调度,evidence/macos-runtime-m2/batch-07-interface-evidence.csv:2; MACOS-RAYCAST-API-PLAN.md:590-594,只审核固定菜单栏入口；元数据限当前运行，实际刷新、睡眠唤醒和能耗未验。
+@raycast/api,MenuBarExtra.Item,07,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-07-interface-evidence.csv:3,原生视图捕获左右键并绑定快照；支持 Option 备用项；安装版实机待验
+@raycast/api,MenuBarExtra.Section,07,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-07-interface-evidence.csv:4,组内排序和原生标题；安装版样式待验
+@raycast/api,MenuBarExtra.Separator,07,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-07-interface-evidence.csv:5,有界树内分隔线；安装版样式待验
+@raycast/api,MenuBarExtra.Submenu,07,partial,仅离线验证,原生菜单合成事件与签名协议,evidence/macos-runtime-m2/batch-07-interface-evidence.csv:6; MACOS-RAYCAST-API-PLAN.md:332-348,有限层级、菜单跟踪更新已接；安装版展开和异步刷新未验。
+@raycast/api,environment.launchContext,07,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-07-interface-evidence.csv:7,JSON 对象，非 Buffer 或带原型对象
+@raycast/api,environment.launchType,07,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-07-interface-evidence.csv:8,前台/后台；真实调度仍待验
+@raycast/api,launchCommand,07,missing,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-07-interface-evidence.csv:9,只转发同一安装，应用跨入口实测待验
+@raycast/api,updateCommandMetadata,07,partial,仅样板可用,Work Time Countdown 固定源码与签名调度,evidence/macos-runtime-m2/batch-07-interface-evidence.csv:10; MACOS-RAYCAST-API-PLAN.md:590-594,只审核固定菜单栏入口；元数据限当前运行，实际刷新、睡眠唤醒和能耗未验。
+@raycast/api,Action.CopyToClipboard,08,supported,仅样板可用,UUID 历史固定源码及命名剪贴板,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:2; MACOS-RAYCAST-API-PLAN.md:630-634,只证实审核视图的受控复制范围，实际系统剪贴板未验。
+@raycast/api,Action.Open,08,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:3,前台视图、单次有效用户动作与独立收据授权；安装版待验
+@raycast/api,Action.OpenInBrowser,08,supported,仅离线验证,静态／宿主编译；未证明端到端,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:4,前台视图、单次有效用户动作与独立收据授权；安装版待验
+@raycast/api,Action.OpenWith,08,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:5,前台视图、单次有效用户动作与独立收据授权；安装版待验
+@raycast/api,Action.Paste,08,partial,仅离线验证,签名粘贴协议及完成检查,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:6; MACOS-RAYCAST-API-PLAN.md:332-348,只对可核实完成的目标回报成功；无法验证的富文本及文件粘贴尚未完成。
+@raycast/api,Action.ShowInFinder,08,supported,仅离线验证,静态／宿主编译；未证明端到端,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:7,前台视图、单次有效用户动作与独立收据授权；安装版待验
+@raycast/api,Action.ToggleQuickLook,08,supported,仅离线验证,宿主编译、文件面板协议离线验证,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:8; MACOS-RAYCAST-API-PLAN.md:342-348,只限当次有效文件引用；无界面辅助桥不是 Raycast 公共 JSX 接口，实际窗口未验。
+@raycast/api,Action.Trash,08,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:9,前台视图、单次有效用户动作与独立收据授权；安装版待验；仅有效的用户选择引用；最多八个不同文件；系统报告全批成功才触发回调
+@raycast/api,ActionPanel.Item.CopyToClipboard,08,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:10,前台视图、单次有效用户动作与独立收据授权；安装版待验
+@raycast/api,ActionPanel.Item.Open,08,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:11,前台视图、单次有效用户动作与独立收据授权；安装版待验
+@raycast/api,ActionPanel.Item.OpenInBrowser,08,supported,仅离线验证,静态／宿主编译；未证明端到端,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:12,前台视图、单次有效用户动作与独立收据授权；安装版待验
+@raycast/api,ActionPanel.Item.OpenWith,08,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:13,前台视图、单次有效用户动作与独立收据授权；安装版待验
+@raycast/api,ActionPanel.Item.Paste,08,partial,仅离线验证,签名粘贴协议及完成检查,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:14; MACOS-RAYCAST-API-PLAN.md:332-348,只对可核实完成的目标回报成功；无法验证的富文本及文件粘贴尚未完成。
+@raycast/api,ActionPanel.Item.ShowInFinder,08,supported,仅离线验证,静态／宿主编译；未证明端到端,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:15,前台视图、单次有效用户动作与独立收据授权；安装版待验
+@raycast/api,ActionPanel.Item.ToggleQuickLook,08,supported,仅离线验证,宿主编译、文件面板协议离线验证,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:16; MACOS-RAYCAST-API-PLAN.md:342-348,只限当次有效文件引用；无界面辅助桥不是 Raycast 公共 JSX 接口，实际窗口未验。
+@raycast/api,ActionPanel.Item.Trash,08,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:17,前台视图、单次有效用户动作与独立收据授权；安装版待验；仅有效的用户选择引用；最多八个不同文件；系统报告全批成功才触发回调
+@raycast/api,Clipboard,08,partial,仅离线验证,历史授权及签名读回复,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:18; MACOS-RAYCAST-API-PLAN.md:332-340,文本、限额 HTML 或单文件临时引用；历史独立授权、文件逐次确认，后台拒绝；未读真实剪贴板。
+@raycast/api,Clipboard.clear,08,partial,仅离线验证,静态／宿主编译；未证明端到端,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:19,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+@raycast/api,Clipboard.copy,08,partial,已接通,审核命令签名回执及命名剪贴板,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:20; MACOS-RAYCAST-API-PLAN.md:623-639,文本复制有多个审核样本；命名剪贴板或合成回执不等于系统剪贴板实测。其他内容类型以各自权限为准。
+@raycast/api,Clipboard.paste,08,partial,仅离线验证,签名粘贴协议及完成检查,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:21; MACOS-RAYCAST-API-PLAN.md:332-348,只对可核实完成的目标回报成功；无法验证的富文本及文件粘贴尚未完成。
+@raycast/api,Clipboard.read,08,partial,仅离线验证,历史授权及签名读回复,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:22; MACOS-RAYCAST-API-PLAN.md:332-340,文本、限额 HTML 或单文件临时引用；历史独立授权、文件逐次确认，后台拒绝；未读真实剪贴板。
+@raycast/api,Clipboard.readText,08,partial,仅离线验证,历史授权及签名读回复,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:23; MACOS-RAYCAST-API-PLAN.md:332-340,文本、限额 HTML 或单文件临时引用；历史独立授权、文件逐次确认，后台拒绝；未读真实剪贴板。
+@raycast/api,CopyToClipboardAction,08,supported,仅样板可用,UUID 历史固定源码及命名剪贴板,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:24; MACOS-RAYCAST-API-PLAN.md:630-634,只证实审核视图的受控复制范围，实际系统剪贴板未验。
+@raycast/api,OpenAction,08,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:25,前台视图、单次有效用户动作与独立收据授权；安装版待验
+@raycast/api,OpenInBrowserAction,08,supported,仅离线验证,静态／宿主编译；未证明端到端,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:26,前台视图、单次有效用户动作与独立收据授权；安装版待验
+@raycast/api,OpenWithAction,08,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:27,前台视图、单次有效用户动作与独立收据授权；安装版待验
+@raycast/api,PasteAction,08,partial,仅离线验证,签名粘贴协议及完成检查,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:28; MACOS-RAYCAST-API-PLAN.md:332-348,只对可核实完成的目标回报成功；无法验证的富文本及文件粘贴尚未完成。
+@raycast/api,ShowInFinderAction,08,supported,仅离线验证,静态／宿主编译；未证明端到端,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:29,前台视图、单次有效用户动作与独立收据授权；安装版待验
+@raycast/api,TrashAction,08,supported,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:30,前台视图、单次有效用户动作与独立收据授权；安装版待验；仅有效的用户选择引用；最多八个不同文件；系统报告全批成功才触发回调
+@raycast/api,clearClipboard,08,partial,仅离线验证,静态／宿主编译；未证明端到端,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:31,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+@raycast/api,copyTextToClipboard,08,partial,已接通,审核命令签名回执及命名剪贴板,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:32; MACOS-RAYCAST-API-PLAN.md:623-639,文本复制有多个审核样本；命名剪贴板或合成回执不等于系统剪贴板实测。其他内容类型以各自权限为准。
+@raycast/api,getApplications,08,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:33,前台视图、单次有效用户动作与独立收据授权；安装版待验；无参合并运行中及已索引应用，最多 32 项；用户启动的无界面命令也可用，后台拒绝
+@raycast/api,getDefaultApplication,08,partial,仅离线验证,静态／宿主编译；未证明端到端,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:34,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+@raycast/api,getFrontmostApplication,08,partial,仅离线验证,静态／宿主编译；未证明端到端,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:35,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+@raycast/api,getSelectedFinderItems,08,missing,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:36,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+@raycast/api,getSelectedText,08,missing,仅离线验证,静态／宿主编译；未证明端到端,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:37,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+@raycast/api,open,08,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:38,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+@raycast/api,pasteText,08,partial,仅离线验证,签名粘贴协议及完成检查,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:39; MACOS-RAYCAST-API-PLAN.md:332-348,只对可核实完成的目标回报成功；无法验证的富文本及文件粘贴尚未完成。
+@raycast/api,showInFinder,08,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:40,前台视图、单次有效用户动作与独立收据授权；安装版待验；用户启动的无界面命令也可用，后台拒绝
+@raycast/api,trash,08,partial,仅离线验证,批次逐项离线证据,evidence/macos-runtime-m2/batch-08-interface-evidence.csv:41,前台视图、单次有效用户动作与独立收据授权；安装版待验；仅有效的用户选择引用；最多八个不同文件；系统报告全批成功才触发回调；用户启动的无界面命令也可用，后台拒绝
+@raycast/api,BrowserExtension,09,missing,仅样板可用,Safari 签名预览；实机握手未验,evidence/macos-runtime-m2/batch-09-interface-evidence.csv:6; MACOS-RAYCAST-API-PLAN.md:650-676,只有 Safari 开发预览及单文档桥；没有获准的商店命令。限临时 ID、来源和纯文本，不支持 HTML、Markdown、选择器或多标签。
+@raycast/api,BrowserExtension.getContent,09,missing,仅样板可用,Safari 签名预览；实机握手未验,evidence/macos-runtime-m2/batch-09-interface-evidence.csv:12; MACOS-RAYCAST-API-PLAN.md:650-676,只有 Safari 开发预览及单文档桥；没有获准的商店命令。限临时 ID、来源和纯文本，不支持 HTML、Markdown、选择器或多标签。
+@raycast/api,BrowserExtension.getTabs,09,missing,仅样板可用,Safari 签名预览；实机握手未验,evidence/macos-runtime-m2/batch-09-interface-evidence.csv:11; MACOS-RAYCAST-API-PLAN.md:650-676,只有 Safari 开发预览及单文档桥；没有获准的商店命令。限临时 ID、来源和纯文本，不支持 HTML、Markdown、选择器或多标签。
+@raycast/api,WindowManagement,09,partial,仅离线验证,合成窗口签名验证,evidence/macos-runtime-m2/batch-09-interface-evidence.csv:2; MACOS-RAYCAST-API-PLAN.md:373-398,读取和修改权限分开；不包含跨桌面修改
+@raycast/api,WindowManagement.DesktopType,09,missing,不支持,明确未接入,evidence/macos-runtime-m2/batch-09-interface-evidence.csv:3; MACOS-RAYCAST-API-PLAN.md:391-398,没有受支持的稳定桌面枚举或 ID；不能从可见窗口或全屏操作推断桌面枚举可用。
+@raycast/api,WindowManagement.DesktopType.FullScreen,09,missing,不支持,明确未接入,evidence/macos-runtime-m2/batch-09-interface-evidence.csv:4; MACOS-RAYCAST-API-PLAN.md:391-398,没有受支持的稳定桌面枚举或 ID；不能从可见窗口或全屏操作推断桌面枚举可用。
+@raycast/api,WindowManagement.DesktopType.User,09,missing,不支持,明确未接入,evidence/macos-runtime-m2/batch-09-interface-evidence.csv:5; MACOS-RAYCAST-API-PLAN.md:391-398,没有受支持的稳定桌面枚举或 ID；不能从可见窗口或全屏操作推断桌面枚举可用。
+@raycast/api,WindowManagement.getActiveWindow,09,partial,仅离线验证,合成窗口签名验证,evidence/macos-runtime-m2/batch-09-interface-evidence.csv:7; MACOS-RAYCAST-API-PLAN.md:373-398,限定当前命令授权和启动器之前的应用；不返回桌面 ID；安装版待验
+@raycast/api,WindowManagement.getDesktops,09,missing,不支持,明确未接入,evidence/macos-runtime-m2/batch-09-interface-evidence.csv:9; MACOS-RAYCAST-API-PLAN.md:391-398,没有受支持的稳定桌面枚举或 ID；不能从可见窗口或全屏操作推断桌面枚举可用。
+@raycast/api,WindowManagement.getWindowsOnActiveDesktop,09,partial,仅离线验证,合成窗口签名验证,evidence/macos-runtime-m2/batch-09-interface-evidence.csv:8; MACOS-RAYCAST-API-PLAN.md:373-398,只列举可唯一确认在屏幕上的非最小化窗口；最多 16 个；安装版待验
+@raycast/api,WindowManagement.setWindowBounds,09,missing,仅离线验证,合成窗口签名验证,evidence/macos-runtime-m2/batch-09-interface-evidence.csv:10; MACOS-RAYCAST-API-PLAN.md:373-398,仅此前应用中仍聚焦的同一临时 ID；部分坐标与尺寸和进入全屏；不支持跨桌面；安装版待复验
+@raycast/api,AI,10,missing,仅样板可用,Duck Facts Tool 固定源码；合成模型,MACOS-RAYCAST-API-PLAN.md:603-610; MACOS-RAYCAST-API-PLAN.md:650-656,仅审核 Tool 的一次受监督请求。通用视图入口另有签名夹具，未对公开视图开放；不保证流式或真实模型。
+@raycast/api,AI.Model,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_3.5_Haiku,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_3.7_Sonnet,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_4.1_Opus,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_4.5_Haiku,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_4.5_Opus,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_4.5_Sonnet,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_4.6_Opus,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_4.6_Sonnet,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_4.7_Opus,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_4_Opus,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_4_Sonnet,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Fable_5.1,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Haiku,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Haiku_4.5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Haiku_5.5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Opus,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Opus_4.6,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Opus_4.7,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Opus_4.8,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Opus_5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Opus_5.5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Sonnet,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Sonnet_3.7,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Sonnet_4,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Sonnet_4.5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Sonnet_4.6,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Sonnet_5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Anthropic_Claude_Sonnet_5.5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Baseten_DeepSeek_V4_Pro,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Baseten_GLM-5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Baseten_GLM-5.2,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Baseten_Kimi_K2.5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Baseten_Kimi_K2.6,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Baseten_Kimi_K2.7_Code,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Baseten_MiniMax_M2.5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Codellama_70B_instruct,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.DeepSeek_R1,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.DeepSeek_V3,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Gateway_Kimi_K3,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_1.5_Flash,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_1.5_Pro,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_2.0_Flash,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_2.0_Flash_Lite,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_2.0_Flash_Thinking,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_2.5_Flash,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_2.5_Flash_Lite,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_2.5_Pro,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_3.1_Flash_Lite,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_3.1_Pro,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_3.5_Flash,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_3.5_Flash_Lite,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_3.6_Flash,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_3.7_Flash,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_3.8_Flash,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_3_Flash,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_3_Pro,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Google_Gemini_4_Argon,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Groq_DeepSeek_R1_Distill_Llama_3.3_70B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Groq_GPT-OSS_120b,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Groq_GPT-OSS_20b,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Groq_Kimi_K2_Instruct,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Groq_Llama_3.1_8B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Groq_Llama_3.3_70B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Groq_Llama_4_Scout,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Groq_Qwen3-32B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Groq_Qwen3_235B_A22B_Instruct_2507_tput,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Groq_Qwen3_32B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Llama2_70B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Llama3.1_405B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Llama3.1_70B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Llama3.1_8B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Llama3.3_70B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Llama3_70B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Llama4_Scout,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Mistral_Codestral,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Mistral_Large,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Mistral_Large2,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Mistral_Medium,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Mistral_Nemo,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Mistral_Small,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Mistral_Small_3,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.MixtraL_8x7B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Mixtral_8x7B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-4,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-4.1,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-4.1_mini,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-4.1_nano,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-4_Turbo,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-4o,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-4o_mini,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.1,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.1_Codex,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.1_Instant,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.2,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.2_Instant,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.3_Codex,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.3_Instant,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.4,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.4_mini,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.4_nano,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.5_Instant,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.6_Luna,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.6_Sol,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5.6_Terra,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5_Codex,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5_mini,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-5_nano,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-6.1_Sol,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-6.1_Terra,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-6_Astra,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-6_Luna,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT-6_Sol,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT3.5-turbo,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT3.5-turbo-instruct,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT4,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT4-turbo,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT4.1,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT4.1-mini,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT4.1-nano,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT4o,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT4o-mini,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT5-mini,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT5-nano,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT_OSS_120b,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_GPT_OSS_20b,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_o1,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_o1-mini,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_o1-preview,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_o3,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_o3-mini,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.OpenAI_o4-mini,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Perplexity_Llama3.1_Sonar_Huge,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Perplexity_Llama3.1_Sonar_Large,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Perplexity_Llama3.1_Sonar_Small,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Perplexity_Llama3_Sonar_Large,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Perplexity_Llama3_Sonar_Small,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Perplexity_Sonar,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Perplexity_Sonar_Medium_Online,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Perplexity_Sonar_Pro,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Perplexity_Sonar_Reasoning,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Perplexity_Sonar_Small_Online,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Qwen_2.5_32B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Together_AI_DeepSeek-R1,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Together_AI_DeepSeek-V3,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Together_AI_Kimi_K2.5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Together_AI_Llama_3.1_405B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Together_AI_Qwen3-235B-A22B-Instruct-2507-tput,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Together_DeepSeek_R1,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_DeepSeek_V4.1_Flash,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_DeepSeek_V4_Flash,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_DeepSeek_V4_Pro,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_GLM-5.2,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_GLM-5.3,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_GLM-5.3_Flash,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_Gemma_4_31B,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_Inkling,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_Inkling_Small,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_Kimi_K2.7_Code,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_Kimi_K3,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_Kimi_K3.1_Pro,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_Muse_Spark_1.3,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_Muse_Wonder_1.0,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.Vercel_Qwen3.8_Max,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok-2,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok-3_Beta,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok-3_Mini_Beta,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok-4,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok-4.1_Fast,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok-4.20,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok-4.3,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok-4.5,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok-4.6,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok-4.7,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok-4_Fast,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok_2,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok_3,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok_3_Mini,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok_4,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.Model.xAI_Grok_Code_Fast_1,10,missing,仅离线验证,模型符号签名验证,evidence/macos-runtime-m2/batch-10-ai-model-mapping-signed.json; MACOS-RAYCAST-API-PLAN.md:477-483; MACOS-RAYCAST-API-PLAN.md:650-656,只证明 SDK 符号／Keylane 别名，实际模型须独立配置，未映射不回退；不代表有可调用模型。
+@raycast/api,AI.ask,10,missing,仅样板可用,Duck Facts Tool 固定源码；合成模型,MACOS-RAYCAST-API-PLAN.md:603-610; MACOS-RAYCAST-API-PLAN.md:650-656,仅审核 Tool 的一次受监督请求。通用视图入口另有签名夹具，未对公开视图开放；不保证流式或真实模型。
+@raycast/api,AI.experimental_decide,10,missing,不支持,当前适配层未提供正向实现证据,MACOS-RAYCAST-API-PLAN.md:459-510; ../Sources/KeylaneCore/MacOSReviewedRaycastViewAdapter.swift,未计支持；不以主应用 AI 或其他 AI 接口的测试替代该接口。
+@raycast/api,AI.refreshModels,10,missing,不支持,当前适配层未提供正向实现证据,MACOS-RAYCAST-API-PLAN.md:459-510; ../Sources/KeylaneCore/MacOSReviewedRaycastViewAdapter.swift,未计支持；不以主应用 AI 或其他 AI 接口的测试替代该接口。
+@raycast/api,Tool.Confirmation,10,missing,仅离线验证,独立签名确认说明夹具,evidence/macos-runtime-m2/batch-10-confirmation-signed-store-tool.json; MACOS-RAYCAST-API-PLAN.md:442-448,只接受审核入口的有界确认说明，宿主逐次审批不可覆盖；原生弹窗未实测。
+@raycast/api,environment.entryPointType,10,partial,仅离线验证,宿主字段及 Tool 独立入口离线证据,MACOS-RAYCAST-API-PLAN.md:450-457; ../Sources/KeylaneCore/MacOSReviewedRaycastViewAdapter.swift:461,视图宿主可提供 command；独立 Tool 存在不证明任意扩展或模式均取得等价枚举值。
+@raycast/api,unstable_AI,10,missing,不支持,当前适配层未提供正向实现证据,MACOS-RAYCAST-API-PLAN.md:459-510; ../Sources/KeylaneCore/MacOSReviewedRaycastViewAdapter.swift,未计支持；不以主应用 AI 或其他 AI 接口的测试替代该接口。
+@raycast/api,useUnstableAI,10,missing,不支持,当前适配层未提供正向实现证据,MACOS-RAYCAST-API-PLAN.md:459-510; ../Sources/KeylaneCore/MacOSReviewedRaycastViewAdapter.swift,未计支持；不以主应用 AI 或其他 AI 接口的测试替代该接口。
+@raycast/utils,useAI,10,missing,仅离线验证,签名视图和模拟提供方,evidence/macos-runtime-m2/batch-10-use-ai-signed.json; MACOS-RAYCAST-API-PLAN.md:468-475; MACOS-RAYCAST-API-PLAN.md:503-510,显式动作和逐次批准，非流式；未验公开视图及真实模型。
+@raycast/api,Action.CreateQuicklink,11,partial,仅离线验证,源码路径核对；原生行为未独立复验,MACOS-RAYCAST-API-PLAN.md:521-527,仅将草稿交给原生编辑器，用户手动保存；未验保存及返回。
+@raycast/api,Action.CreateSnippet,11,supported,仅离线验证,源码路径核对；原生行为未独立复验,MACOS-RAYCAST-API-PLAN.md:521-527,仅将草稿交给原生编辑器，用户手动保存；未验保存及返回。
+@raycast/api,Action.InstallMCPServer,11,missing,仅离线验证,源码路径核对；原生行为未独立复验,MACOS-RAYCAST-API-PLAN.md:529-535,仅无凭据 HTTPS 配置登记和撤销，不启动或连接服务，未验原生确认。
+@raycast/api,ActionPanel.Item.CreateQuicklink,11,partial,仅离线验证,源码路径核对；原生行为未独立复验,MACOS-RAYCAST-API-PLAN.md:521-527,仅将草稿交给原生编辑器，用户手动保存；未验保存及返回。
+@raycast/api,ActionPanel.Item.CreateSnippet,11,supported,仅离线验证,源码路径核对；原生行为未独立复验,MACOS-RAYCAST-API-PLAN.md:521-527,仅将草稿交给原生编辑器，用户手动保存；未验保存及返回。
+@raycast/api,ActionPanel.Item.InstallMCPServer,11,missing,仅离线验证,源码路径核对；原生行为未独立复验,MACOS-RAYCAST-API-PLAN.md:529-535,仅无凭据 HTTPS 配置登记和撤销，不启动或连接服务，未验原生确认。
+@raycast/utils,runAppleScript,11,missing,不支持,明确未接入,MACOS-RAYCAST-API-PLAN.md:537-543,没有开放任意脚本执行。
+@raycast/utils,runPowerShellScript,11,missing,不支持,明确未接入,MACOS-RAYCAST-API-PLAN.md:537-543,没有开放任意脚本执行。
+@raycast/utils,useExec,11,missing,不支持,签名测试替身；正式调用不可用,evidence/macos-runtime-m2/batch-11-use-exec-prototype-signed.json; MACOS-RAYCAST-API-PLAN.md:537-543,仅内存替身执行固定动作，不启动真实进程，也不计为 API 离线兼容。

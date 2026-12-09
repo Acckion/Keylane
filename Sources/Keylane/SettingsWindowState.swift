@@ -6,6 +6,7 @@ import SwiftUI
 /// Window-level state. Launcher queries and feature progress are observed by their own views.
 final class SettingsWindowState: ObservableObject {
     @Published private(set) var page: String
+    @Published private(set) var commandReveal: SettingsRevealRequest?
     @Published private(set) var navigationKeys: PageNavigationKeys
     @Published private(set) var colorScheme: ColorScheme?
     @Published private(set) var catalog: SettingsWindowCatalog
@@ -17,6 +18,7 @@ final class SettingsWindowState: ObservableObject {
     init(model: Model) {
         self.model = model
         page = model.settingsPage
+        commandReveal = model.settingsCommandReveal
         navigationKeys = model.pageNavigationKeys
         colorScheme = model.colorScheme
         let registry = model.launcherModules
@@ -27,6 +29,7 @@ final class SettingsWindowState: ObservableObject {
             if let registry { self?.catalog = registry.settingsCatalog }
         }.store(in: &changes)
         model.$settingsPage.removeDuplicates().dropFirst().sink { [weak self] in self?.page = $0 }.store(in: &changes)
+        model.$settingsCommandReveal.dropFirst().sink { [weak self] in self?.commandReveal = $0 }.store(in: &changes)
         model.$pageNavigationKeys.removeDuplicates().dropFirst().sink { [weak self] in self?.navigationKeys = $0 }.store(in: &changes)
         model.$appearance.removeDuplicates().dropFirst().sink { [weak self] in
             self?.colorScheme = $0 == "dark" ? .dark : $0 == "light" ? .light : nil
@@ -34,6 +37,7 @@ final class SettingsWindowState: ObservableObject {
     }
 
     func extensionEnabled(for page: String) -> Binding<Bool>? {
+        if catalog.page(page)?.sidebarGroup == .installedExtension { return catalog.page(page)?.titlebar?.enabled }
         guard catalog.page(page)?.parentID == nil,
               let registry = model?.launcherModules, let id = registry.module(forSettingsPage: page) else { return nil }
         return Binding(get: { registry.isModuleEnabled(id) }, set: { [weak model] in model?.setModuleEnabled(id, $0) })
@@ -42,6 +46,7 @@ final class SettingsWindowState: ObservableObject {
     func titlebar(for page: String) -> SettingsTitlebarContribution? {
         let settingsPage = catalog.page(page)
         let contribution = settingsPage?.titlebar
+        if settingsPage?.sidebarGroup == .installedExtension { return contribution }
         guard settingsPage?.parentID == nil, let model, let registry = model.launcherModules,
               let module = registry.module(forSettingsPage: page) else { return contribution }
 
@@ -94,6 +99,11 @@ final class SettingsWindowState: ObservableObject {
                 self?.permissionRecovery[page] = nil
                 self?.model?.setModuleEnabled(module, true)
             }
+    }
+
+    func commandSettingsFallback(_ request: SettingsRevealRequest) -> AnyView {
+        guard let model, let command = request.command else { return AnyView(EmptyView()) }
+        return AnyView(ContextualCommandSettings(model: model, command: command))
     }
 
     func select(_ page: String) { model?.settingsPage = page }

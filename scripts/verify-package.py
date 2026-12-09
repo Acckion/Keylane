@@ -11,6 +11,7 @@ from pathlib import Path
 from versioning import ROOT, load_version
 from app_intents import METADATA_FILES, validate_metadata
 from extension_builder import verify_build_composition
+from safari_preview import verify_safari_preview
 
 APPLE_EVENTS_ENTITLEMENT = "com.apple.security.automation.apple-events"
 DEVELOPER_ID_REQUIREMENT = '-R=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
@@ -26,7 +27,7 @@ def verify_app(app, image, version, distribution):
     }
     validate_metadata(app / 'Contents/Resources/Metadata.appintents')
     expected.update('Contents/Resources/Metadata.appintents/' + name for name in METADATA_FILES)
-    for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'EmojiCatalog.tsv', 'Unicode-LICENSE.txt'):
+    for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'EmojiCatalog.tsv', 'StoreCategories.tsv', 'Unicode-LICENSE.txt'):
         relative = f'Contents/Resources/{name}'
         expected.add(relative)
         source = ROOT / name if name in ('LICENSE', 'THIRD_PARTY_NOTICES.md') else ROOT / 'Resources' / name
@@ -41,11 +42,12 @@ def verify_app(app, image, version, distribution):
         if (app / relative).read_bytes() != source.read_bytes():
             raise SystemExit(f'Incorrect resource: {relative}')
     binary_arch = subprocess.check_output(['lipo','-archs',str(app/'Contents/MacOS/Keylane')],text=True).strip()
+    info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     expected.update(verify_build_composition(app,binary_arch,distribution=distribution))
+    expected.update(verify_safari_preview(app, ROOT, info, binary_arch, distribution=distribution))
     contents = {str(path.relative_to(app)) for path in app.rglob('*') if path.is_file() or path.is_symlink()}
     if contents != expected:
         raise SystemExit(f'Unexpected or missing app contents: {contents ^ expected}')
-    info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     if info['CFBundleShortVersionString'] != version['version'] or info['CFBundleVersion'] != str(version['build']):
         raise SystemExit('Package version does not match version.json')
     if info['CFBundleIdentifier'] != 'org.keylane.launcher' or info['LSMinimumSystemVersion'] != '26.0':

@@ -1,0 +1,439 @@
+import Foundation
+import os
+
+/// The initial view wire contract is independent of the React renderer. Only
+/// native host events are sent to the guest, and only bounded view data returns.
+package enum MacOSReviewedViewSession {
+    package static let capability = "view.render"
+    package static let selectedSQLite = "data.sqlite.selection.read"
+    static let supported = MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union(MacOSReviewedDesktopAction.capabilities).union(MacOSReviewedDesktopAction.queryCapabilities).union(MacOSReviewedDesktopAction.Creation.capabilities).union([
+        capability, "files.select", MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.preferences, MacOSNoViewCapabilities.openPreferences, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
+        MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite, selectedSQLite, MacOSReviewedHTTP.capability, MacOSReviewedHTTP.writeCapability,
+        MacOSReviewedHTTP.authenticationCapability, MacOSReviewedAIAsk.capability
+    ])
+
+    static func canRun(_ capabilities: Set<String>) -> Bool {
+        capabilities.contains(capability) && capabilities.isSubset(of: supported)
+    }
+
+    package struct Presentation: Sendable {
+        package let mailbox: Mailbox
+        private let isActive: @MainActor @Sendable () -> Bool
+        private let artwork: @MainActor @Sendable (ArtworkAccess) -> Void
+        let prepareSQLite: @MainActor @Sendable (String) -> (@Sendable () -> Data?)?
+        let isSQLiteSelectionCurrent: @MainActor @Sendable (String) -> Bool
+        let prepareFileRead: @MainActor @Sendable (String) -> (@Sendable () -> Data?)?
+        let resolveFile: @MainActor @Sendable (String) -> URL?
+        let desktop: @MainActor @Sendable (MacOSReviewedDesktopAction, URL?, @escaping @Sendable () -> Bool) -> Void
+        let desktopInteraction: @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data?
+        let desktopQuery: @MainActor @Sendable (MacOSReviewedDesktopAction.Query, URL?) -> Data?
+        let aiAsk: MacOSReviewedAIAsk?
+        private let publish: @MainActor @Sendable (Detail, Int) -> Void
+
+        package init(mailbox: Mailbox, isActive: @escaping @MainActor @Sendable () -> Bool = { true },
+                     artwork: @escaping @MainActor @Sendable (ArtworkAccess) -> Void = { _ in },
+                     prepareSQLite: @escaping @MainActor @Sendable (String) -> (@Sendable () -> Data?)? = { _ in nil },
+                     isSQLiteSelectionCurrent: @escaping @MainActor @Sendable (String) -> Bool = { _ in false },
+                     prepareFileRead: @escaping @MainActor @Sendable (String) -> (@Sendable () -> Data?)? = { _ in nil },
+                     resolveFile: @escaping @MainActor @Sendable (String) -> URL? = { _ in nil },
+                     desktop: @escaping @MainActor @Sendable (MacOSReviewedDesktopAction, URL?, @escaping @Sendable () -> Bool) -> Void = { _, _, _ in },
+                     desktopInteraction: @escaping @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data? = { _, _ in nil },
+                     desktopQuery: @escaping @MainActor @Sendable (MacOSReviewedDesktopAction.Query, URL?) -> Data? = { _, _ in nil },
+                     aiAsk: MacOSReviewedAIAsk? = nil,
+                     publish: @escaping @MainActor @Sendable (Detail, Int) -> Void) {
+            self.mailbox = mailbox
+            self.isActive = isActive
+            self.publish = publish
+            self.prepareFileRead = prepareFileRead
+            self.prepareSQLite = prepareSQLite
+            self.isSQLiteSelectionCurrent = isSQLiteSelectionCurrent
+            self.resolveFile = resolveFile
+            self.desktop = desktop
+            self.desktopQuery = desktopQuery
+            self.desktopInteraction = desktopInteraction
+            self.aiAsk = aiAsk
+            self.artwork = artwork
+        }
+
+        @MainActor func publishArtwork(_ access: ArtworkAccess) { if isActive() { artwork(access) } }
+        @MainActor func isVisible() -> Bool { isActive() }
+
+        @MainActor func publishIfVisible(_ detail: Detail, _ revision: Int, commit: () throws -> Void) rethrows -> Bool {
+            guard isActive() else { return false }
+            try commit()
+            publish(detail, revision)
+            return true
+        }
+    }
+
+    @TaskLocal package static var presentation: Presentation?
+
+    package struct Detail: Decodable, Equatable, Sendable {
+        package struct Action: Decodable, Equatable, Sendable {
+            package enum Style: String, Decodable, Sendable { case regular, destructive }
+            package let id: String
+            package let title: String
+            package let style: Style
+            package let children: [Action]?
+            package let searchable: Bool?
+            package let group: Int?
+            package let shortcut: Shortcut?
+            package let submitsForm: Bool?
+            package let date: DateField?
+
+            func leaf(_ key: String) -> Action? {
+                if let children { return children.lazy.compactMap { $0.leaf(key) }.first }
+                return id == key ? self : nil
+            }
+
+            package struct Shortcut: Decodable, Equatable, Sendable {
+                package let key: String
+                package let modifiers: [String]
+
+                var isValid: Bool {
+                    !modifiers.isEmpty && modifiers.count <= 4
+                        && Set(modifiers).count == modifiers.count
+                        && Set(modifiers).isSubset(of: ["cmd", "ctrl", "opt", "shift"])
+                        && (Self.special.contains(key) || (key.utf8.count == 1 && key.utf8.allSatisfy { (32...126).contains($0) }))
+                }
+                private static let special: Set<String> = [
+                    "return", "enter", "escape", "delete", "deleteForward", "tab",
+                    "arrowUp", "arrowDown", "arrowLeft", "arrowRight", "pageUp", "pageDown", "home", "end", "space"
+                ]
+            }
+
+            func allowsSearch(_ actionID: String) -> Bool {
+                guard let children else { return false }
+                return (id == actionID && searchable == true) || children.contains { $0.allowsSearch(actionID) }
+            }
+
+            func allows(_ actionID: String) -> Bool {
+                if let children { return children.contains { $0.allows(actionID) } }
+                return id == actionID && submitsForm != true && date == nil
+            }
+
+            func collectIDs(_ ids: inout Set<String>, depth: Int = 0) -> Bool {
+                guard depth <= 3, ids.count < 32, !id.isEmpty, id.utf8.count <= 96,
+                      !title.isEmpty, title.utf8.count <= 256, ids.insert(id).inserted,
+                      (0...31).contains(group ?? 0), shortcut?.isValid ?? true,
+                      searchable != true || children != nil,
+                      date?.valid != false, (submitsForm != true || date == nil),
+                      (date == nil && submitsForm != true || children == nil) else { return false }
+                guard let children else { return true }
+                return (searchable == true || !children.isEmpty) && children.allSatisfy { $0.collectIDs(&ids, depth: depth + 1) }
+            }
+        }
+        package struct Confirmation: Decodable, Equatable, Sendable {
+            package let title: String
+            package let message: String?
+            package let acceptTitle: String
+            package let cancelTitle: String?
+            package let destructive: Bool?
+            package let icon: Artwork?
+            package let rememberUserChoice: Bool?
+        }
+
+        package struct Toast: Decodable, Equatable, Sendable {
+            package enum Style: String, Decodable, Sendable { case success, failure, animated }
+            package let style: Style?
+            package let title: String
+            package let message: String?
+            package let primary: Action?
+            package let secondary: Action?
+        }
+
+        package let confirmation: Confirmation?
+        package let toast: Toast?
+        package let depth: Int?
+        package let navigationTitle: String?
+        package let isLoading: Bool?
+        package let markdown: String
+        package let metadata: [Metadata]?
+        package let list: ListSnapshot?
+        package let form: FormSnapshot?
+        package let menu: Menu?
+        package let pageID: Int?
+        package let actions: [Action]
+        let effects: [MacOSNoViewCapabilities.Effect]?
+        let dataRequests: [MacOSReviewedDataBroker.Command]?
+        var allowsDesktopAction = false
+        var allowsAIAsk = false
+        var storageWrites = StorageWrites(cache: nil, localStorage: nil)
+
+        private enum CodingKeys: String, CodingKey {
+            case confirmation, toast, depth, navigationTitle, isLoading, markdown, actions, effects, dataRequests, metadata, list, form, menu, pageID
+        }
+    }
+
+    package struct Event: Encodable, Sendable {
+        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formFocus, formSubmit, pickDate, menuAction, menuRightClick }
+        private let kind: Kind
+        fileprivate var allowsDesktopAction: Bool { remembered != true && [.action, .formSubmit, .confirm, .toastAction].contains(kind) }
+        fileprivate var allowsAIAsk: Bool { kind == .action }
+        private let actionID: String?
+        private var query: String? = nil
+        private var values: [String: FieldValue]? = nil
+        private var remembered: Bool? = nil
+
+        package static func action(_ id: String) -> Self { .init(kind: .action, actionID: id) }
+        package static let confirm = Self(kind: .confirm, actionID: nil)
+        package static let dismiss = Self(kind: .dismiss, actionID: nil)
+        package static func rememberedChoice(_ accepted: Bool) -> Self {
+            .init(kind: accepted ? .confirm : .dismiss, actionID: nil, remembered: true)
+        }
+        package static func toastAction(_ id: String) -> Self { .init(kind: .toastAction, actionID: id) }
+        package static func search(_ id: String, query: String) -> Self { .init(kind: .search, actionID: id, query: query) }
+        package static func listSelect(_ id: String?) -> Self { .init(kind: .listSelect, actionID: id) }
+        package static func listQuery(_ query: String) -> Self { .init(kind: .listQuery, actionID: nil, query: query) }
+        package static func listDropdown(_ id: String) -> Self { .init(kind: .listDropdown, actionID: id) }
+        package static func listDropdownQuery(_ query: String) -> Self { .init(kind: .listDropdownQuery, actionID: nil, query: query) }
+        package static let listMore = Self(kind: .listMore, actionID: nil)
+        package static func tag(_ id: String) -> Self { .init(kind: .tag, actionID: id) }
+        package static func formEdit(_ id: String, value: FieldValue, blur: Bool = false) -> Self {
+            .init(kind: blur ? .formBlur : .formEdit, actionID: id, values: [id: value])
+        }
+        package static func formFocus(_ id: String, value: FieldValue) -> Self {
+            .init(kind: .formFocus, actionID: id, values: [id: value])
+        }
+        package static func formSubmit(_ id: String, values: [String: FieldValue]) -> Self {
+            .init(kind: .formSubmit, actionID: id, values: values)
+        }
+        package static func pickDate(_ id: String, value: String) -> Self {
+            .init(kind: .pickDate, actionID: id, values: ["date": .text(value)])
+        }
+        package static func menuAction(_ id: String, rightClick: Bool = false) -> Self {
+            .init(kind: rightClick ? .menuRightClick : .menuAction, actionID: id)
+        }
+        static let data = Self(kind: .data, actionID: nil)
+        package static let back = Self(kind: .back, actionID: nil)
+
+        package func allowed(in snapshot: Detail) -> Bool {
+            if let confirmation = snapshot.confirmation {
+                return (kind == .confirm || kind == .dismiss) && (remembered != true || confirmation.rememberUserChoice == true)
+            }
+            switch kind {
+            case .back: return true
+            case .search:
+                guard let actionID, let query, query.utf8.count <= 256 else { return false }
+                return snapshot.actions.contains { $0.allowsSearch(actionID) }
+            case .listSelect:
+                return snapshot.list.map { list in actionID.map { id in list.rows.contains { $0.id == id } } ?? true } == true
+            case .listDropdown:
+                return snapshot.list?.dropdown?.options.contains { $0.value == actionID } == true
+            case .listQuery:
+                return snapshot.list?.observesQuery == true && (query?.utf8.count ?? Int.max) <= 256
+            case .listDropdownQuery:
+                return snapshot.list?.dropdown?.observesQuery == true && (query?.utf8.count ?? Int.max) <= 256
+            case .listMore:
+                return snapshot.list?.hasMore == true && snapshot.isLoading != true
+            case .tag:
+                let metadata = snapshot.list == nil ? snapshot.metadata : snapshot.list?.detail?.metadata
+                return metadata?.contains { $0.tags?.contains { $0.actionID == actionID && actionID != nil } == true } == true
+            case .formEdit, .formBlur, .formFocus:
+                guard let actionID, let values, values.count == 1, let value = values[actionID],
+                      let field = snapshot.form?.fields.first(where: { $0.id == actionID }), field.kind != .password else { return false }
+                return (kind != .formBlur || field.observesBlur)
+                    && (kind != .formFocus || field.observesFocus == true) && field.accepts(value)
+            case .formSubmit:
+                guard let actionID, let values,
+                      snapshot.actions.contains(where: { $0.leaf(actionID)?.submitsForm == true }),
+                      snapshot.form?.fields.allSatisfy({ $0.kind == .password || $0.error == nil }) == true else { return false }
+                return snapshot.form?.accepts(values) == true
+            case .pickDate:
+                guard let actionID, let values, values.count == 1, case let .text(value)? = values["date"],
+                      let date = snapshot.actions.lazy.compactMap({ $0.leaf(actionID)?.date }).first else { return false }
+                return date.accepts(value)
+            case .menuAction, .menuRightClick: return actionID.map { snapshot.menu?.contains($0) == true } == true
+            case .confirm, .dismiss, .data: return false
+            case .action:
+                guard let actionID else { return false }
+                return snapshot.actions.contains { $0.allows(actionID) }
+            case .toastAction: return [snapshot.toast?.primary, snapshot.toast?.secondary].compactMap { $0 }.contains { $0.id == actionID }
+            }
+        }
+    }
+
+    struct StorageSeed: Encodable {
+        let cache: String?
+        let localStorage: String?
+    }
+
+    struct StorageWrites: Equatable, Sendable {
+        let cache: Data?
+        let localStorage: Data?
+
+        var requiredCapabilities: Set<String> {
+            var capabilities: Set<String> = []
+            if cache != nil { capabilities.insert(MacOSReviewedRaycastCache.capability) }
+            if localStorage != nil { capabilities.insert(MacOSReviewedRaycastLocalStorage.capability) }
+            return capabilities
+        }
+
+        func validate(capabilities: Set<String>) throws {
+            guard requiredCapabilities.isSubset(of: capabilities) else { throw Failure.invalidReply }
+            if let cache { try MacOSReviewedRaycastCache.validate(cache) }
+            if let localStorage { try MacOSReviewedRaycastLocalStorage.validate(localStorage) }
+        }
+    }
+
+    private struct Request: Encodable {
+        let session: UUID
+        let sequence: Int
+        let source: String?
+        let capabilities: [String]?
+        let storage: StorageSeed?
+        let assets: [String: Data]?
+        let mode: String?
+        let invocation: MacOSReviewedCommandLifecycle.Input?
+        let arguments: [String: String]?
+        let identity: [String: String]?
+        let preferencesJSON: String?
+        let event: Event?
+        let data: MacOSReviewedDataBroker.Reply?
+    }
+
+    private struct Reply: Decodable {
+        let session: UUID
+        let sequence: Int
+        let snapshot: String
+        let cache: Data?
+        let localStorage: Data?
+    }
+
+    enum Failure: Error { case invalidReply, invalidEvent, retired }
+
+    package final class Mailbox: Sendable {
+        package enum Selection: Sendable { case action(Event), finish }
+        private struct State: Sendable {
+            var revision: Int?
+            var selection: Selection?
+        }
+        package init() {}
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        fileprivate func open(revision: Int) {
+            state.withLock { $0 = State(revision: revision) }
+        }
+
+        @discardableResult package func submit(_ selection: Selection, revision: Int) -> Bool {
+            state.withLock {
+                guard $0.revision == revision, $0.selection == nil else { return false }
+                $0.selection = selection
+                return true
+            }
+        }
+
+        fileprivate func take() -> Selection? {
+            state.withLock {
+                guard let selection = $0.selection else { return nil }
+                $0 = State()
+                return selection
+            }
+        }
+
+        fileprivate func reserveDataFrame() -> Bool {
+            state.withLock {
+                guard $0.revision != nil, $0.selection == nil else { return false }
+                $0 = State()
+                return true
+            }
+        }
+
+        fileprivate func close() { state.withLock { $0 = State() } }
+    }
+
+    static func run(helper: URL, source: String, process: MacOSOwnedHelperProcess, timeout: Duration,
+                    ownership: Int32? = nil, capabilities: Set<String> = [], storage: StorageSeed? = nil, assets: [String: Data]? = nil,
+                    launch: StoreGuestLaunchContext = .init(), identity: [String: String] = [:], preferencesJSON: String? = nil,
+                    broker: MacOSReviewedDataBroker? = nil, mailbox: Mailbox, isCurrent: @escaping () -> Bool,
+                    canAdvance: @escaping (Int) -> Bool = { _ in true },
+                    publish: @escaping (Detail, Int) throws -> Void) throws {
+        let session = UUID()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let decoder = JSONDecoder()
+        func message(sequence: Int, source: String? = nil, event: Event? = nil,
+                     data: MacOSReviewedDataBroker.Reply? = nil) throws -> Data {
+            var bytes = try encoder.encode(Request(session: session, sequence: sequence, source: source,
+                capabilities: source == nil ? nil : capabilities.sorted(), storage: source == nil ? nil : storage, assets: source == nil ? nil : assets,
+                mode: source == nil ? nil : launch.mode == .noView ? "view" : launch.mode.rawValue,
+                invocation: source == nil ? nil : launch.invocation, arguments: source == nil ? nil : launch.arguments,
+                identity: source == nil ? nil : identity, preferencesJSON: source == nil ? nil : preferencesJSON, event: event, data: data))
+            bytes.append(10)
+            return bytes
+        }
+
+        guard isCurrent() else { throw Failure.retired }
+        defer { mailbox.close() }
+        var sequence = 0
+        var currentDetail: Detail?
+        var allowsDesktopAction = false
+        var allowsAIAsk = false
+        var completedData: MacOSReviewedDataBroker.Reply?
+        _ = try process.run(helper: helper, input: message(sequence: sequence, source: source),
+                            timeout: timeout, outputLimit: 192 * 1024, ownership: ownership, frameInputLimit: capabilities.contains(selectedSQLite) ? 768 * 1024 : 128 * 1024,
+                            arguments: ["--reviewed-view-session"], nextFrame: { data in
+            guard isCurrent() else { throw Failure.retired }
+            let reply = try decoder.decode(Reply.self, from: data)
+            guard reply.session == session, reply.sequence == sequence,
+                  reply.snapshot.utf8.count <= 32 * 1024 else { throw Failure.invalidReply }
+            var detail = try decoder.decode(Detail.self, from: Data(reply.snapshot.utf8))
+            let toastActions = [detail.toast?.primary, detail.toast?.secondary].compactMap { $0 }
+            let actions = detail.actions + toastActions
+            var actionIDs = Set<String>()
+            guard (0...15).contains(detail.depth ?? 0), (detail.navigationTitle?.utf8.count ?? 0) <= 256, detail.markdown.utf8.count <= 24 * 1024, detail.actions.count <= 32,
+                  (detail.pageID.map { (1...128).contains($0) } ?? true),
+                  detail.metadata.map(Document.validMetadata) ?? true,
+                  detail.list?.valid != false, detail.form?.valid != false,
+                  (capabilities.contains("files.select") || detail.form?.fields.contains { $0.filePicker != nil } != true),
+                  (launch.mode == .menuBar) == (detail.menu != nil), detail.menu?.valid != false,
+                  (detail.menu == nil || (detail.list == nil && detail.form == nil && detail.actions.isEmpty
+                     && detail.confirmation == nil && detail.toast == nil && detail.markdown.isEmpty && detail.metadata == nil)),
+                  (detail.form == nil || (detail.pageID != nil && detail.markdown.isEmpty && detail.metadata == nil && detail.list == nil)),
+                  (detail.list == nil || (detail.pageID != nil && detail.markdown.isEmpty && detail.metadata == nil)),
+                  toastActions.allSatisfy({ $0.children == nil }),
+                  detail.confirmation.map({ !$0.title.isEmpty && $0.title.utf8.count <= 256 &&
+                      !$0.acceptTitle.isEmpty && $0.acceptTitle.utf8.count <= 128 &&
+                      ($0.cancelTitle?.utf8.count ?? 0) <= 128 &&
+                      ($0.message?.utf8.count ?? 0) <= 2048 && $0.icon?.valid != false }) ?? true,
+                  detail.toast.map({ !$0.title.isEmpty && $0.title.utf8.count <= 256 &&
+                      ($0.message?.utf8.count ?? 0) <= 2048 }) ?? true,
+                  actions.allSatisfy({ $0.collectIDs(&actionIDs) }) else { throw Failure.invalidReply }
+            detail.allowsDesktopAction = allowsDesktopAction
+            detail.allowsAIAsk = allowsAIAsk
+            detail.storageWrites = StorageWrites(cache: reply.cache, localStorage: reply.localStorage)
+            try detail.storageWrites.validate(capabilities: capabilities)
+            currentDetail = detail
+            mailbox.open(revision: sequence)
+            // Publish callbacks enqueue work for the UI rather than awaiting user
+            // input on the process supervisor.
+            try publish(detail, sequence)
+            return .wait
+        }, pollFrame: {
+            guard isCurrent() else { throw Failure.retired }
+            guard canAdvance(sequence) else { return .wait }
+            guard let selection = mailbox.take() else {
+                if completedData == nil { completedData = broker?.take() }
+                guard let reply = completedData, mailbox.reserveDataFrame() else { return .wait }
+                guard sequence < 127 else { throw Failure.invalidEvent }
+                allowsDesktopAction = false
+                allowsAIAsk = false
+                completedData = nil
+                sequence += 1
+                return .send(try message(sequence: sequence, event: .data, data: reply.checkedForDelivery()))
+            }
+            switch selection {
+            case .finish: return .finish
+            case .action(let event):
+                guard let currentDetail, sequence < 127, event.allowed(in: currentDetail) else {
+                    throw Failure.invalidEvent
+                }
+                allowsDesktopAction = event.allowsDesktopAction
+                allowsAIAsk = event.allowsAIAsk
+                sequence += 1
+                return .send(try message(sequence: sequence, event: event))
+            }
+        })
+    }
+}

@@ -5,6 +5,41 @@ import SQLite3
 final class ClipboardTests: XCTestCase {
     private func directory() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("KeylaneClipboardTest-" + UUID().uuidString) }
 
+    func testExtensionHistoryOffsetsAndBoundedRepresentations() throws {
+        let directory = directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try ClipboardStore(directory: directory)
+        let now = Date()
+        _ = try store.capture(.text("older"), at: now.addingTimeInterval(-2))
+        let html = ClipRepresentation(type: "public.html", data: Data("<b>previous</b>".utf8))
+        _ = try store.capture(.text("previous"), snapshot: .init(items: [.init([html])]), at: now.addingTimeInterval(-1))
+        _ = try store.capture(.text("current"), at: now)
+        XCTAssertEqual(try store.recentForExtension(offset: 1, currentText: "current", currentFile: nil), .content(["text": "previous", "html": "<b>previous</b>"]))
+        XCTAssertEqual(try store.recentForExtension(offset: 2, currentText: "current", currentFile: nil), .content(["text": "older"]))
+        XCTAssertEqual(try store.recentForExtension(offset: 1, currentText: nil, currentFile: nil), .content(["text": "current"]))
+        XCTAssertEqual(try store.recentForExtension(offset: 5, currentText: "current", currentFile: nil), .content([:]))
+        XCTAssertNil(try store.recentForExtension(offset: 0, currentText: "current", currentFile: nil))
+        XCTAssertNil(try store.recentForExtension(offset: 6, currentText: "current", currentFile: nil))
+    }
+
+    func testExtensionHistoryIncludesASingleLocalFileInCopyOrder() throws {
+        let directory = directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try ClipboardStore(directory: directory)
+        let now = Date()
+        let path = directory.appendingPathComponent("sample.txt").path
+        _ = try store.capture(.text("previous"), at: now.addingTimeInterval(-2))
+        _ = try store.capture(.files([.init(path: path)]), at: now.addingTimeInterval(-1))
+        _ = try store.capture(.text("latest"), at: now)
+        XCTAssertEqual(try store.recentForExtension(offset: 1, currentText: "latest", currentFile: nil), .file(path))
+        XCTAssertEqual(try store.recentForExtension(offset: 2, currentText: "latest", currentFile: nil), .content(["text": "previous"]))
+        XCTAssertEqual(try store.recentForExtension(offset: 1, currentText: nil, currentFile: path), .content(["text": "latest"]))
+        _ = try store.capture(.files([.init(path: path), .init(path: path + ".other")]), at: now.addingTimeInterval(1))
+        XCTAssertEqual(try store.recentForExtension(offset: 1, currentText: nil, currentFile: nil), .content([:]))
+        _ = try store.capture(.files([.init(path: path)]), at: now.addingTimeInterval(2))
+        XCTAssertEqual(try store.recentForExtension(offset: 1, currentText: nil, currentFile: path), .content([:]))
+    }
+
     func testReplayReordersHistoryWithoutChangingCopyDatesPinOrderOrRetention() throws {
         let directory = directory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -30,6 +65,31 @@ final class ClipboardTests: XCTestCase {
         XCTAssertEqual(item.lastUsedAt, replay)
         try reopened.prune(now: old.addingTimeInterval(30 * 86400 + 1))
         XCTAssertNil(try reopened.detail(id: first))
+    }
+
+    func testPendingOCRSkipsUnrelatedHistoryAfterReopeningOldStore() throws {
+        let directory = directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first: String
+        do {
+            let store = try ClipboardStore(directory: directory)
+            first = try store.capture(.files([.init(path: "/fixtures/sample.png")]))
+            for i in 0..<100 { _ = try store.capture(.text("fixture-\(i)")) }
+        }
+
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(directory.appendingPathComponent("clipboard.sqlite").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "DROP INDEX clips_pending_ocr", nil, nil, nil), SQLITE_OK)
+        let reopened = try ClipboardStore(directory: directory)
+        XCTAssertEqual(try reopened.pendingOCR().map(\.id), [first])
+
+        var query: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, ClipboardStore.pendingOCRSQL, -1, &query, nil), SQLITE_OK)
+        defer { sqlite3_finalize(query) }
+        XCTAssertEqual(sqlite3_step(query), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_step(query), SQLITE_DONE)
+        XCTAssertEqual(sqlite3_stmt_status(query, SQLITE_STMTSTATUS_FULLSCAN_STEP, 0), 0)
     }
 
     func testImageFileOCRSearchPreservesPathsAndInvalidatesStaleResults() throws {

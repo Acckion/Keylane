@@ -5,7 +5,9 @@ import SwiftUI
 struct LauncherActionListPanel: View {
     static let width: CGFloat = 345
     let title: String
+    var back: (() -> Void)? = nil
     let items: [LauncherAction]
+    var rowLimit: Int? = nil
     let selectedID: String?
     @Binding var query: String
     let focusToken: Int
@@ -19,13 +21,14 @@ struct LauncherActionListPanel: View {
     let forward: () -> Void
     let reconcile: ([String]) -> Void
 
-    static func rowsHeight(_ items: [LauncherAction]) -> CGFloat {
+    static func rowsHeight(_ items: [LauncherAction], limit: Int? = nil) -> CGFloat {
         guard !items.isEmpty else { return 48 }
-        let breaks = zip(items, items.dropFirst()).filter { $0.group != $1.group }.count
-        return min(320, CGFloat(items.count * 39 + breaks * 9))
+        let visible = items.prefix(max(1, limit ?? items.count))
+        let breaks = zip(visible, visible.dropFirst()).filter { $0.group != $1.group }.count
+        return min(320, CGFloat(visible.count * 39 + breaks * 9))
     }
     var body: some View {
-        LauncherActionMenuPanel(title: title) {
+        LauncherActionMenuPanel(title: title, back: back) {
             if items.isEmpty {
                 Text("没有匹配的操作").font(.caption).foregroundStyle(.secondary).padding(16)
             } else {
@@ -39,11 +42,11 @@ struct LauncherActionListPanel: View {
                                                 activate: { activate(item.id) }, highlight: { highlight(item.id) }) {
                                     if let value = item.value { Text(value).font(VisualStyle.rowText).foregroundStyle(.secondary).lineLimit(1).help(value) }
                                     if !item.displayedKeys.isEmpty { Keycaps(keys: item.displayedKeys) }
-                                    if item.submenu != nil { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary) }
+                                    if item.submenu != nil && item.displayedKeys.isEmpty { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary) }
                                 }.padding(.horizontal, 8).id(item.id)
                             }
                         }
-                    }.scrollIndicators(.automatic).frame(height: Self.rowsHeight(items))
+                    }.scrollIndicators(.automatic).frame(height: Self.rowsHeight(items, limit: rowLimit))
                         .onChange(of: selectedID) { _, id in if let id { proxy.scrollTo(id) } }
                         .onChange(of: query) { _, _ in if let first = items.first { proxy.scrollTo(first.id, anchor: .top) } }
                 }

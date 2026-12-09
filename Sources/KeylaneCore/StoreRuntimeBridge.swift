@@ -156,7 +156,7 @@ public struct StoreRuntimeBridge {
               try await currentInstallation(installation, operation) else { throw Rejection.staleInstallation }
     }
 
-    nonisolated static func projectDigest(entry: String, files: [File]) throws -> String {
+    package nonisolated static func projectDigest(entry: String, files: [File]) throws -> String {
         try digest(projectEnvelope(entry: entry, files: files))
     }
 

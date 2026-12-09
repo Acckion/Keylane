@@ -4,11 +4,11 @@ import KeylaneCore
 enum AILocalCommandTool {
     static let registration = AIToolRegistration(
         definition: AILocalCommand.definition, requiresConfirmation: true,
-        impact: .init([.computation, .modelDisclosure]), prepare: { input, recipient in
+        impact: .init([.computation, .modelDisclosure]), prepare: { call, recipient in
             guard let recipient, !recipient.destination.isEmpty, !recipient.model.isEmpty else {
                 throw AIToolContractError.unavailable
             }
-            let command = try AILocalCommand(input)
+            let command = try AILocalCommand(call.arguments)
             return .init(
                 displayArguments: command.displayCommand,
                 approvalArguments: """

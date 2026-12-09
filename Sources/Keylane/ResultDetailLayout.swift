@@ -50,22 +50,27 @@ struct ResultDetailEmptyState: View {
     }
 
     var title = "没有匹配结果"
+    var customIcon: AnyView? = nil
     var message: String?
     var action: Action?
 
     var body: some View {
         VStack(spacing: 14) {
-            ZStack(alignment: .topLeading) {
-                Image(systemName: "macwindow")
-                    .font(.system(size: 48, weight: .light))
-                    .foregroundStyle(.quaternary)
-                    .padding(.leading, 8)
-                    .padding(.top, 6)
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 28, weight: .medium))
-                    .foregroundStyle(.secondary)
+            if let customIcon {
+                customIcon.frame(width: 64, height: 64).accessibilityHidden(true)
+            } else {
+                ZStack(alignment: .topLeading) {
+                    Image(systemName: "macwindow")
+                        .font(.system(size: 48, weight: .light))
+                        .foregroundStyle(.quaternary)
+                        .padding(.leading, 8)
+                        .padding(.top, 6)
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 28, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityHidden(true)
             }
-            .accessibilityHidden(true)
             Text(title).font(VisualStyle.rowText.weight(.medium)).foregroundStyle(.secondary)
             if let message {
                 Text(message).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)

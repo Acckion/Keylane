@@ -9,7 +9,7 @@ struct FileSearchDetail: View {
         Group {
             if let url {
                 ResultDetailPane(scrollsPreview: false) { height in
-                    ResultFilePreview(urls: [url]).frame(height: height)
+                    ResultFilePreview(urls: [url], singleFileMetadata: values).frame(height: height)
                 } information: {
                     DetailInformationSection(rows: information(url))
                 }

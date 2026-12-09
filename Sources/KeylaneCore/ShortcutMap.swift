@@ -19,7 +19,7 @@ public struct ShortcutMapEntry: Identifiable, Equatable {
 
     public enum Conflict: Equatable { case keylaneBinding, systemReserved, applicationOverlap }
     public func conflict(with shortcut: Shortcut, applicationID: String?) -> Conflict? {
-        guard enabled, self.shortcut == shortcut else { return nil }
+        guard enabled, self.shortcut.overlaps(shortcut) else { return nil }
         switch source {
         case .keylane: return .keylaneBinding
         case .system: return .systemReserved

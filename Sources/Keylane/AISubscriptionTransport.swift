@@ -281,6 +281,7 @@ enum AISubscriptionTransport {
                                 let config = result["config"] as? [String: Any] ?? [:]
                                 let servers = config["mcp_servers"] as? [String: Any] ?? [:]
                                 let disabled = servers.mapValues { _ in ["enabled": false] }
+                                try await tools?.validateAdvertisement()
                                 try startTextThread(process, connection: connection, directory: directory, disabledServers: disabled, tools: tools)
                             } else if id == 4, case .generate(let messages, let effort) = operation, checkedAccount != nil {
                                 guard let thread = result["thread"] as? [String: Any], let id = thread["id"] as? String else {
@@ -307,6 +308,7 @@ enum AISubscriptionTransport {
                                 }
                                 let call = try AIToolCall(id: callID, name: name, arguments: AIToolWire.arguments(params["arguments"] ?? [:]))
                                 let result = try await tools.execute(call, scope: "codex", progress: progress)
+                                try await tools.validateCurrent()
                                 try process.send(["id": requestID, "result": ["contentItems": [["type": "inputText", "text": result.text]], "success": !result.isError]])
                                 continue
                             }
@@ -322,22 +324,28 @@ enum AISubscriptionTransport {
                             if case .generate = operation, checkedAccount != nil {
                                 let item = params["item"] as? [String: Any]
                                 if tools == nil || item?["type"] as? String != "dynamicToolCall" {
-                                    for event in CodexProgressAdapter.events(method: method, params: params) { await progress(event) }
+                                    for event in CodexProgressAdapter.events(method: method, params: params) {
+                                        try await tools?.validateCurrent()
+                                        await progress(event)
+                                    }
                                 }
                             }
                             if method == "item/agentMessage/delta", let delta = params["delta"] as? String {
                                 receivedText = true
                                 pendingText += delta
                                 if clock.now >= nextUpdate {
+                                    try await tools?.validateCurrent()
                                     try await emit(pendingText)
                                     pendingText = ""
                                     nextUpdate = clock.now + .milliseconds(40)
                                 }
                             } else if method == "turn/completed" {
+                                try await tools?.validateCurrent()
                                 if !pendingText.isEmpty { try await emit(pendingText) }
                                 guard receivedText, (params["turn"] as? [String: Any])?["status"] as? String == "completed" else {
                                     throw AISubscriptionError.failed
                                 }
+                                try await tools?.validateCurrent()
                                 return [:]
                             }
                         }

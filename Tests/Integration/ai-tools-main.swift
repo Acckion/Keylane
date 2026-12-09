@@ -1,4 +1,6 @@
 
+import os
+
 // Tool tests use synthetic HTTP/CLI data and never load an account, real file or calendar.
 @MainActor final class ToolFixtureOutput {
     var text = ""
@@ -9,11 +11,18 @@
 @MainActor final class ToolFixtureReferences { var reference: String? }
 @MainActor final class ToolFixtureAvailability { var allowed = true }
 @MainActor final class ToolFixtureLease { var revision = UUID(); var enabled = true }
+private struct HTTPToolFixtureGrant: Equatable {
+    var installation: UUID? = UUID()
+    var generation = 1
+    var authorization: UUID? = UUID()
+}
 
-final class ToolFixtureProtocol: URLProtocol {
+final class ToolFixtureProtocol: URLProtocol, @unchecked Sendable {
     static var bodies: [[String: Any]] = []
     static var rounds = 0
     static var scenario = "ok"
+    static var beforeFollowup: (@Sendable () -> Void)?
+    static let heldCompletion = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -46,12 +55,12 @@ final class ToolFixtureProtocol: URLProtocol {
             let id = Self.scenario == "loop" ? "loop-\(Self.rounds)" : "call-one"
             var object: [String: Any]
             if anthropic {
-                object = ["content": next ? [["type": "text", "text": "verified answer"]] : [
+                object = ["content": next ? [["type": "thinking", "thinking": "follow-up reasoning"], ["type": "text", "text": "verified answer"]] : [
                     ["type": "thinking", "thinking": "fixture summary", "signature": "opaque-fixture"],
                     ["type": "tool_use", "id": id, "name": "fixture_add", "input": ["number": 21]]],
                     "stop_reason": next ? "end_turn" : "tool_use", "usage": ["input_tokens": 1, "output_tokens": 2]]
             } else {
-                var message: [String: Any] = ["role": "assistant", "content": next ? "verified answer" : "", "reasoning_summary": "synthetic public reasoning"]
+                var message: [String: Any] = ["role": "assistant", "content": next ? "verified answer" : "", "reasoning_summary": next ? "follow-up reasoning" : "synthetic public reasoning"]
                 if !next { message["tool_calls"] = [["id": id, "type": "function", "function": ["name": "fixture_add", "arguments": "{\"number\":21}"]]] }
                 object = ["choices": [["message": message, "finish_reason": next ? "stop" : "tool_calls"]], "usage": ["total_tokens": 3]]
             }
@@ -85,10 +94,18 @@ final class ToolFixtureProtocol: URLProtocol {
                 responseData = Data(try events.map { "data: " + String(decoding: try JSONSerialization.data(withJSONObject: $0, options: .prettyPrinted), as: UTF8.self).replacingOccurrences(of: "\n", with: "\ndata: ") + "\n\n" }.joined().utf8)
             }
             if Self.scenario == "held-open", !anthropic { responseData.append(Data("data: [DONE]\n\n".utf8)) }
-            if Self.scenario == "held-open" { responseData.append(Data((":" + String(repeating: " ", count: 65_536) + "\n\n").utf8)) }
+            if Self.scenario == "held-open" || (Self.scenario == "held-followup" && next) {
+                responseData.append(Data((":" + String(repeating: " ", count: 65_536) + "\n\n").utf8))
+            }
+            if next { Self.beforeFollowup?() }
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": body["stream"] as? Bool == true ? "text/event-stream" : "application/json"])!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: responseData)
-            if Self.scenario != "held-open" { client?.urlProtocolDidFinishLoading(self) }
+            if Self.scenario == "held-followup", next {
+                Self.heldCompletion.withLock { $0 = { @Sendable [weak self] in
+                    guard let self else { return }
+                    self.client?.urlProtocolDidFinishLoading(self)
+                } }
+            } else if Self.scenario != "held-open" { client?.urlProtocolDidFinishLoading(self) }
         } catch { client?.urlProtocol(self, didFailWithError: error) }
     }
 }
@@ -170,6 +187,122 @@ Task { @MainActor in
                 precondition(!thoughts.isEmpty && !thoughts.contains("opaque-fixture"))
             }
         }
+        // These cases revoke the captured *result* lease after its result was
+        // sent with request two, leaving the conversational run itself alive.
+        for proto in [AIWireProtocol.openAI, .anthropic] {
+            for mode in [AIResponseMode.complete, .streaming] {
+                for change in ["revoke", "uninstall", "update", "reauthorize", "after-thought", "after-text", "allow"] {
+                    ToolFixtureProtocol.bodies = []; ToolFixtureProtocol.rounds = 0; ToolFixtureProtocol.scenario = "ok"
+                    let grant = HTTPToolFixtureGrant()
+                    let lease = OSAllocatedUnfairLock(initialState: grant)
+                    let retire: @Sendable () -> Void = {
+                        lease.withLock { value in
+                            switch change {
+                            case "uninstall": value.installation = nil
+                            case "update": value.generation += 1
+                            case "reauthorize": value.authorization = UUID()
+                            default: value.authorization = nil
+                            }
+                        }
+                    }
+                    ToolFixtureProtocol.beforeFollowup = ["revoke", "uninstall", "update", "reauthorize"].contains(change) ? retire : nil
+                    defer { ToolFixtureProtocol.beforeFollowup = nil }
+                    let guarded = AIToolRegistration(definition: toolDefinition, prepare: { _, _ in
+                        .init(displayArguments: "fixture", approvalArguments: "fixture",
+                              resultIsCurrent: { lease.withLock { $0 == grant } }, perform: { try .init(text: "42") })
+                    }) { _ in throw AIToolContractError.unavailable }
+                    let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [ToolFixtureProtocol.self]
+                    let runtime = AIRuntime(configuration: config)
+                    let connection = AIConnection(endpoint: "https://synthetic.invalid/v1", model: "synthetic", mode: mode, wireProtocol: proto)
+                    let output = ToolFixtureOutput()
+                    do {
+                        let tokens = try await runtime.generate(connection: connection, readKey: { _ in "synthetic-key" },
+                            messages: [.init(role: .user, content: "fixture")], tools: run([guarded]), progress: { event in
+                                await output.event(event)
+                                if case .thinking(_, "follow-up reasoning") = event, change == "after-thought" { retire() }
+                            }) { delta in
+                                await output.append(delta)
+                                if change == "after-text" { retire() }
+                            }
+                        precondition(change == "allow" && tokens == 6 && output.text == "verified answer")
+                    } catch is AIToolHTTPTransport.AuthorizationExpired {
+                        precondition(change != "allow")
+                        if change != "after-text" { precondition(output.text.isEmpty) }
+                        if !["after-thought", "after-text"].contains(change) {
+                            precondition(!output.events.contains { if case .thinking(_, "follow-up reasoning") = $0 { return true }; return false })
+                        }
+                    }
+                    precondition(ToolFixtureProtocol.rounds == 2)
+                }
+            }
+        }
+        print("PASS HTTP Tool follow-up: full and SSE, two provider formats, lease revocation, stale regrant, publication fences and normal output")
+
+        // Exercise the dispatch, UI and SQLite boundary, not just decoders.
+        let historyRoot = FileManager.default.temporaryDirectory.appendingPathComponent("keylane-http-lease-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: historyRoot) }
+        for mode in [AIResponseMode.complete, .streaming] {
+            for revoked in [true, false] {
+                let hold = mode == .streaming && revoked
+                ToolFixtureProtocol.bodies = []; ToolFixtureProtocol.rounds = 0
+                ToolFixtureProtocol.scenario = hold ? "held-followup" : "ok"
+                defer { ToolFixtureProtocol.scenario = "ok" }
+                let token = UUID()
+                let lease = OSAllocatedUnfairLock<UUID?>(initialState: token)
+                ToolFixtureProtocol.beforeFollowup = revoked && !hold ? { @Sendable in lease.withLock { $0 = nil } } : nil
+                defer { ToolFixtureProtocol.beforeFollowup = nil }
+                let tool = AIToolRegistration(definition: toolDefinition, prepare: { _, _ in
+                    .init(displayArguments: "fixture", approvalArguments: "fixture",
+                          resultIsCurrent: { lease.withLock { $0 == token } }, perform: { try .init(text: "42") })
+                }) { _ in throw AIToolContractError.unavailable }
+                let suite = "keylane.http-lease.\(UUID())"
+                let preferences = UserDefaults(suiteName: suite)!
+                defer { preferences.removePersistentDomain(forName: suite) }
+                let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [ToolFixtureProtocol.self]
+                let settings = AIConfiguration(preferences: preferences)
+                let connection = AIConnection(endpoint: "https://synthetic.invalid/v1", model: "synthetic", mode: mode, wireProtocol: .openAI)
+                precondition(settings.save(connection))
+                settings.setEnabled(true); settings.select(connection.id)
+                let preferencesForTools = AIInteractionPreferences(preferences: preferences)
+                preferencesForTools.toolsEnabled = true
+                let history = AIConversationRepository(url: historyRoot.appendingPathComponent(UUID().uuidString + ".sqlite"))
+                let chat = AIConversationSession(configuration: settings, runtime: AIRuntime(configuration: config), history: history,
+                                                 readKey: { _ in "synthetic-key" })
+                chat.configureTools(preferences: preferencesForTools) { [tool] }
+                precondition(chat.submit("fixture"))
+                for _ in 0..<200 where chat.toolApproval.pending == nil && chat.running { try await Task.sleep(for: .milliseconds(10)) }
+                guard let approval = chat.toolApproval.pending else { preconditionFailure(chat.status) }
+                chat.toolApproval.resolve(approval.id, allow: true)
+                if hold {
+                    for _ in 0..<200 where chat.lastAnswer == nil { try await Task.sleep(for: .milliseconds(10)) }
+                    precondition(chat.running && chat.lastAnswer == "verified answer")
+                    chat.beginChat() // Persists even while a live partial answer is displayed.
+                    let id = chat.chatID!
+                    let pending: AIChatRecord? = try await withCheckedThrowingContinuation { continuation in
+                        history.perform({ try $0.load(id) }) { continuation.resume(with: $0) }
+                    }
+                    precondition(pending?.content.turns.last?.answer == "")
+                    precondition(pending?.content.turns.last?.progress == nil)
+                    lease.withLock { $0 = nil }
+                    let finish = ToolFixtureProtocol.heldCompletion.withLock { operation in
+                        defer { operation = nil }
+                        return operation
+                    }
+                    precondition(finish != nil)
+                    finish?()
+                }
+                for _ in 0..<200 where chat.running { try await Task.sleep(for: .milliseconds(10)) }
+                precondition(!chat.running && chat.turns.last?.complete == !revoked)
+                let id = chat.chatID!
+                let stored: AIChatRecord? = try await withCheckedThrowingContinuation { continuation in
+                    history.perform({ try $0.load(id) }) { continuation.resume(with: $0) }
+                }
+                let turn = stored?.content.turns.last
+                precondition(turn?.complete == !revoked && turn?.answer == (revoked ? "" : "verified answer"))
+                precondition(turn?.progress?.hasThinking == !revoked)
+            }
+        }
+        print("PASS HTTP Tool completion: revoked output is not persisted; authorized full and streamed turns still save")
         ToolFixtureProtocol.scenario = "ok"
         precondition(performed == 4)
         let invalid = try AIToolCall(id: "invalid", name: "not_registered", arguments: [:])
@@ -288,7 +421,7 @@ wait("Tool protocol and cancellation fixtures") { toolsFinished }
 let toolCLIExecutable = cliDirectory.appendingPathComponent("tool-fixture-cli")
 try #"""
 #!/usr/bin/python3
-import sys, json
+import sys, json, time
 
 def send(value): print(json.dumps(value), flush=True)
 if sys.argv[1:3] == ['auth', 'status']:
@@ -334,6 +467,8 @@ else:
             assert tools[0]['inputSchema']['additionalProperties'] is False
             result = {'thread':{'id':'tools-thread'}}
         elif method == 'turn/start':
+            delayed_delta = 'revoke before delta' in request['params']['input'][0]['text']
+            late_progress = 'revoke before progress' in request['params']['input'][0]['text']
             send({'id':rid,'result':{'turn':{'id':'tools-turn'}}})
             send({'id':'server-call','method':'item/tool/call','params':{'threadId':'tools-thread','turnId':'tools-turn','callId':'call-one','tool':'fixture_add','arguments':{'number':21}}})
             continue
@@ -341,6 +476,11 @@ else:
             assert request['result']['success'] is True
             assert request['result']['contentItems'][0]['text'] == '42'
             send({'method':'item/agentMessage/delta','params':{'threadId':'tools-thread','delta':'CLI tool answer'}})
+            if delayed_delta:
+                time.sleep(0.1)
+                send({'method':'item/agentMessage/delta','params':{'threadId':'tools-thread','delta':'STALE'}})
+            if late_progress:
+                send({'method':'item/reasoning/summaryTextDelta','params':{'threadId':'tools-thread','itemId':'stale-reasoning','delta':'STALE REASONING'}})
             send({'method':'turn/completed','params':{'threadId':'tools-thread','turn':{'id':'tools-turn','status':'completed'}}})
             continue
         else: raise RuntimeError('Unexpected method ' + str(method))
@@ -359,6 +499,37 @@ Task { @MainActor in
             _ = try await AISubscriptionTransport.generate(connection, messages: [.init(role: .user, content: "Synthetic tool fixture")], tools: tools) { await output.append($0) }
             precondition(output.text == "CLI tool answer" && count == 1)
         }
+        for scenario in ["revoke before completion", "revoke before delta", "revoke before progress"] {
+            let lease = ToolFixtureLease()
+            let initial = lease.revision
+            let registration = AIToolRegistration(definition: toolDefinition, prepare: { _, _ in
+                .init(displayArguments: "synthetic", approvalArguments: "synthetic", resultIsCurrent: {
+                    await MainActor.run { lease.enabled && lease.revision == initial }
+                }, perform: { try .init(text: "42") })
+            }) { _ in throw AIToolContractError.unavailable }
+            let tools = try AIToolRun(registrations: [registration], isCurrent: { true }, approve: { _, _ in true })
+            let connection = AIConnection(model: "synthetic", wireProtocol: .codex, executablePath: toolCLIExecutable.path,
+                accountFolder: cliDirectory.path, subscriptionEnabled: true, subscriptionAccountID: "fixture@example.invalid")
+            let output = ToolFixtureOutput()
+            do {
+                _ = try await AISubscriptionTransport.generate(connection, messages: [.init(role: .user, content: scenario)],
+                    tools: tools, progress: { await output.event($0) }) { chunk in
+                    await MainActor.run {
+                        output.append(chunk)
+                        lease.enabled = false
+                        lease.revision = UUID()
+                        lease.enabled = true
+                    }
+                }
+                preconditionFailure("Stale tool run completed")
+            } catch is CancellationError {}
+            precondition(output.text == "CLI tool answer", "Stale delta escaped or tool result never reached the fixture")
+            precondition(!output.events.contains { event in
+                if case .thinking(_, let delta) = event { return delta.contains("STALE REASONING") }
+                return false
+            }, "Stale reasoning escaped")
+        }
+        print("PASS Codex tool result revocation blocks late delta, reasoning and completion, including off/on")
         print("PASS subscription tools: Codex dynamic-tool RPC and Claude SDK MCP initialize/list/call/results, native tools disabled, same host executor")
     } catch { fatalError("CLI tool fixture failed: \(error)") }
     toolCLIFinished = true
