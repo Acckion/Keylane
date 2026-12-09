@@ -112,6 +112,9 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
             ("skyline-123/markdown-to-plain-text", batch18And19Revision, "1.104.25", [
                 (["index"], .noView, ["clipboard.text.read", "clipboard.paste", "feedback.toast"]),
             ]),
+            ("destiner/json-format", "e38232e713cc42a58cac81b8d3af9261fd1624e5", "1.81.2", [
+                (["formatToJsonValue"], .view, ["view.render", "storage.request", "clipboard.write"]),
+            ]),
         ]
         var allExpectedIDs = Set<String>()
         for cohort in cohorts {
@@ -283,7 +286,7 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         XCTAssertTrue(entry.argumentNames.isEmpty)
         XCTAssertEqual(entry.capabilities, ["view.render", "preferences.read", "preferences.open", "command.metadata"])
         XCTAssertTrue(entry.networkHosts.isEmpty)
-        XCTAssertEqual(MacOSBuildProfile.qualifiedRuntimeSDKVersions, MacOSBuildProfile.sdkVersionsBeforeDuckTool.union(["1.104.25"]))
+        XCTAssertEqual(MacOSBuildProfile.qualifiedRuntimeSDKVersions, MacOSBuildProfile.sdkVersionsBeforeJSONFormat.union(["1.81.2"]))
         let differentRevision = try RaycastStoreSource(slug: slug,
             catalog: .init(revision: String(repeating: "0", count: 40), slugs: [slug]))
         XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: differentRevision, apiVersion: "1.43.2"))

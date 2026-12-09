@@ -29,6 +29,21 @@ import Foundation
         }
     }
 
+    final class ProtectedAnchorFixture: RaycastStoreProtectedReceiptStorage, @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Data?
+
+        func read() throws -> Data? { lock.withLock { value } }
+
+        func compareAndSwap(expected: Data?, replacement: Data) throws -> Bool {
+            lock.withLock {
+                guard value == expected else { return false }
+                value = replacement
+                return true
+            }
+        }
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         let slug = args[1]
@@ -36,7 +51,7 @@ import Foundation
         let tools = URL(fileURLWithPath: args[3], isDirectory: true)
         let output = URL(fileURLWithPath: args[4], isDirectory: true)
         let read: (URL) throws -> Data = { try Data(contentsOf: $0) }
-        let revision = MacOSReviewedBatch18.revision
+        let revision = slug == MacOSReviewedJSONFormat.slug ? MacOSReviewedJSONFormat.revision : MacOSReviewedBatch18.revision
         let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: revision, slugs: [slug]))
         let snapshot = try MacOSReviewedRaycastCommand.snapshot(for: source)
         let files = try Dictionary(uniqueKeysWithValues: snapshot.files.map {
@@ -83,6 +98,25 @@ import Foundation
                     } catch RaycastStoreDependencyArchive.Failure.runtimeEntry {}
                 }
             }
+        case MacOSReviewedJSONFormat.slug:
+            expected = ["formatToJsonValue"]
+            precondition(selection.runtimeAPIVersion == "1.81.2" && selection.packages.isEmpty)
+            precondition(Set(staging.archives.map(\.name)) == ["react", "react-reconciler", "scheduler"])
+            precondition(manifest.preferences.isEmpty)
+            precondition(!project.files.contains { $0.path.hasPrefix("node_modules/js-beautify/") })
+            do {
+                _ = try RaycastStoreBuildDependencies(source: package,
+                    supportedRuntimeAPIVersions: MacOSBuildProfile.sdkVersionsBeforeJSONFormat, target: .macOSArm64)
+                fatalError("Previous SDK set unexpectedly accepted JSON Format")
+            } catch RaycastStoreBuildDependencies.Failure.unsupportedRuntimeAPI("1.81.2") {}
+            let siblingRevision = try RaycastStoreSource(slug: slug,
+                catalog: .init(revision: MacOSReviewedBatch18.revision, slugs: [slug]))
+            let tree = try read(root.appendingPathComponent(slug + ".json"))
+            guard let description = try JSONSerialization.jsonObject(with: tree) as? [String: Any],
+                  let sha = description["sha"] as? String else { fatalError("Missing fixture tree digest") }
+            let elsewhere = try RaycastStoreSnapshot(source: siblingRevision, treeSHA: sha, recursiveTreeJSON: tree)
+            let differentRevision = try RaycastStoreSourcePackage(snapshot: elsewhere, files: files)
+            precondition(MacOSReviewedJSONFormat.omittedRoots(differentRevision).isEmpty)
         default: expected = ["generate"]
         }
         precondition(Set(manifest.commands.map(\.name)) == expected)
@@ -110,8 +144,10 @@ import Foundation
                 entry: $0.path, projectDigest: digest, runtimeDigest: runtime), artifactDigest: MacOSExtensionBuild.hash($0.body)), artifact: $0.body)
         }
         let key = P256.Signing.PrivateKey()
-        let seal = try RaycastStoreArtifactSeal(publicKey: key.publicKey, recipe: .init(identifier: "batch-18-offline",
-            runtimeDigest: runtime, qualifiedAPIVersions: versions, buildRecipe: recipe))
+        let oldBase64Recipe = slug == MacOSReviewedBatch19.base64
+        let issuedRecipe = RaycastStoreArtifactSeal.Recipe(identifier: "batch-18-offline", runtimeDigest: runtime,
+            qualifiedAPIVersions: oldBase64Recipe ? MacOSBuildProfile.sdkVersionsBeforeJSONFormat : versions, buildRecipe: recipe)
+        let seal = try RaycastStoreArtifactSeal(publicKey: key.publicKey, recipe: issuedRecipe)
         let capabilities = Set(grants.values.flatMap { $0 })
         let sealed = try seal.issue(source: source, installationID: id, project: project, built: built,
             capabilities: capabilities, commandCapabilities: grants, buildArtifact: artifact, sign: { try key.signature(for: $0) })
@@ -142,7 +178,18 @@ import Foundation
         } catch {}
         let registryRoot = output.appendingPathComponent("registry")
         let anchor = slug == MacOSReviewedChangeCase.slug ? Anchor() : nil
-        let registry = try RaycastStoreDiskRegistry(root: registryRoot, trust: Trust(seal: seal), anchor: anchor)
+        let protected = oldBase64Recipe ? ProtectedAnchorFixture() : nil
+        let registryID = UUID()
+        let registryAnchor: (any RaycastStoreRegistryAnchor)?
+        if let protected {
+            let predecessor = try RaycastStoreProtectedReceiptState(storage: protected, registryID: registryID,
+                publicKey: key.publicKey, recipe: issuedRecipe)
+            try predecessor.initializeNewRegistry(observedRegistryDigest: nil)
+            registryAnchor = predecessor
+        } else {
+            registryAnchor = anchor
+        }
+        let registry = try RaycastStoreDiskRegistry(root: registryRoot, trust: Trust(seal: seal), anchor: registryAnchor)
         let candidate = try await registry.prepare(bytes: sealed.bytes, expectedDigest: sealed.digest, source: source,
             grantedCapabilities: capabilities, installationID: id)
         let installed = try await registry.activate(candidate)
@@ -194,16 +241,40 @@ import Foundation
             print("PASS Change Case: 21 built/sealed commands, default off, one opt-in, reopen, stale generation, disable and uninstall")
             return
         }
+        let activeRegistry: RaycastStoreDiskRegistry
+        let activeSeal: RaycastStoreArtifactSeal
+        if let protected {
+            let currentRecipe = RaycastStoreArtifactSeal.Recipe(identifier: issuedRecipe.identifier, runtimeDigest: runtime,
+                qualifiedAPIVersions: versions, buildRecipe: recipe)
+            let currentAnchor = try RaycastStoreProtectedReceiptState(storage: protected, registryID: registryID,
+                publicKey: key.publicKey, recipe: currentRecipe, owner: nil,
+                previousQualifiedAPIVersions: MacOSBuildProfile.previousQualifiedRuntimeSDKVersions)
+            activeSeal = try RaycastStoreArtifactSeal(publicKey: key.publicKey, recipe: currentRecipe)
+            activeRegistry = try RaycastStoreDiskRegistry(root: registryRoot, trust: Trust(seal: activeSeal), anchor: currentAnchor)
+            let file = registryRoot.appendingPathComponent("registry.json")
+            let before = try read(file)
+            let migrated = try await activeRegistry.migrateSDKQualifications()
+            precondition(migrated)
+            let after = try read(file)
+            precondition(before == after)
+            let restored = try await activeRegistry.installations()
+            precondition(restored.count == 1 && restored[0].id == installed.id &&
+                restored[0].generation == installed.generation && restored[0].enabled)
+            print("PASS existing Base64 1.104.25 signed receipt after adding SDK 1.81.2")
+        } else {
+            activeRegistry = registry
+            activeSeal = seal
+        }
         for command in installed.manifest.commands {
-            let launch = try await registry.validate(installationID: installed.id, generation: installed.generation,
+            let launch = try await activeRegistry.validate(installationID: installed.id, generation: installed.generation,
                 commandID: command.id, capabilities: grants[command.id]!)
-            let opened = try seal.open(launch, installation: installed, commandID: command.id)
+            let opened = try activeSeal.open(launch, installation: installed, commandID: command.id)
             let url = output.appendingPathComponent(command.name + ".js")
             try opened.bytes.write(to: url)
         }
-        _ = try await registry.setEnabled(installationID: installed.id, expectedGeneration: installed.generation, enabled: false)
+        _ = try await activeRegistry.setEnabled(installationID: installed.id, expectedGeneration: installed.generation, enabled: false)
         do {
-            _ = try await registry.validate(installationID: installed.id, generation: installed.generation,
+            _ = try await activeRegistry.validate(installationID: installed.id, generation: installed.generation,
                 commandID: installed.manifest.commands[0].id, capabilities: [])
             fatalError("Disabled receipt accepted")
         } catch {}

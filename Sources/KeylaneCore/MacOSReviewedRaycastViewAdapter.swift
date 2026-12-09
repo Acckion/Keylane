@@ -295,7 +295,8 @@ package enum MacOSReviewedRaycastViewAdapter {
       h(Action, { ...props, title, onAction: () => {
         const concealed = props.concealed ?? props.transient;
         const copied = Clipboard.copy(content, concealed == null ? undefined : { concealed });
-        return copied.then(() => onCopy?.(content));
+        return copied.then(() => onCopy?.(content), () =>
+          showToast({ style: Toast.Style.Failure, title: "Could Not Copy to Clipboard" }));
       } });
     function desktop(kind, fields = {}) {
       const capability = {

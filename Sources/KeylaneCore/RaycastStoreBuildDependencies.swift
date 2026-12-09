@@ -29,6 +29,10 @@ public struct RaycastStoreBuildDependencies: Sendable {
                 MacOSReviewedRaycastCommand.entry(for: source.source)?.slug == "work-time-countdown" &&
                 (try? MacOSReviewedRaycastCommand.snapshot(for: source.source).files
                     .first { $0.path == "package-lock.json" }?.verifies(lockJSON)) == true
+            let omittedRoots: [String: String]
+            if target != .macOSArm64 { omittedRoots = [:] }
+            else if MacOSReviewedBatch19.omitsBase64ViewDependency(source) { omittedRoots = ["@raycast/utils": "2.2.2"] }
+            else { omittedRoots = MacOSReviewedJSONFormat.omittedRoots(source) }
             self = try Self(
                 plan: .init(lockJSON: lockJSON, acceptsReviewedCountdownV2: acceptsReviewedCountdownV2),
                 dependencies: source.metadata.dependencies ?? [:],
@@ -36,7 +40,7 @@ public struct RaycastStoreBuildDependencies: Sendable {
                 peerDependencies: source.metadata.peerDependencies ?? [:],
                 optionalPeers: Set((source.metadata.peerDependenciesMeta ?? [:]).filter { $0.value.optional == true }.keys),
                 supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target,
-                omitsReviewedBase64Utils: target == .macOSArm64 && MacOSReviewedBatch19.omitsBase64ViewDependency(source)
+                reviewedRootOmissions: omittedRoots
             )
         } else {
             packages = []
@@ -49,7 +53,7 @@ public struct RaycastStoreBuildDependencies: Sendable {
         optionalDependencies: [String: String] = [:], peerDependencies: [String: String] = [:],
         optionalPeers: Set<String> = [],
         supportedRuntimeAPIVersions: Set<String>, target: Target = .linuxArm64,
-        omitsReviewedBase64Utils: Bool = false
+        reviewedRootOmissions: [String: String] = [:]
     ) throws {
         guard RaycastStoreDependencyPlan.matchesRuntimeDeclarations(plan.rootEdges, dependencies: dependencies,
             optional: optionalDependencies, peers: peerDependencies, optionalPeers: optionalPeers) else {
@@ -58,13 +62,13 @@ public struct RaycastStoreBuildDependencies: Sendable {
         let indexed = Dictionary(uniqueKeysWithValues: plan.nodes.map { ($0.path, $0) })
         let rootEdges = plan.rootEdges.filter { $0.kind != .development }
         var queue = Array(rootEdges.reversed())
-        if omitsReviewedBase64Utils {
-            guard let edge = rootEdges.first(where: { $0.name == "@raycast/utils" && $0.kind == .production }),
-                  let path = edge.targetPath, path == "node_modules/@raycast/utils",
-                  let node = indexed[path], node.name == edge.name, node.version == "2.2.2",
+        for (name, version) in reviewedRootOmissions {
+            guard let edge = rootEdges.first(where: { $0.name == name && $0.kind == .production }),
+                  let path = edge.targetPath, path == "node_modules/" + name,
+                  let node = indexed[path], node.name == name, node.version == version,
                   Version.satisfies(node.version, requirement: edge.requestedVersion)
             else { throw Failure.rootLockMismatch }
-            queue.removeAll { $0.name == edge.name && $0.kind == .production && $0.targetPath == path }
+            queue.removeAll { $0.name == name && $0.kind == .production && $0.targetPath == path }
         }
         var selected = Set<String>(), apiVersion: String?
         while let edge = queue.popLast() {
