@@ -47,6 +47,7 @@ import Foundation
             let unprojected = try RaycastStoreBuildDependencies(plan: .init(lockJSON: files["package-lock.json"]!),
                 dependencies: package.metadata.dependencies ?? [:], supportedRuntimeAPIVersions: versions, target: .macOSArm64)
             precondition(unprojected.packages.contains { $0.name == "@raycast/utils" })
+        case MacOSReviewedBatch19.slugify: expected = ["slugify"]
         default: expected = ["generate"]
         }
         precondition(Set(manifest.commands.map(\.name)) == expected)
@@ -81,6 +82,19 @@ import Foundation
             capabilities: capabilities, commandCapabilities: grants, buildArtifact: artifact, sign: { try key.signature(for: $0) })
         let trusted = try seal.verify(bytes: sealed.bytes, source: source, installationID: id)
         precondition(grants.allSatisfy { trusted.capabilities(for: $0.key) == $0.value })
+        if slug == MacOSReviewedBatch19.slugify {
+            for args in [[:], ["strict": "0"], ["strict": "1"]] {
+                let context = try MacOSExtensionRunAdmission.launchContext(commandID: MacOSReviewedBatch19.slugifyCommandID,
+                    trusted: trusted, snapshot: .init(), arguments: args)
+                precondition(context.arguments == args)
+            }
+            do {
+                _ = try MacOSExtensionRunAdmission.launchContext(commandID: MacOSReviewedBatch19.slugifyCommandID,
+                    trusted: trusted, snapshot: .init(), arguments: ["strict": "2"])
+                fatalError("An unknown choice reached the guest")
+            } catch MacOSExtensionRunAdmission.Failure.unsupportedCommand {}
+        }
+
         do {
             _ = try seal.verify(bytes: sealed.bytes, source: unreviewed, installationID: id)
             fatalError("Wrong revision accepted")

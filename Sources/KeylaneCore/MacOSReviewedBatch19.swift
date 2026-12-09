@@ -3,6 +3,8 @@ import Foundation
 enum MacOSReviewedBatch19 {
     static let revision = "a35d16d7452ec42feaa1a1b7a62ba0fbceaf8ed6"
     static let base64 = "base64"
+    static let slugify = "slugify"
+    static let slugifyCommandID = "extension:raycast:unreadablename/slugify/slugify"
     private static let sdk = "1.104.25"
 
     static let entries: [MacOSReviewedRaycastCommand.Entry] = ["encode", "decode"].map { command in
@@ -10,7 +12,12 @@ enum MacOSReviewedBatch19 {
               commandID: "extension:raycast:DanielSinclair/base64/" + command, argument: nil,
               capabilities: [MacOSClipboardTextTransform.capability, MacOSNoViewCapabilities.clipboard,
                              MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.closeWindow])
-    }
+    } + [
+        .init(slug: slugify, revision: revision, apiVersion: sdk, commandID: slugifyCommandID, argument: "strict",
+              capabilities: [MacOSClipboardTextTransform.capability, MacOSNoViewCapabilities.clipboard,
+                             MacOSNoViewCapabilities.toast], optionalTrailingArgumentCount: 1,
+              argumentChoices: [.init(value: "1", title: "严格"), .init(value: "0", title: "非严格")])
+    ]
 
     /// Only the two reviewed no-view commands run; their import graph does
     /// not use the view's @raycast/utils dependency. Bind this exception to
@@ -42,7 +49,9 @@ enum MacOSReviewedBatch19 {
     }
 
     static func snapshot(for source: RaycastStoreSource) throws -> RaycastStoreSnapshot {
-        guard source.slug == base64, source.revision == revision else { throw RaycastStoreArtifactSeal.Failure.identity }
+        guard source.revision == revision else { throw RaycastStoreArtifactSeal.Failure.identity }
+        if source.slug == slugify { return try slugifySnapshot(source) }
+        guard source.slug == base64 else { throw RaycastStoreArtifactSeal.Failure.identity }
         let treeSHA = "451e456ea54e2e1b50fe94196116fce15c962323"
         let body = """
         {"sha":"\(treeSHA)","truncated":false,"tree":[
@@ -74,5 +83,30 @@ enum MacOSReviewedBatch19 {
         ]}
         """
         return try RaycastStoreSnapshot(source: source, treeSHA: treeSHA, recursiveTreeJSON: Data(body.utf8))
+    }
+    private static func slugifySnapshot(_ source: RaycastStoreSource) throws -> RaycastStoreSnapshot {
+        let treeSHA = "2548ffcb5a2091c9f1c6498eff35c0a9218ee400"
+        let body = """
+        {"sha":"\(treeSHA)","truncated":false,"tree":[
+        {"path":".eslintrc.json","mode":"100644","type":"blob","sha":"e6258e11d914332362f1d501cb01a7163c1cf29a","size":46},
+        {"path":".gitignore","mode":"100644","type":"blob","sha":"ec47e1f86b7d99657c5193f32ca9731e67dc8b00","size":506},
+        {"path":".prettierrc","mode":"100644","type":"blob","sha":"b7d51e04aa8d3cd8c5ae5c1c1d701bfee1e6c361","size":47},
+        {"path":"CHANGELOG.md","mode":"100644","type":"blob","sha":"ddcb442463701b099bfb4491273764c361c09e67","size":299},
+        {"path":"LICENSE","mode":"100644","type":"blob","sha":"4449eab05c82d4d7a8019371e43237f01c515ad2","size":1076},
+        {"path":"README.md","mode":"100644","type":"blob","sha":"31274b845eddda6bab6e25e789ac578c22c1c61c","size":373},
+        {"path":"assets","mode":"040000","type":"tree","sha":"6a4694dc15ba51b98185775e857a0ca2d5ca368d"},
+        {"path":"assets/slugify.png","mode":"100644","type":"blob","sha":"0f8fcb3cb3aa7cf8119787290219effa3d8d3229","size":61961},
+        {"path":"metadata","mode":"040000","type":"tree","sha":"5225127d77091d098323c7e448b2f6bf24521bdb"},
+        {"path":"metadata/slugify-1.png","mode":"100644","type":"blob","sha":"c918272491fef41dd5475e450edc15ae1d3bd11f","size":1236311},
+        {"path":"metadata/slugify-2.png","mode":"100644","type":"blob","sha":"e35a05531ef60ed818fad619750c9f492ce846e2","size":1271585},
+        {"path":"package-lock.json","mode":"100644","type":"blob","sha":"f520e9fe22ee93e902971dc1108213de109f6409","size":105359},
+        {"path":"package.json","mode":"100644","type":"blob","sha":"a05127e9ba76511fb59a90a44cd4115d68fd111c","size":2148},
+        {"path":"src","mode":"040000","type":"tree","sha":"4fa80685a71e83e791717b1665240781b347d372"},
+        {"path":"src/index.tsx","mode":"100644","type":"blob","sha":"12961cab85cfe5680315ee3b3c2c2e21989b34b7","size":3481},
+        {"path":"src/slugify.tsx","mode":"100644","type":"blob","sha":"1f107b1d980993c29d2e0bc55b8631dba6fa9f34","size":623},
+        {"path":"tsconfig.json","mode":"100644","type":"blob","sha":"9ac1d9769929e73e8f0e59f764a1036c607477f7","size":408}
+        ]}
+        """
+        return try .init(source: source, treeSHA: treeSHA, recursiveTreeJSON: Data(body.utf8))
     }
 }

@@ -384,10 +384,10 @@ final class ExtensionStoreController: ObservableObject {
                         }
                         self.presentation.installationMessages[slug] = nil
                     }
-                    if let reviewed, reviewed.argumentCount.lowerBound > 0 {
+                    if let reviewed, reviewed.argumentCount.lowerBound > 0 || !reviewed.argumentChoices.isEmpty {
                         self.commandFormRequests.send(.init(title: command.title,
                             singleValueLabel: reviewed.argumentNames.count == 1 ? reviewed.argumentLabel : nil,
-                            argumentHint: reviewed.argumentNames.joined(separator: " "), submit: run))
+                            argumentHint: reviewed.argumentNames.joined(separator: " "), choices: reviewed.argumentChoices, submit: run))
                     } else { run([]) }
                 }
             }

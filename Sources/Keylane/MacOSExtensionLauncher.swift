@@ -286,10 +286,11 @@ extension Delegate {
             guard command.mode == .noView else { continue }
             let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: command.id)
             let inputs = reviewed?.argumentNames ?? []
+            let allowsFallbackInput = inputs.count <= 1 && reviewed?.argumentChoices.isEmpty != false
             commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
                 detail: command.description ?? installation.manifest.title, symbol: "puzzlepiece.extension",
                 keywords: command.keywords, settingsPage: settingsID), metadataSubtitle: subtitle,
-                acceptsFallbackQuery: inputs.count <= 1, fallbackExecute: inputs.count > 1 ? nil : { query in
+                acceptsFallbackQuery: allowsFallbackInput, fallbackExecute: !allowsFallbackInput ? nil : { query in
                     let input = MacOSReviewedCommandLifecycle.Input(fallbackText: query)
                     guard input.valid, inputs.isEmpty || query.utf8.count <= 256 else { return false }
                     self.run(command.id, arguments: inputs.first.map { [$0: query] } ?? [:], input: input)

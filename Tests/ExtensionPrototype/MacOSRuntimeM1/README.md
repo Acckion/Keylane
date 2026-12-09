@@ -26,3 +26,11 @@ Run batch18_offline.py with the absolute run helper path, slug and output
 directory from that fixture. It uses the actual bundles reopened from the
 receipt, with simulated host acknowledgments and no system pasteboard writes.
 Verify Dice and Coin before Random Date Generator.
+
+### Batch 19 fixed Store candidates
+
+Use the same Batch18Offline.swift receipt entry with base64 and slugify. Add
+the complete pinned subtrees and locked js-base64 3.7.8 and slugify 1.6.6
+archives under archives/NAME.tgz. Run batch19_offline.py with the run helper
+path, output directory, and slug to verify the exact bundles against simulated
+clipboard replies.

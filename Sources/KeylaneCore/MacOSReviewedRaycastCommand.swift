@@ -3,6 +3,11 @@ import Foundation
 /// The macOS preview qualifies reviewed commands at pinned official revisions.
 package enum MacOSReviewedRaycastCommand {
     package struct Entry: Sendable {
+        package struct ArgumentChoice: Sendable {
+            package let value: String
+            package let title: String
+        }
+
         package var mode: RaycastExtensionManifest.Mode = .noView
         package static let runtimeImport = "@raycast/api"
         package let slug: String
@@ -16,19 +21,29 @@ package enum MacOSReviewedRaycastCommand {
         var networkHosts: Set<String> = []
         package var argumentNames: [String] { argument.map { [$0] + additionalArguments } ?? [] }
         var optionalTrailingArgumentCount: Int? = nil
+        package var argumentChoices: [ArgumentChoice] = []
         var argumentContract: MacOSReviewedCommandArguments {
             let optionalCount = optionalTrailingArgumentCount ?? (slug == "lorem-ipsum" || slug == "chmod-lookup" ? argumentNames.count : 0)
             return .init(names: argumentNames, requiredCount: argumentNames.count - optionalCount)
         }
         package var argumentCount: ClosedRange<Int> { argumentContract.count }
         package var argumentIsOptional: Bool { argumentCount.lowerBound == 0 && !argumentNames.isEmpty }
-        package func orderedArguments(_ values: [String: String]) -> [String]? { argumentContract.ordered(values) }
-        package func namedArguments(_ values: [String]) -> [String: String]? { argumentContract.named(values) }
+        package func orderedArguments(_ values: [String: String]) -> [String]? {
+            guard let ordered = argumentContract.ordered(values) else { return nil }
+            if !argumentChoices.isEmpty, let value = ordered.first,
+               !argumentChoices.contains(where: { $0.value == value }) { return nil }
+            return ordered
+        }
+        package func namedArguments(_ values: [String]) -> [String: String]? {
+            guard let named = argumentContract.named(values), orderedArguments(named) != nil else { return nil }
+            return named
+        }
         package var argumentLabel: String? {
             guard let argument else { return nil }
             switch argument {
             case "uuid": return "输入要格式化的 UUID"
             case "typeID": return "输入 TypeID"
+            case "strict": return "严格模式"
             case "text": return "输入要转换的文本"
             case "input": return "770 或 rwxrwx---（可选）"
             case "name": return "UUID 名称"
@@ -183,7 +198,7 @@ package enum MacOSReviewedRaycastCommand {
         if [MacOSReviewedBatch18.dice, MacOSReviewedBatch18.dates].contains(entry.slug) {
             return try MacOSReviewedBatch18.snapshot(for: source)
         }
-        if entry.slug == MacOSReviewedBatch19.base64 {
+        if [MacOSReviewedBatch19.base64, MacOSReviewedBatch19.slugify].contains(entry.slug) {
             return try MacOSReviewedBatch19.snapshot(for: source)
         }
         if entry.slug == "chmod-lookup" {
@@ -518,6 +533,14 @@ package enum MacOSReviewedRaycastCommand {
                           command.arguments.enumerated().allSatisfy {
                               $0.element.type == "text" && $0.element.required == ($0.offset < contract.requiredCount)
                           }
+                  }
+                  if !review.argumentChoices.isEmpty {
+                      guard command.arguments.count == 1, let argument = command.arguments.first,
+                            argument.name == review.argument, argument.type == "dropdown",
+                            argument.required == !review.argumentIsOptional,
+                            let options = argument.options, options.count == review.argumentChoices.count
+                      else { return false }
+                      return Set(options.map(\.value)) == Set(review.argumentChoices.map(\.value))
                   }
                   if review.mode == .view {
                       return review.argumentNames.isEmpty ? command.arguments.isEmpty : review.permitsViewArguments(command.arguments)

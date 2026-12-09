@@ -124,6 +124,7 @@ struct Launcher: View {
     @State private var submenuPath: [String] = []
     @State private var argumentTarget: LauncherAction.ArgumentForm?
     @State private var argumentText = ""
+    @State private var argumentPickerOpen = false
     @FocusState private var argumentsFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -499,9 +500,10 @@ struct Launcher: View {
         .onExitCommand { if !SearchField.isComposing { escape() } }
         .onReceive(model.extensionStore.commandForms) { form in
             closeMenus()
-            argumentText = ""
+            argumentText = form.choices.first?.value ?? ""
+            argumentPickerOpen = false
             argumentTarget = .init(title: form.title, singleValueLabel: form.singleValueLabel,
-                           allowsEmptyValue: form.allowsEmptyValue, argumentHint: form.argumentHint) { values in
+                           allowsEmptyValue: form.allowsEmptyValue, argumentHint: form.argumentHint, choices: form.choices) { values in
                 dismissArgumentEditor()
                 form.submit(values)
             }
@@ -841,6 +843,7 @@ struct Launcher: View {
         if inlineEmojiTarget != nil { closeMenus(); return }
         if !submenuPath.isEmpty { dismissSubmenu(); return }
         if rootScriptArguments != nil { cancelRootScriptArguments(); return }
+        if argumentPickerOpen { argumentPickerOpen = false; return }
         if argumentTarget != nil { dismissArgumentEditor(); focusToken += 1; return }
         if actions || appMenu || filterOpen { closeMenus() }
         else if presentation.page == model.pageID { model.cancelLauncherPage() }
@@ -1488,6 +1491,7 @@ struct Launcher: View {
     }
     private func dismissArgumentEditor() {
         argumentTarget = nil
+        argumentPickerOpen = false
         argumentText = ""
         argumentsFocused = false
     }
@@ -1505,26 +1509,39 @@ struct Launcher: View {
         }) {
             Text(target.title).foregroundStyle(.secondary)
         } fields: {
-            LauncherCreationField(target.singleValueLabel ?? "启动参数", detail: target.singleValueLabel == nil ? "参数是否生效取决于目标应用；不会通过 Shell 执行。" : nil) {
-                VStack(alignment: .leading, spacing: 8) {
-                    LauncherCreationControl(focused: argumentsFocused) {
-                        TextField(target.singleValueLabel ?? target.argumentHint ?? "例如：--profile \"Work Profile\"", text: $argumentText)
-                            .textFieldStyle(.plain)
-                            .focused($argumentsFocused)
-                            .onSubmit { run() }
-                    }
-                    if target.singleValueLabel == nil, let arguments = try? ArgumentParser.parse(argumentText), !arguments.isEmpty {
-                        Text(arguments.enumerated().map { "[\($0.offset)] \($0.element)" }.joined(separator: "\n"))
-                            .font(.system(.body, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
+            if !target.choices.isEmpty {
+                let label = target.singleValueLabel ?? "启动参数"
+                LauncherCreationField(label) {
+                    LauncherCreationPicker(label: label, selection: $argumentText, values: target.choices.map(\.value),
+                                           open: $argumentPickerOpen,
+                                           title: { value in target.choices.first { $0.value == value }?.title ?? value })
                 }
+            } else {
+                argumentTextField(target)
             }
         }
         .task {
             await Task.yield()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, target.choices.isEmpty else { return }
             argumentsFocused = true
+        }
+    }
+
+    private func argumentTextField(_ target: LauncherAction.ArgumentForm) -> some View {
+        LauncherCreationField(target.singleValueLabel ?? "启动参数", detail: target.singleValueLabel == nil ? "参数是否生效取决于目标应用；不会通过 Shell 执行。" : nil) {
+            VStack(alignment: .leading, spacing: 8) {
+                LauncherCreationControl(focused: argumentsFocused) {
+                    TextField(target.singleValueLabel ?? target.argumentHint ?? "例如：--profile \"Work Profile\"", text: $argumentText)
+                        .textFieldStyle(.plain)
+                        .focused($argumentsFocused)
+                        .onSubmit { run() }
+                }
+                if target.singleValueLabel == nil, let arguments = try? ArgumentParser.parse(argumentText), !arguments.isEmpty {
+                    Text(arguments.enumerated().map { "[\($0.offset)] \($0.element)" }.joined(separator: "\n"))
+                        .font(.system(.body, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+            }
         }
     }
     private func submitReturn(_ key: LauncherPage.ReturnKey, on pageID: PageID) {
@@ -1573,6 +1590,7 @@ struct Launcher: View {
             return
         }
         if let target = argumentTarget {
+            guard !argumentPickerOpen else { return }
             if target.singleValueLabel != nil {
                 let value = argumentText.trimmingCharacters(in: .whitespacesAndNewlines)
                 target.submit(value.isEmpty ? [] : [value])
@@ -1592,12 +1610,14 @@ struct Launcher: View {
         if row.id == CalculatorLauncherModule.resultID.rawValue, row.detail == CalculatorLauncherModule.colorDetail {
             toggleMenu(application: false)
         } else if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: row.commandID.rawValue), let label = reviewed.argumentLabel {
-            argumentText = ""
+            argumentText = reviewed.argumentChoices.first?.value ?? ""
+            argumentPickerOpen = false
             argumentTarget = .init(title: row.name, singleValueLabel: reviewed.argumentNames.count > 1 ? nil
                                    : label,
                                    allowsEmptyValue: reviewed.argumentIsOptional,
                                    argumentHint: reviewed.argumentNames.count > 1
-                                       ? (reviewed.argumentNames.last == "numberOfUUIDsToGenerate" ? label + " 数量（可选，用空格分隔）" : "后缀 UUID（用空格分隔）") : nil) { arguments in
+                                       ? (reviewed.argumentNames.last == "numberOfUUIDsToGenerate" ? label + " 数量（可选，用空格分隔）" : "后缀 UUID（用空格分隔）") : nil,
+                                   choices: reviewed.argumentChoices) { arguments in
                 if model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: arguments) {
                     dismissArgumentEditor()
                     focusToken += 1

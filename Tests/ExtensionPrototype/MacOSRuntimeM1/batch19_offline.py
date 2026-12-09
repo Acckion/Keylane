@@ -49,5 +49,14 @@ def base64(helper, path):
     print("PASS Base64 Unicode round-trip, malformed and empty input, and rejected write")
 
 
+def slugify(helper, path):
+    command = (path / "slugify.js").read_text()
+    check(helper, command, "Hello!", "hello!", args={"strict": "0"})
+    check(helper, command, "Hello!", "hello", args={"strict": "1"})
+    check(helper, command, "Hello!", "hello")
+    print("PASS Slugify non-strict, strict and omitted parameter")
+
+
 if __name__ == "__main__":
-    base64(sys.argv[1], Path(sys.argv[2]))
+    helper, output = sys.argv[1:3]
+    (slugify if sys.argv[3:] == ["slugify"] else base64)(helper, Path(output))
