@@ -162,6 +162,7 @@ struct LauncherPage {
     var move: ((Int) -> Void)?
     var submit: (() -> Void)?
     var returnBindings = ReturnBindings()
+    var textInputOwnsPlainReturn: (() -> Bool)?
     var actionSelectionID: (() -> String?)?
     var actionContextTitle: (() -> String?)?
     var primaryTitle: (() -> String)?
@@ -218,11 +219,15 @@ struct LauncherPage {
     var actionSnapshot: (() -> ActionSnapshot)?
     var selectionActions: ((Entry?) -> ActionSnapshot)?
     var startSession: ((LauncherPageSession) -> Void)?
+    func resolveActionSnapshot(selection: Entry? = nil) -> ActionSnapshot? {
+        selectionActions?(selection) ?? actionSnapshot?()
+    }
+
     var resolvedActions: [LauncherAction] { actionSnapshot?().menuActions ?? actions?() ?? [] }
     func action(for key: ReturnKey, selection: Entry? = nil) -> LauncherAction? {
         guard let binding = returnBindings.alternates[key] else { return nil }
         let id = binding.actionID()
-        let items = selectionActions.map { $0(selection).menuActions } ?? resolvedActions
+        let items = resolveActionSnapshot(selection: selection)?.menuActions ?? actions?() ?? []
         return items.first { $0.id == id }
     }
 }

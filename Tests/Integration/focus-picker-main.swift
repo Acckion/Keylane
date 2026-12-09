@@ -247,7 +247,7 @@ escape()
 // Export final previews with the production session form and menu.
 show(sessionForm()); openTargets(); try capture("focus-picker-final")
 // Exercise the production extension form renderer with a synthetic snapshot.
-func decodeForm<T: Decodable>() throws -> T {
+func decodeForm<T: Decodable>(multiline: Bool = true) throws -> T {
     let json = """
     {"fields":[
         {"id":"notes","kind":"area","title":"Fixture notes","value":"Draft","autoFocus":true,"observesChange":true,"observesBlur":false},
@@ -255,18 +255,38 @@ func decodeForm<T: Decodable>() throws -> T {
         {"id":"checked","kind":"checkbox","title":"Fixture checkbox","observesChange":true,"observesBlur":false}
     ]}
     """
-    return try JSONDecoder().decode(T.self, from: Data(json.utf8))
+    let payload = multiline ? json : json.replacingOccurrences(of: #""area""#, with: #""text""#)
+    return try JSONDecoder().decode(T.self, from: Data(payload.utf8))
 }
 var changedExtensionField: String?
+var changedExtensionValue: String?
+var extensionSubmits = 0
 show(MacOSLauncherExtensionForm(form: try decodeForm(), values: [:],
-    change: { id, _ in changedExtensionField = id }, focusChanged: { _, _ in },
-    open: { _ in }, submit: {}, selectFiles: { _ in }, clearFiles: { _ in }, selectedFiles: [:]))
+    change: { id, value in
+        changedExtensionField = id
+        if let data = try? JSONEncoder().encode(value) {
+            changedExtensionValue = try? JSONDecoder().decode(String.self, from: data)
+        }
+    }, focusChanged: { _, _ in },
+    open: { _ in }, submitTextField: { extensionSubmits += 1 },
+    selectFiles: { _ in }, clearFiles: { _ in }, selectedFiles: [:]))
 let notesInput = descendants(window.contentView!).compactMap { $0 as? NSTextView }
     .first { $0.string == "Draft" }!
 expect(notesInput === window.firstResponder, "extension multiline autofocus reaches the native editor")
 notesInput.insertText(" revised", replacementRange: NSRange(location: notesInput.string.utf16.count, length: 0))
 pump()
 expect(changedExtensionField == "notes", "shared multiline editor preserves the extension field callback")
+notesInput.setSelectedRange(.init(location: notesInput.string.utf16.count, length: 0))
+key(36, "\r")
+expect(changedExtensionValue?.hasSuffix("\n") == true && extensionSubmits == 0,
+       "extension multiline Return reports a newline without submitting")
+show(MacOSLauncherExtensionForm(form: try decodeForm(multiline: false), values: [:],
+    change: { _, _ in }, focusChanged: { _, _ in }, open: { _ in },
+    submitTextField: { extensionSubmits += 1 }, selectFiles: { _ in },
+    clearFiles: { _ in }, selectedFiles: [:]))
+expect((window.firstResponder as? NSTextView)?.isFieldEditor == true, "single line receives the native field editor")
+key(36, "\r")
+expect(extensionSubmits == 1, "single-line Return submits once")
 window.close(); registry.shutdown(); defaults.removePersistentDomain(forName: suite)
 try? FileManager.default.removeItem(at: directory)
 print("FOCUS_PICKER_UI_PASS")

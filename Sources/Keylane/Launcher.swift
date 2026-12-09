@@ -409,7 +409,8 @@ struct Launcher: View {
             }
             if let page {
                 ForEach(LauncherPage.ReturnKey.allCases, id: \.self) { key in
-                    if page.returnBindings.contains(key), key != .plain || menu == nil {
+                    if page.returnBindings.contains(key),
+                       key != .plain || (menu == nil && page.textInputOwnsPlainReturn?() != true) {
                         Button("") { submitReturn(key, on: page.id) }
                             .keyboardShortcut(key.shortcut)
                             .hidden().accessibilityHidden(true)
@@ -1488,14 +1489,18 @@ struct Launcher: View {
     }
     private var moduleTitle: String { page?.placeholder ?? "设置" }
     private var pageActionSnapshot: LauncherPage.ActionSnapshot? {
-        page?.selectionActions?(selectedEntry) ?? page?.actionSnapshot?()
+        page?.resolveActionSnapshot(selection: selectedEntry)
     }
 
     private var primaryActionEnabled: Bool {
+        primaryActionEnabled(snapshot: pageActionSnapshot)
+    }
+
+    private func primaryActionEnabled(snapshot: LauncherPage.ActionSnapshot?) -> Bool {
         guard presentation.page == model.pageID else { return false }
         if let target = argumentTarget { return target.singleValueLabel == nil || target.allowsEmptyValue || !argumentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if rootScriptArguments != nil { return true }
-        if let snapshot = pageActionSnapshot { return snapshot.primary.enabled }
+        if let snapshot { return snapshot.primary.enabled }
         if model.pageID == .root || showsFileResults {
             guard let row = selectedEntry else { return false }
             return actionable(row)
@@ -1559,6 +1564,7 @@ struct Launcher: View {
     private func submitReturn(_ key: LauncherPage.ReturnKey, on pageID: PageID) {
         guard presentation.page == pageID, model.pageID == pageID, let page,
               !SearchField.isComposing else { return }
+        if key == .plain, page.textInputOwnsPlainReturn?() == true { return }
         if page.returnBindings.primary == key {
             if key == .plain { run() }
             else { performPrimaryAction() }
@@ -1596,7 +1602,8 @@ struct Launcher: View {
     }
 
     private func performPrimaryAction() {
-        guard primaryActionEnabled else { return }
+        let snapshot = pageActionSnapshot
+        guard primaryActionEnabled(snapshot: snapshot) else { return }
         if rootScriptArguments != nil {
             ScriptCommandsModule.runRootArguments(model)
             return
@@ -1611,7 +1618,7 @@ struct Launcher: View {
             catch { model.error = "参数引号或转义未完成。" }
             return
         }
-        if let action = pageActionSnapshot?.primary { action.invoke(); return }
+        if let action = snapshot?.primary { action.invoke(); return }
         if let submit = page?.submit { submit(); return }
         if model.pageID != .root && !showsFileResults { goBack(); return }
         if let row = selectedEntry { performRootEntry(row) }

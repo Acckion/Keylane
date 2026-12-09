@@ -19,7 +19,9 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     @Published private var picking: Snapshot.Action?
     private enum FieldEventKind { case edit, blur, focus }
     private var fieldEvents: [(id: String, value: FieldValue, kind: FieldEventKind)] = []
-    private var submitID: String?
+    @Published private var focusedFormField: String?
+    @Published private var submitID: String?
+    @Published private var sentFormRevision: Int?
     private var externalSelection = MacOSReviewedFileSelection()
     private var reviewedBrowser = MacOSReviewedBrowserSession()
     private var safariConsent: MacOSLauncherSafariConsent?
@@ -142,22 +144,41 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         result.badgeTitle = { self.frame?.detail.navigationTitle ?? self.command.title }
         result.updates = objectWillChange.merge(with: aiApproval.objectWillChange).map { _ in () }.eraseToAnyPublisher()
         result.actionShortcutsEnabled = true
-        result.actions = { self.actions }
-        result.primaryTitle = { self.frame?.detail.confirmation?.acceptTitle ?? self.primary?.title ?? "操作" }
-        result.primaryEnabled = { self.aiApproval.pending == nil && (self.frame?.detail.confirmation != nil || self.primary != nil) }
-        result.submit = {
-            guard self.aiApproval.pending == nil else { return }
-            if let frame = self.frame, frame.detail.confirmation != nil { self.answerConfirmation(true, frame: frame) }
-            else { self.primary?.invoke() }
-        }
+        result.actionSnapshot = { self.actionSnapshot() }
         result.returnBindings.primary = .plain
+        result.textInputOwnsPlainReturn = { self.focusedTextKind != nil }
         result.returnBindings.alternates[.command] = .init { self.leafActions.dropFirst().first?.id ?? "" }
         result.startSession = { self.start($0) }
         return result
     }
 
     private var leafActions: [LauncherAction] { actions.filter { $0.submenu == nil } }
-    private var primary: LauncherAction? { leafActions.first }
+    private var focusedTextKind: MacOSReviewedViewSession.FormSnapshot.Field.Kind? {
+        guard aiApproval.pending == nil, picking == nil, let detail = frame?.detail, detail.confirmation == nil,
+              let kind = detail.form?.fields.first(where: { $0.id == focusedFormField })?.kind else { return nil }
+        switch kind {
+        case .text, .password, .area: return kind
+        default: return nil
+        }
+    }
+
+    private func actionSnapshot() -> LauncherPage.ActionSnapshot {
+        if aiApproval.pending == nil, picking == nil, let frame, let confirmation = frame.detail.confirmation {
+            return .init(primary: confirmationAction(confirmation, frame: frame))
+        }
+        let items = actions
+        let primary = items.first(where: { $0.submenu == nil })
+            ?? LauncherAction(id: "extension-unavailable", title: "操作", icon: "circle", enabled: false)
+        return .init(primary: primary, items: items)
+    }
+
+    private func confirmationAction(_ confirmation: Snapshot.Confirmation, frame: Frame) -> LauncherAction {
+        LauncherAction(id: "extension-confirm:r\(frame.revision)", title: confirmation.acceptTitle,
+            icon: "checkmark", destructive: confirmation.destructive == true, perform: { [weak self] in
+                guard let self, self.aiApproval.pending == nil, self.picking == nil else { return }
+                self.answerConfirmation(true, frame: frame)
+            })
+    }
 
     private func start(_ owner: LauncherPageSession) {
         failed = false
@@ -264,7 +285,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private var actions: [LauncherAction] {
-        guard aiApproval.pending == nil, let frame, frame.detail.confirmation == nil else { return [] }
+        guard aiApproval.pending == nil, picking == nil, let frame, frame.detail.confirmation == nil else { return [] }
         if let snapshot = frame.detail.list {
             guard let list, snapshot.selectedID == list.selected, !list.selectionPending, list.queuedQuery == nil,
                   list.queuedDropdown == nil else { return [] }
@@ -303,9 +324,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         return LauncherAction(id: "extension-action:" + descriptor.id + (submenu == nil ? ":r\(frame.revision)" : ""), title: descriptor.title,
             icon: submenu == nil ? "arrow.turn.down.left" : "list.bullet",
             shortcut: descriptor.shortcut.flatMap(Self.keyboardShortcut), submenu: submenu, group: descriptor.group ?? 0,
+            enabled: descriptor.submitsForm != true || self.canQueueFormSubmission(frame),
             destructive: descriptor.style == .destructive, perform: {
-                guard self.frame?.revision == frame.revision, self.actionsReady(frame) else { return }
+                guard self.aiApproval.pending == nil, self.picking == nil, self.visit == frame.id,
+                      self.frame?.revision == frame.revision, self.actionsReady(frame) else { return }
                 if descriptor.submitsForm == true {
+                    guard self.canQueueFormSubmission(frame) else { return }
                     self.submitID = descriptor.id
                     self.formEditTask?.cancel()
                     self.formEditTask = nil
@@ -587,6 +611,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         draft.removeAll()
         fieldEvents.removeAll()
         submitID = nil
+        sentFormRevision = nil
+        focusedFormField = nil
         picking = nil
     }
 
@@ -845,12 +871,18 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private func formFocusChanged(from previous: String?, to current: String?, frame source: Frame) {
         guard let frame, frame.id == source.id, frame.detail.pageID == source.detail.pageID,
               let form = frame.detail.form else { return }
+        focusedFormField = current
         if let previous, let field = form.fields.first(where: { $0.id == previous }), field.observesBlur {
             editForm(previous, value: draft[previous] ?? field.initial, kind: .blur)
         }
         if let current, let field = form.fields.first(where: { $0.id == current }), field.observesFocus == true {
             editForm(current, value: draft[current] ?? field.initial, kind: .focus)
         }
+    }
+
+    private func canQueueFormSubmission(_ frame: Frame) -> Bool {
+        let hasErrors = frame.detail.form?.fields.contains { $0.kind != .password && $0.error != nil } == true
+        return !hasErrors && submitID == nil && sentFormRevision != frame.revision
     }
 
     private func flushForm() {
@@ -865,6 +897,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             let event = Event.formSubmit(id, values: draft)
             guard event.allowed(in: frame.detail) else { submitID = nil; return }
             if frame.mailbox.submit(.action(event), revision: frame.revision) {
+                sentFormRevision = frame.revision
                 submitID = nil
                 for field in form.fields where field.kind == .password { draft[field.id] = .text("") }
             }
@@ -894,7 +927,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                                 HStack {
                                     Button(confirmation.cancelTitle ?? "取消") { state.answerConfirmation(false, frame: frame) }
                                     Button(confirmation.acceptTitle, role: confirmation.destructive == true ? .destructive : nil) {
-                                        state.answerConfirmation(true, frame: frame)
+                                        state.confirmationAction(confirmation, frame: frame).invoke()
                                     }.buttonStyle(.borderedProminent)
                                 }
                             }.accessibilityAddTraits(.isModal)
@@ -903,7 +936,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                         MacOSLauncherExtensionForm(form: form, values: state.draft,
                             change: { state.editForm($0, value: $1) },
                             focusChanged: { state.formFocusChanged(from: $0, to: $1, frame: frame) },
-                            open: { _ = state.openLink($0, frame: frame) }, submit: { state.primary?.invoke() }, selectFiles: { state.chooseFiles($0) },
+                            open: { _ = state.openLink($0, frame: frame) },
+                            submitTextField: {
+                                guard state.frame?.id == frame.id, state.frame?.detail.pageID == frame.detail.pageID,
+                                      state.focusedTextKind == .text || state.focusedTextKind == .password else { return }
+                                state.actionSnapshot().primary.invoke()
+                            }, selectFiles: { state.chooseFiles($0) },
                             clearFiles: { state.setFiles($0, urls: []) }, selectedFiles: state.selectedFiles)
                         .id(frame.detail.pageID)
                     } else if let snapshot = frame.detail.list, let list = state.list {

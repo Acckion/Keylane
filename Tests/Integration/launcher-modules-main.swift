@@ -1197,6 +1197,46 @@ precondition(snapshotPage.actionSnapshot?().primary.invoke() == true)
 precondition(snapshotPage.resolvedActions.first?.invoke() == true && actionRuns == 2)
 print("PASS shared action snapshot, disabled invocation, live state and primary/menu identity")
 
+// Every caller obtains a fresh projection. The menu replaces an older item
+// with the same primary identity, while selection-specific actions take precedence.
+var selectedReady = false
+var selectedRuns: [String] = []
+let selectedEntry = Entry(id: "selected-a", commandID: .init(rawValue: "selected-a"),
+                          name: "Selected", detail: "", symbol: "doc")
+var selectedPage = snapshotPage
+selectedPage.selectionActions = { entry in
+    let id = entry?.id ?? "empty"
+    let primary = LauncherAction(id: id, title: "Current " + id, icon: "doc",
+                                 enabled: selectedReady,
+                                 perform: { selectedRuns.append(id) })
+    return .init(primary: primary, items: [
+        .init(id: id, title: "Old " + id, icon: "xmark", enabled: true),
+        .init(id: "secondary", title: "Secondary", icon: "doc")
+    ], footerTitle: "Footer " + id)
+}
+let disabledSelection = selectedPage.resolveActionSnapshot(selection: selectedEntry)!
+precondition(disabledSelection.primary.id == "selected-a")
+precondition(disabledSelection.footerTitle == "Footer selected-a")
+precondition(disabledSelection.menuActions.first?.title == disabledSelection.primary.title)
+precondition(disabledSelection.menuActions.first?.invoke() == false && selectedRuns.isEmpty)
+selectedReady = true
+let enabledSelection = selectedPage.resolveActionSnapshot(selection: selectedEntry)!
+precondition(enabledSelection.primary.invoke() == true)
+precondition(enabledSelection.menuActions.first?.invoke() == true)
+precondition(selectedRuns == ["selected-a", "selected-a"])
+selectedPage.returnBindings.alternates[.command] = .init(actionID: { "selected-a" })
+precondition(selectedPage.action(for: .command, selection: selectedEntry)?.invoke() == true)
+let otherEntry = Entry(id: "selected-b", commandID: .init(rawValue: "selected-b"),
+                       name: "Other", detail: "", symbol: "doc")
+precondition(selectedPage.action(for: .command, selection: otherEntry) == nil)
+selectedReady = false
+precondition(selectedPage.action(for: .command, selection: selectedEntry)?.invoke() == false)
+precondition(selectedRuns == ["selected-a", "selected-a", "selected-a"])
+var fallbackPage = selectedPage
+fallbackPage.selectionActions = nil
+precondition(fallbackPage.resolveActionSnapshot(selection: selectedEntry)?.primary.id == "save")
+print("PASS shared action projection respects live selection, disabled state and current alternate identity")
+
 var endedWork = 0
 let visit = LauncherPageSession()
 visit.onEnd { endedWork += 1; visit.end() }

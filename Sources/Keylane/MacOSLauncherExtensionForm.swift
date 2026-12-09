@@ -9,7 +9,7 @@ struct MacOSLauncherExtensionForm: View {
     let change: (String, Session.FieldValue) -> Void
     let focusChanged: (String?, String?) -> Void
     let open: (String) -> Void
-    let submit: () -> Void
+    let submitTextField: () -> Void
     let selectFiles: (String) -> Void
     let clearFiles: (String) -> Void
     let selectedFiles: [String: [String]]
@@ -49,7 +49,6 @@ struct MacOSLauncherExtensionForm: View {
                     .id(field.id)
                 }
             }
-            .onSubmit { if !SearchField.isComposing { submit() } }
             .onChange(of: focused, focusChanged)
             .task(id: FocusIntent(revision: requestedField?.focusRequest, initial: initialField)) {
                 if let field = requestedField, let request = field.focusRequest, request > appliedFocusRequest {
@@ -67,6 +66,10 @@ struct MacOSLauncherExtensionForm: View {
         }
     }
 
+    private func submitSingleLine() {
+        if !SearchField.isComposing { submitTextField() }
+    }
+
     private func value(_ field: Session.FormSnapshot.Field) -> Session.FieldValue { values[field.id] ?? field.initial }
 
     private func text(_ field: Session.FormSnapshot.Field) -> Binding<String> {
@@ -80,8 +83,11 @@ struct MacOSLauncherExtensionForm: View {
             LauncherCreationControl(focused: focused == field.id) {
                 LauncherFormTextEntry(field.placeholder ?? "", text: text(field))
                     .focused($focused, equals: field.id)
+                    .onSubmit(submitSingleLine)
             }
-        case .password: SecureField(field.placeholder ?? "", text: text(field)).focused($focused, equals: field.id)
+        case .password:
+            SecureField(field.placeholder ?? "", text: text(field))
+                .focused($focused, equals: field.id).onSubmit(submitSingleLine)
         case .area:
             LauncherCreationControl(focused: focused == field.id) {
                 ExtensionFormTextArea(text: text(field), markdown: field.enableMarkdown == true)
