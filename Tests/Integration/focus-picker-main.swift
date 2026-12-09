@@ -550,6 +550,11 @@ show(LauncherConfirmationContent(title: "删除测试记录？", message: "仅�
 key(36, "\r")
 expect(accepted == 0 && cancelled == 0, "bare Return does not approve or reject the shared confirmation")
 try capture("launcher-confirmation")
+// Fixed fixture origin: each point falls inside one rendered SwiftUI button.
+click(.init(x: 225, y: 313))
+expect(cancelled == 1 && accepted == 0, "confirmation cancel dispatches only its callback")
+click(.init(x: 283, y: 313))
+expect(cancelled == 1 && accepted == 1, "destructive confirmation dispatches only after its explicit click")
 var feedbackPrimary = 0
 var feedbackSecondary = 0
 show(LauncherFeedbackCard(title: "任务已完成", kind: .message(.success), message: "固定样板。",
@@ -559,6 +564,10 @@ show(LauncherFeedbackCard(title: "任务已完成", kind: .message(.success), me
     .padding(.top, 90).padding(.leading, 200))
 expect(feedbackPrimary == 0 && feedbackSecondary == 0, "presenting feedback does not invoke either action")
 try capture("launcher-feedback")
+click(.init(x: 237, y: 309))
+expect(feedbackPrimary == 1 && feedbackSecondary == 0, "feedback primary action dispatches only its callback")
+click(.init(x: 294, y: 309))
+expect(feedbackPrimary == 1 && feedbackSecondary == 1, "feedback secondary action dispatches independently")
 let previewState = ThemePreviewState()
 previewState.formChoice = "Banana"
 previewState.formText = "Isolated theme sample"

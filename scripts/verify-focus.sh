@@ -15,6 +15,17 @@ task_cleanup() {
     rm -rf "$task_directory"
 }
 trap task_cleanup EXIT
+# The component fixture uses a prohibited AppKit instance and synthetic data.
+# Require explicit opt-in; never downgrade the signing/permission fixtures.
+task_linker_flags=()
+if [[ "${KEYLANE_FOCUS_COMPONENTS_ONLY:-0}" == 1 ]]; then
+    [[ "${KEYLANE_FOCUS_UI_ONLY:-0}" == 1 && "${KEYLANE_FOCUS_UI_BACKGROUND:-0}" == 1 &&
+       "${KEYLANE_FOCUS_SAFETY_ONLY:-0}" != 1 ]] || {
+        echo 'Component-only validation requires the offscreen UI fixture.' >&2
+        exit 2
+    }
+    task_linker_flags=(-Xlinker -dead_strip)
+fi
 task_build_directory="${KEYLANE_FOCUS_BUILD:-/private/tmp/keylane-focus-build}"
 swift build --jobs 4 --scratch-path "$task_build_directory" --disable-sandbox
 task_binary_directory="$(swift build --scratch-path "$task_build_directory" --show-bin-path --disable-sandbox)"
@@ -54,7 +65,7 @@ swiftc -parse-as-library -emit-object -swift-version 5 -module-name KeylaneFocus
 swiftc "$task_directory/fixture.o" "${task_app_objects[@]}" \
     "$task_directory/Dependencies/KeylaneCore.o" "$task_directory/Dependencies/KeylaneProviderConfig.o" \
     "$task_directory/Dependencies/Yams.o" "$task_directory/Dependencies/CYaml.o" -lsqlite3 \
-    -Xlinker -e -Xlinker _keylane_focus_fixture_main -o "$task_directory/verify"
+    ${task_linker_flags[@]+"${task_linker_flags[@]}"} -Xlinker -e -Xlinker _keylane_focus_fixture_main -o "$task_directory/verify"
 python3 - "$task_directory/verify" <<'PYTHON'
 import pathlib, struct, subprocess, sys
 binary = pathlib.Path(sys.argv[1]); data = binary.read_bytes()
@@ -72,6 +83,11 @@ address = next(int(line.split()[0], 16) for line in symbols if line.split()[-1] 
 assert entry is not None and text is not None and entry + text == address, 'Production bootstrap must never be the fixture entry point'
 print('PASS fixture entry bypasses production bootstrap')
 PYTHON
+if [[ "${KEYLANE_FOCUS_COMPONENTS_ONLY:-0}" == 1 ]]; then
+    echo 'Running offscreen controls only, without signed application or permission validation.'
+    "$task_directory/verify" "${1:-/private/tmp/keylane-focus-preview}"
+    exit
+fi
 task_helper_app="$task_directory/FocusBlockedFixture.app"
 mkdir -p "$task_helper_app/Contents/MacOS"
 cat > "$task_directory/helper.swift" <<'SWIFT'

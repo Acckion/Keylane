@@ -25,9 +25,12 @@ struct LauncherConfirmationContent<Icon: View, Details: View>: View {
             details()
             HStack {
                 Button(cancelTitle, action: cancel).buttonStyle(.bordered)
-                if emphasizesAccept {
-                    Button(acceptTitle, role: destructive ? .destructive : nil, action: accept)
+                if emphasizesAccept && destructive {
+                    Button(acceptTitle, role: .destructive, action: accept)
                         .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                } else if emphasizesAccept {
+                    Button(acceptTitle, action: accept).buttonStyle(.borderedProminent)
                 } else {
                     Button(acceptTitle, role: destructive ? .destructive : nil, action: accept)
                         .buttonStyle(.bordered)
