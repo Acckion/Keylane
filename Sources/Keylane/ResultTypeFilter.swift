@@ -128,6 +128,7 @@ struct ResultFilterPanel: View {
     let choose: (ResultFilterOption) -> Void
     let dismiss: () -> Void
     @State private var highlighted = 0
+    @State private var selectionReset = 0
 
     static func matches(_ options: [ResultFilterOption], query: String) -> [ResultFilterOption] {
         options.filter {
@@ -141,7 +142,7 @@ struct ResultFilterPanel: View {
             VStack(spacing: 0) {
                 SearchField(text: $query, placeholder: searchPlaceholder, focusToken: 0, compact: true,
                             navigation: navigation, submit: {
-                                if options.indices.contains(highlighted) { choose(options[highlighted]) }
+                                if options.indices.contains(highlighted) { activate(options[highlighted]) }
                             }, move: { delta in
                                 highlighted = NavigationBounds.move(highlighted, by: delta, count: options.count)
                                 if options.indices.contains(highlighted) { proxy.scrollTo(options[highlighted].id) }
@@ -163,7 +164,7 @@ struct ResultFilterPanel: View {
                             }
                             LauncherMenuRow(title: option.title, symbol: option.symbol, selected: highlighted == index,
                                             style: .filter, destructive: option.destructive, artwork: option.artwork, iconPath: option.iconPath,
-                                            activate: { choose(option) }, highlight: { highlighted = index }) {
+                                            activate: { activate(option) }, highlight: { highlighted = index }) {
                                 if let help = option.help {
                                     Image(systemName: "info.circle").help(help).accessibilityLabel(help)
                                 } else if let subtitle = option.subtitle {
@@ -183,9 +184,28 @@ struct ResultFilterPanel: View {
                         }
                     }
             }.frame(width: width, alignment: .top)
+                .onChange(of: options.map(\.id)) { previous, current in
+                    let previousID = previous.indices.contains(highlighted) ? previous[highlighted] : nil
+                    highlighted = min(highlighted, max(0, current.count - 1))
+                    if current.indices.contains(highlighted), previousID != current[highlighted] {
+                        proxy.scrollTo(current[highlighted])
+                    }
+                }
+                .onChange(of: selectionReset) { _, _ in
+                    // Use the updated options after the selected item is removed.
+                    if let first = options.first { proxy.scrollTo(first.id, anchor: .top) }
+                }
         }
     }
 
+    private func activate(_ option: ResultFilterOption) {
+        // Multi-select callers keep the panel mounted and may remove this row.
+        // Reset the index actually used by its keyboard navigation, even when
+        // the empty query remains unchanged after a selection.
+        highlighted = 0
+        selectionReset &+= 1
+        choose(option)
+    }
 }
 
 enum FileResultTypeFilter {

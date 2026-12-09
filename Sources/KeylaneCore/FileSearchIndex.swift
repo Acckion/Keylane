@@ -99,6 +99,15 @@ public final class FileSearchIndex {
 
                 CREATE TABLE IF NOT EXISTS file_content_queue(path TEXT PRIMARY KEY,token TEXT NOT NULL,root TEXT NOT NULL,modified REAL NOT NULL,ready REAL NOT NULL DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS file_content_ready ON file_content_queue(ready);
+                CREATE TABLE IF NOT EXISTS file_verified_body(path TEXT PRIMARY KEY,root TEXT NOT NULL,proof TEXT NOT NULL) WITHOUT ROWID;
+                CREATE TRIGGER IF NOT EXISTS file_verified_body_delete AFTER DELETE ON files
+                    BEGIN DELETE FROM file_verified_body WHERE path=old.path; END;
+                CREATE TRIGGER IF NOT EXISTS file_verified_body_change
+                    AFTER UPDATE OF path,root,volume,modified,directory,symlink,external,body ON files
+                    WHEN old.path IS NOT new.path OR old.root IS NOT new.root OR old.volume IS NOT new.volume
+                      OR old.modified IS NOT new.modified OR old.directory IS NOT new.directory
+                      OR old.symlink IS NOT new.symlink OR old.external IS NOT new.external OR old.body IS NOT new.body
+                    BEGIN DELETE FROM file_verified_body WHERE path=old.path; END;
                 CREATE TRIGGER IF NOT EXISTS file_content_delete AFTER DELETE ON files BEGIN DELETE FROM file_content_queue WHERE path=old.path; END;
                 CREATE TABLE IF NOT EXISTS file_recovery(id INTEGER PRIMARY KEY CHECK(id=1),state TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS file_volume_recovery(root TEXT PRIMARY KEY,state TEXT NOT NULL);
@@ -146,6 +155,27 @@ public final class FileSearchIndex {
     }
     deinit { contentStatements.values.forEach { sqlite3_finalize($0) }; sqlite3_close(db) }
     public func releaseCachedPages() { sqlite3_db_release_memory(db) }
+    /// Only the writer temporarily coalesces checkpoints during a full
+    /// filename rebuild. Durability and ordinary incremental commits stay
+    /// unchanged; the threshold is soft when a reader holds an old snapshot.
+    public func beginFilenameBulkWrite() -> Int32? {
+        guard let query = try? statement("PRAGMA wal_autocheckpoint") else { return nil }
+        defer { sqlite3_finalize(query) }
+        guard sqlite3_step(query) == SQLITE_ROW else { return nil }
+        let previous = sqlite3_column_int(query, 0)
+        let bulkPages: Int32 = 4096
+        guard previous > 0, previous < bulkPages,
+              sqlite3_wal_autocheckpoint(db, bulkPages) == SQLITE_OK else { return nil }
+        return previous
+    }
+
+    public func endFilenameBulkWrite(restoring pages: Int32) {
+        guard sqlite3_wal_autocheckpoint(db, pages) == SQLITE_OK else { return }
+        // Reclaim what can be checkpointed now without waiting for readers.
+        // Any remaining pages go through the restored automatic policy.
+        sqlite3_wal_checkpoint_v2(db, "main", SQLITE_CHECKPOINT_PASSIVE, nil, nil)
+    }
+
     private func exec(_ sql: String) throws { guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw FileIndexError.database } }
     private func statement(_ sql: String, _ values: [String] = []) throws -> OpaquePointer {
         var s: OpaquePointer?
@@ -161,7 +191,7 @@ public final class FileSearchIndex {
         let s: OpaquePointer
         if let cached = contentStatements[sql] { s = cached }
         else {
-            if contentStatements.count == 5, let key = contentStatements.keys.first, let old = contentStatements.removeValue(forKey: key) { sqlite3_finalize(old) }
+            if contentStatements.count == 7, let key = contentStatements.keys.first, let old = contentStatements.removeValue(forKey: key) { sqlite3_finalize(old) }
             s = try statement(sql); contentStatements[sql] = s
         }
         defer { sqlite3_reset(s); sqlite3_clear_bindings(s) }
@@ -318,7 +348,10 @@ public final class FileSearchIndex {
                               isCancelled: () -> Bool = { false }) throws {
         let needsProof = try allowCertification && needsContentProof(record, root: root, contentSearch: contentSearch,
                                                                          force: force || revalidateUnchangedBody)
-        let proof = needsProof ? (certification ?? FileContentReader.Session()).certify(path: record.path, owner: root, modified: record.modified, cancelled: isCancelled) : nil
+        let candidate = needsProof && revalidateUnchangedBody && !force
+            ? try verifiedBodyProof(path: record.path, root: root) : nil
+        let proof = needsProof ? (certification ?? FileContentReader.Session()).certify(
+            path: record.path, owner: root, modified: record.modified, reuseCandidate: candidate, cancelled: isCancelled) : nil
         try stagePreparedMetadata(record, root: root, epoch: epoch, contentSearch: contentSearch, force: force,
                                   revalidateUnchangedBody: revalidateUnchangedBody,
                                   wakeFromEvent: wakeFromEvent, proof: proof, isCancelled: isCancelled)
@@ -346,7 +379,10 @@ public final class FileSearchIndex {
                     let waiting = status == SQLITE_ROW && sqlite3_column_double(q, 1) < 0
                     sqlite3_finalize(q)
                     guard status == SQLITE_ROW || status == SQLITE_DONE else { throw FileIndexError.database }
-                    if status == SQLITE_DONE && !revalidateUnchangedBody { return }
+                    if status == SQLITE_DONE {
+                        if !revalidateUnchangedBody { return }
+                        if let proof, proof.accessibleForReuse, try verifiedBodyProof(path: record.path, root: root) == proof { return }
+                    }
                     if status == SQLITE_ROW && old == proof {
                         if wakeFromEvent, waiting {
                             try writeContent("UPDATE file_content_queue SET ready=0,attempts=0,failure='',revision=revision+1 WHERE path=? AND root=?",
@@ -366,6 +402,14 @@ public final class FileSearchIndex {
         }
     }
 
+    public func verifiedBodyProof(path: String, root: String) throws -> FileContentReader.Proof? {
+        let query = try statement("SELECT proof FROM file_verified_body WHERE path=? AND root=?", [path, root])
+        defer { sqlite3_finalize(query) }
+        let status = sqlite3_step(query)
+        guard status == SQLITE_ROW || status == SQLITE_DONE else { throw FileIndexError.database }
+        return status == SQLITE_ROW ? Self.decodeProof(text(query, 0)) : nil
+    }
+
     private static func decodeProof(_ text: String) -> FileContentReader.Proof? {
         guard !text.isEmpty else { return nil }
         return try? JSONDecoder().decode(FileContentReader.Proof.self, from: Data(text.utf8))
@@ -375,9 +419,10 @@ public final class FileSearchIndex {
         try nextContentJobs(limit: 1, now: now).first
     }
 
-    public func nextContentJobs(limit: Int = 8, now: Date = Date(), certifiedOnly: Bool = false) throws -> [ContentJob] {
+    /// Default reads stay small; callers may explicitly request a larger bounded commit batch.
+    public func nextContentJobs(limit: Int = FileContentPacing.readLimit, now: Date = Date(), certifiedOnly: Bool = false) throws -> [ContentJob] {
         let certified = certifiedOnly ? " AND proof IS NOT NULL" : ""
-        let s = try statement("SELECT path,token,root,modified,revision,proof FROM file_content_queue WHERE ready>=0 AND ready<=?" + certified + " ORDER BY ready,rowid LIMIT ?", [String(now.timeIntervalSince1970), String(max(1, min(8, limit)))])
+        let s = try statement("SELECT path,token,root,modified,revision,proof FROM file_content_queue WHERE ready>=0 AND ready<=?" + certified + " ORDER BY ready,rowid LIMIT ?", [String(now.timeIntervalSince1970), String(max(1, min(FileContentPacing.commitLimit, limit)))])
         defer { sqlite3_finalize(s) }
         var jobs: [ContentJob] = []
         while true {
@@ -423,8 +468,15 @@ public final class FileSearchIndex {
         public let job: ContentJob
         public let body: String?
         public let failure: ContentFailure
+        fileprivate let verifiedRead: Bool
+        var requiresCommitVerification: Bool { verifiedRead }
         public init(job: ContentJob, body: String?, failure: ContentFailure = .transient, parkUntilScan: Bool = false) {
             self.job = job; self.body = body; self.failure = parkUntilScan ? .unsafePath : failure
+            self.verifiedRead = false
+        }
+        public init(job: ContentJob, result: FileContentReader.ReadResult) {
+            self.job = job; self.body = result.body; self.failure = .transient
+            if case .verified = result { self.verifiedRead = true } else { self.verifiedRead = false }
         }
     }
 
@@ -434,7 +486,7 @@ public final class FileSearchIndex {
 
     /// One bounded batch shares a WAL commit; extraction has already finished.
     @discardableResult public func applyContent(_ updates: [ContentUpdate], isCancelled: () -> Bool = { false }) throws -> Bool {
-        precondition(updates.count <= 8)
+        precondition(updates.count <= FileContentPacing.commitLimit)
         var applied = false
         try transaction {
             for update in updates {
@@ -457,6 +509,20 @@ public final class FileSearchIndex {
                         """, Self.contentKey(job) + pathKey)
                     if sqlite3_changes(db) > 0 {
                         // Equal verified results become visible without FTS churn.
+                        // A verified zero-length result still represents a byte
+                        // read; cloud or oversized files skipped earlier do not.
+                        if let proof = job.proof, update.verifiedRead {
+                            let encoder = JSONEncoder()
+                            encoder.outputFormatting = .sortedKeys
+                            let encoded = String(decoding: try encoder.encode(proof), as: UTF8.self)
+                            try writeContent("""
+                                INSERT INTO file_verified_body(path,root,proof) VALUES(?,?,?)
+                                ON CONFLICT(path) DO UPDATE SET root=excluded.root,proof=excluded.proof
+                                WHERE file_verified_body.root IS NOT excluded.root OR file_verified_body.proof IS NOT excluded.proof
+                                """, [job.path, job.root, encoded])
+                        } else {
+                            try writeContent("DELETE FROM file_verified_body WHERE path=?", [job.path])
+                        }
                         applied = applied || wroteBody || !foldedBody.isEmpty
                     } else {
                         try failContent(job, reason: .changed)
@@ -587,7 +653,7 @@ public final class FileSearchIndex {
     public func clearBodies() throws {
         // Clearing a body invalidates its extraction state even if the file has not changed.
         try transaction {
-            try exec("UPDATE files SET body='',epoch='n:' || substr(epoch,3) WHERE body<>'' OR path IN (SELECT path FROM file_content_queue); DELETE FROM file_content_queue")
+            try exec("UPDATE files SET body='',epoch='n:' || substr(epoch,3) WHERE body<>'' OR path IN (SELECT path FROM file_content_queue); DELETE FROM file_content_queue; DELETE FROM file_verified_body")
         }
     }
     public func clear() throws {

@@ -420,20 +420,35 @@ final class FileIndexTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let db = try FileSearchIndex(url: directory.appendingPathComponent("index.sqlite"))
-        for i in 0..<10 {
+        let pendingCount = 45
+        for i in 0..<pendingCount {
             try db.stageMetadata(.init(path: "/fixture/doc-\(i).txt", name: "doc-\(i).txt", volume: "/", modified: 1, directory: false, symlink: false), root: "/fixture", epoch: "c:scan", contentSearch: true)
         }
+        let defaultJobs = try db.nextContentJobs()
+        let foregroundLimit = FileContentPacing.batchLimit(foreground: true, lowPower: false)
+        let lowPowerLimit = FileContentPacing.batchLimit(foreground: false, lowPower: true)
+        let backgroundLimit = FileContentPacing.batchLimit(foreground: false, lowPower: false)
+        XCTAssertEqual(defaultJobs.count, 8)
+        XCTAssertEqual(foregroundLimit, 8)
+        XCTAssertEqual(lowPowerLimit, 8)
+        XCTAssertEqual(backgroundLimit, 32)
+        XCTAssertEqual(try db.nextContentJobs(limit: foregroundLimit).map(\.token), defaultJobs.map(\.token))
+        XCTAssertEqual(try db.nextContentJobs(limit: lowPowerLimit).map(\.token), defaultJobs.map(\.token))
         let jobs = try db.nextContentJobs(limit: 999)
-        XCTAssertEqual(jobs.count, 8)
+        XCTAssertEqual(jobs.count, 32)
+        XCTAssertEqual(try db.nextContentJobs(limit: backgroundLimit).map(\.token), jobs.map(\.token))
         let updates = jobs.map { FileSearchIndex.ContentUpdate(job: $0, body: "batchbody") }
         var checks = 0
         XCTAssertThrowsError(try db.applyContent(updates, isCancelled: { checks += 1; return checks == 4 }))
-        XCTAssertEqual(try db.nextContentJobs().map(\.token), jobs.map(\.token))
+        XCTAssertEqual(try db.nextContentJobs(limit: 999).map(\.token), jobs.map(\.token))
         var options = FileSearchOptions(roots: ["/fixture"]); options.ignorePatterns = []; options.contentSearch = true
         XCTAssertTrue(try db.search("batchbody", options: options).isEmpty)
         XCTAssertTrue(try db.applyContent(updates))
-        XCTAssertEqual(try db.nextContentJobs().count, 2)
-        XCTAssertEqual(try db.search("batchbody", options: options).count, 8)
+        let remaining = try db.nextContentJobs(limit: 999)
+        XCTAssertEqual(remaining.count, 13)
+        XCTAssertTrue(Set(remaining.map(\.token)).isDisjoint(with: Set(jobs.map(\.token))))
+        XCTAssertEqual(Set(remaining.map(\.path)), Set((32..<pendingCount).map { "/fixture/doc-\($0).txt" }))
+        XCTAssertEqual(try db.search("batchbody", options: options).count, 32)
     }
 
     func testContentSessionRejectsRootReplacement() throws {

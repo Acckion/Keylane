@@ -98,7 +98,7 @@ controller.testAfterPermissionWake = {
     lock.lock(); processedRecovery = true; lock.unlock()
 }
 lock.lock(); permitted = false; lock.unlock()
-try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(10)], ofItemAtPath: file.path)
+try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_001)], ofItemAtPath: file.path)
 controller.testIndexEvents(paths: [file.path], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified)])
 try wait("old certified permission failure is buffered") { lock.withLock { bufferedFailure } }
 precondition(try! db.nextContentJob()?.path == file.path, "The failed job must still be eligible before its old result commits")
@@ -112,4 +112,25 @@ try wait("fresh authorized retry after older result is submitted") {
 }
 precondition(try! !db.hasEventDeferredContent(), "The old permission failure parked the recovered job")
 print("PASS buffered old permission failure cannot park a job after scoped recovery; fresh retry publishes verified body")
+controller.testBeforeContentBatchCommit = nil
+let modifiedFlag = FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified)
+let beforeDuplicates = lock.withLock { calls }
+controller.testIndexEvents(paths: Array(repeating: file.path, count: 100), flags: Array(repeating: modifiedFlag, count: 100))
+try wait("duplicate file events settle") { controller.testEventsIdle }
+precondition(lock.withLock { calls == beforeDuplicates }, "An unchanged, verified body must not be queued again")
+precondition(try! db.nextContentJobs().isEmpty)
+print("PASS 100 duplicate file events reuse unchanged body without extraction")
+
+let mtime = try URL(fileURLWithPath: file.path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
+let oldSize = try Data(contentsOf: file).count
+let newBody = Data("replacedbodymarkerxx".utf8)
+precondition(newBody.count == oldSize)
+try newBody.write(to: file, options: .atomic)
+try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: file.path)
+let restoredTime = try URL(fileURLWithPath: file.path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
+precondition(restoredTime == mtime)
+if quiet { controller.testIndexEvents(paths: [file.path], flags: [modifiedFlag]) }
+try wait("same-mtime replacement matches the new body") { try db.search("replacedbodymarkerxx", options: options).count == 1 }
+precondition(try! db.search("reusablebody", options: options).isEmpty)
+print("PASS same-size same-mtime replacement is reindexed via \(quiet ? "injected" : "native") file events")
 controller.stopRuntime()
