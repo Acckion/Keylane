@@ -24,6 +24,7 @@ final class ThemePreviewState: ObservableObject {
     @Published var formText = ""
     @Published var formTextArea = ""
     @Published var formChoice = "Apple"
+    @Published var formDropdownOpen = false
     @Published var query = ""
     @Published private(set) var selectedID = rows[0].id
     @Published private(set) var menu: Menu?
@@ -48,6 +49,7 @@ final class ThemePreviewState: ObservableObject {
     }
     func toggle(_ target: Menu) {
         if menu == target { closeMenu(); return }
+        formDropdownOpen = false
         feedback = nil; menu = target; submenu = nil; menuQuery = ""; menuSelection = nil
         interacted = true; focusToken += 1
     }
@@ -112,7 +114,8 @@ struct ThemePreview: View {
     let theme: ThemeDefinition
     var observeScroll: ((CGFloat) -> Void)?
     @StateObject private var state: ThemePreviewState
-    @State private var formDropdownOpen = false
+    private enum FormFocus { case text, area }
+    @FocusState private var formFocus: FormFocus?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     static let height: CGFloat = 480
     init(theme: ThemeDefinition, state: ThemePreviewState = ThemePreviewState(), observeScroll: ((CGFloat) -> Void)? = nil) {
@@ -143,19 +146,33 @@ struct ThemePreview: View {
                     section("Grid", count: 5).padding(.top, 22).padding(.bottom, 8)
                     HStack(alignment: .top, spacing: 8) {
                         ForEach(0..<5) { index in
-                            Button { state.selectedGrid = index } label: {
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Image(nsImage: ThemePreviewArtwork.image(index)).resizable().aspectRatio(1, contentMode: .fit)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(state.selectedGrid == index ? theme.color(.selection).swiftUI : .clear, lineWidth: 1.5))
-                                    Text(ThemePreviewState.gridNames[index]).font(VisualStyle.rowText).lineLimit(1).padding(.top, 8)
-                                    Text("512 × 512").font(VisualStyle.rowText).foregroundStyle(.secondary).padding(.top, 2)
-                                }.frame(maxWidth: .infinity, alignment: .leading)
-                            }.buttonStyle(.plain)
+                            VStack(alignment: .leading, spacing: 0) {
+                                ResultGridTile(selected: state.selectedGrid == index, inset: 0, aspectRatio: 1,
+                                               action: { state.selectedGrid = index }) {
+                                    ResultTileArtwork(content: .raster(ThemePreviewArtwork.image(index), mode: .fit))
+                                }.accessibilityLabel(ThemePreviewState.gridNames[index])
+                                Text(ThemePreviewState.gridNames[index]).font(VisualStyle.rowText).lineLimit(1).padding(.top, 8)
+                                Text("512 × 512").font(VisualStyle.rowText).foregroundStyle(.secondary).padding(.top, 2)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }.padding(.horizontal, 8)
                     section("Form", count: 4).padding(.top, 30).padding(.bottom, 24)
                     form
+                    section("Empty State", count: 0).padding(.top, 30).padding(.bottom, 16)
+                    ResultContentStatus(kind: .empty, title: "No Results", message: "This is a preview.",
+                        action: .init(title: "Try Again", perform: { state.notice("Preview action") }))
+                        .frame(maxWidth: .infinity).padding(.bottom, 12)
+                    section("Confirmation & Feedback", count: 2).padding(.top, 24).padding(.bottom, 16)
+                    LauncherConfirmationContent(title: "Try this preview?", message: "These actions only change the preview.",
+                        cancelTitle: "Cancel", acceptTitle: "Run Preview", emphasizesAccept: true,
+                        cancel: { state.notice("Preview cancelled") }, accept: { state.notice("Preview completed") }) {
+                        Image(systemName: "checkmark.circle")
+                    } details: {
+                        EmptyView()
+                    }
+                    .padding(.horizontal, 8)
+                    LauncherFeedbackCard(title: "Sample feedback", kind: .message(.success), message: "No external operation was run.")
+                        .padding(.horizontal, 8).padding(.top, 12)
                     Divider().padding(.vertical, 28)
                     ThemePreviewMarkdown()
                         .padding(.horizontal, 8).padding(.bottom, 28)
@@ -163,9 +180,11 @@ struct ThemePreview: View {
             }.launcherScrollInsets().launcherScrollEdgeFade()
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, offset in observeScroll?(offset) }
             HStack(spacing: 10) {
-                Button { state.query = ""; state.closeMenu() } label: {
-                    Image(systemName: "chevron.left").font(.system(size: 19, weight: .medium)).foregroundStyle(.secondary).frame(width: 26, height: 36)
-                }.buttonStyle(.plain).accessibilityLabel("Back")
+                LauncherBackButton {
+                    state.query = ""
+                    state.formDropdownOpen = false
+                    state.closeMenu()
+                }
                 SearchField(text: $state.query, placeholder: "Search bar placeholder…", focusToken: state.focusToken,
                             wantsFocus: state.interacted && state.menu == nil, submit: state.submit, move: state.move, escape: state.back).frame(height: 30)
             }.padding(.horizontal, 14).frame(height: VisualStyle.launcherTopInset)
@@ -181,6 +200,7 @@ struct ThemePreview: View {
                 corner(application: false)
             }.padding(VisualStyle.launcherEdgeInset).frame(maxHeight: .infinity, alignment: .bottom)
         }
+        .modifier(CreationPickerMenuHost())
         .background { ThemeBackgroundView(theme: theme) }
         .overlay(alignment: .top) { WindowLoadingIndicator(loading: state.$feedback.map { $0 != nil }.eraseToAnyPublisher()) }
         .clipShape(RoundedRectangle(cornerRadius: VisualStyle.launcherCornerRadius))
@@ -223,52 +243,30 @@ struct ThemePreview: View {
     }
     private var form: some View {
         VStack(spacing: 24) {
-            formRow("Dropdown") {
-                Button { formDropdownOpen.toggle() } label: {
-                    HStack { Text(state.formChoice); Spacer(); Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)) }
-                        .padding(.horizontal, 12).frame(height: 34).contentShape(Rectangle())
-                        .modifier(ThemePreviewFieldSurface())
-                }.buttonStyle(.plain)
-                    .accessibilityLabel("Dropdown: " + state.formChoice)
-                    .popover(isPresented: $formDropdownOpen, arrowEdge: .bottom) {
-                        VStack(spacing: 4) {
-                            ForEach(["Apple", "Orange", "Banana"], id: \.self) { option in
-                                Button { state.formChoice = option; formDropdownOpen = false } label: {
-                                    HStack { Text(option); Spacer(); Image(systemName: "checkmark").opacity(state.formChoice == option ? 1 : 0) }
-                                        .padding(8).frame(width: 180).contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                            }
-                        }.padding(8).foregroundStyle(ThemeColorStyle.text)
-                            .environment(\.keylaneTheme, theme)
-                    }
+            LauncherCreationField("Dropdown") {
+                LauncherFormChoicePicker(id: "theme-preview-choice", label: "Dropdown", displayTitle: state.formChoice,
+                    options: ["Apple", "Orange", "Banana"].map { ResultFilterOption(id: $0, title: $0, symbol: "") },
+                    selectedIDs: [state.formChoice], open: $state.formDropdownOpen) { state.formChoice = $0 }
             }
-            Divider().padding(.vertical, 0)
-            formRow("Text Field") {
-                TextField("Placeholder", text: $state.formText, prompt: Text("Placeholder").foregroundStyle(.tertiary)).textFieldStyle(.plain)
-                    .padding(.horizontal, 12).frame(height: 34).modifier(ThemePreviewFieldSurface())
+            LauncherFormSeparator()
+            LauncherCreationField("Text Field") {
+                LauncherCreationControl(focused: formFocus == .text) {
+                    LauncherFormTextEntry("Placeholder", text: $state.formText).focused($formFocus, equals: .text)
+                }
             }
-            formRow("Text Area") {
-                ZStack(alignment: .topLeading) {
-                    if state.formTextArea.isEmpty { Text("Write something…").foregroundStyle(.tertiary).padding(.horizontal, 12).padding(.top, 10).allowsHitTesting(false) }
-                    TextEditor(text: $state.formTextArea).font(VisualStyle.rowText).scrollContentBackground(.hidden)
-                        .padding(.horizontal, 8).padding(.vertical, 6).accessibilityLabel("Text Area")
-                }.frame(height: 82).modifier(ThemePreviewFieldSurface())
+            LauncherCreationField("Text Area") {
+                LauncherCreationControl(focused: formFocus == .area) {
+                    LauncherFormTextArea(text: $state.formTextArea, placeholder: "Write something…")
+                        .frame(height: 82).focused($formFocus, equals: .area)
+                }
             }
-            formRow("") {
+            LauncherCreationField("") {
                 Button { state.notice("Button") } label: {
                     Text("Button").frame(maxWidth: .infinity).frame(height: 34)
                         .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
                 }.buttonStyle(.plain)
             }
         }.font(VisualStyle.rowText).padding(.horizontal, 8)
-    }
-    private func formRow<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack(alignment: .top, spacing: 24) {
-            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                .frame(width: 160, height: 34, alignment: .trailing)
-            content().frame(width: 365, alignment: .leading)
-            Spacer(minLength: 0)
-        }
     }
     private func corner(application: Bool) -> some View {
         let open = state.menu == (application ? .application : .actions)

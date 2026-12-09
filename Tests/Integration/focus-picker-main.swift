@@ -559,6 +559,21 @@ show(LauncherFeedbackCard(title: "任务已完成", kind: .message(.success), me
     .padding(.top, 90).padding(.leading, 200))
 expect(feedbackPrimary == 0 && feedbackSecondary == 0, "presenting feedback does not invoke either action")
 try capture("launcher-feedback")
+let previewState = ThemePreviewState()
+previewState.formChoice = "Banana"
+previewState.formText = "Isolated theme sample"
+let dark = ThemeDefinition.builtins.first { $0.appearance == .dark }!
+let light = ThemeDefinition.builtins.first { $0.appearance == .light }!
+for (definition, label) in [(dark, "dark"), (light, "light")] {
+    show(ThemePreview(theme: definition, state: previewState))
+    let launchThemeHost = window.contentView!
+    expect(abs(launchThemeHost.bounds.width - 760) < 0.5, "theme preview retains its launcher viewport at \(label)")
+    try capture("launcher-component-preview-" + label)
+}
+expect(previewState.formChoice == "Banana" && previewState.formText == "Isolated theme sample",
+       "switching preview appearance keeps draft sample values")
+previewState.notice("Sample action")
+expect(previewState.feedback?.message == "Sample action", "preview action appears only in the injected preview state")
 window.close(); registry.shutdown(); defaults.removePersistentDomain(forName: suite)
 try? FileManager.default.removeItem(at: directory)
 print("FOCUS_PICKER_UI_PASS")

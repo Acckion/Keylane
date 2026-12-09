@@ -166,7 +166,7 @@ struct ResultTileArtwork: View {
     }
 }
 
-private struct ResultGridTile<Content: View>: View {
+struct ResultGridTile<Content: View>: View {
     let selected: Bool
     let inset: CGFloat
     let aspectRatio: CGFloat
