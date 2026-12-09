@@ -48,6 +48,12 @@ final class ScriptCommandsController: ObservableObject {
     @Published var template: ScriptTemplate = .bash
     @Published var includeArgument = false
     @Published var draftChoiceText: [String] = []
+    enum CreationErrorTarget: Equatable {
+        case title, refresh, argumentPlaceholder(UUID), argumentChoices(UUID)
+    }
+    @Published private(set) var draftArgumentIDs: [UUID] = []
+    @Published private(set) var creationErrorTarget: CreationErrorTarget?
+    @Published private(set) var creationErrorRevision = 0
     @Published private(set) var creationError = ""
     private var inlineDue: [String: TimeInterval] = [:]
     private var inlineTimer: Timer?
@@ -192,29 +198,53 @@ final class ScriptCommandsController: ObservableObject {
         template = .bash
         includeArgument = false
         draftChoiceText = []
+        draftArgumentIDs = []
         creationError = ""
+        creationErrorTarget = nil
     }
 
     func addDraftArgument() {
         guard draft.arguments.count < 3 else { return }
         draftChoiceText.append("")
+        draftArgumentIDs.append(UUID())
         draft.arguments.append(.init(placeholder: "参数 \(draft.arguments.count + 1)"))
     }
 
     func removeDraftArgument(at index: Int) {
+        guard draft.arguments.indices.contains(index), draftChoiceText.indices.contains(index),
+              draftArgumentIDs.indices.contains(index) else { return }
+        let removed = draftArgumentIDs[index]
         draft.arguments.remove(at: index)
         draftChoiceText.remove(at: index)
+        draftArgumentIDs.remove(at: index)
+        if creationErrorTarget == .argumentChoices(removed) || creationErrorTarget == .argumentPlaceholder(removed) {
+            creationError = ""
+            creationErrorTarget = nil
+        }
+    }
+
+    func draftArgumentIndex(id: UUID) -> Int? {
+        guard let index = draftArgumentIDs.firstIndex(of: id),
+              draft.arguments.indices.contains(index), draftChoiceText.indices.contains(index) else { return nil }
+        return index
+    }
+
+    private func setCreationError(_ message: String, target: CreationErrorTarget?) {
+        creationError = message
+        creationErrorTarget = target
+        creationErrorRevision &+= 1
     }
 
     var canSaveDraft: Bool {
         enabled && !draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    func saveDraft() {
-        guard enabled, let window = (NSApp.delegate as? Delegate)?.window, window.attachedSheet == nil else { return }
+    /// Validate without opening a panel. Saves use this same result.
+    func validatedCreationDraft() -> ScriptMetadata? {
         creationError = ""
+        creationErrorTarget = nil
         let name = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { creationError = "请填写命令标题。"; return }
+        guard !name.isEmpty else { setCreationError("请填写命令标题。", target: .title); return nil }
         var metadata = draft
         if includeArgument && metadata.arguments.isEmpty {
             metadata.arguments = [.init(placeholder: "参数")]
@@ -225,21 +255,30 @@ final class ScriptCommandsController: ObservableObject {
                 $0.trimmingCharacters(in: .whitespaces)
             }.filter { !$0.isEmpty }
             guard !choices.isEmpty, Set(choices).count == choices.count else {
-                creationError = "下拉参数至少需要一个选项，且选项不能重复。"
-                return
+                let target = draftArgumentIDs.indices.contains(index) ? CreationErrorTarget.argumentChoices(draftArgumentIDs[index]) : nil
+                setCreationError("下拉参数至少需要一个选项，且选项不能重复。", target: target)
+                return nil
             }
             metadata.arguments[index].data = choices.map { .init(title: $0, value: $0) }
         }
-        guard metadata.arguments.allSatisfy({ !$0.placeholder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
-            creationError = "请填写每个参数的占位提示。"
-            return
+        if let index = metadata.arguments.firstIndex(where: { $0.placeholder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            let target = draftArgumentIDs.indices.contains(index) ? CreationErrorTarget.argumentPlaceholder(draftArgumentIDs[index]) : nil
+            setCreationError("请填写每个参数的占位提示。", target: target)
+            return nil
         }
         if metadata.mode == .inline {
             guard metadata.refreshInterval != nil, metadata.arguments.isEmpty else {
-                creationError = "行内模式需要有效刷新间隔，且不接受参数。"
-                return
+                setCreationError("行内模式需要有效刷新间隔，且不接受参数。", target: .refresh)
+                return nil
             }
         }
+        return metadata
+    }
+
+    func saveDraft() {
+        guard enabled, let window = (NSApp.delegate as? Delegate)?.window, window.attachedSheet == nil,
+              let metadata = validatedCreationDraft() else { return }
+        let name = metadata.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let panel = NSSavePanel()
         panel.title = "创建脚本命令"
         let filename = String(name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-").prefix(80))
@@ -264,7 +303,7 @@ final class ScriptCommandsController: ObservableObject {
             }
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } catch {
-            creationError = "无法创建脚本：\(error.localizedDescription)"
+            setCreationError("无法创建脚本：\(error.localizedDescription)", target: nil)
             (NSApp?.delegate as? Delegate)?.toast.show(creationError, style: .failure)
         }
     }
@@ -484,7 +523,9 @@ final class ScriptCommandsController: ObservableObject {
         error = ""
         draft = ScriptMetadata()
         draftChoiceText = []
+        draftArgumentIDs = []
         creationError = ""
+        creationErrorTarget = nil
     }
 
     private func suspendInlineRefresh() {

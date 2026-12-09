@@ -22,6 +22,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     @Published private var focusedFormField: String?
     @Published private var formPickerOpen = false
     @Published private var formPickerDismissal = 0
+    @Published private var formErrorRevealRequest = 0
     @Published private var submitID: String?
     @Published private var sentFormRevision: Int?
     private var externalSelection = MacOSReviewedFileSelection()
@@ -391,6 +392,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
         if current?.detail.confirmation != newFrame.detail.confirmation { rememberConfirmation = false }
         frame = newFrame
+        if pageID == current?.detail.pageID, let submitted = sentFormRevision,
+           submitted == current?.revision, newFrame.revision != submitted,
+           newFrame.detail.confirmation == nil,
+           newFrame.detail.form?.fields.contains(where: { $0.input && $0.error != nil }) == true {
+            formErrorRevealRequest &+= 1
+        }
         if let confirmation = newFrame.detail.confirmation, let key = confirmationKey(confirmation),
            let choice = UserDefaults.standard.dictionary(forKey: confirmationPreference)?[key] as? Bool,
            newFrame.mailbox.submit(.action(.rememberedChoice(choice)), revision: newFrame.revision) { return }
@@ -956,7 +963,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                                 guard state.frame?.id == frame.id,
                                       state.frame?.detail.pageID == frame.detail.pageID else { return }
                                 state.formPickerOpen = isOpen
-                            }, pickerDismissal: state.formPickerDismissal)
+                            }, pickerDismissal: state.formPickerDismissal,
+                            errorRevealRequest: state.formErrorRevealRequest)
                         .id(frame.detail.pageID)
                     } else if let snapshot = frame.detail.list, let list = state.list {
                         listContent(snapshot, list: list, frame: frame).id(list.id)

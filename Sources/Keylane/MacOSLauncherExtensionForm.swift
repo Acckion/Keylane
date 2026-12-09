@@ -15,6 +15,7 @@ struct MacOSLauncherExtensionForm: View {
     let selectedFiles: [String: [String]]
     var pickerVisibilityChanged: (Bool) -> Void = { _ in }
     var pickerDismissal: Int = 0
+    var errorRevealRequest: Int = 0
     @State private var openPicker: String?
     @FocusState private var focused: String?
 
@@ -28,7 +29,11 @@ struct MacOSLauncherExtensionForm: View {
         form.fields.first { $0.input && $0.autoFocus == true }?.id
             ?? form.fields.first { $0.kind == .text && $0.autoFocus != false }?.id
     }
+    private var firstInvalidField: Session.FormSnapshot.Field? {
+        form.fields.first { $0.input && $0.error != nil }
+    }
     private struct FocusIntent: Equatable {
+        let requestedID: String?
         let revision: Int?
         let initial: String?
     }
@@ -36,11 +41,18 @@ struct MacOSLauncherExtensionForm: View {
     var body: some View {
         ScrollViewReader { scroll in
             LauncherFormScrollContent() {
+                if let field = firstInvalidField {
+                    LauncherCreationField("") {
+                        Button("定位到首个错误字段", systemImage: "exclamationmark.circle") {
+                            reveal(field, scroll: scroll)
+                        }.buttonStyle(.link)
+                    }
+                }
                 ForEach(form.fields) { field in
                     LauncherCreationField(
                         field.kind == .checkbox ? "" : field.title ?? "",
                         detail: field.kind == .description ? nil : field.info,
-                        error: field.error
+                        error: field.error.map { $0.isEmpty ? "请检查此字段。" : $0 }
                     ) {
                         VStack(alignment: .leading, spacing: 5) {
                             control(field)
@@ -53,26 +65,35 @@ struct MacOSLauncherExtensionForm: View {
                 }
             }
             .onChange(of: focused, focusChanged)
+            .onChange(of: form.fields.filter(\.input).map(\.id)) { _, ids in
+                if let focused, !ids.contains(focused) { self.focused = nil }
+            }
+            .onChange(of: errorRevealRequest) { _, _ in
+                if let field = firstInvalidField { reveal(field, scroll: scroll) }
+            }
             .onChange(of: openPicker) { _, value in pickerVisibilityChanged(value != nil) }
             .onChange(of: pickerDismissal) { _, _ in openPicker = nil }
             .onChange(of: form.fields.filter { $0.kind == .dropdown || $0.kind == .tags }.map(\.id)) { _, ids in
                 if let openPicker, !ids.contains(openPicker) { self.openPicker = nil }
             }
             .onDisappear { pickerVisibilityChanged(false) }
-            .task(id: FocusIntent(revision: requestedField?.focusRequest, initial: initialField)) {
+            .task(id: FocusIntent(requestedID: requestedField?.id, revision: requestedField?.focusRequest, initial: initialField)) {
                 if let field = requestedField, let request = field.focusRequest, request > appliedFocusRequest {
                     appliedFocusRequest = request
                     didAutofocus = true
-                    if focused != field.id {
-                        scroll.scrollTo(field.id)
-                        focused = field.id
-                    }
+                    reveal(field, scroll: scroll)
                 } else if !didAutofocus, let initialField {
                     didAutofocus = true
                     if focused == nil { focused = initialField }
                 }
             }
         }
+    }
+
+    private func reveal(_ field: Session.FormSnapshot.Field, scroll: ScrollViewProxy) {
+        openPicker = nil
+        scroll.scrollTo(field.id, anchor: .center)
+        focused = field.id
     }
 
     private func submitSingleLine() {
@@ -100,18 +121,18 @@ struct MacOSLauncherExtensionForm: View {
     private func control(_ field: Session.FormSnapshot.Field) -> some View {
         switch field.kind {
         case .text:
-            LauncherCreationControl(focused: focused == field.id) {
+            LauncherCreationControl(focused: focused == field.id, invalid: field.error != nil) {
                 LauncherFormTextEntry(field.placeholder ?? "", text: text(field))
                     .focused($focused, equals: field.id)
                     .onSubmit(submitSingleLine)
             }
         case .password:
-            LauncherCreationControl(focused: focused == field.id) {
+            LauncherCreationControl(focused: focused == field.id, invalid: field.error != nil) {
                 LauncherFormPasswordEntry(field.placeholder ?? "", text: text(field))
                     .textFieldStyle(.plain).focused($focused, equals: field.id).onSubmit(submitSingleLine)
             }
         case .area:
-            LauncherCreationControl(focused: focused == field.id) {
+            LauncherCreationControl(focused: focused == field.id, invalid: field.error != nil) {
                 ExtensionFormTextArea(text: text(field), markdown: field.enableMarkdown == true)
                     .font(VisualStyle.rowText).frame(minHeight: 76, maxHeight: 130)
                     .focused($focused, equals: field.id).accessibilityLabel(field.title ?? "多行文本")

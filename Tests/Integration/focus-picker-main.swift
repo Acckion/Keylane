@@ -379,6 +379,83 @@ expect(openedFileField == nil, "file field without picker declaration has no sel
 try renderFileField(#"{"id":"file","kind":"file","observesChange":true,"observesBlur":false,"filePicker":{"files":true,"directories":false,"multiple":false}}"#)
 click(.init(x: 525, y: 470 - 90))
 expect(openedFileField == "file", "shared file field invokes only the caller's selection action")
+// Keep one mounted production Form while the guest replaces a focused field.
+// The snapshots are local synthetic data and cannot start an extension runtime.
+final class DynamicFormFixture: ObservableObject {
+    @Published var second = false
+    @Published var revealError = false
+    var changes: [String] = []
+    var focusEvents: [(String?, String?)] = []
+
+    func snapshot<T: Decodable>() -> T {
+        let first = #"{"id":"first","kind":"text","title":"First","placeholder":"First field","autoFocus":true,"observesChange":true,"observesBlur":true,"observesFocus":true}"#
+        let replacement = #"{"id":"second","kind":"text","title":"Second","placeholder":"Second field","focusRequest":2,"observesChange":true,"observesBlur":true,"observesFocus":true}"#
+        let invalid = #"{"id":"first","kind":"text","title":"First","placeholder":"First field","error":"Required","observesChange":true,"observesBlur":true,"observesFocus":true}"#
+        let fields = revealError ? invalid + "," + replacement : second ? replacement : first
+        return try! JSONDecoder().decode(T.self, from: Data(("{\"fields\":[" + fields + "]}").utf8))
+    }
+}
+struct DynamicFormView: View {
+    @ObservedObject var fixture: DynamicFormFixture
+    var body: some View {
+        MacOSLauncherExtensionForm(form: fixture.snapshot(), values: [:],
+            change: { id, _ in fixture.changes.append(id) },
+            focusChanged: { from, to in fixture.focusEvents.append((from, to)) },
+            open: { _ in }, submitTextField: {}, selectFiles: { _ in },
+            clearFiles: { _ in }, selectedFiles: [:], errorRevealRequest: fixture.revealError ? 1 : 0)
+    }
+}
+let dynamic = DynamicFormFixture()
+show(DynamicFormView(fixture: dynamic))
+let firstDynamic = fields().first { $0.placeholderString == "First field" }!
+expect(firstDynamic.currentEditor() === window.firstResponder,
+       "dynamic form initially focuses the first field")
+dynamic.second = true
+pump(0.5)
+let secondDynamic = fields().first { $0.placeholderString == "Second field" }!
+expect(secondDynamic.currentEditor() === window.firstResponder,
+       "dynamic form applies the replacement field focus request")
+let secondEditor = secondDynamic.currentEditor() as! NSTextView
+secondEditor.insertText("next", replacementRange: .init(location: 0, length: 0))
+pump()
+expect(dynamic.changes.last == "second",
+       "editing the replacement field calls back with its new stable ID")
+expect(dynamic.focusEvents.contains { $0.1 == "second" },
+       "dynamic form reports focus for the replacement field")
+dynamic.revealError = true
+pump(0.5)
+let invalidDynamic = fields().first { $0.placeholderString == "First field" }!
+expect(invalidDynamic.currentEditor() === window.firstResponder,
+       "error reveal moves focus to the first invalid field")
+expect(dynamic.focusEvents.contains { $0.1 == "first" },
+       "error reveal reports the invalid field focus")
+// Validate dynamic native draft rows without saving a script or launching a process.
+let scripts = ScriptCommandsController(preferences: defaults)
+scripts.draft.title = "Synthetic"
+scripts.includeArgument = true
+scripts.addDraftArgument()
+scripts.addDraftArgument()
+let removedArgumentID = scripts.draftArgumentIDs[0]
+let stableArgumentID = scripts.draftArgumentIDs[1]
+scripts.draft.arguments[1].type = .dropdown
+scripts.removeDraftArgument(at: 0)
+expect(scripts.draftArgumentIndex(id: removedArgumentID) == nil &&
+       scripts.draftArgumentIndex(id: stableArgumentID) == 0,
+       "script parameter removal preserves the remaining row's identity")
+expect(scripts.validatedCreationDraft() == nil &&
+       scripts.creationErrorTarget == .argumentChoices(stableArgumentID),
+       "script validation targets the remaining dropdown by identity")
+show(ScriptCreationPage(controller: scripts, back: {}, cancel: {}))
+let previousError = scripts.creationErrorRevision
+expect(scripts.validatedCreationDraft() == nil && scripts.creationErrorRevision != previousError,
+       "repeated invalid submission produces a new field reveal")
+pump(0.5)
+let scriptChoices = fields().first { $0.placeholderString == "选项，用英文逗号分隔" }!
+expect(scriptChoices.currentEditor() === window.firstResponder,
+       "script creation focuses the invalid option input")
+scripts.draftChoiceText[0] = "Alpha,Beta"
+expect(scripts.validatedCreationDraft()?.arguments.first?.data?.map(\.value) == ["Alpha", "Beta"],
+       "corrected script options retain their serialized values")
 window.close(); registry.shutdown(); defaults.removePersistentDomain(forName: suite)
 try? FileManager.default.removeItem(at: directory)
 print("FOCUS_PICKER_UI_PASS")

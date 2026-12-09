@@ -10,6 +10,17 @@ struct ScriptCreationPage: View {
     @FocusState private var focus: String?
 
     var body: some View {
+        ScrollViewReader { scroll in
+            form.onChange(of: controller.creationErrorRevision) { _, _ in
+                guard let target = controller.creationErrorTarget else { return }
+                let id = focusID(target)
+                scroll.scrollTo(id, anchor: .center)
+                focus = id
+            }
+        }
+    }
+
+    private var form: some View {
         LauncherCreationForm(back: back, spacing: 16) { EmptyView() } fields: {
             LauncherCreationField("模板", detail: runtimeRequirement) {
                 LauncherCreationPicker(label: "模板", selection: $controller.template, values: ScriptTemplate.allCases, open: pickerBinding(.template), title: \.title)
@@ -25,7 +36,7 @@ struct ScriptCreationPage: View {
                     }
                 }
             }
-            field("标题", "命令标题", $controller.draft.title)
+            field("标题", "命令标题", $controller.draft.title, errorTarget: .title)
             field("描述", "命令用途", $controller.draft.description)
             field("包名称", "例如：开发工具", $controller.draft.packageName)
             LauncherCreationField("") {
@@ -37,14 +48,20 @@ struct ScriptCreationPage: View {
                 .toggleStyle(.checkbox)
             }
             if controller.draft.mode == .inline {
-                field("刷新间隔", "例如：1m", $controller.draft.refreshTime, detail: "至少 10 秒。首次手动运行后才会自动刷新。")
+                field("刷新间隔", "例如：1m", $controller.draft.refreshTime, detail: "至少 10 秒。首次手动运行后才会自动刷新。", errorTarget: .refresh)
             } else if controller.includeArgument {
-                ForEach(controller.draft.arguments.indices, id: \.self) { index in
-                    let argument = $controller.draft.arguments[index]
+                ForEach(Array(controller.draftArgumentIDs.enumerated()), id: \.element) { index, id in
+                    let argument = argumentBinding(id)
                     LauncherCreationField("参数 \(index + 1)") {
                         VStack(alignment: .leading, spacing: 8) {
-                            LauncherCreationControl {
-                                TextField("占位提示", text: argument.placeholder).textFieldStyle(.plain)
+                            LauncherCreationControl(focused: focus == focusID(.argumentPlaceholder(id)),
+                                                    invalid: controller.creationErrorTarget == .argumentPlaceholder(id)) {
+                                LauncherFormTextEntry("占位提示", text: argument.placeholder)
+                                    .focused($focus, equals: focusID(.argumentPlaceholder(id)))
+                            }
+                            .id(focusID(.argumentPlaceholder(id)))
+                            if controller.creationErrorTarget == .argumentPlaceholder(id) {
+                                LauncherFormMessage(controller.creationError, role: .error)
                             }
                             Picker("类型", selection: argument.type) {
                                 Text("文字").tag(ScriptMetadata.Argument.Kind.text)
@@ -54,13 +71,19 @@ struct ScriptCreationPage: View {
                             Toggle("可选参数", isOn: Binding(get: { argument.wrappedValue.optional == true }, set: { argument.wrappedValue.optional = $0 }))
                             Toggle("百分号编码", isOn: Binding(get: { argument.wrappedValue.percentEncoded == true }, set: { argument.wrappedValue.percentEncoded = $0 }))
                             if argument.wrappedValue.type == .dropdown {
-                                LauncherCreationControl {
-                                    TextField("选项，用英文逗号分隔", text: $controller.draftChoiceText[index])
-                                        .textFieldStyle(.plain)
+                                LauncherCreationControl(focused: focus == focusID(.argumentChoices(id)),
+                                                        invalid: controller.creationErrorTarget == .argumentChoices(id)) {
+                                    LauncherFormTextEntry("选项，用英文逗号分隔", text: choiceBinding(id))
+                                        .focused($focus, equals: focusID(.argumentChoices(id)))
+                                }
+                                .id(focusID(.argumentChoices(id)))
+                                if controller.creationErrorTarget == .argumentChoices(id) {
+                                    LauncherFormMessage(controller.creationError, role: .error)
                                 }
                             }
                             Button("移除此参数", role: .destructive) {
-                                controller.removeDraftArgument(at: index)
+                                guard let current = controller.draftArgumentIndex(id: id) else { return }
+                                controller.removeDraftArgument(at: current)
                             }.buttonStyle(.plain)
                         }.toggleStyle(.checkbox)
                     }
@@ -79,9 +102,9 @@ struct ScriptCreationPage: View {
             field("图标", "Emoji、图片路径或 HTTPS 链接", $controller.draft.icon)
             field("深色图标", "可选", $controller.draft.iconDark)
             field("工作目录", "默认使用脚本所在目录", $controller.draft.currentDirectoryPath)
-            if !controller.creationError.isEmpty {
+            if !controller.creationError.isEmpty && controller.creationErrorTarget == nil {
                 LauncherCreationField("") {
-                    Text(controller.creationError).foregroundStyle(.red)
+                    LauncherFormMessage(controller.creationError, role: .error)
                 }
             }
         }
@@ -100,6 +123,35 @@ struct ScriptCreationPage: View {
         .onReceive(NotificationCenter.default.publisher(for: .launcherHidden)) { _ in openPicker = nil }
     }
 
+    private func focusID(_ target: ScriptCommandsController.CreationErrorTarget) -> String {
+        switch target {
+        case .title: return "标题"
+        case .refresh: return "刷新间隔"
+        case .argumentPlaceholder(let id): return "placeholder-" + id.uuidString
+        case .argumentChoices(let id): return "choices-" + id.uuidString
+        }
+    }
+
+    private func argumentBinding(_ id: UUID) -> Binding<ScriptMetadata.Argument> {
+        Binding(get: {
+            guard let index = controller.draftArgumentIndex(id: id) else { return .init(placeholder: "") }
+            return controller.draft.arguments[index]
+        }, set: { value in
+            guard let index = controller.draftArgumentIndex(id: id) else { return }
+            controller.draft.arguments[index] = value
+        })
+    }
+
+    private func choiceBinding(_ id: UUID) -> Binding<String> {
+        Binding(get: {
+            guard let index = controller.draftArgumentIndex(id: id) else { return "" }
+            return controller.draftChoiceText[index]
+        }, set: { value in
+            guard let index = controller.draftArgumentIndex(id: id) else { return }
+            controller.draftChoiceText[index] = value
+        })
+    }
+
     private func pickerBinding(_ field: PickerField) -> Binding<Bool> {
         Binding(get: { openPicker == field }, set: { showing in
             if showing { openPicker = field }
@@ -116,12 +168,14 @@ struct ScriptCreationPage: View {
         }
     }
 
-    private func field(_ title: String, _ prompt: String, _ text: Binding<String>, detail: String? = nil) -> some View {
-        LauncherCreationField(title, detail: detail) {
-            LauncherCreationControl(focused: focus == title) {
-                TextField(prompt, text: text).textFieldStyle(.plain).focused($focus, equals: title)
+    private func field(_ title: String, _ prompt: String, _ text: Binding<String>, detail: String? = nil,
+                       errorTarget: ScriptCommandsController.CreationErrorTarget? = nil) -> some View {
+        let invalid = errorTarget != nil && controller.creationErrorTarget == errorTarget
+        return LauncherCreationField(title, detail: detail, error: invalid ? controller.creationError : nil) {
+            LauncherCreationControl(focused: focus == title, invalid: invalid) {
+                LauncherFormTextEntry(prompt, text: text).focused($focus, equals: title)
             }
-        }
+        }.id(title)
     }
 }
 

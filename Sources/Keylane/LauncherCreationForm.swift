@@ -168,6 +168,7 @@ struct LauncherCreationField<Control: View>: View {
 /// Shared outline for a text field or a composite control with a trailing accessory.
 struct LauncherCreationControl<Content: View>: View {
     var focused = false
+    var invalid = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -179,7 +180,8 @@ struct LauncherCreationControl<Content: View>: View {
             .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
             .background(.primary.opacity(0.05), in: shape)
             .overlay {
-                shape.strokeBorder(.primary.opacity(focused ? 0.42 : 0.20), lineWidth: focused ? 2 : 1)
+                shape.strokeBorder(invalid ? Color.red.opacity(focused ? 0.82 : 0.55)
+                                   : Color.primary.opacity(focused ? 0.42 : 0.20), lineWidth: focused ? 2 : 1)
                     .allowsHitTesting(false)
             }
     }
