@@ -1060,9 +1060,7 @@ final class FileSearchController: ObservableObject {
                 }
                 let status: String
                 if !rows.isEmpty {
-                    let notice = self.indexPaused ? "本地索引已暂停" : self.indexFailure
-                    status = "\(rows.count)项"
-                        + (notice.map { " · " + $0 } ?? "")
+                    status = self.indexPaused ? "本地索引已暂停" : (self.indexFailure ?? "")
                 } else if self.indexPaused {
                     status = "本地索引已暂停。恢复索引后可搜索新增或更新的文件。"
                 } else if let failure = self.indexFailure {
