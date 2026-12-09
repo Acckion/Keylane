@@ -70,6 +70,24 @@ final class MacOSReviewedRaycastFormTests: XCTestCase {
         XCTAssertEqual(date.string(parsed), "2026-11-23")
     }
 
+    func testFileFieldRequiresDeclaredPickerAndOpaqueUniqueReferences() throws {
+        let token = "/selection/00000000-0000-0000-0000-000000000001"
+        let other = "/selection/00000000-0000-0000-0000-000000000002"
+        let denied = try decode(fixture)
+        let allowed = try decode(fixture.replacingOccurrences(of: #""kind":"file""#,
+            with: #""kind":"file","filePicker":{"files":true,"directories":false,"multiple":false}"#))
+        XCTAssertTrue(allowed.form?.valid == true)
+        XCTAssertTrue(Session.Event.formEdit("file", value: .tags([token])).allowed(in: allowed))
+        XCTAssertTrue(Session.Event.formEdit("file", value: .tags([])).allowed(in: allowed))
+        XCTAssertFalse(Session.Event.formEdit("file", value: .tags([token])).allowed(in: denied))
+        XCTAssertFalse(Session.Event.formEdit("file", value: .tags(["/tmp/synthetic"])).allowed(in: allowed))
+        XCTAssertFalse(Session.Event.formEdit("file", value: .tags([token, other])).allowed(in: allowed))
+        let multiple = try decode(fixture.replacingOccurrences(of: #""kind":"file""#,
+            with: #""kind":"file","filePicker":{"files":true,"directories":true,"multiple":true}"#))
+        XCTAssertTrue(Session.Event.formEdit("file", value: .tags([token, other])).allowed(in: multiple))
+        XCTAssertFalse(Session.Event.formEdit("file", value: .tags([token, token])).allowed(in: multiple))
+    }
+
     func testPasswordValueIsNotAcceptedFromGuestSnapshot() throws {
         let invalid = fixture.replacingOccurrences(of: #""kind":"password""#, with: #""kind":"password","value":"should-never-return""#)
         XCTAssertFalse(try decode(invalid).form?.valid == true)

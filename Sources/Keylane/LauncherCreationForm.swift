@@ -218,6 +218,94 @@ struct LauncherFormTextEntry: View {
     }
 }
 
+/// Shared native secure input. Ownership and lifetime of its binding remain with the caller.
+struct LauncherFormPasswordEntry: View {
+    let placeholder: String
+    @Binding var text: String
+
+    init(_ placeholder: String, text: Binding<String>) {
+        self.placeholder = placeholder
+        _text = text
+    }
+
+    var body: some View { SecureField(placeholder, text: $text) }
+}
+
+struct LauncherFormNumberEntry: View {
+    let title: String
+    @Binding var value: Double
+
+    init(_ title: String, value: Binding<Double>) {
+        self.title = title
+        _value = value
+    }
+
+    var body: some View { TextField(title, value: $value, format: .number).textFieldStyle(.plain) }
+}
+
+/// Presentation only. Calendar conventions and wire conversion are supplied by the caller.
+struct LauncherFormDatePicker: View {
+    let title: String
+    @Binding var selection: Date
+    let bounds: ClosedRange<Date>?
+    let components: DatePickerComponents
+    let timeZone: TimeZone?
+
+    init(_ title: String, selection: Binding<Date>, bounds: ClosedRange<Date>? = nil,
+         components: DatePickerComponents, timeZone: TimeZone? = nil) {
+        self.title = title
+        _selection = selection
+        self.bounds = bounds
+        self.components = components
+        self.timeZone = timeZone
+    }
+
+    var body: some View {
+        Group {
+            if let timeZone { picker.environment(\.timeZone, timeZone) }
+            else { picker }
+        }
+    }
+
+    @ViewBuilder private var picker: some View {
+        if let bounds {
+            DatePicker(title, selection: $selection, in: bounds, displayedComponents: components).labelsHidden()
+        } else {
+            DatePicker(title, selection: $selection, displayedComponents: components).labelsHidden()
+        }
+    }
+}
+
+/// Renders display names and caller-owned actions. It never opens a file panel.
+struct LauncherFormFileSelection<Actions: View>: View {
+    let names: [String]
+    var placeholder = "未选择文件"
+    var summaryLineLimit = 1
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        let summary = names.isEmpty ? placeholder : names.joined(separator: "、")
+        HStack(spacing: 8) {
+            Text(verbatim: summary).foregroundStyle(.secondary).lineLimit(summaryLineLimit)
+                .truncationMode(.middle).help(summary)
+            Spacer(minLength: 4)
+            actions().fixedSize(horizontal: true, vertical: false)
+        }
+    }
+}
+
+struct LauncherFormAccessoryLink: View {
+    let title: String
+    let action: () -> Void
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View { Button(title, action: action).buttonStyle(.link) }
+}
+
 /// Native editor behavior is shared. The form chooses height and owns focus.
 struct LauncherFormTextArea: View {
     @Binding var text: String

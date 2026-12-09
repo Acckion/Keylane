@@ -45,7 +45,7 @@ struct MacOSLauncherExtensionForm: View {
                         VStack(alignment: .leading, spacing: 5) {
                             control(field)
                             if let link = field.link, Session.ArtworkAccess.webLink(link) != nil {
-                                Button(field.linkText ?? link) { open(link) }.buttonStyle(.link)
+                                LauncherFormAccessoryLink(field.linkText ?? link) { open(link) }
                             }
                         }
                     }
@@ -106,8 +106,10 @@ struct MacOSLauncherExtensionForm: View {
                     .onSubmit(submitSingleLine)
             }
         case .password:
-            SecureField(field.placeholder ?? "", text: text(field))
-                .focused($focused, equals: field.id).onSubmit(submitSingleLine)
+            LauncherCreationControl(focused: focused == field.id) {
+                LauncherFormPasswordEntry(field.placeholder ?? "", text: text(field))
+                    .textFieldStyle(.plain).focused($focused, equals: field.id).onSubmit(submitSingleLine)
+            }
         case .area:
             LauncherCreationControl(focused: focused == field.id) {
                 ExtensionFormTextArea(text: text(field), markdown: field.enableMarkdown == true)
@@ -144,19 +146,20 @@ struct MacOSLauncherExtensionForm: View {
                 }.focused($focused, equals: field.id)
         case .date:
             if let date = field.date {
-                ExtensionDateControl(date: date, value: text(field), focus: $focused, fieldID: field.id)
+                LauncherCreationControl(focused: focused == field.id) {
+                    ExtensionDateControl(date: date, value: text(field), focus: $focused, fieldID: field.id)
+                }
             }
         case .description: if let info = field.info { AIConversationMarkdownBody(text: info, allowsLinks: false) }
         case .separator: LauncherFormSeparator()
         case .file:
             if field.filePicker != nil {
-                HStack {
-                    Text(selectedFiles[field.id]?.joined(separator: "、") ?? "未选择文件")
-                        .foregroundStyle(.secondary).lineLimit(1)
-                    Spacer()
-                    Button("选择…") { selectFiles(field.id) }.focused($focused, equals: field.id)
-                    if selectedFiles[field.id]?.isEmpty == false {
-                        Button("清除") { clearFiles(field.id) }
+                LauncherCreationControl(focused: focused == field.id) {
+                    LauncherFormFileSelection(names: selectedFiles[field.id] ?? []) {
+                        Button("选择…") { selectFiles(field.id) }.focused($focused, equals: field.id)
+                        if selectedFiles[field.id]?.isEmpty == false {
+                            Button("清除") { clearFiles(field.id) }
+                        }
                     }
                 }
             } else {
@@ -199,12 +202,12 @@ struct ExtensionDateControl: View {
         let start = date.min.flatMap(date.parse) ?? .distantPast
         let end = date.max.flatMap(date.parse) ?? .distantFuture
         HStack {
-            let picker = DatePicker(selection: Binding(get: { date.parse(value) ?? min(max(Date(), start), end) },
-                                          set: { value = date.string($0) }),
-                       in: start...end, displayedComponents: date.dayOnly ? [.date] : [.date, .hourAndMinute]) {
-                Text("日期")
-            }.labelsHidden()
-                .environment(\.timeZone, date.dayOnly ? .gmt : .current)
+            let picker = LauncherFormDatePicker("日期",
+                selection: Binding(get: { date.parse(value) ?? min(max(Date(), start), end) },
+                                   set: { value = date.string($0) }),
+                bounds: start...end,
+                components: date.dayOnly ? [.date] : [.date, .hourAndMinute],
+                timeZone: date.dayOnly ? .gmt : .current)
             if let focus, let fieldID { picker.focused(focus, equals: fieldID) }
             else { picker }
             if !value.isEmpty { Button("清除") { value = "" }.buttonStyle(.borderless) }

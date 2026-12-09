@@ -29,17 +29,16 @@ struct AIChatProjectEditor: View {
                 Text("应用于项目中会话的后续消息；不会自动读取其他会话或文件。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("默认附件目录").font(.subheadline)
-                    Text(project.directory?.path ?? "未设置").font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                }
-                Spacer()
-                Button("选择目录…", action: chooseDirectory)
-                if project.directory != nil {
-                    Button("移除", systemImage: "xmark") { project.directory = nil; project.directoryBookmark = nil }
-                        .labelStyle(.iconOnly)
-                }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("默认附件目录").font(.subheadline)
+                LauncherFormFileSelection(names: project.directory.map { [$0.path] } ?? [],
+                                          placeholder: "未设置", summaryLineLimit: 2) {
+                    Button("选择目录…", action: chooseDirectory)
+                    if project.directory != nil {
+                        Button("移除", systemImage: "xmark") { project.directory = nil; project.directoryBookmark = nil }
+                            .labelStyle(.iconOnly)
+                    }
+                }.font(.caption)
             }
             Text("工具运行目录、跨会话记忆将在对应基础服务接入后提供。")
                 .font(.caption).foregroundStyle(.secondary)

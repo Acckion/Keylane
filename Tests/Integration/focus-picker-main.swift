@@ -349,6 +349,36 @@ expect(pickerEvents.last.flatMap { try? JSONDecoder().decode([String].self, from
        "extension tags toggle a selected ID off without closing")
 escape()
 expect(boundary() == nil && pickerEvents.count == 3, "extension tags Escape closes without another change")
+// Synthetic complex fields use caller-owned callbacks. The file test never opens a panel.
+func decodeComplexField<T: Decodable>(_ field: String) throws -> T {
+    try JSONDecoder().decode(T.self, from: Data(("{\"fields\":[" + field + "]}").utf8))
+}
+var secureSubmits = 0
+var secureChange = false
+show(MacOSLauncherExtensionForm(
+    form: try decodeComplexField(#"{"id":"secret","kind":"password","title":"Synthetic password","autoFocus":true,"observesChange":true,"observesBlur":false}"#),
+    values: [:], change: { id, _ in secureChange = id == "secret" }, focusChanged: { _, _ in },
+    open: { _ in }, submitTextField: { secureSubmits += 1 },
+    selectFiles: { _ in }, clearFiles: { _ in }, selectedFiles: [:]))
+let secureEditor = window.firstResponder as? NSTextView
+expect(secureEditor?.isFieldEditor == true, "shared password field receives a native field editor")
+secureEditor?.insertText("fixture", replacementRange: .init(location: 0, length: 0))
+pump()
+key(36, "\r")
+expect(secureChange && secureSubmits == 1, "shared password field writes to its caller and submits once")
+
+var openedFileField: String?
+func renderFileField(_ field: String) throws {
+    show(MacOSLauncherExtensionForm(form: try decodeComplexField(field), values: [:],
+        change: { _, _ in }, focusChanged: { _, _ in }, open: { _ in }, submitTextField: {},
+        selectFiles: { openedFileField = $0 }, clearFiles: { _ in }, selectedFiles: [:]))
+}
+try renderFileField(#"{"id":"file","kind":"file","observesChange":true,"observesBlur":false}"#)
+click(.init(x: 525, y: 470 - 90))
+expect(openedFileField == nil, "file field without picker declaration has no selection action")
+try renderFileField(#"{"id":"file","kind":"file","observesChange":true,"observesBlur":false,"filePicker":{"files":true,"directories":false,"multiple":false}}"#)
+click(.init(x: 525, y: 470 - 90))
+expect(openedFileField == "file", "shared file field invokes only the caller's selection action")
 window.close(); registry.shutdown(); defaults.removePersistentDomain(forName: suite)
 try? FileManager.default.removeItem(at: directory)
 print("FOCUS_PICKER_UI_PASS")

@@ -256,8 +256,8 @@ struct CalendarEventForm: View {
     private func dateField(_ title: String, date: Binding<Date>) -> some View {
         LauncherCreationField(title) {
             LauncherCreationControl {
-                DatePicker(title, selection: date, displayedComponents: controller.draft.allDay ? .date : [.date, .hourAndMinute])
-                    .labelsHidden()
+                LauncherFormDatePicker(title, selection: date,
+                    components: controller.draft.allDay ? .date : [.date, .hourAndMinute])
             }
         }
     }

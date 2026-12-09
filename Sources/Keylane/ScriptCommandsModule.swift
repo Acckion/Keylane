@@ -402,7 +402,7 @@ private struct ScriptArgumentInput: View {
         case .text:
             TextField(argument.placeholder, text: $value).focused($focused)
         case .password:
-            SecureField(argument.placeholder, text: $value).focused($focused)
+            LauncherFormPasswordEntry(argument.placeholder, text: $value).focused($focused)
         case .dropdown:
             Picker(argument.placeholder, selection: $value) {
                 Text(emptyChoice).tag("")
