@@ -189,15 +189,8 @@ struct Launcher: View {
         selection.selectDefault(firstSelectable(rows))
     }
 
-    private var holdingPreviousFileList: Bool {
-        guard model.pageID == .root, !model.query.isEmpty, model.searchesFilesHere,
-              model.fileSearch.isSearching || model.fileSearch.lastPublishedQuery != model.query,
-              let previous = model.lastDisplayedRootMatch else { return false }
-        return previous.query != model.query
-    }
-
     private func activateResult(_ id: CommandID, selectOnly: Bool = false) {
-        guard !holdingPreviousFileList, selectionIsCurrent, let row = rows.first(where: { $0.commandID == id }) else { return }
+        guard selectionIsCurrent, let row = rows.first(where: { $0.commandID == id }) else { return }
         if rootScriptArguments != nil { model.scripts.cancelRootArguments() }
         selection.id = id
         if !selectOnly { performRootEntry(row) }
@@ -215,18 +208,17 @@ struct Launcher: View {
         let isRoot = model.pageID == .root && launcherVisible
         let waiting = results.isEmpty && !model.query.isEmpty && (model.rootSearchPending ||
             (model.searchesFilesHere && (model.fileSearch.isSearching || model.fileSearch.lastPublishedQuery != model.query)))
-        let preview = isRoot && (waiting || holdingPreviousFileList || (compactMode && compactSurface && model.query.isEmpty))
+        let preview = isRoot && (waiting || (compactMode && compactSurface && model.query.isEmpty))
         let previous = preview && !model.query.isEmpty ? model.lastDisplayedRootMatch : nil
-        let displayRows = preview ? (previous?.rows ?? model.rootSuggestions) : results
         let showingFiles = showsFileResults && launcherVisible
         let fileQueryPending = (isRoot || showingFiles) && model.searchesFilesHere &&
             (model.fileSearch.isSearching || model.fileSearch.lastPublishedQuery != model.query)
+        let retained = isRoot && fileQueryPending ? model.lastDisplayedRootMatch : nil
+        let displayRows = preview ? (previous?.rows ?? model.rootSuggestions) : (retained?.rows ?? results)
         let showingPriorFiles = showingFiles && model.fileSearch.lastPublishedQuery != model.query
         let displayIndex: Int?
         if preview {
-            displayIndex = previous.flatMap { prior in
-                lastHighlightedResultID.flatMap { id in prior.rows.firstIndex { $0.commandID == id } }
-            } ?? displayRows.indices.first
+            displayIndex = lastHighlightedResultID.flatMap { id in displayRows.firstIndex { $0.commandID == id } } ?? displayRows.indices.first
         } else if (showingFiles || isRoot), fileQueryPending, selectedIndex == nil {
             displayIndex = lastHighlightedResultID.flatMap { id in results.firstIndex { $0.commandID == id } } ?? results.indices.first
         } else if (isRoot || showingFiles) && (!selectionIsCurrent || selection.id == nil), firstSelectable(results) != nil {
@@ -240,7 +232,8 @@ struct Launcher: View {
                 if let target = argumentTarget { argumentEditor(target) }
                 else if model.pageID == .root && launcherVisible {
                     rootCommandList(displayRows, selectedIndex: displayIndex,
-                                    previewQuery: preview ? (previous?.query ?? "") : nil)
+                                    previewQuery: preview ? (previous?.query ?? "") : nil,
+                                    retainedFiles: retained?.retainedCount ?? 0, retainedQuery: retained?.fileQuery)
                         .frame(height: VisualStyle.launcherExpandedHeight, alignment: .top)
                         .opacity(compactSurface ? 0 : 1)
                         .allowsHitTesting(!preview && !compactSurface)
@@ -422,7 +415,12 @@ struct Launcher: View {
             if !preview { lastHighlightedResultID = id }
         }
         .onChange(of: firstSelectable(results), initial: true) { _, first in
-            if selectionIsCurrent { selection.selectDefault(first) }
+            if selectionIsCurrent {
+                selection.selectDefault(first)
+                if isRoot {
+                    selection.preferCommand(over: Set(results.filter { $0.rankingKind == .file }.map(\.commandID)), first: first)
+                }
+            }
         }
         .onChange(of: results.first?.isFallback == true ? results.map(\.commandID) : []) { _, _ in
             // An async match or a settings change may replace the selected fallback.
@@ -960,8 +958,10 @@ struct Launcher: View {
             }
         } else if showsTypeFilter, let filter = page?.typeFilter { filter(filterBinding) }
     }
-    @ViewBuilder private func rootCommandList(_ results: [Entry], selectedIndex: Int?, previewQuery: String?) -> some View {
-        let list = commandList(results, selectedIndex: selectedIndex, previewQuery: previewQuery)
+    @ViewBuilder private func rootCommandList(_ results: [Entry], selectedIndex: Int?, previewQuery: String?,
+                                              retainedFiles: Int, retainedQuery: String?) -> some View {
+        let list = commandList(results, selectedIndex: selectedIndex, previewQuery: previewQuery,
+                               retainedFiles: retainedFiles, retainedQuery: retainedQuery)
         if let recorder = LauncherFrameTimingRecorder.enabled {
             list.onAppear {
                 if let now = recorder.phaseStart() { recorder.interval(.listAppeared, from: now, to: now) }
@@ -971,7 +971,8 @@ struct Launcher: View {
         }
     }
 
-    private func commandList(_ results: [Entry], selectedIndex: Int?, previewQuery: String? = nil) -> some View {
+    private func commandList(_ results: [Entry], selectedIndex: Int?, previewQuery: String? = nil,
+                             retainedFiles: Int = 0, retainedQuery: String? = nil) -> some View {
         let displayedQuery = previewQuery ?? model.query
         return SelectableResultList(selection: selectedIndex.map { results[$0].commandID },
                              query: displayedQuery, firstResult: results.first?.commandID,
@@ -983,6 +984,7 @@ struct Launcher: View {
                     .frame(maxWidth: .infinity).padding(.top, 80)
             }
             ForEach(results.enumerated(), id: \.element.commandID) { index, row in
+                let retained = (model.pageID == .root && previewQuery != nil) || index >= results.count - retainedFiles
                 if row.id == "calculator" {
                     sectionHeader("计算器")
                 } else if showsFileResults {
@@ -995,19 +997,23 @@ struct Launcher: View {
                     }
                     if index == 5 && displayedQuery.isEmpty { sectionHeader("其他") }
                 }
-                ResultListButton(id: row.commandID, lightweightClick: model.pageID == .root, fileDrag: fileDragSource(row), action: {
-                    activateResult(row.commandID, selectOnly: showsFileResults)
+                ResultListButton(id: row.commandID, lightweightClick: model.pageID == .root, fileDrag: retained ? nil : fileDragSource(row), action: {
+                    if !retained { activateResult(row.commandID, selectOnly: showsFileResults) }
                 }) {
                     if row.id == "calculator" {
                         CalculatorResultCard(expression: displayedQuery, result: row.name, selected: index == selectedIndex, conversionDetail: row.detail == "回车复制结果" ? nil : row.detail)
                     } else if showsFileResults {
                         fileResultRow(row, selected: index == selectedIndex, query: displayedQuery)
                     } else {
-                        resultRow(row, index: index, selected: index == selectedIndex, query: displayedQuery)
+                        resultRow(row, index: index, selected: index == selectedIndex,
+                                  query: retained && row.rankingKind == .file ? (retainedQuery ?? displayedQuery) : displayedQuery,
+                                  showsShortcut: !retained)
                     }
                 }
+                    .allowsHitTesting(!retained)
+                    .accessibilityHidden(retained)
                     .contextMenu {
-                        if row.commandID.rawValue.hasPrefix("app:") {
+                        if !retained && row.commandID.rawValue.hasPrefix("app:") {
                             Button("使用参数启动…", systemImage: "terminal") {
                                 closeMenus()
                                 argumentText = ""
@@ -1023,7 +1029,7 @@ struct Launcher: View {
     private func fileDragSource(_ row: Entry) -> ResultFileDrag? {
         guard row.detail == "File" else { return nil }
         return ResultFileDrag(id: AnyHashable(row.commandID), select: { activateResult(row.commandID, selectOnly: true) }) { completion in
-            guard !holdingPreviousFileList, selectionIsCurrent, rows.contains(where: { $0.commandID == row.commandID }) else { completion(nil); return }
+            guard selectionIsCurrent, rows.contains(where: { $0.commandID == row.commandID }) else { completion(nil); return }
             do { completion(try model.fileSearch.prepareFileDrag(URL(fileURLWithPath: row.id))) }
             catch { model.fileActionFeedback(error.localizedDescription, style: .failure); completion(nil) }
         }
@@ -1050,7 +1056,7 @@ struct Launcher: View {
             }
         }.help(url.path)
     }
-    private func resultRow(_ row: Entry, index: Int, selected: Bool, query: String) -> some View {
+    private func resultRow(_ row: Entry, index: Int, selected: Bool, query: String, showsShortcut: Bool) -> some View {
         let recorder = LauncherFrameTimingRecorder.enabled
         let start = recorder?.phaseStart()
         defer { if let start { recorder?.interval(.rowConstruction, from: start, to: CACurrentMediaTime()) } }
@@ -1091,12 +1097,12 @@ struct Launcher: View {
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
                 }
                 Spacer(minLength: 8)
-                resultAttributeBadge(row, index: index)
+                resultAttributeBadge(row, index: index, showsShortcut: showsShortcut)
             }
         }
     }
-    private func resultAttributeBadge(_ row: Entry, index: Int) -> some View {
-        let showingShortcut = modifiers.commandHeld && index < 10
+    private func resultAttributeBadge(_ row: Entry, index: Int, showsShortcut: Bool) -> some View {
+        let showingShortcut = showsShortcut && modifiers.commandHeld && index < 10
         let custom = model.launcherModules?.detailView(for: row)
         return Group {
             if let custom { custom }
@@ -1547,7 +1553,7 @@ struct Launcher: View {
             return
         }
         // An explicit Return may arrive before the asynchronous list. Resolve the current query only.
-        if model.pageID == .root, !actions, !appMenu, model.rootSearchPending || holdingPreviousFileList {
+        if model.pageID == .root, !actions, !appMenu, model.rootSearchPending {
             let current = model.commands
             if let row = selection.selectPendingReturnTarget(
                 in: current, query: model.query, selectionQuery: &selectionQuery, identifiedBy: \.commandID,

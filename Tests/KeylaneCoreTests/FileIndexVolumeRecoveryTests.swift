@@ -139,6 +139,13 @@ final class FileIndexVolumeRecoveryTests: XCTestCase {
             String(decoding: try encoder.encode(Config(options: options, exclusions: exclusions)), as: UTF8.self)
         }
         let fingerprint = try config([], options: options)
+        var legacy = options
+        legacy.contentSearch = true
+        let contentEnabled = try config([], options: legacy)
+        XCTAssertEqual(FileSearchIndex.volumeExclusionsToReconcile(from: contentEnabled, to: fingerprint, root: root), [])
+        XCTAssertNil(FileSearchIndex.volumeExclusionsToReconcile(from: fingerprint, to: contentEnabled, root: root))
+        legacy.includeHidden.toggle()
+        XCTAssertNil(FileSearchIndex.volumeExclusionsToReconcile(from: try config([], options: legacy), to: fingerprint, root: root))
         let next = try config([cache], options: options)
         XCTAssertEqual(FileSearchIndex.volumeExclusionsToReconcile(from: fingerprint, to: next, root: root), [cache])
         XCTAssertEqual(FileSearchIndex.volumeExclusionsToReconcile(from: fingerprint, to: next, root: peer), [])

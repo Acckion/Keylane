@@ -345,7 +345,7 @@ enum BuiltinLauncherModules {
                 } else { model.openFile(file.url) }
             }
         }, primaryTitle: { $0.rankingKind == .command ? "在 Finder 中打开位置" : nil },
-        actions: { [weak model] entry in model.map { fileActions(entry, model: $0) } })
+        actions: { [weak model] entry in model.map { fileActions(entry, model: $0) } }, rootSource: .files)
         return .init(id: fileSearchModuleID, commands: [
             command("file-search", "搜索文件", "Spotlight", "doc.text.magnifyingglass",
                     ["File Search", "Spotlight"], destination: .page(page), settings: "files",
@@ -387,7 +387,7 @@ enum BuiltinLauncherModules {
                               session.onEnd { FilePreview.shared.dismiss() }
                           })
         ], settings: [settingsPage(model, "files", "文件搜索", "doc.text.magnifyingglass", "搜索电脑上的文件与文件夹。", 20, titlebar: permission.titlebar("启用文件搜索"),
-                                   loading: Publishers.CombineLatest(controller.$indexing, controller.$contentIndexing).map { $0 || $1 }.removeDuplicates().eraseToAnyPublisher(), content: LauncherSettingsContent.files)],
+                                   loading: controller.$indexing.removeDuplicates().eraseToAnyPublisher(), content: LauncherSettingsContent.files)],
            services: [.init(start: { start(reconcile: false) }, stop: { [weak model] in
                permissionChanges?.cancel()
                permissionChanges = nil
@@ -402,8 +402,7 @@ enum BuiltinLauncherModules {
                    model.searchFiles()
                }
            })],
-           searchUpdates: [updates(model.$fileResults),
-                           updates(model.fileSearch.$options.map { [$0.enabled, $0.searchFromLauncher] }),
+           searchUpdates: [updates(model.fileSearch.$options.map { [$0.enabled, $0.searchFromLauncher] }),
                            updates(model.fileAI.$commandsEnabled),
                            model.finderAutomation.updates],
            shortcutSettingsUpdates: [ViewObservation.changes(model.fileAI.$commandsEnabled)])

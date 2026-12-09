@@ -90,6 +90,7 @@ final class Model: ObservableObject {
         didSet {
             guard query != oldValue else { return }
             commandSearch.cancelPending()
+            commandSearch.invalidateFiles()
             if query.isEmpty { commandSearch.clearDisplayedMatch() }
         }
     }
@@ -205,7 +206,7 @@ final class Model: ObservableObject {
     private var mutatingFiles = Set<String>()
     private(set) var fileDetailPath: String?
     @Published var fileResults: [SpotlightFile] = [] {
-        didSet { filteredFileEntries.removeAll() }
+        didSet { filteredFileEntries.removeAll(); commandSearch.invalidateFiles() }
     }
     private var filteredFileEntries: [String: [Entry]] = [:]
 
@@ -521,7 +522,7 @@ final class Model: ObservableObject {
             guard let self else { return }
             if self.fileResults != files { self.fileResults = files }
             else if self.pageID == .root {
-                self.commandSearch.invalidate(module: BuiltinLauncherModules.fileSearchModuleID)
+                self.commandSearch.invalidateFiles()
                 self.rootSearchUpdates.send()
             }
             if self.fileSearchStatus != status { self.fileSearchStatus = status }
@@ -856,7 +857,7 @@ final class Model: ObservableObject {
         } else { launch(url) }
     }
     var rootSearchPending: Bool { commandSearch.isPending }
-    var lastDisplayedRootMatch: (query: String, rows: [Entry])? { commandSearch.lastDisplayedMatch }
+    var lastDisplayedRootMatch: LauncherCommandSearch.RootSearchSession? { commandSearch.lastDisplayedMatch }
     var rootSuggestions: [Entry] { commandSearch.suggestions }
     func cancelRootDisplaySearch() {
         commandSearch.cancelPending()
