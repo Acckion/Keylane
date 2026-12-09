@@ -79,3 +79,77 @@ final class RaycastPublicCatalogTests: XCTestCase {
         XCTAssertEqual(details.commands.first?.name, "hello")
     }
 }
+
+extension RaycastPublicCatalogTests {
+    @MainActor
+    func testSuccessfulDirectoryAndExplicitRetryAfterManifestFailure() async throws {
+        reply(api + "/git/ref/heads/main", #"{"object":{"sha":"\#(sha)"}}"#)
+        reply(api + "/git/trees/\(sha)", #"{"truncated":false,"tree":[{"path":"extensions","type":"tree","sha":"\#(tree)"}]}"#)
+        reply(api + "/git/trees/\(tree)", #"{"truncated":false,"tree":[{"path":"example","type":"tree","sha":"\#(sha)"}]}"#)
+        let service = catalog()
+        let directory = try await service.loadIndex()
+        let source = try RaycastStoreSource(slug: "example", catalog: directory)
+        let cache = RaycastPublicCatalog.DetailCache()
+        var requests = 0
+        func load(retry: Bool) async -> Bool {
+            await cache.load(source, retry: retry, isCurrent: { true }) {
+                requests += 1
+                return try await service.loadDetails(slug: source.slug, revision: source.revision)
+            }
+        }
+        reply(source.manifestURL.absoluteString, "{}", code: 503)
+        let first = await load(retry: false)
+        XCTAssertTrue(first)
+        XCTAssertTrue(cache.failed(source))
+        XCTAssertNil(cache.metadata[source.slug])
+        reply(source.manifestURL.absoluteString, #"{"title":"Recovered","author":"fixture","description":"Visible again","commands":[]}"#)
+        let automatic = await load(retry: false)
+        XCTAssertFalse(automatic)
+        XCTAssertEqual(requests, 1)
+        let retried = await load(retry: true)
+        XCTAssertTrue(retried)
+        XCTAssertFalse(cache.failed(source))
+        XCTAssertEqual(cache.metadata[source.slug]?.title, "Recovered")
+        XCTAssertEqual(cache.metadata[source.slug]?.description, "Visible again")
+        XCTAssertEqual(cache.metadata[source.slug]?.author, "fixture")
+        XCTAssertEqual(requests, 2)
+    }
+
+    @MainActor
+    func testCancelledAndSupersededManifestRequestsCannotPublish() async throws {
+        let index = RaycastPublicCatalog.Index(revision: sha, slugs: ["first", "second"])
+        let first = try RaycastStoreSource(slug: "first", catalog: index)
+        let second = try RaycastStoreSource(slug: "second", catalog: index)
+        let cache = RaycastPublicCatalog.DetailCache()
+        let info = try JSONDecoder().decode(RaycastPublicCatalog.Details.self,
+                                            from: Data(#"{"title":"Current","commands":[]}"#.utf8))
+        let cancelled = Task { @MainActor in
+            await cache.load(first, isCurrent: { true }) {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return info
+            }
+        }
+        let published = await cancelled.value
+        XCTAssertFalse(published)
+        XCTAssertFalse(cache.failed(first))
+        XCTAssertNil(cache.metadata[first.slug])
+        var visible = first
+        let stale = await cache.load(first, isCurrent: { visible == first }) {
+            visible = second
+            let current = await cache.load(second, isCurrent: { visible == second }) { info }
+            XCTAssertTrue(current)
+            throw URLError(.timedOut)
+        }
+        XCTAssertFalse(stale)
+        XCTAssertFalse(cache.failed(first))
+        XCTAssertEqual(cache.metadata[second.slug]?.title, "Current")
+        let late = await cache.load(first, isCurrent: { true }) {
+            let replacement = await cache.load(first, retry: true, isCurrent: { true }) { info }
+            XCTAssertTrue(replacement)
+            throw URLError(.timedOut)
+        }
+        XCTAssertFalse(late)
+        XCTAssertFalse(cache.failed(first))
+        XCTAssertEqual(cache.metadata[first.slug]?.title, "Current")
+    }
+}

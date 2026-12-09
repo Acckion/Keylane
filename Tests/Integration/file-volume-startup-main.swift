@@ -94,6 +94,15 @@ if mode == nil {
     print("PASS independent processes recover, reject an impossible cursor and isolate a replaced peer")
     try successfulChild("cursor-loss")
     try successfulChild("proof-next-restart")
+    for root in roots {
+        let prior = try db.volumeRecovery(root: root)!.point
+        let invalid = FileIndexVolumeHistory.Checkpoint(identity: prior.identity, configuration: prior.configuration,
+            eventID: prior.eventID + 10_000_000, anchors: prior.anchors)
+        let scan = try db.beginVolumeRecovery(root: root)!
+        let saved = try db.completeVolumeRecovery(scan, record: .init(point: invalid), whileCurrent: { true })
+        precondition(saved)
+    }
+    try successfulChild("all-invalid")
 } else {
     let controller = FileSearchController(directory: store, preferences: prefs, defaultOptions: options, startImmediately: false)
     if mode == "baseline" {
@@ -102,6 +111,10 @@ if mode == nil {
         // Recreate after saving the fixture scopes, without relying on live preference notifications.
         let db = try FileSearchIndex(url: dbURL)
         let initial = FileSearchController(directory: store, preferences: prefs)
+        try eventually("Cold database did not open") { !initial.testRestoringIndex }
+        precondition(!initial.indexing && initial.testFullIndexScans == 0 && initial.testEventEmitter() == nil)
+        precondition(initial.testQueryDiagnostics.submitted == 0)
+        initial.search("ordinary-fixture", standalone: false)
         initial.search("ordinary-fixture", standalone: false)
         try eventually("Initial native baseline did not save both independent cursors") {
             try initial.testFullIndexScans == 1 && !initial.indexing &&
@@ -109,6 +122,17 @@ if mode == nil {
         }
         initial.stopRuntime()
         print("PASS first process seeded scopes from real device history")
+    } else if mode == "all-invalid" {
+        controller.startRuntime()
+        try eventually("Invalid cursors did not settle") { !controller.testRestoringIndex }
+        precondition(controller.testFullIndexScans == 0 && controller.testEventEmitter() == nil)
+        precondition(controller.testQueryDiagnostics.submitted == 0 && !controller.indexing)
+        controller.search("ordinary-fixture", standalone: false)
+        try eventually("Rejected history needs a fresh baseline") {
+            controller.testFullIndexScans == 1 && !controller.indexing && !controller.testRestoringIndex
+        }
+        controller.stopRuntime()
+        print("PASS all invalid volume cursors defer a single baseline until the first query")
     } else if mode == "proof-next-restart" {
         let db = try FileSearchIndex(url: dbURL)
         let initiallyA = try db.volumeRecovery(root: first.path)
@@ -120,7 +144,6 @@ if mode == nil {
         var completed = false
         controller.testScanCompleted = { _, _ in completed = true }
         controller.startRuntime()
-        controller.search("renamed-offline", standalone: false)
         try eventually("Restart after guarded updates did not finish") {completed && !controller.indexing }
         let found = try db.search("peer-while-first-scans", options: options)
         precondition(controller.testFullIndexScans == 0 && !lock.withLock { enumerated } && !found.isEmpty)
@@ -131,11 +154,14 @@ if mode == nil {
         var traversed = Set<String>()
         controller.testBeforeEnumeratingDirectory = { path in _ = lock.withLock { traversed.insert(path) } }
         var scans = 0
+        // Exercise staged recovery with a real device stream and no synthetic
+        // mass filesystem writes. The first scope has an offline rename and add.
+        if mode == "restart" { controller.testStartupReplayPageSize = 2 }
         controller.testScanCompleted = { _, _ in scans += 1 }
         let db = try FileSearchIndex(url: dbURL)
         controller.startRuntime()
-        controller.search("renamed-offline", standalone: false)
-        try eventually("Startup recovery did not complete") { scans > 0 && !controller.indexing }
+        try eventually("Startup recovery did not complete without a search") { scans > 0 && !controller.indexing }
+        precondition(controller.lastPublishedQuery.isEmpty && controller.testQueryDiagnostics.submitted == 0)
         precondition(controller.testFullIndexScans == 0, "Replay unexpectedly performed a full crawl")
         let paths = lock.withLock { traversed }
         precondition(!paths.contains(first.path), "Known history still enumerated all 1000 sibling files")
@@ -175,15 +201,14 @@ if mode == nil {
             // Feed one deterministic notification while keeping the device and
             // live watcher real. Unlike creation, it has no structural flags.
             let previous = scans
-            let marker = durableMarker(for: live.path)
-            precondition(marker != nil)
+            precondition(durableMarker(for: live.path) == nil, "Native creation must not persist a scratch marker")
             controller.testIndexEvents(paths: [live.path], flags: [FSEventStreamEventFlags(
                 kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)])
             try eventually("Shallow notification did not complete") { scans > previous && controller.testEventPipelineIdle }
-            precondition(durableMarker(for: live.path) == marker)
+            precondition(durableMarker(for: live.path) == nil)
             let shallow = try db.volumeRecovery(root: first.path)
             precondition(shallow == retained)
-            print("PASS unchanged shallow notification retains durable marker and volume proof")
+            print("PASS creation and unchanged notification leave no scratch marker and preserve the native volume proof")
         }
         if mode == "after-shallow" {
             let live = try db.search("native-live-after-recovery", options: options)

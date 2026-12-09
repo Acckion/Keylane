@@ -1,17 +1,29 @@
 import SwiftUI
 import KeylaneCore
 
+extension EnvironmentValues {
+    @Entry var launcherScrollTopRequest = 0
+}
+
 /// Shared scrolling surface. Secondary screens supply only rows and their empty state.
 struct ResultListScrollView<Content: View>: View {
+    @Environment(\.launcherScrollTopRequest) private var scrollTopRequest
+    @Namespace private var top
     @ViewBuilder let content: () -> Content
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) { content() }
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(height: 0).id(top).accessibilityHidden(true)
+                    content()
+                }
                 .padding(.horizontal, VisualStyle.launcherEdgeInset)
                 .padding(.bottom, VisualStyle.launcherEdgeInset)
+            }
+            .launcherScrollInsets()
+            .launcherScrollEdgeFade()
+            .onChange(of: scrollTopRequest) { _, _ in proxy.scrollTo(top, anchor: .top) }
         }
-        .launcherScrollInsets()
-        .launcherScrollEdgeFade()
     }
 }
 
@@ -19,13 +31,17 @@ struct ResultListScrollView<Content: View>: View {
 struct ResultListSection<Content: View>: View {
     let title: String
     var isFirst = false
+    var subtitle: String? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         Section {
             content()
         } header: {
-            Text(title)
+            HStack(spacing: 6) {
+                Text(title)
+                if let subtitle { Text(subtitle).font(.caption).lineLimit(1) }
+            }
                 .font(VisualStyle.sectionText)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, ResultListRowLayout.standard.horizontalInset)
@@ -92,18 +108,26 @@ extension View {
 
 /// Keeps mouse activation and the scroll target on the same result identity.
 struct ResultListButton<ID: Hashable, Label: View>: View {
+    @Environment(\.isEnabled) private var isEnabled
     let id: ID
     var disabled = false
+    var lightweightClick = false
     var fileDrag: ResultFileDrag? = nil
     let action: () -> Void
     @ViewBuilder let label: () -> Label
 
     var body: some View {
-        Button(action: action, label: label)
+        Button(action: action) {
+            label().frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.interaction, Rectangle())
+        }
             .buttonStyle(.plain)
+            .allowsWindowActivationEvents(lightweightClick ? true : nil)
             .disabled(disabled)
             .overlay {
-                if let fileDrag, !disabled {
+                if !disabled && isEnabled && (!lightweightClick || fileDrag != nil) {
+                    // The native receiver owns the entire row, including empty
+                    // space. It also accepts the first click in an inactive panel.
                     ResultFileDragSurface(source: fileDrag, click: action).accessibilityHidden(true)
                 }
             }

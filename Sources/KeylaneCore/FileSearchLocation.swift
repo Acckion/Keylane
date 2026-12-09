@@ -32,6 +32,9 @@ public struct FileSearchLocation {
     private let restored: Set<String>
     private let ignoresFile: (String, String) -> Bool
     private let ignoresFolder: (String, String) -> Bool
+    // Only fully checked ancestors, scoped to this policy snapshot. A leaf
+    // (notably an app bundle) cannot grant access to its descendants.
+    private var checkedAncestors = Set<String>()
     private var rulesByParent: [String: [FileSearchRules.IgnoreRule]] = [:]
 
     public init(options: FileSearchOptions, automaticExclusions: [String], restored: Set<String> = []) {
@@ -82,7 +85,7 @@ public struct FileSearchLocation {
         var ancestors = [url]
         while let last = ancestors.last {
             let parent = last.deletingLastPathComponent()
-            if parent.path == root { break }
+            if parent.path == root || checkedAncestors.contains(root + "\0" + parent.path) { break }
             ancestors.append(parent)
         }
         for item in ancestors.reversed() {
@@ -96,6 +99,9 @@ public struct FileSearchLocation {
                 || (folder && FileIndexExclusionPolicy.isKnownCache(item) && !restored.contains(item.path))
                 || (folder && item.pathExtension.lowercased() == "app" && item.path != path) {
                 throw Failure.excluded
+            }
+            if item.path != path, checkedAncestors.count < 2048 {
+                checkedAncestors.insert(root + "\0" + item.path)
             }
         }
     }
@@ -114,7 +120,7 @@ public struct FileSearchLocation {
         let path = Self.normalizedPath(path)
         guard let scope = roots.first(where: { Self.contains(path, in: $0.configured) || Self.contains(path, in: $0.resolved) }) else { return false }
         let root = Self.contains(path, in: scope.configured) ? scope.configured : scope.resolved
-        return (try? check(URL(fileURLWithPath: path), directory: directory, root: root)) != nil
+        return (try? check(URL(fileURLWithPath: path, isDirectory: directory), directory: directory, root: root)) != nil
     }
 
     /// Deferred content is tied to its exact owner, not any overlapping

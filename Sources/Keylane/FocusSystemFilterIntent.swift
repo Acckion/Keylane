@@ -1,6 +1,7 @@
 import AppIntents
 import AppKit
 import KeylaneCore
+import OSLog
 
 struct FocusCategoryEntity: AppEntity {
     static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "专注分类")
@@ -66,49 +67,76 @@ struct KeylaneFocusFilter: SetFocusFilterIntent {
 enum FocusFilterRuntime {
     private static weak var controller: FocusController?
     private static var refreshState = FocusFilterRefreshState()
+    private static var lookupGate = FocusFilterLookupGate()
     private static var refreshTask: Task<Void, Never>?
     private static var activation: NSObjectProtocol?
+    private static let logger = Logger(subsystem: "org.keylane.launcher", category: "focus-filter")
+
     static func attach(_ value: FocusController) {
         detach(); controller = value
         activation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
-                                                            object: nil, queue: .main) { _ in refresh() }
-        refresh(recovering: true)
+                                                            object: nil, queue: .main) { _ in refresh(.activation) }
+        refresh(.recovery)
     }
+
     static func detach() {
-        refreshState.reset(); refreshTask?.cancel(); refreshTask = nil; controller = nil
+        permissionUnavailable()
+        controller = nil
         if let activation { NotificationCenter.default.removeObserver(activation) }; activation = nil
     }
+
+    static func permissionUnavailable() {
+        refreshState.reset(); lookupGate.invalidate(); refreshTask?.cancel()
+    }
+
     static func deliver(_ request: FocusSystemFilter) throws {
         dispatchPrecondition(condition: .onQueue(.main))
-        let ticket = refreshState.begin(recovering: false); refreshTask?.cancel(); refreshTask = nil
         guard let controller else { throw FocusSystemFilterError.unavailable }
+        let ticket = refreshState.begin(recovering: false)
+        lookupGate.receivedDelivery(at: ProcessInfo.processInfo.systemUptime)
+        refreshTask?.cancel()
         try controller.applySystemFilter(request, recovering: refreshState.recovering)
         refreshState.complete(ticket)
     }
-    static func refresh(recovering: Bool = false) {
+
+    static func refresh(_ trigger: FocusFilterLookupGate.Trigger) {
         dispatchPrecondition(condition: .onQueue(.main))
-        refreshTask?.cancel()
-        let ticket = refreshState.begin(recovering: recovering)
-        refreshTask = Task {
+        guard controller?.permission.available == true else { return }
+        let started = ProcessInfo.processInfo.systemUptime
+        let admission = lookupGate.request(trigger, at: started)
+        guard admission != .ignored else { return }
+        // A fresh recovery or permission notification supersedes an older
+        // result, but waits for its OS call to return before starting another.
+        let ticket = refreshState.begin(recovering: trigger == .recovery)
+        if admission == .queued { refreshTask?.cancel(); return }
+        refreshTask = Task { @MainActor in
+            var outcome = "superseded"
+            defer {
+                let milliseconds = Int((ProcessInfo.processInfo.systemUptime - started) * 1_000)
+                logger.info("lookup reason=\(trigger.rawValue, privacy: .public) outcome=\(outcome, privacy: .public) elapsed_ms=\(milliseconds)")
+                refreshTask = nil
+                if let pending = lookupGate.finish() { refresh(pending) }
+            }
             do {
+                guard !Task.isCancelled else { return }
                 let request: FocusSystemFilter
                 do { request = try await KeylaneFocusFilter.current.request() }
                 catch SetFocusFilterIntentError.notFound { request = .init() }
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    guard refreshState.isCurrent(ticket), let controller else { return }
-                    do {
-                        try controller.applySystemFilter(request, recovering: refreshState.recovering)
-                        refreshState.complete(ticket)
-                    }
-                    catch { controller.message = error.localizedDescription }
+                guard !Task.isCancelled, refreshState.isCurrent(ticket),
+                      let controller, controller.permission.available else { return }
+                do {
+                    try controller.applySystemFilter(request, recovering: refreshState.recovering)
+                    refreshState.complete(ticket)
+                    outcome = "applied"
+                } catch {
+                    outcome = "apply_failed"
+                    controller.message = error.localizedDescription
                 }
             } catch {
                 // A transient lookup failure is not a reset notification.
-                await MainActor.run {
-                    guard refreshState.isCurrent(ticket) else { return }
-                    controller?.message = "无法读取系统专注过滤条件：" + error.localizedDescription
-                }
+                guard !Task.isCancelled, refreshState.isCurrent(ticket) else { return }
+                outcome = "lookup_failed"
+                controller?.message = "无法读取系统专注过滤条件：" + error.localizedDescription
             }
         }
     }

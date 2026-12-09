@@ -420,20 +420,35 @@ final class FileIndexTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let db = try FileSearchIndex(url: directory.appendingPathComponent("index.sqlite"))
-        for i in 0..<10 {
+        let pendingCount = 45
+        for i in 0..<pendingCount {
             try db.stageMetadata(.init(path: "/fixture/doc-\(i).txt", name: "doc-\(i).txt", volume: "/", modified: 1, directory: false, symlink: false), root: "/fixture", epoch: "c:scan", contentSearch: true)
         }
+        let defaultJobs = try db.nextContentJobs()
+        let foregroundLimit = FileContentPacing.batchLimit(foreground: true, lowPower: false)
+        let lowPowerLimit = FileContentPacing.batchLimit(foreground: false, lowPower: true)
+        let backgroundLimit = FileContentPacing.batchLimit(foreground: false, lowPower: false)
+        XCTAssertEqual(defaultJobs.count, 8)
+        XCTAssertEqual(foregroundLimit, 8)
+        XCTAssertEqual(lowPowerLimit, 8)
+        XCTAssertEqual(backgroundLimit, 32)
+        XCTAssertEqual(try db.nextContentJobs(limit: foregroundLimit).map(\.token), defaultJobs.map(\.token))
+        XCTAssertEqual(try db.nextContentJobs(limit: lowPowerLimit).map(\.token), defaultJobs.map(\.token))
         let jobs = try db.nextContentJobs(limit: 999)
-        XCTAssertEqual(jobs.count, 8)
+        XCTAssertEqual(jobs.count, 32)
+        XCTAssertEqual(try db.nextContentJobs(limit: backgroundLimit).map(\.token), jobs.map(\.token))
         let updates = jobs.map { FileSearchIndex.ContentUpdate(job: $0, body: "batchbody") }
         var checks = 0
         XCTAssertThrowsError(try db.applyContent(updates, isCancelled: { checks += 1; return checks == 4 }))
-        XCTAssertEqual(try db.nextContentJobs().map(\.token), jobs.map(\.token))
+        XCTAssertEqual(try db.nextContentJobs(limit: 999).map(\.token), jobs.map(\.token))
         var options = FileSearchOptions(roots: ["/fixture"]); options.ignorePatterns = []; options.contentSearch = true
         XCTAssertTrue(try db.search("batchbody", options: options).isEmpty)
         XCTAssertTrue(try db.applyContent(updates))
-        XCTAssertEqual(try db.nextContentJobs().count, 2)
-        XCTAssertEqual(try db.search("batchbody", options: options).count, 8)
+        let remaining = try db.nextContentJobs(limit: 999)
+        XCTAssertEqual(remaining.count, 13)
+        XCTAssertTrue(Set(remaining.map(\.token)).isDisjoint(with: Set(jobs.map(\.token))))
+        XCTAssertEqual(Set(remaining.map(\.path)), Set((32..<pendingCount).map { "/fixture/doc-\($0).txt" }))
+        XCTAssertEqual(try db.search("batchbody", options: options).count, 32)
     }
 
     func testContentSessionRejectsRootReplacement() throws {
@@ -779,6 +794,100 @@ final class FileIndexTests: XCTestCase {
         }
     }
 
+
+    func testFrequentShortBodyQueryStopsAfterEnoughPermittedHits() throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let db = try FileSearchIndex(url: fixture.appendingPathComponent("index.sqlite"))
+        let root = "/offline"
+        var options = FileSearchOptions(roots: [root])
+        options.contentSearch = true
+        options.ignorePatterns = []
+        let term = "进程"
+        try db.transaction {
+            for n in 0..<5000 {
+                let name = n == 0 ? term : "file-" + String(n)
+                try db.put(.init(path: root + "/" + name, name: name, volume: "/", modified: Double(n / 11),
+                                 directory: false, symlink: false), body: term, root: root, epoch: "fixture")
+            }
+        }
+        func allowed(_ path: String) -> Bool {
+            guard let n = Int(path.split(separator: "-").last ?? "") else { return true }
+            return !n.isMultiple(of: 3)
+        }
+        let reference = try db.search(term, options: options, within: root, pathAllowed: { path, _ in allowed(path) })
+        var checks = 0
+        let actual = try db.search(term, options: options, pathAllowed: { path, _ in
+            checks += 1
+            return allowed(path)
+        })
+        XCTAssertEqual(actual.map(\.id), reference.map(\.id))
+        XCTAssertEqual(actual.count, 200)
+        XCTAssertEqual(actual.first?.name, term)
+        XCTAssertLessThan(checks, 330)
+    }
+
+    func testRepeatedTwoCharacterQueryRechecksPolicyAndDatabaseChanges() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("index.sqlite")
+        let reader = try FileSearchIndex(url: url)
+        let writer = try FileSearchIndex(url: url)
+        let root = "/offline-repeat"
+        var options = FileSearchOptions(roots: [root])
+        options.contentSearch = true
+        options.ignorePatterns = []
+        let file = FileIndexRecord(path: root + "/document", name: "document", volume: "/",
+                                   modified: 1, directory: false, symlink: false)
+        func hits(_ allowed: Bool = true) throws -> Int {
+            try reader.searchRanked("进程", options: options, pathAllowed: { _, _ in allowed }).count
+        }
+        XCTAssertEqual(try hits(), 0)
+        try writer.put(file, body: "进程", root: root, epoch: "fixture")
+        XCTAssertEqual(try hits(), 1)
+        XCTAssertEqual(try hits(false), 0)
+        XCTAssertEqual(try hits(), 1)
+        try writer.put(file, body: "其他", root: root, epoch: "fixture")
+        XCTAssertEqual(try hits(), 0)
+        enum Rollback: Error { case fixture }
+        XCTAssertThrowsError(try reader.transaction {
+            try reader.put(file, body: "进程", root: root, epoch: "fixture")
+            XCTAssertEqual(try hits(), 1)
+            throw Rollback.fixture
+        })
+        XCTAssertEqual(try hits(), 0)
+        try reader.put(file, body: "进程", root: root, epoch: "fixture")
+        XCTAssertEqual(try hits(), 1)
+    }
+
+    func testShortContentQueryChecksPathsOnlyForTextMatches() throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let db = try FileSearchIndex(url: fixture.appendingPathComponent("index.sqlite"))
+        let root = "/offline-fixture"
+        var options = FileSearchOptions(roots: [root])
+        options.contentSearch = true
+        options.ignorePatterns = []
+        func save(_ name: String, body: String = "") throws {
+            try db.put(.init(path: root + "/" + name, name: name, volume: "/", modified: 1,
+                             directory: false, symlink: false), body: body, root: root, epoch: "fixture")
+        }
+        try db.transaction {
+            for n in 0..<256 { try save("other-\(n).txt") }
+            try save("索引-qx.txt", body: "needle")
+            try save("body.txt", body: "needle 索引 qx")
+            try save("blocked.txt", body: "needle 索引 qx")
+        }
+        for query in ["索引", "qx 索引", "needle 索引"] {
+            var checks = 0
+            let rows = try db.searchRanked(query, options: options, within: root, pathAllowed: { path, _ in
+                checks += 1
+                return !path.hasSuffix("/blocked.txt")
+            })
+            XCTAssertEqual(Set(rows.map { $0.file.name }), ["索引-qx.txt", "body.txt"])
+            XCTAssertEqual(checks, 3)
+        }
+    }
 
     func testPrelimitPolicyPreservesExplicitlyRestoredDirectories() throws {
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

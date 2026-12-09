@@ -48,6 +48,14 @@ enum QuicklinksModule {
         model.openSettings(page: "links")
     }
 
+    @MainActor static func presentExtensionDraft(_ draft: Quicklink, returningTo page: PageID, model: Model) -> Bool {
+        guard let registry = model.launcherModules, registry.isRegisteredCommandEnabled(Command.create.id),
+              registry.page(editID) != nil else { return false }
+        model.quicklinks.edit(draft, returningTo: page)
+        model.openPage(editID, origin: .menu)
+        return model.pageID == editID
+    }
+
     static func make(model: Model) -> LauncherModule {
         let controller = model.quicklinks
         controller.templateContext = { [weak model] in model?.snippets.templateContext() ?? .init() }
@@ -159,10 +167,14 @@ enum QuicklinksModule {
             leave: { [weak model] in
                 guard let model else { return }
                 if let returnPage = controller.leaveEditor(currentPage: model.pageID) {
-                    model.pageID = returnPage
+                    model.pageID = model.launcherModules?.page(returnPage) != nil ? returnPage : .root
                 }
             },
-            back: { [weak model] in model?.pageID = controller.editorReturnPage },
+            back: { [weak model] in
+                guard let model else { return }
+                let returnPage = controller.editorReturnPage
+                model.pageID = model.launcherModules?.page(returnPage) != nil ? returnPage : .root
+            },
             returnBindings: .init(primary: .command),
             badgeTitle: {
                 controller.links.contains { $0.id == controller.draft?.id } ? "编辑快捷链接" : "创建快捷链接"
@@ -223,11 +235,12 @@ enum QuicklinksModule {
         let manage = LauncherModule.Command(declaration: .init(id: .init(rawValue: "manage-quicklinks"),
             title: "管理快捷链接", detail: "快捷链接设置", symbol: "link", keywords: ["Manage Quicklinks"],
             destination: .settings("links"), settingsPage: "links"))
+        let settingsSearch = SettingsSearchControls()
         let settings = LauncherSettingsPage(id: "links", title: "快捷链接", symbol: "link",
                                             subtitle: "管理常用链接、标签、别名和快捷键。", order: 90,
-                                            items: [.quicklink], content: { [weak model] in
+                                            items: [.quicklink], commandRevealSearch: settingsSearch, content: { [weak model] in
             guard let model else { return AnyView(EmptyView()) }
-            return AnyView(QuicklinkPreferences(model: model, controller: controller))
+            return AnyView(QuicklinkPreferences(model: model, controller: controller, search: settingsSearch))
         })
         return .init(id: .init(rawValue: "keylane.links"), title: "快捷链接", symbol: "link", commands: commands + [manage],
            providers: [provider(.exact(.init(rawValue: QuicklinkLibrary.legacyID))), provider(.prefix("quicklink:")),

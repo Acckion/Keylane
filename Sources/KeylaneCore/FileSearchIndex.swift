@@ -37,7 +37,7 @@ public final class FileSearchIndex {
         func allows(_ path: String, directory: Bool, owner: String) -> Bool {
             guard !isCancelled(), options.includeHidden || !path.split(separator: "/").contains(where: { $0.hasPrefix(".") }),
                   !excluded.contains(where: { FileSearchLocation.contains(path, in: $0) }) else { return false }
-            let url = URL(fileURLWithPath: path)
+            let url = URL(fileURLWithPath: path, isDirectory: directory)
             guard !(directory ? ignoresDirectory : ignoresFile)(path, url.lastPathComponent) else { return false }
             // The host supplies its full scoped policy, including ignore files and
             // restored directories. SQL ownership remains independent of path aliases.
@@ -64,6 +64,16 @@ public final class FileSearchIndex {
     }
     public private(set) var writeDiagnostics = WriteDiagnostics()
     private var db: OpaquePointer?
+    // Cache text candidates only. Scope and filesystem policy still apply to every result.
+    private struct ShortQueryCandidates {
+        let term: String
+        let roots: [String]
+        let externalVolumes: Bool
+        let version: Int64
+        let changes: Int64
+        let ids: [Int64]
+    }
+    private var recentShortQuery: ShortQueryCandidates?
     private var contentStatements: [String: OpaquePointer] = [:]
     private var transientSeenEpoch: String?
     private var activeRecoveryScan: UUID?
@@ -82,12 +92,22 @@ public final class FileSearchIndex {
                 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,name TEXT NOT NULL,body TEXT NOT NULL DEFAULT '',root TEXT NOT NULL,volume TEXT NOT NULL,modified REAL NOT NULL,directory INTEGER NOT NULL,symlink INTEGER NOT NULL,external INTEGER NOT NULL DEFAULT 0,epoch TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS files_root ON files(root);
                 CREATE INDEX IF NOT EXISTS files_name_search ON files(root,name,modified,path,external);
+                CREATE INDEX IF NOT EXISTS files_recent_body ON files(modified DESC,path) WHERE body<>'';
                 CREATE VIRTUAL TABLE IF NOT EXISTS file_fts USING fts5(name,body,content='files',content_rowid='rowid',tokenize='trigram');
                 CREATE TRIGGER IF NOT EXISTS file_ai AFTER INSERT ON files BEGIN INSERT INTO file_fts(rowid,name,body) VALUES(new.rowid,new.name,new.body); END;
                 CREATE TRIGGER IF NOT EXISTS file_ad AFTER DELETE ON files BEGIN INSERT INTO file_fts(file_fts,rowid,name,body) VALUES('delete',old.rowid,old.name,old.body); END;
 
                 CREATE TABLE IF NOT EXISTS file_content_queue(path TEXT PRIMARY KEY,token TEXT NOT NULL,root TEXT NOT NULL,modified REAL NOT NULL,ready REAL NOT NULL DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS file_content_ready ON file_content_queue(ready);
+                CREATE TABLE IF NOT EXISTS file_verified_body(path TEXT PRIMARY KEY,root TEXT NOT NULL,proof TEXT NOT NULL) WITHOUT ROWID;
+                CREATE TRIGGER IF NOT EXISTS file_verified_body_delete AFTER DELETE ON files
+                    BEGIN DELETE FROM file_verified_body WHERE path=old.path; END;
+                CREATE TRIGGER IF NOT EXISTS file_verified_body_change
+                    AFTER UPDATE OF path,root,volume,modified,directory,symlink,external,body ON files
+                    WHEN old.path IS NOT new.path OR old.root IS NOT new.root OR old.volume IS NOT new.volume
+                      OR old.modified IS NOT new.modified OR old.directory IS NOT new.directory
+                      OR old.symlink IS NOT new.symlink OR old.external IS NOT new.external OR old.body IS NOT new.body
+                    BEGIN DELETE FROM file_verified_body WHERE path=old.path; END;
                 CREATE TRIGGER IF NOT EXISTS file_content_delete AFTER DELETE ON files BEGIN DELETE FROM file_content_queue WHERE path=old.path; END;
                 CREATE TABLE IF NOT EXISTS file_recovery(id INTEGER PRIMARY KEY CHECK(id=1),state TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS file_volume_recovery(root TEXT PRIMARY KEY,state TEXT NOT NULL);
@@ -135,6 +155,27 @@ public final class FileSearchIndex {
     }
     deinit { contentStatements.values.forEach { sqlite3_finalize($0) }; sqlite3_close(db) }
     public func releaseCachedPages() { sqlite3_db_release_memory(db) }
+    /// Only the writer temporarily coalesces checkpoints during a full
+    /// filename rebuild. Durability and ordinary incremental commits stay
+    /// unchanged; the threshold is soft when a reader holds an old snapshot.
+    public func beginFilenameBulkWrite() -> Int32? {
+        guard let query = try? statement("PRAGMA wal_autocheckpoint") else { return nil }
+        defer { sqlite3_finalize(query) }
+        guard sqlite3_step(query) == SQLITE_ROW else { return nil }
+        let previous = sqlite3_column_int(query, 0)
+        let bulkPages: Int32 = 4096
+        guard previous > 0, previous < bulkPages,
+              sqlite3_wal_autocheckpoint(db, bulkPages) == SQLITE_OK else { return nil }
+        return previous
+    }
+
+    public func endFilenameBulkWrite(restoring pages: Int32) {
+        guard sqlite3_wal_autocheckpoint(db, pages) == SQLITE_OK else { return }
+        // Reclaim what can be checkpointed now without waiting for readers.
+        // Any remaining pages go through the restored automatic policy.
+        sqlite3_wal_checkpoint_v2(db, "main", SQLITE_CHECKPOINT_PASSIVE, nil, nil)
+    }
+
     private func exec(_ sql: String) throws { guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw FileIndexError.database } }
     private func statement(_ sql: String, _ values: [String] = []) throws -> OpaquePointer {
         var s: OpaquePointer?
@@ -150,7 +191,7 @@ public final class FileSearchIndex {
         let s: OpaquePointer
         if let cached = contentStatements[sql] { s = cached }
         else {
-            if contentStatements.count == 5, let key = contentStatements.keys.first, let old = contentStatements.removeValue(forKey: key) { sqlite3_finalize(old) }
+            if contentStatements.count == 7, let key = contentStatements.keys.first, let old = contentStatements.removeValue(forKey: key) { sqlite3_finalize(old) }
             s = try statement(sql); contentStatements[sql] = s
         }
         defer { sqlite3_reset(s); sqlite3_clear_bindings(s) }
@@ -161,6 +202,13 @@ public final class FileSearchIndex {
         guard sqlite3_step(s) == SQLITE_DONE else { throw FileIndexError.database }
     }
     private func text(_ s: OpaquePointer, _ i: Int32) -> String { sqlite3_column_text(s,i).map { String(cString: $0) } ?? "" }
+    /// Filename scans never prepare content proofs or enqueue extraction.
+    public func stageFilename(_ record: FileIndexRecord, root: String, epoch: String, force: Bool = false) throws {
+        if !force, try touchUnchanged(record, root: root, epoch: epoch, contentSearch: false) { return }
+        try put(record, root: root, epoch: epoch)
+        writeDiagnostics.metadataWrites &+= 1
+    }
+
     public func put(_ record: FileIndexRecord, body: String = "", root: String, epoch: String) throws {
         try putRecord(record, body: body, root: root, epoch: epoch, preservingBody: false)
     }
@@ -299,15 +347,17 @@ public final class FileSearchIndex {
         return sqlite3_column_int(s, 0) != 0
     }
 
-    /// Compatibility path for Core callers and fixtures. Product scan workers
-    /// obtain their certificate off the writer queue and submit it as data.
+    /// Explicit local extraction only. Normal file discovery uses stageFilename.
     public func stageMetadata(_ record: FileIndexRecord, root: String, epoch: String,
                               contentSearch: Bool, force: Bool = false, revalidateUnchangedBody: Bool = false,
                               wakeFromEvent: Bool = false, certification: FileContentReader.Session? = nil, allowCertification: Bool = true,
                               isCancelled: () -> Bool = { false }) throws {
         let needsProof = try allowCertification && needsContentProof(record, root: root, contentSearch: contentSearch,
                                                                          force: force || revalidateUnchangedBody)
-        let proof = needsProof ? (certification ?? FileContentReader.Session()).certify(path: record.path, owner: root, modified: record.modified, cancelled: isCancelled) : nil
+        let candidate = needsProof && revalidateUnchangedBody && !force
+            ? try verifiedBodyProof(path: record.path, root: root) : nil
+        let proof = needsProof ? (certification ?? FileContentReader.Session()).certify(
+            path: record.path, owner: root, modified: record.modified, reuseCandidate: candidate, cancelled: isCancelled) : nil
         try stagePreparedMetadata(record, root: root, epoch: epoch, contentSearch: contentSearch, force: force,
                                   revalidateUnchangedBody: revalidateUnchangedBody,
                                   wakeFromEvent: wakeFromEvent, proof: proof, isCancelled: isCancelled)
@@ -335,7 +385,10 @@ public final class FileSearchIndex {
                     let waiting = status == SQLITE_ROW && sqlite3_column_double(q, 1) < 0
                     sqlite3_finalize(q)
                     guard status == SQLITE_ROW || status == SQLITE_DONE else { throw FileIndexError.database }
-                    if status == SQLITE_DONE && !revalidateUnchangedBody { return }
+                    if status == SQLITE_DONE {
+                        if !revalidateUnchangedBody { return }
+                        if let proof, proof.accessibleForReuse, try verifiedBodyProof(path: record.path, root: root) == proof { return }
+                    }
                     if status == SQLITE_ROW && old == proof {
                         if wakeFromEvent, waiting {
                             try writeContent("UPDATE file_content_queue SET ready=0,attempts=0,failure='',revision=revision+1 WHERE path=? AND root=?",
@@ -355,6 +408,14 @@ public final class FileSearchIndex {
         }
     }
 
+    public func verifiedBodyProof(path: String, root: String) throws -> FileContentReader.Proof? {
+        let query = try statement("SELECT proof FROM file_verified_body WHERE path=? AND root=?", [path, root])
+        defer { sqlite3_finalize(query) }
+        let status = sqlite3_step(query)
+        guard status == SQLITE_ROW || status == SQLITE_DONE else { throw FileIndexError.database }
+        return status == SQLITE_ROW ? Self.decodeProof(text(query, 0)) : nil
+    }
+
     private static func decodeProof(_ text: String) -> FileContentReader.Proof? {
         guard !text.isEmpty else { return nil }
         return try? JSONDecoder().decode(FileContentReader.Proof.self, from: Data(text.utf8))
@@ -364,9 +425,10 @@ public final class FileSearchIndex {
         try nextContentJobs(limit: 1, now: now).first
     }
 
-    public func nextContentJobs(limit: Int = 8, now: Date = Date(), certifiedOnly: Bool = false) throws -> [ContentJob] {
+    /// Default reads stay small; callers may explicitly request a larger bounded commit batch.
+    public func nextContentJobs(limit: Int = FileContentPacing.readLimit, now: Date = Date(), certifiedOnly: Bool = false) throws -> [ContentJob] {
         let certified = certifiedOnly ? " AND proof IS NOT NULL" : ""
-        let s = try statement("SELECT path,token,root,modified,revision,proof FROM file_content_queue WHERE ready>=0 AND ready<=?" + certified + " ORDER BY ready,rowid LIMIT ?", [String(now.timeIntervalSince1970), String(max(1, min(8, limit)))])
+        let s = try statement("SELECT path,token,root,modified,revision,proof FROM file_content_queue WHERE ready>=0 AND ready<=?" + certified + " ORDER BY ready,rowid LIMIT ?", [String(now.timeIntervalSince1970), String(max(1, min(FileContentPacing.commitLimit, limit)))])
         defer { sqlite3_finalize(s) }
         var jobs: [ContentJob] = []
         while true {
@@ -412,8 +474,15 @@ public final class FileSearchIndex {
         public let job: ContentJob
         public let body: String?
         public let failure: ContentFailure
+        fileprivate let verifiedRead: Bool
+        var requiresCommitVerification: Bool { verifiedRead }
         public init(job: ContentJob, body: String?, failure: ContentFailure = .transient, parkUntilScan: Bool = false) {
             self.job = job; self.body = body; self.failure = parkUntilScan ? .unsafePath : failure
+            self.verifiedRead = false
+        }
+        public init(job: ContentJob, result: FileContentReader.ReadResult) {
+            self.job = job; self.body = result.body; self.failure = .transient
+            if case .verified = result { self.verifiedRead = true } else { self.verifiedRead = false }
         }
     }
 
@@ -423,7 +492,7 @@ public final class FileSearchIndex {
 
     /// One bounded batch shares a WAL commit; extraction has already finished.
     @discardableResult public func applyContent(_ updates: [ContentUpdate], isCancelled: () -> Bool = { false }) throws -> Bool {
-        precondition(updates.count <= 8)
+        precondition(updates.count <= FileContentPacing.commitLimit)
         var applied = false
         try transaction {
             for update in updates {
@@ -446,6 +515,20 @@ public final class FileSearchIndex {
                         """, Self.contentKey(job) + pathKey)
                     if sqlite3_changes(db) > 0 {
                         // Equal verified results become visible without FTS churn.
+                        // A verified zero-length result still represents a byte
+                        // read; cloud or oversized files skipped earlier do not.
+                        if let proof = job.proof, update.verifiedRead {
+                            let encoder = JSONEncoder()
+                            encoder.outputFormatting = .sortedKeys
+                            let encoded = String(decoding: try encoder.encode(proof), as: UTF8.self)
+                            try writeContent("""
+                                INSERT INTO file_verified_body(path,root,proof) VALUES(?,?,?)
+                                ON CONFLICT(path) DO UPDATE SET root=excluded.root,proof=excluded.proof
+                                WHERE file_verified_body.root IS NOT excluded.root OR file_verified_body.proof IS NOT excluded.proof
+                                """, [job.path, job.root, encoded])
+                        } else {
+                            try writeContent("DELETE FROM file_verified_body WHERE path=?", [job.path])
+                        }
                         applied = applied || wroteBody || !foldedBody.isEmpty
                     } else {
                         try failContent(job, reason: .changed)
@@ -576,7 +659,7 @@ public final class FileSearchIndex {
     public func clearBodies() throws {
         // Clearing a body invalidates its extraction state even if the file has not changed.
         try transaction {
-            try exec("UPDATE files SET body='',epoch='n:' || substr(epoch,3) WHERE body<>'' OR path IN (SELECT path FROM file_content_queue); DELETE FROM file_content_queue")
+            try exec("UPDATE files SET body='',epoch='n:' || substr(epoch,3) WHERE body<>'' OR path IN (SELECT path FROM file_content_queue); DELETE FROM file_content_queue; DELETE FROM file_verified_body")
         }
     }
     public func clear() throws {
@@ -918,7 +1001,12 @@ public final class FileSearchIndex {
         guard let a = try? decoder.decode(NativeIndexConfiguration.self, from: Data(previous.utf8)),
               let b = try? decoder.decode(NativeIndexConfiguration.self, from: Data(next.utf8)),
               a.version == 2, b.version == 2, a.rootIdentities.isEmpty, b.rootIdentities.isEmpty,
-              a.options == b.options, a.restored == b.restored else { return nil }
+              a.restored == b.restored else { return nil }
+        // Old Spotlight builds included the body toggle in filename checkpoints.
+        // Only allow migration toward filename-only coverage, never the reverse.
+        var previousOptions = a.options
+        if !b.options.contentSearch { previousOptions.contentSearch = false }
+        guard previousOptions == b.options else { return nil }
         let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library").path
         func applies(_ path: String) -> Bool {
             FileSearchLocation.contains(root, in: path)
@@ -953,7 +1041,66 @@ public final class FileSearchIndex {
     public func search(_ query: String, options: FileSearchOptions, excluded: [String] = [], limit: Int = 200, within: String? = nil, pathAllowed: ((String, Bool) -> Bool)? = nil, isCancelled: @escaping () -> Bool = { false }) throws -> [SpotlightFile] {
         try searchRanked(query, options: options, excluded: excluded, limit: limit, within: within, pathAllowed: pathAllowed, isCancelled: isCancelled).map(\.file)
     }
-    public func searchRanked(_ query: String, options: FileSearchOptions, excluded: [String] = [], limit: Int = 200, within: String? = nil, pathAllowed: ((String, Bool) -> Bool)? = nil, isCancelled: @escaping () -> Bool = { false }) throws -> [RankedFile] {
+    // Body-only hits rank after every matching filename. Stream them in rank order
+    // and validate each path before counting it toward either cap.
+    private func shortBodyResults(term: String, options: FileSearchOptions, filter: QueryPathFilter,
+                                  names: [RankedFile], limit: Int, isCancelled: () -> Bool) throws -> [RankedFile] {
+        guard names.count < limit else { return names }
+        let versionQuery = try statement("PRAGMA data_version")
+        defer { sqlite3_finalize(versionQuery) }
+        guard sqlite3_step(versionQuery) == SQLITE_ROW else { throw FileIndexError.database }
+        let version = sqlite3_column_int64(versionQuery, 0)
+        let changes = sqlite3_total_changes64(db)
+        var sql = "SELECT rowid,path,directory,modified,root FROM files "
+        var values = [String]()
+        let cached = recentShortQuery
+        if let cached, cached.term == term, cached.roots == options.roots, cached.externalVolumes == options.externalVolumes,
+           cached.version == version, cached.changes == changes {
+            guard !cached.ids.isEmpty else { return names }
+            sql += "NOT INDEXED WHERE rowid IN (" + cached.ids.map { String($0) }.joined(separator: ",") + ")"
+        } else {
+            let roots = options.roots.map { _ in "?" }.joined(separator: ",")
+            // Bodies and the search term are both folded. instr is literal even for % and _.
+            sql += "INDEXED BY files_recent_body WHERE body<>'' AND root IN (" + roots + ")"
+                + (options.externalVolumes ? "" : " AND external=0")
+                + " AND instr(body,?)>0 AND instr(name,?)=0"
+                + " AND NOT EXISTS(SELECT 1 FROM file_content_queue WHERE path=files.path)"
+            values = options.roots + [term, term]
+        }
+        let rows = try statement(sql + " ORDER BY modified DESC,path", values)
+        defer { sqlite3_finalize(rows) }
+        var ids = [Int64]()
+        var results = names
+        var lastDate: Double?
+        while !isCancelled() {
+            let status = sqlite3_step(rows)
+            if status == SQLITE_DONE {
+                // Only a completely traversed text match set can survive a policy change.
+                if ids.count <= 4096 {
+                    recentShortQuery = ShortQueryCandidates(term: term, roots: options.roots,
+                        externalVolumes: options.externalVolumes, version: version, changes: changes, ids: ids)
+                }
+                break
+            }
+            if isCancelled() { return [] }
+            guard status == SQLITE_ROW else { throw FileIndexError.database }
+            let modified = sqlite3_column_double(rows, 3)
+            // Swift path ordering can differ from SQLite for tied timestamps.
+            if let lastDate, modified < lastDate { break }
+            if ids.count <= 4096 { ids.append(sqlite3_column_int64(rows, 0)) }
+            let path = text(rows, 1), directory = sqlite3_column_int(rows, 2) != 0
+            guard autoreleasepool(invoking: { filter.allows(path, directory: directory, owner: text(rows, 4)) }) else { continue }
+            let url = URL(fileURLWithPath: path, isDirectory: directory)
+            let file = SpotlightFile(url: url, name: url.lastPathComponent, modified: Date(timeIntervalSince1970: modified),
+                                     isDirectory: directory, matchesContent: true)
+            results.append(RankedFile(file: file, score: 0))
+            if results.count == limit { lastDate = modified }
+            if results.count == 2000 { break }
+        }
+        return isCancelled() ? [] : Array(results.sorted { $0.precedes($1) }.prefix(limit))
+    }
+
+    public func searchRanked(_ query: String, options: FileSearchOptions, excluded: [String] = [], limit: Int = 200, within: String? = nil, pathAllowed: ((String, Bool) -> Bool)? = nil, onNameMatches: (([RankedFile]) -> Void)? = nil, isCancelled: @escaping () -> Bool = { false }) throws -> [RankedFile] {
         guard !isCancelled() else { return [] }
         let cancellation = QueryCancellation(isCancelled)
         sqlite3_progress_handler(db, 1000, { raw in
@@ -963,7 +1110,35 @@ public final class FileSearchIndex {
         defer { sqlite3_progress_handler(db, 0, nil, nil); withExtendedLifetime(cancellation) {} }
         let words = FileSearchRules.tokens(query).map(FileSearchRules.fold)
         guard options.enabled, !words.isEmpty, query.count <= 256, !options.roots.isEmpty else { return [] }
+        if words.count == 1, words[0].count == 2, options.contentSearch, within == nil,
+           sqlite3_get_autocommit(db) != 0 {
+            // Share the filename read snapshot with the body cursor without keeping
+            // a statement active while rankedSQL registers its SQLite function.
+            try exec("BEGIN DEFERRED")
+            defer {
+                sqlite3_progress_handler(db, 0, nil, nil)
+                try? exec("ROLLBACK")
+            }
+            var nameOptions = options
+            nameOptions.contentSearch = false
+            let names = try rankedSQL(query, words: words, options: nameOptions, excluded: excluded,
+                                      limit: limit, within: nil, pathAllowed: pathAllowed, isCancelled: isCancelled)
+            guard !isCancelled() else { return [] }
+            onNameMatches?(names)
+            let filter = QueryPathFilter(options: options, excluded: excluded, pathAllowed: pathAllowed, isCancelled: isCancelled)
+            return try shortBodyResults(term: words[0], options: options, filter: filter, names: names,
+                                        limit: max(1, min(200, limit)), isCancelled: isCancelled)
+        }
+        return try rankedSQL(query, words: words, options: options, excluded: excluded, limit: limit,
+                             within: within, pathAllowed: pathAllowed, isCancelled: isCancelled)
+    }
+
+    private func rankedSQL(_ query: String, words: [String], options: FileSearchOptions, excluded: [String],
+                           limit: Int, within: String?, pathAllowed: ((String, Bool) -> Bool)?,
+                           isCancelled: @escaping () -> Bool) throws -> [RankedFile] {
         var conditions: [String] = []; var values: [String] = []
+        var shortContentMatches: [String] = []
+        var shortContentValues: [String] = []
         for word in words {
             if word.count >= 3 {
                 let phrase = "\"" + word.replacingOccurrences(of: "\"", with: "\"\"") + "\""
@@ -980,8 +1155,8 @@ public final class FileSearchIndex {
                     let literal = "%" + word.replacingOccurrences(of: "\\", with: "\\\\")
                         .replacingOccurrences(of: "%", with: "\\%")
                         .replacingOccurrences(of: "_", with: "\\_") + "%"
-                    conditions.append("(instr(name, ?) > 0 OR (NOT EXISTS(SELECT 1 FROM file_content_queue WHERE path=files.path) AND body LIKE ? ESCAPE '\\'))")
-                    values += [word, literal]
+                    shortContentMatches.append("(instr(name, ?) > 0 OR (NOT EXISTS(SELECT 1 FROM file_content_queue WHERE path=files.path) AND body LIKE ? ESCAPE '\\'))")
+                    shortContentValues += [word, literal]
                 } else {
                     conditions.append("instr(name, ?) > 0")
                     values.append(word)
@@ -1008,14 +1183,26 @@ public final class FileSearchIndex {
                     sqlite3_result_int(context, 0); return
                 }
                 let filter = Unmanaged<QueryPathFilter>.fromOpaque(raw).takeUnretainedValue()
-                let allowed = filter.allows(String(cString: path), directory: sqlite3_value_int(arguments[1]) != 0, owner: String(cString: owner))
+                let allowed = autoreleasepool {
+                    filter.allows(String(cString: path), directory: sqlite3_value_int(arguments[1]) != 0, owner: String(cString: owner))
+                }
                 sqlite3_result_int(context, allowed ? 1 : 0)
             }, nil, nil, nil) == SQLITE_OK else { throw FileIndexError.database }
         defer {
             sqlite3_create_function_v2(db, "keylane_search_path_allowed", 3, SQLITE_UTF8, nil, nil, nil, nil, nil)
             withExtendedLifetime(pathFilter) {}
         }
-        conditions.append("keylane_search_path_allowed(path,directory,root)=1")
+        let pathAllowedSQL = "keylane_search_path_allowed(path,directory,root)"
+        if shortContentMatches.isEmpty {
+            conditions.append(pathAllowedSQL + "=1")
+        } else {
+            // SQLite can reorder AND terms. CASE guarantees that an unmatched
+            // short substring never walks ancestors or reads ignore rules.
+            // Keep FTS and indexed scope predicates outside this expression.
+            conditions.append("(CASE WHEN " + shortContentMatches.joined(separator: " AND ")
+                + " THEN " + pathAllowedSQL + " ELSE 0 END)=1")
+            values += shortContentValues
+        }
         if !options.externalVolumes { conditions.append("external=0") }
         // Root ownership is stored separately from the path: no user text becomes SQL.
         conditions.append("root IN (" + options.roots.map { _ in "?" }.joined(separator: ",") + ")"); values += options.roots
@@ -1029,7 +1216,8 @@ public final class FileSearchIndex {
         // queries should intersect their row IDs with the root index.
         let shortNameScan = !options.contentSearch && words.allSatisfy { $0.count < 3 }
         let searchIndex = shortNameScan ? "files_name_search" : "files_root"
-        let sql = "SELECT path,modified,directory FROM files INDEXED BY " + searchIndex + " WHERE " + conditions.joined(separator: " AND ")
+        let source = "files INDEXED BY " + searchIndex
+        let sql = "SELECT path,modified,directory FROM " + source + " WHERE " + conditions.joined(separator: " AND ")
             + " ORDER BY " + relevance + ",modified DESC,path LIMIT 2000"
         let s = try statement(sql, values)
         defer { sqlite3_finalize(s) }

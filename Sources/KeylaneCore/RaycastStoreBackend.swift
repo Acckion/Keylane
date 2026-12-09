@@ -46,20 +46,47 @@ public struct RaycastStorePreparedArtifact: Sendable {
 }
 
 public struct RaycastStoreInstallation: Sendable {
+    package struct Tool: Sendable {
+        package let name: String
+        package let title: String
+        package let definition: AIToolDefinition
+        package let authorization: UUID?
+        package let hasConfirmation: Bool
+        package let requiresReviewedAI: Bool
+    }
+    package struct AIRequestAuthorization: Codable, Equatable, Sendable {
+        package let connectionID: UUID
+        let revision: UUID
+        // Absent in existing receipts. Never infer an alias from provider IDs.
+        package let modelSelector: String?
+
+        init(connectionID: UUID, revision: UUID, modelSelector: String? = nil) {
+            self.connectionID = connectionID
+            self.revision = revision
+            self.modelSelector = modelSelector
+        }
+    }
     public let id: UUID
     public let source: RaycastStoreSource
     public let generation: UInt64
     public let manifest: RaycastExtensionManifest
     public let enabled: Bool
     public let pendingOperation: Bool
+    package let tools: [Tool]
+    package let reviewedAICommands: Set<String>
+    package let aiRequestAuthorizations: [String: AIRequestAuthorization]
     init(id: UUID, source: RaycastStoreSource, generation: UInt64,
-         manifest: RaycastExtensionManifest, enabled: Bool, pendingOperation: Bool = false) {
+         manifest: RaycastExtensionManifest, enabled: Bool, pendingOperation: Bool = false, tools: [Tool] = [],
+         reviewedAICommands: Set<String> = [], aiRequestAuthorizations: [String: AIRequestAuthorization] = [:]) {
         self.id = id
         self.source = source
         self.generation = generation
         self.manifest = manifest
         self.enabled = enabled
         self.pendingOperation = pendingOperation
+        self.tools = tools
+        self.reviewedAICommands = reviewedAICommands
+        self.aiRequestAuthorizations = aiRequestAuthorizations
     }
 }
 

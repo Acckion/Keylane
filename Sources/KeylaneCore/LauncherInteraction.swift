@@ -33,17 +33,40 @@ public struct LauncherPaste {
 /// Selection survives a reordered result snapshot. A removed selection remains
 /// unresolved until the user selects another result or starts a new query.
 public struct LauncherResultSelection {
-    public var id: CommandID?
+    public var id: CommandID? { didSet { automatic = false } }
+    private var automatic = false
 
     public init(id: CommandID? = nil) { self.id = id }
 
+    public mutating func preferCommand(over files: Set<CommandID>, first: CommandID?) {
+        guard automatic, let id, files.contains(id), let first, !files.contains(first) else { return }
+        self.id = first
+        automatic = true
+    }
+
     public mutating func selectDefault(_ first: CommandID?) {
-        if id == nil { id = first }
+        if id == nil { id = first; automatic = true }
     }
 
     public func index<Item>(in results: [Item], identifiedBy key: KeyPath<Item, CommandID>) -> Int? {
         guard let id else { return nil }
         return results.firstIndex { $0[keyPath: key] == id }
+    }
+
+    package mutating func selectPendingReturnTarget<Item>(
+        in results: [Item], query: String, selectionQuery: inout String,
+        identifiedBy key: KeyPath<Item, CommandID>, canActivate: (Item) -> Bool
+    ) -> Item? {
+        let target: Item?
+        if selectionQuery == query, let id {
+            target = results.first { $0[keyPath: key] == id }
+        } else {
+            target = results.first
+        }
+        guard let target, canActivate(target) else { return nil }
+        selectionQuery = query
+        id = target[keyPath: key]
+        return target
     }
 
     public mutating func move<Item>(by delta: Int, in results: [Item], identifiedBy key: KeyPath<Item, CommandID>) {

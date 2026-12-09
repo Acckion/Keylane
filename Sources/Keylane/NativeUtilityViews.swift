@@ -8,6 +8,7 @@ struct SystemShortcutsPreferences: View {
     @StateObject private var observation: ViewObservation
     let controller: SystemShortcutsController
     @ObservedObject var search: SettingsSearchControls
+    @Environment(\.settingsRevealRequest) private var revealRequest
 
     init(model: Model, controller: SystemShortcutsController, search: SettingsSearchControls) {
         self.model = model
@@ -17,7 +18,7 @@ struct SystemShortcutsPreferences: View {
             ViewObservation.changes(model.$aliases),
             ViewObservation.changes(model.$bindings),
             ViewObservation.changes(controller.$entries),
-            ViewObservation.changes(controller.$folders),
+            ViewObservation.changes(controller.$folderLayout),
             ViewObservation.changes(controller.$loading),
             ViewObservation.changes(controller.$message),
             ViewObservation.changes(controller.$executionMessage),
@@ -26,7 +27,15 @@ struct SystemShortcutsPreferences: View {
         ]))
     }
 
+    private var pendingFolderReveal: UUID? {
+        guard controller.folderLayout == .awaitingFirstResult, let request = revealRequest,
+              let command = request.command, command.page == "shortcuts",
+              command.id.rawValue.hasPrefix("shortcut:") else { return nil }
+        return request.occurrence
+    }
+
     var body: some View {
+        let pending = pendingFolderReveal
         SettingsPageSections {
             if (!controller.loading && controller.entries.isEmpty) || !controller.executionMessage.isEmpty || !controller.message.isEmpty {
                 SettingsGroup {
@@ -38,7 +47,12 @@ struct SystemShortcutsPreferences: View {
                 }
             }
             if !controller.entries.isEmpty { shortcutLists }
-        }.settingsAnchor(.systemShortcuts).task {
+        }
+        .transformEnvironment(\.settingsCommandScroll) { handler in
+            if pending != nil { handler = nil }
+        }
+        .preference(key: SettingsCommandRowPending.self, value: pending.map { [$0] } ?? [])
+        .settingsAnchor(.systemShortcuts).task {
             controller.refresh(force: true)
             controller.refreshFolders()
             while !Task.isCancelled {
@@ -52,7 +66,7 @@ struct SystemShortcutsPreferences: View {
 
     @ViewBuilder private var shortcutLists: some View {
         let query = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let folders = controller.folders {
+        if case .settled(let folders?) = controller.folderLayout {
             let sections = SystemShortcutFolder.sections(folders, shortcuts: controller.entries)
             let visible = sections.compactMap { section -> (section: SystemShortcutFolder.Section, rows: [SystemShortcut])? in
                 let rows = query.isEmpty || section.name.localizedCaseInsensitiveContains(query)
@@ -64,6 +78,15 @@ struct SystemShortcutsPreferences: View {
                 VStack(alignment: .leading, spacing: 8) {
                     SettingsSectionTitle(title: group.section.name)
                     shortcutList(group.rows)
+                }
+                .background(alignment: .topLeading) {
+                    // A short group can be laid out offscreen without mounting its
+                    // lazy row. Reach the intended row using the group's bounds.
+                    if group.rows.count <= 64, let request = revealRequest,
+                       let index = group.rows.firstIndex(where: { $0.commandID == request.command?.id.rawValue }) {
+                        SettingsCommandEstimatedAnchor(request: request, index: index,
+                                                       rowHeight: SettingsRowsLayout.rowHeight)
+                    }
                 }
             }
         } else {
@@ -77,7 +100,7 @@ struct SystemShortcutsPreferences: View {
     }
 
     private func shortcutList(_ shortcuts: [SystemShortcut]) -> some View {
-        CommandSettingsList(items: shortcuts, id: \.id, emptyMessage: "没有匹配的快捷指令") {
+        CommandSettingsList(items: shortcuts, id: \.id, emptyMessage: "没有匹配的快捷指令", revealCommandID: \.commandID) {
             $0.commandSettingsEntry(model: model, controller: controller)
         }
     }

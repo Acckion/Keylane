@@ -197,11 +197,11 @@ public struct ConfigurationArchive: Codable {
         if let shortcuts {
             guard ShortcutValidation.conflict(in: shortcuts) == nil else { throw ConfigurationError("导入文件中的快捷键无效或相互冲突。") }
             for (key, value) in shortcuts {
-                guard !key.isEmpty, key.count < 1024, value.modifiers & ~UInt32(256 | 512 | 2048 | 4096) == 0 else {
+                guard !key.isEmpty, key.count < 1024, value.isValid else {
                     throw ConfigurationError("快捷键记录无效。")
                 }
             }
-            let result = Self.mergeCommandMapping(remap(shortcuts), into: bindings, overwrite: overwrite, collides: ==)
+            let result = Self.mergeCommandMapping(remap(shortcuts), into: bindings, overwrite: overwrite, collides: { $0.overlaps($1) })
             conflicts += result.conflicts; omitted += result.omitted
             // Preserve the old behavior for unrelated invalid saved bindings: a
             // restore must not persist a final mapping that fails validation.

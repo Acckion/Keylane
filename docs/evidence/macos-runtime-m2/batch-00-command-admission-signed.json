@@ -1,0 +1,22 @@
+{
+  "scope": "first-party mixed-mode compiler and signed Store service",
+  "fixtureOnly": true,
+  "cases": {
+    "approvalReplayRejected": true,
+    "enrolled": true,
+    "builtReactPreservesMITNotice": true,
+    "signedMixedModesBuilt": true,
+    "signedReactViewBuilt": true,
+    "competingServiceDenied": true,
+    "signedProfileDispatch": true,
+    "staleLauncherCommandDenied": true,
+    "unsupportedCommandDeniedBeforeInstall": true,
+    "disabledCommandDenied": true,
+    "restartDispatch": true,
+    "uninstallRecorded": true,
+    "uninstallPersistsAfterRestart": true,
+    "fixturesExited": true,
+    "cleaned": true
+  },
+  "temporaryArtifactsRemoved": true
+}

@@ -17,6 +17,11 @@ enum AppUtilitiesModule {
         var cameraChanges: AnyCancellable?
         var pendingCapture: DispatchWorkItem?
         let commands: [LauncherModule.Command] = [
+            .init(declaration: .init(id: .init(rawValue: "capture-scrolling"), title: "截长图", detail: "截取其他应用的可滚动屏幕区域，自动拼接",
+                                     symbol: "rectangle.expand.vertical", keywords: ["Scrolling Screenshot", "长截图", "滚动截图"],
+                                     destination: .action, settingsPage: settingsID),
+                  settingsEnabled: Binding(get: { capture.enabled }, set: capture.setEnabled), permission: capture,
+                  execute: { _ in ScrollingCapture.shared.begin(permission: capture) }),
             .init(declaration: .init(id: .init(rawValue: "capture-keylane-window"), title: "截取 Keylane 窗口",
                                      detail: "截取 Keylane 启动器或设置窗口", symbol: "macwindow",
                                      keywords: ["Capture Window", "Capture Windows", "窗口截图"], destination: .action,
@@ -53,7 +58,7 @@ enum AppUtilitiesModule {
             command("send-keylane-feedback", "发送 Keylane 反馈", "exclamationmark.bubble", ["Send Feedback", "报告问题"],
                     action: KeylaneToolActions.sendFeedback),
             command("share-keylane", "分享 Keylane", "square.and.arrow.up", ["Share Keylane"], action: KeylaneToolActions.share),
-            placeholder("keylane-extension-store", "扩展商店", "bag", "Store"),
+            model.extensionStore.command,
             .init(declaration: .init(id: .init(rawValue: "screenshot"), title: "Screenshot / 截图", detail: "截取屏幕区域",
                                      symbol: "camera.viewfinder", keywords: ["屏幕截取", "截屏"], destination: .action,
                                      settingsPage: "keylane.app-utilities"),
@@ -82,7 +87,7 @@ enum AppUtilitiesModule {
             return AnyView(KeylaneToolPreferences(model: model, camera: camera, commands: commands))
         })
         return LauncherModule(id: .init(rawValue: settingsID), title: "Keylane 工具", symbol: "wrench.and.screwdriver",
-                              commands: commands, pages: releaseNotes.pages + [cameraPage(model: model, permission: cameraPermission)],
+                              commands: commands, pages: releaseNotes.pages + [cameraPage(model: model, permission: cameraPermission)] + model.extensionStore.pages(model: model),
                               settings: [settings], services: [.init(start: { [weak model] in
             capture.startObserving()
             windowCapture.startObserving()
@@ -102,6 +107,7 @@ enum AppUtilitiesModule {
             pendingCapture?.cancel()
             pendingCapture = nil
             SystemTools.shared.stopScreenshot()
+            ScrollingCapture.shared.cancel()
             camera.stop()
         })], searchUpdates: [capture.updates, windowCapture.updates, cameraPermission.updates],
            shortcutSettingsUpdates: [capture.settingsUpdates, windowCapture.settingsUpdates, cameraPermission.settingsUpdates])

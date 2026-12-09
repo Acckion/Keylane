@@ -83,6 +83,7 @@ final class ScreenshotLibrary: ObservableObject {
                 latestTask = nil
                 ocrCache = ScreenshotTextCache()
                 items = []
+                catalogPaths.removeAll()
                 hiddenCatalogDirectories.removeAll()
                 visitedCatalogDirectories.removeAll()
                 query = ""
@@ -168,9 +169,7 @@ final class ScreenshotLibrary: ObservableObject {
     #endif
     private var scopeAccess: [URL] = []
     private var aiContextWork: [UUID: ImageTextRecognitionWork] = [:]
-    private var items: [ScreenshotMedia] = [] {
-        didSet { catalogPaths = Set(items.map { $0.url.standardizedFileURL.path }) }
-    }
+    private var items: [ScreenshotMedia] = []
     private var catalogPaths = Set<String>()
     private var query = ""
     private var scanTask: Task<Void, Never>?
@@ -363,7 +362,7 @@ final class ScreenshotLibrary: ObservableObject {
             }
         }
         if !removed.isEmpty {
-            items.removeAll { removed.contains($0.id) }
+            removeCatalogItems { removed.contains($0.id) }
             publish(results.filter { !removed.contains($0.id) })
             if pageActive { refresh() }
         }
@@ -536,8 +535,8 @@ final class ScreenshotLibrary: ObservableObject {
             hiddenCatalogDirectories.formUnion(revealed.hiddenDirectories.filter(affected))
             visitedCatalogDirectories = visitedCatalogDirectories.filter { !affected($0) }
             visitedCatalogDirectories.formUnion(revealed.visitedDirectories.filter(affected))
-            let items = revealed.items.filter { affected($0.url.standardizedFileURL.path) }
-            let paths = Set(items.map { $0.url.standardizedFileURL.path })
+            let items = revealed.items.filter { affected($0.catalogPath) }
+            let paths = Set(items.map(\.catalogPath))
             incomingTracker.establishHistoricalPaths(paths)
             applyCatalogChanges(items, paths: oldPaths.union(paths))
         } else {
@@ -547,10 +546,18 @@ final class ScreenshotLibrary: ObservableObject {
         }
     }
 
+    private func removeCatalogItems(where shouldRemove: (ScreenshotMedia) -> Bool) {
+        items.removeAll { item in
+            guard shouldRemove(item) else { return false }
+            catalogPaths.remove(item.catalogPath)
+            return true
+        }
+    }
+
     private func applyCatalogChanges(_ changed: [ScreenshotMedia], paths: Set<String>) {
         guard !changed.isEmpty || !catalogPaths.isDisjoint(with: paths) else { return }
         // Enumeration and FSEvents can spell the same /var path differently.
-        let kept = items.filter { !paths.contains($0.url.standardizedFileURL.path) }
+        let kept = catalogPaths.isDisjoint(with: paths) ? items : items.filter { !paths.contains($0.catalogPath) }
         let sorted = changed.sorted { $0.precedes($1) }
         var updated: [ScreenshotMedia] = []
         updated.reserveCapacity(kept.count + sorted.count)
@@ -564,6 +571,8 @@ final class ScreenshotLibrary: ObservableObject {
         guard updated != items else { return }
         reconcilePins(in: updated)
         let preferred = selectionAfterRename(in: updated)
+        catalogPaths.subtract(paths)
+        catalogPaths.formUnion(changed.map(\.catalogPath))
         items = updated
         if pageActive { applySearch(query, preservingResults: true, preferred: preferred) }
     }
@@ -622,7 +631,7 @@ final class ScreenshotLibrary: ObservableObject {
         let paths = folders.map { $0.path == "/" ? "/" : $0.path + "/" }
         let authorized: (ScreenshotMedia) -> Bool = { item in paths.contains { item.id.hasPrefix($0) } }
         let previousCount = items.count
-        items.removeAll { !authorized($0) }
+        removeCatalogItems { !authorized($0) }
         if items.count != previousCount {
             cancelSearch()
             searchingText = false
@@ -682,6 +691,7 @@ final class ScreenshotLibrary: ObservableObject {
                 self.receiveNewCaptures(incoming, complete: scansEveryScope && snapshot.inaccessibleFolders == 0 && self.unavailableScopePaths.isEmpty)
                 if self.items != snapshot.items || showingProgress {
                     let preferred = self.selectionAfterRename(in: snapshot.items)
+                    self.catalogPaths = Set(snapshot.items.map(\.catalogPath))
                     self.items = snapshot.items
                     if self.pageActive || !self.autoShelf { self.applySearch(self.query, preservingResults: true, preferred: preferred) }
                 } else if (self.pageActive || !self.autoShelf) && self.results.isEmpty && self.searchingText == false {
@@ -980,7 +990,7 @@ final class ScreenshotLibrary: ObservableObject {
         try validate(item)
         var destination: NSURL?
         try FileManager.default.trashItem(at: item.url, resultingItemURL: &destination)
-        items.removeAll { $0.id == item.id }
+        removeCatalogItems { $0.id == item.id }
         if pinnedIDs.remove(item.id) != nil {
             var updated = pinIdentities
             updated.removeValue(forKey: item.id)

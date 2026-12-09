@@ -1,0 +1,23 @@
+{
+  "fixtureOnly": true,
+  "scope": "Batch 10 signed pure-JS tools and native approval broker",
+  "cases": {
+    "batch-10-allowed": true,
+    "batch-10-denied": true,
+    "batch-10-no-recipient": true,
+    "batch-10-stale": true,
+    "batch-10-wrong-digest": true,
+    "batch-10-revoke": true,
+    "batch-10-cancel": true,
+    "batch-10-timeout": true,
+    "batch-10-revoke-publication": true,
+    "batch-10-async-allowed": true,
+    "batch-10-async-rejected": true,
+    "batch-10-async-pending": true,
+    "batch-10-async-non-string": true,
+    "batch-10-async-too-large": true,
+    "batch-10-thenable": true,
+    "batch-10-async-timeout": true
+  },
+  "gate": "incomplete"
+}

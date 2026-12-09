@@ -22,6 +22,7 @@ public struct RaycastPublicCatalog {
         public let title: String
         public let description: String?
         public let author: String?
+        public let owner: String?
         public let icon: String?
         public let keywords: [String]?
         public let license: String?
@@ -29,6 +30,8 @@ public struct RaycastPublicCatalog {
         /// The public Raycast manifest defaults to macOS only when the key is absent.
         public var supportsMacOS: Bool { RaycastPublicCatalog.declaresMacOS(platforms) }
         public let categories: [String]?
+        public struct Tool: Decodable, Sendable {}
+        public let tools: [Tool]?
         public let commands: [Command]
     }
 
@@ -96,6 +99,35 @@ public struct RaycastPublicCatalog {
         return try await decode(url, maxBytes: 262_144)
     }
 
+    /// Live display metadata only. Installation and command dispatch use the pinned source.
+    public final class Listing: Decodable, Sendable {
+        public struct Tool: Decodable, Sendable {}
+        public let tools: [Tool]?
+        public let has_mcp: Bool?
+        public struct Author: Decodable, Sendable { public let name: String; public let handle: String; public let avatar: URL? }
+        public let name: String
+        public let description: String?
+        public let author: Author
+        public let download_count: Int?
+        public let updated_at: TimeInterval?
+        public let metadata: [URL]?
+    }
+
+    public func listing(slug: String, author: String) async throws -> Listing {
+        guard Self.isSlug(slug), Self.isSlug(author) else { throw Failure.malformedIndex }
+        let url = URL(string: "https://backend.raycast.com/api/v1/extensions")!
+            .appendingPathComponent(author).appendingPathComponent(slug)
+        let listing: Listing = try await decode(url, maxBytes: 2 * 1024 * 1024)
+        guard listing.name == slug else { throw Failure.unexpectedResponse }
+        return listing
+    }
+
+    public func listingImage(_ url: URL) async throws -> Data {
+        guard url.scheme == "https", url.host == "files.raycast.com", url.port == nil,
+              url.user == nil, url.password == nil else { throw Failure.unexpectedResponse }
+        return try await download(url, maxBytes: 8 * 1024 * 1024)
+    }
+
     public func loadIcon(slug: String, revision: String, name: String) async throws -> Data {
         guard Self.isSlug(slug), Self.isRevision(revision), Self.isSlug(name),
               name.lowercased().hasSuffix(".png") else { throw Failure.malformedIndex }
@@ -107,6 +139,10 @@ public struct RaycastPublicCatalog {
     /// Resolve the extension subtree from the selected immutable official commit.
     /// This reads source bytes only; it never invokes npm or an extension entry point.
     public func loadSnapshot(_ source: RaycastStoreSource) async throws -> RaycastStoreSnapshot {
+        if MacOSReviewedRaycastCommand.supports(source) {
+            return try MacOSReviewedRaycastCommand.snapshot(for: source)
+        }
+        if let reviewed = try MacOSReviewedStoreTool.snapshot(for: source) { return reviewed }
         let root = try await tree(source.revision)
         guard let folder = root.tree.first(where: { $0.path == "extensions" && $0.type == "tree" }),
               Self.isRevision(folder.sha) else { throw Failure.malformedIndex }
@@ -125,7 +161,14 @@ public struct RaycastPublicCatalog {
         let url = path.split(separator: "/").reduce(snapshot.source.sourceURL) {
             $0.appendingPathComponent(String($1))
         }
-        let bytes = try await download(url, maxBytes: file.byteCount)
+        let bytes: Data
+        do {
+            bytes = try await download(url, maxBytes: file.byteCount)
+        } catch Failure.rateLimited {
+            guard path == "package.json", let cached = MacOSReviewedRaycastCommand.cachedManifest(for: snapshot.source)
+            else { throw Failure.rateLimited }
+            bytes = cached
+        }
         guard file.verifies(bytes) else { throw Failure.unexpectedResponse }
         return bytes
     }
@@ -138,7 +181,8 @@ public struct RaycastPublicCatalog {
     ) async throws -> RaycastStoreBuildProject {
         let selection = try RaycastStoreBuildDependencies(source: source, supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target)
         var archives: [String: Data] = [:], remaining = 32 * 1024 * 1024
-        for node in selection.packages {
+        let staging = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source.source, target: target, selection: selection)
+        for node in staging.archives {
             try Task.checkCancellation()
             guard remaining > 0, let url = node.registryTarball else { throw Failure.oversized }
             let bytes = try await download(url, maxBytes: min(remaining, 16 * 1024 * 1024))
@@ -191,5 +235,37 @@ public struct RaycastPublicCatalog {
         !value.isEmpty && value.utf8.count <= 128 && value != "." && value != ".." && value.utf8.allSatisfy {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 95].contains($0)
         }
+    }
+}
+
+/// Only the pinned source supplies repository paths. Remote listing URLs never select a host.
+package struct StoreLinks {
+    let source: RaycastStoreSource
+    let storeURL: URL?
+    private let repository = URL(string: "https://github.com/raycast/extensions")!
+
+    package init(source: RaycastStoreSource, storeURL: URL?) {
+        self.source = source
+        self.storeURL = storeURL
+    }
+
+    private func path(_ kind: String) -> URL {
+        repository.appendingPathComponent(kind).appendingPathComponent(source.revision)
+            .appendingPathComponent("extensions").appendingPathComponent(source.slug)
+    }
+
+    package var readme: URL { path("blob").appendingPathComponent("README.md") }
+    package var code: URL { path("tree") }
+    package var fork: URL { repository.appendingPathComponent("fork") }
+
+    package func issue(feature: Bool) -> URL? {
+        guard let storeURL else { return nil }
+        var parts = URLComponents(url: repository.appendingPathComponent("issues/new"), resolvingAgainstBaseURL: false)
+        parts?.queryItems = [
+            .init(name: "template", value: feature ? "extension_feature_request.yml" : "extension_bug_report.yml"),
+            .init(name: "extension-url", value: storeURL.absoluteString),
+            .init(name: "title", value: "[\(source.slug)] ")
+        ]
+        return parts?.url
     }
 }

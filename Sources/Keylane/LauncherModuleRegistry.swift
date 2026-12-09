@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import OSLog
 import SwiftUI
 import KeylaneCore
 
@@ -25,10 +26,15 @@ struct LauncherAction: Identifiable {
     struct Submenu {
         let title: String
         let items: [LauncherAction]
+        var search: ((String) -> Void)? = nil
+        var commandEditor: CommandActionEditor? = nil
     }
 
     struct ArgumentForm {
         let title: String
+        var singleValueLabel: String? = nil
+        var allowsEmptyValue = false
+        var argumentHint: String? = nil
         let submit: ([String]) -> Void
     }
 
@@ -162,9 +168,15 @@ struct LauncherPage {
     var updates: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher()
     enum HeaderInput {
         case searchField
+        case backOnly
         case custom(() -> AnyView)
         case none
     }
+    struct SearchInput {
+        var text: Binding<String>
+        var placeholder: String
+    }
+    var searchInput: (() -> SearchInput?)?
     var headerInput: HeaderInput = .searchField
     var enter: ((String) -> String?)?
     var entryDraft: (() -> String)?
@@ -172,12 +184,15 @@ struct LauncherPage {
     var resume: (() -> Void)?
     var moveHorizontal: ((Int) -> Void)?
     var navigateWhileTyping = false
+    var typeFilterVisible: (() -> Bool)?
     var typeFilterWidth: CGFloat?
     var typeFilter: ((Binding<Bool>) -> AnyView)?
     var badgeTitle: (() -> String)?
+    var badgeArtwork: (() -> NSImage?)?
     var badgeActions: (() -> [LauncherAction])?
     var releasePreview: (() -> Void)?
     var actionShortcutsEnabled = false
+    var actionMenuRowLimit: Int?
     var loading: AnyPublisher<Bool, Never>?
     var fullBleed = false
     var actionSnapshot: (() -> ActionSnapshot)?
@@ -221,6 +236,8 @@ struct LauncherSettingsPage: Identifiable {
     var titlebar: SettingsTitlebarContribution?
     var trailingToolbar: (() -> AnyView)?
     var toolbarMenu: SettingsToolbarMenu?
+    /// Shared by the page filter UI and Launcher command reveals.
+    var commandRevealSearch: SettingsSearchControls?
     var centeredHeader = false
     var guideURL: URL? = nil
     var sidebarGroup: LauncherModuleOrigin? = nil
@@ -278,11 +295,13 @@ struct LauncherModule {
 
         let declaration: LauncherCommandDeclaration
         var detail: (() -> String)?
+        var metadataSubtitle: (() -> String?)?
         var settingsEnabled: Binding<Bool>?
         var available: () -> Bool = { true }
         var permission: PermissionFeature?
         var acceptsFallbackQuery = false
         var fallbackAvailable: () -> Bool = { true }
+        var fallbackExecute: ((String) -> Bool)?
         var isAICommand = false
         var isInternal = false
         var aiExecute: ((LauncherCommandOrigin, AIActionSource?) -> Void)?
@@ -308,6 +327,8 @@ struct LauncherModule {
         var permission: (CommandID) -> PermissionFeature? = { _ in nil }
         var fallback: Fallback?
         var isAICommand = false
+        var rootSource: RootSource = .commands
+        enum RootSource { case commands, files }
     }
 
     /// Runtime-discovered modules expose their current presence from validated in-memory metadata.
@@ -374,6 +395,7 @@ struct DynamicCommandSettings {
     let updates: () -> [AnyPublisher<Void, Never>]
     let commandNames: () -> [ShortcutCommandName]
     let matchingList: (_ matches: Matches?) -> ((_ showsColumns: Bool) -> AnyView)?
+    var settingsPage: String? = nil
 }
 
 struct ShortcutCommandName: Identifiable {
@@ -860,6 +882,23 @@ final class LauncherModuleRegistry {
         return page.value
     }
 
+    func commandSettingsDestination(for entry: Entry) -> CommandSettingsDestination? {
+        let id = entry.commandID
+        guard !entry.isFallback, entry.rankingKind == .command || entry.rankingKind == .systemSetting,
+              !id.rawValue.hasPrefix("app:"),
+              let owner = moduleOwningCommand(id), isModulePresent(owner),
+              let extensionPage = registeredSettings.first(where: { $0.module == owner && $0.value.parentID == nil })?.value else { return nil }
+        let command = byID[id]?.value
+        let dynamicSettings = command == nil ? registeredShortcutGroups.first(where: { $0.id == owner })?.dynamicCommands : nil
+        let dynamic = dynamicSettings?.commandNames().first { $0.id == id.rawValue }
+        guard command?.isInternal == false || dynamic != nil else { return nil }
+        let commandPage = (command?.declaration.settingsPage ?? dynamicSettings?.settingsPage).flatMap { declared in
+            registeredSettings.first { $0.module == owner && $0.value.id == declared }?.value.id
+        } ?? extensionPage.id
+        return CommandSettingsDestination(extensionPage: extensionPage.id, commandPage: commandPage,
+                                          aliasKey: dynamic?.aliasKey ?? entry.id)
+    }
+
     func moduleOwningCommand(_ id: CommandID) -> ModuleID? {
         byID[id]?.module ?? provider(owning: id)?.module
     }
@@ -1069,21 +1108,69 @@ final class LauncherModuleRegistry {
     }
 
     func candidates(for input: LauncherCommandSearch.Input) -> [Entry] {
-        commands.compactMap { owned in
+        var entries: [Entry] = []
+        enumerateCandidates(for: input) { entry, _ in entries.append(entry) }
+        return entries
+    }
+
+    private static let profilesCandidates = CommandLine.arguments.contains("--launcher-candidate-profile")
+    private static let profileLog = Logger(subsystem: "org.keylane.launcher", category: "candidate-profile")
+
+    func enumerateCandidates(for input: LauncherCommandSearch.Input,
+                             source: LauncherModule.Provider.RootSource? = nil, visit: (Entry, ModuleID) -> Void) {
+        // A permission can guard many commands. Share its passive OS check only
+        // during this synchronous enumeration. Execution always verifies again.
+        var permissions: [ObjectIdentifier: (feature: PermissionFeature, available: Bool)] = [:]
+        func available(_ feature: PermissionFeature?) -> Bool {
+            guard let feature else { return true }
+            let key = ObjectIdentifier(feature)
+            if let cached = permissions[key] { return cached.available }
+            let allowed = feature.availableForSearch()
+            permissions[key] = (feature, allowed)
+            return allowed
+        }
+        let profile = Self.profilesCandidates
+        var costs: [ModuleID: (declared: Double, generation: Double, filtering: Double)] = [:]
+        defer {
+            if profile {
+                let totals = costs.sorted { $0.value.declared + $0.value.generation + $0.value.filtering > $1.value.declared + $1.value.generation + $1.value.filtering }
+                for (module, cost) in totals.prefix(6) {
+                    let label = module.rawValue.hasPrefix("keylane.") ? module.rawValue : "extension"
+                    Self.profileLog.notice("module=\(label, privacy: .public) declared_ms=\(cost.declared * 1000, privacy: .public) rows_ms=\(cost.generation * 1000, privacy: .public) filter_ms=\(cost.filtering * 1000, privacy: .public)")
+                }
+            }
+        }
+        for owned in commands where source != .files {
+            let start = profile ? CACurrentMediaTime() : 0
+            defer { if profile { costs[owned.module, default: (0, 0, 0)].declared += CACurrentMediaTime() - start } }
             let command = owned.value
             let item = command.declaration
             guard !command.isInternal, input.namespace?.contains(item.id) != false,
-                  isCommandEnabled(owned),
-                  command.permission?.available != false else { return nil }
-            return Entry(id: item.id.rawValue, commandID: item.id, name: item.title,
-                         detail: command.detail?() ?? item.detail, symbol: item.symbol, aliases: item.keywords)
-        } + providers.flatMap { owned in
+                  isCommandEnabled(owned), available(command.permission) else { continue }
+            var entry = Entry(id: item.id.rawValue, commandID: item.id, name: item.title,
+                              detail: command.detail?() ?? item.detail, symbol: item.symbol, aliases: item.keywords)
+            entry.subtitle = command.metadataSubtitle?()
+            visit(entry, owned.module)
+        }
+        for owned in providers {
             let provider = owned.value
-            guard isModuleEnabled(owned.module), input.namespace?.overlaps(provider.namespace) != false else { return [Entry]() }
-            return provider.entries(input).filter { entry in
+            guard source == nil || provider.rootSource == source else { continue }
+            guard isModuleEnabled(owned.module), input.namespace?.overlaps(provider.namespace) != false else { continue }
+            let start = profile ? CACurrentMediaTime() : 0
+            let entries = provider.entries(input)
+            let generated = profile ? CACurrentMediaTime() : 0
+            defer {
+                if profile {
+                    costs[owned.module, default: (0, 0, 0)].generation += generated - start
+                    costs[owned.module, default: (0, 0, 0)].filtering += CACurrentMediaTime() - generated
+                }
+            }
+            for entry in entries {
                 let id = entry.commandID
-                return provider.namespace.contains(id) && input.namespace?.contains(id) != false &&
-                    isCommandEnabled(id, in: owned.module) && provider.available(id) && provider.permission(id)?.available != false
+                guard provider.namespace.contains(id), input.namespace?.contains(id) != false,
+                      isCommandEnabled(id, in: owned.module), provider.available(id),
+                      available(provider.permission(id)) else { continue }
+                visit(entry, owned.module)
             }
         }
     }
@@ -1091,6 +1178,7 @@ final class LauncherModuleRegistry {
     private func fallbackCommandAvailable(_ command: Owned<LauncherModule.Command>) -> Bool {
         guard command.value.acceptsFallbackQuery, command.value.fallbackAvailable(), isCommandEnabled(command),
               command.value.permission?.available != false else { return false }
+        if command.value.fallbackExecute != nil { return true }
         if let arguments = command.value.arguments { return arguments.count.contains(1) }
         guard case .page(let page) = command.value.declaration.destination else { return false }
         return self.page(page) != nil
@@ -1119,6 +1207,7 @@ final class LauncherModuleRegistry {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if let command = byID[id] {
             guard fallbackCommandAvailable(command) else { return false }
+            if let execute = command.value.fallbackExecute { return execute(query) }
             return invoke(id, origin: .search, arguments: command.value.arguments == nil ? [] : [query], navigate: navigate)
         }
         guard let owned = provider(owning: id), isCommandEnabled(id, in: owned.module),

@@ -6,6 +6,7 @@ struct LauncherFooterActionBar: View {
     let title: String
     let keys: [String]
     let enabled: Bool
+    var acceptsPrimaryInput = true
     let showsActions: Bool
     var actionsTitle = "操作"
     let perform: () -> Void
@@ -23,6 +24,8 @@ struct LauncherFooterActionBar: View {
         HStack(spacing: 0) {
             NativeHoverButton(title: title, action: perform) { primary }
                 .frame(width: primaryWidth, height: 28)
+                .allowsHitTesting(acceptsPrimaryInput)
+                .accessibilityHidden(!acceptsPrimaryInput)
                 .disabled(!enabled)
                 .opacity(enabled ? 1 : 0.45)
                 .help(title)

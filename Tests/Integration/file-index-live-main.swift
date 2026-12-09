@@ -57,6 +57,14 @@ try Data("ungrantedbodyunique".utf8).write(to: ungranted)
 injectFixtureEvents([(ungranted,kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsFile),
                      (fresh,kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsFile),
                      (original,kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)])
+controller.testSpotlight = { term, _, reply in
+    switch term {
+    case "freshbodyunique": reply([fresh.path, scope.appendingPathComponent("live-renamed.txt").path])
+    case "updatedbodyunique": reply([original.path, ungranted.path])
+    case "nestedbodyunique": reply([scope.appendingPathComponent("live-folder/nested/nested-file.txt").path])
+    default: reply([])
+    }
+}
 controller.search("live-created")
 wait("Created filename visible during baseline") { controller.indexing && !controller.isSearching && rows.map(\.id) == [fresh.path] }
 controller.search("freshbodyunique")

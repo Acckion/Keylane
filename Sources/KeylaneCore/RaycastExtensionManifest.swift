@@ -66,7 +66,7 @@ public struct RaycastExtensionManifest: Encodable, Sendable {
             description = try values.decodeIfPresent(String.self, forKey: .description)
             placeholder = try values.decodeIfPresent(String.self, forKey: .placeholder)
             required = try values.decodeIfPresent(Bool.self, forKey: .required)
-            if ["password", "file", "directory"].contains(type) {
+            if ["password", "file", "directory", "appPicker"].contains(type) {
                 defaultValue = nil
             } else {
                 defaultValue = (try? values.decode(PreferenceValue.self, forKey: .defaultValue)) ??
@@ -79,7 +79,9 @@ public struct RaycastExtensionManifest: Encodable, Sendable {
             switch (type, value) {
             case ("checkbox", .bool): true
             case ("dropdown", .string(let value)): options?.contains { $0.value == value } == true
-            case ("textfield", .string), ("appPicker", .string), ("file", .string), ("directory", .string): true
+            case ("textfield", .string), ("appPicker", .application): true
+            case ("file", .string(let path)), ("directory", .string(let path)):
+                path.hasPrefix("/") && !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
             default: false
             }
         }
@@ -108,6 +110,16 @@ public struct RaycastExtensionManifest: Encodable, Sendable {
     public let platforms: [String]?
     public let preferences: [Field]
     public let commands: [Command]
+
+    /// A signed installation only advertises commands present in its built artifact.
+    func selectingStoreEntries(_ entries: Set<String>, allowsToolOnly: Bool = false) throws -> Self {
+        let selected = commands.filter { entries.contains($0.entry) }
+        guard (!selected.isEmpty || (allowsToolOnly && commands.isEmpty)),
+              selected.count == entries.count, Set(selected.map(\.entry)) == entries
+        else { throw RaycastStoreArtifactSeal.Failure.command }
+        return .init(author: author, name: name, title: title, description: description, icon: icon,
+                     platforms: platforms, preferences: preferences, commands: selected)
+    }
 
     public enum InvalidSource: LocalizedError {
         case missingDirectory
@@ -162,7 +174,7 @@ public struct RaycastExtensionManifest: Encodable, Sendable {
         let icon: String?
         let platforms: [String]?
         let preferences: [Field]?
-        let commands: [Entry]
+        let commands: [Entry]?
     }
 
     public static func read(directory: URL) throws -> Self {
@@ -177,20 +189,21 @@ public struct RaycastExtensionManifest: Encodable, Sendable {
     }
 
     /// Inert verified source inventory from the Store. No host files are created.
-    static func readStoreManifest(_ data: Data, files: Set<String>) throws -> Self {
+    static func readStoreManifest(_ data: Data, files: Set<String>, allowsToolOnly: Bool = false) throws -> Self {
         guard data.count <= 1_048_576 else { throw InvalidSource.manifestTooLarge }
-        return try parse(data) { files.contains($0) }
+        return try parse(data, allowsToolOnly: allowsToolOnly) { files.contains($0) }
     }
 
-    private static func parse(_ data: Data, exists: (String) throws -> Bool) throws -> Self {
+    private static func parse(_ data: Data, allowsToolOnly: Bool = false, exists: (String) throws -> Bool) throws -> Self {
         let manifest = try JSONDecoder().decode(Manifest.self, from: data)
         try validateIdentifier(manifest.author)
         try validateIdentifier(manifest.name)
         try validateTitle(manifest.title, for: manifest.name)
-        guard (1...256).contains(manifest.commands.count) else { throw InvalidSource.commandCount }
+        let declared = manifest.commands ?? []
+        guard declared.count <= 256, !declared.isEmpty || allowsToolOnly else { throw InvalidSource.commandCount }
         let icon = try asset(manifest.icon, exists: exists)
         var names = Set<String>()
-        let commands = try manifest.commands.map { command in
+        let commands = try declared.map { command in
             try validateIdentifier(command.name)
             try validateTitle(command.title, for: command.name)
             guard names.insert(command.name.lowercased()).inserted else {

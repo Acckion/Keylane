@@ -1,0 +1,458 @@
+import Foundation
+import os
+
+/// A fresh signed helper per invocation. Construction requires a trusted
+/// verifier from the native host composition, never a path from the command.
+package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
+    package enum Failure: Error { case invalidArtifact, rejected }
+    private let runtime: URL
+    private let hostVersion: String
+    private let expectedDigest: String
+    private let signingRequirement: String
+    private let deliver: MacOSNoViewCapabilities.Presenter?
+    private let ownership: MacOSStoreOwnership?
+    private let storage: MacOSReviewedRaycastStorage?
+    private let network: MacOSReviewedHTTP?
+
+    /// The composition root supplies the digest from the verified app profile
+    /// and a signing requirement scoped to this helper's publisher and role.
+    init(application: Bundle, expectedDigest: String, signingRequirement: String, ownership: MacOSStoreOwnership? = nil,
+         deliver: MacOSNoViewCapabilities.Presenter? = nil, storage: MacOSReviewedRaycastStorage? = nil,
+         network: MacOSReviewedHTTP? = nil) {
+        runtime = application.bundleURL.resolvingSymlinksInPath()
+            .appendingPathComponent("Contents/Helpers/KeylaneExtensionRun.app")
+        let version = application.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        hostVersion = version.flatMap { $0.isEmpty || $0.utf8.count > 64 ? nil : $0 } ?? "0.0.0"
+        self.expectedDigest = expectedDigest
+        self.signingRequirement = signingRequirement
+        self.ownership = ownership
+        self.deliver = deliver
+        self.storage = storage
+        self.network = network
+    }
+
+    func verifiedHelper() throws -> URL {
+        let helper = runtime.appendingPathComponent("Contents/MacOS/keylane-extension-run")
+        guard helper.standardizedFileURL == helper.resolvingSymlinksInPath() else { throw Failure.rejected }
+        try MacOSBuildProfile.check(runtime, requirement: signingRequirement,
+                                   entitlements: ["com.apple.security.app-sandbox": true])
+        let values = try helper.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, let size = values.fileSize, size > 0, size <= 16 * 1024 * 1024,
+              MacOSExtensionBuild.hash(try Data(contentsOf: helper)) == expectedDigest else { throw Failure.rejected }
+        return helper
+    }
+
+    func canDeliver(capabilities: Set<String>) -> Bool {
+        deliver != nil || capabilities.isDisjoint(with: MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union([MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.openPreferences]))
+    }
+
+    enum ToolPhase: String, Encodable { case confirmation, approvedExecution }
+
+    /// Pure-JS Tool transport. The caller resolves an entry from trusted admission.
+    package func runTool(bytes: Data, entry: MacOSReviewedExtensionAITools.Entry,
+                         arguments: [String: AIToolValue], didStart: (@Sendable (Int32) -> Void)? = nil) async throws -> String {
+        try await runToolPhase(bytes: bytes, entry: entry, arguments: arguments, phase: nil, didStart: didStart)
+    }
+
+    func runToolPhase(bytes: Data, entry: MacOSReviewedExtensionAITools.Entry,
+                      arguments: [String: AIToolValue], phase: ToolPhase?,
+                      didStart: (@Sendable (Int32) -> Void)? = nil) async throws -> String {
+        struct Request: Encodable {
+            let source: String
+            let input: [String: AIToolValue]
+            let phase: ToolPhase?
+        }
+        struct Reply: Decodable { let text: String }
+        guard (1...256 * 1024).contains(bytes.count), MacOSExtensionBuild.hash(bytes) == entry.artifactDigest,
+              let source = String(data: bytes, encoding: .utf8) else { throw Failure.invalidArtifact }
+        let request = try JSONEncoder().encode(Request(source: source, input: arguments, phase: phase))
+        guard request.count <= 384 * 1024 else { throw Failure.rejected }
+        let process = MacOSOwnedHelperProcess()
+        let reply: Data = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(with: Result {
+                        let helper = try verifiedHelper()
+                        return try process.run(helper: helper, input: request, timeout: .seconds(5), outputLimit: 64 * 1024,
+                                               ownership: ownership?.descriptor, arguments: ["--reviewed-ai-tool"], didStart: didStart)
+                    })
+                }
+            }
+        } onCancel: { process.cancel() }
+        try Task.checkCancellation()
+        let result = try JSONDecoder().decode(Reply.self, from: reply)
+        guard result.text.utf8.count <= 8192 else { throw Failure.rejected }
+        return result.text
+    }
+
+    package func runView(bytes: Data, ticket: StoreGuestRunTicket,
+                         presentation: MacOSReviewedViewSession.Presentation) async throws {
+        guard MacOSReviewedViewSession.canRun(ticket.capabilities), canDeliver(capabilities: ticket.capabilities),
+              !bytes.isEmpty, bytes.count <= 4 * 1024 * 1024,
+              MacOSExtensionBuild.hash(bytes) == ticket.receipt.artifactDigest,
+              let source = String(data: bytes, encoding: .utf8) else { throw Failure.invalidArtifact }
+        let cache = ticket.capabilities.contains(MacOSReviewedRaycastCache.capability)
+        let localStorage = ticket.capabilities.contains(MacOSReviewedRaycastLocalStorage.capability)
+        let storageSeed: MacOSReviewedViewSession.StorageSeed?
+        if cache || localStorage {
+            guard let storage, ticket.isCurrent() else { throw Failure.rejected }
+            let staged = try storage.read(for: ticket, cache: cache, localStorage: localStorage)
+            storageSeed = .init(cache: staged.cache, localStorage: staged.localStorage)
+        } else {
+            storageSeed = nil
+        }
+        let preferencesJSON: String?
+        if ticket.capabilities.contains(MacOSNoViewCapabilities.preferences) {
+            preferencesJSON = try String(decoding: JSONEncoder().encode(ticket.launchContext.macOSPreferences(includeSecrets: false)), as: UTF8.self)
+        } else { preferencesJSON = nil }
+        let hosts = MacOSReviewedRaycastCommand.entry(forCommandID: ticket.commandID)?.networkHosts ?? []
+        let transport: MacOSReviewedHTTP? = !ticket.capabilities.isDisjoint(with: [MacOSReviewedHTTP.capability, MacOSReviewedHTTP.writeCapability])
+            ? network ?? (hosts.isEmpty ? nil : .init(hosts: hosts)) : nil
+        let artwork = MacOSReviewedViewSession.ArtworkAccess(ticket: ticket, network: transport)
+        let broker = MacOSReviewedDataBroker(transport: transport, fileAuthorized: { ticket.allowsEffect("files.selection.read") },
+            writeAuthorized: { ticket.allowsEffect(MacOSReviewedHTTP.writeCapability) },
+            authenticationAuthorized: { ticket.allowsEffect(MacOSReviewedHTTP.authenticationCapability) }) {
+            ticket.allowsEffect(MacOSReviewedHTTP.capability)
+        }
+        defer { broker.stop() }
+        let process = MacOSOwnedHelperProcess()
+        let committedFrame = OSAllocatedUnfairLock(initialState: -1)
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(with: Result {
+                        let helper = try verifiedHelper()
+                        guard ticket.consumeForStart() else { throw Failure.rejected }
+                        try MacOSReviewedViewSession.run(helper: helper, source: source, process: process,
+                            timeout: ticket.launchContext.mode == .menuBar ? .seconds(12) : .seconds(180), ownership: ownership?.descriptor,
+                            capabilities: presentation.aiAsk != nil && ticket.launchContext.mode == .view
+                                ? ticket.capabilities : ticket.capabilities.subtracting([MacOSReviewedAIAsk.capability]),
+                            storage: storageSeed, assets: ticket.launchContext.packagedAssets, launch: ticket.launchContext, identity: environment(for: ticket), preferencesJSON: preferencesJSON, broker: broker, mailbox: presentation.mailbox, isCurrent: { ticket.isCurrent() },
+                            canAdvance: { index in committedFrame.withLock { $0 == index } },
+                            publish: { snapshot, revision in
+                                let writes = snapshot.storageWrites
+                                let effects = snapshot.effects ?? []
+                                let (outputs, granted) = try MacOSNoViewCapabilities.validate(.init(effects: effects), ticket: ticket)
+                                let storageGrants = writes.requiredCapabilities
+                                let required = granted.union(storageGrants).union([MacOSReviewedViewSession.capability])
+                                Task { @MainActor in
+                                    do {
+                                        try ticket.commitMacOSEffects(required) {
+                                            var desktop: [(MacOSReviewedDesktopAction, URL?)] = []
+                                            guard try presentation.publishIfVisible(snapshot, revision, commit: {
+                                                if ticket.launchContext.mode == .view, outputs.contains(where: { if case .copy = $0 { true } else { false } }) {
+                                                    guard snapshot.allowsDesktopAction else { throw Failure.rejected }
+                                                }
+                                                for case .desktop(let action) in outputs {
+                                                    guard snapshot.allowsDesktopAction, desktop.isEmpty else { throw Failure.rejected }
+                                                    let url = action.target.flatMap {
+                                                        action.kind == .browser
+                                                            ? MacOSReviewedViewSession.ArtworkAccess.webLink($0)
+                                                            : presentation.resolveFile($0)
+                                                    }
+                                                    guard action.target == nil || url != nil else { throw Failure.rejected }
+                                                    desktop.append((action, url))
+                                                }
+                                                let requests = snapshot.dataRequests ?? []
+                                                try broker.validate(requests)
+                                                if !storageGrants.isEmpty {
+                                                    guard let storage else { throw Failure.rejected }
+                                                    try storage.write(cache: writes.cache, localStorage: writes.localStorage, for: ticket)
+                                                }
+                                                var scheduledInteraction = false
+                                                var scheduledAI = false
+                                                try broker.accept(requests, sqlite: { request in
+                                                    guard ticket.launchContext.mode == .view,
+                                                          ticket.capabilities.contains(MacOSReviewedViewSession.selectedSQLite),
+                                                          let token = request.url, let statement = request.statement,
+                                                          let read = presentation.prepareSQLite(token) else { return nil }
+                                                    return {
+                                                        let id = request.id
+                                                        guard !Task.isCancelled, ticket.allowsEffect(MacOSReviewedViewSession.selectedSQLite),
+                                                              let database = read(), !Task.isCancelled,
+                                                              await presentation.isSQLiteSelectionCurrent(token),
+                                                              ticket.allowsEffect(MacOSReviewedViewSession.selectedSQLite)
+                                                        else { return .init(id: id, error: "unavailable") }
+                                                        return .init(id: id, sqlite: .init(database: database, statement: statement))
+                                                    }
+                                                }, aiAsk: { request in
+                                                    guard !scheduledAI, snapshot.allowsAIAsk, ticket.launchContext.mode == .view,
+                                                          ticket.capabilities.contains(MacOSReviewedAIAsk.capability),
+                                                          let provider = presentation.aiAsk, let prompt = request.prompt else { return nil }
+                                                    scheduledAI = true
+                                                    return {
+                                                        do {
+                                                            let answer = try await provider.ask(prompt, modelSelector: request.modelSelector, commandID: ticket.commandID,
+                                                                installation: ticket.installation, isCurrent: { ticket.allowsEffect(MacOSReviewedAIAsk.capability) },
+                                                                isVisible: { presentation.isVisible() })
+                                                            return .init(id: request.id, status: 200, headers: [:], body: Data(answer.text.utf8),
+                                                                         url: "reviewed-ai", publication: answer.isCurrent)
+                                                        } catch MacOSReviewedAIAsk.Failure.modelUnavailable {
+                                                            return .init(id: request.id, error: "model-unavailable")
+                                                        } catch {
+                                                            return .init(id: request.id, error: "unavailable")
+                                                        }
+                                                    }
+                                                }, interaction: { request in
+                                                    guard !scheduledInteraction, desktop.isEmpty, snapshot.allowsDesktopAction,
+                                                          ticket.launchContext.mode == .view,
+                                                          let interaction = MacOSReviewedDesktopAction.Interaction(method: request.method, payload: request.url),
+                                                          ticket.capabilities.contains(interaction.capability) else { return nil }
+                                                    let id = request.id
+                                                    if case .operation(let operation) = interaction,
+                                                       operation.kind != .browser, let target = operation.target,
+                                                       presentation.resolveFile(target) == nil {
+                                                        return { .init(id: id, error: "unavailable") }
+                                                    }
+                                                    scheduledInteraction = true
+                                                    return {
+                                                        let current: @Sendable () -> Bool = { ticket.allowsEffect(interaction.capability) }
+                                                        guard current(), !Task.isCancelled,
+                                                              let data = await presentation.desktopInteraction(interaction, current),
+                                                              current(), !Task.isCancelled, data.count <= 16 * 1024
+                                                        else { return .init(id: id, error: "unavailable") }
+                                                        return .init(id: id, status: 200, headers: [:], body: data, url: "desktop")
+                                                    }
+                                                }, fileRead: { request in
+                                                    guard snapshot.allowsDesktopAction, ticket.launchContext.mode == .view,
+                                                          ticket.capabilities.contains("files.selection.read"),
+                                                          let token = request.url else { return nil }
+                                                    return presentation.prepareFileRead(token)
+                                                }) { request in
+                                                    guard snapshot.allowsDesktopAction, ticket.launchContext.mode == .view,
+                                                          let query = request.method.flatMap(MacOSReviewedDesktopAction.Query.init(rawValue:)),
+                                                          query != .readFile, ticket.capabilities.contains(query.capability) else { return .init(id: request.id, error: "denied") }
+                                                    let url = request.url.flatMap(presentation.resolveFile)
+                                                    guard request.url == nil || url != nil,
+                                                          let data = presentation.desktopQuery(query, url), data.count <= 16 * 1024
+                                                    else { return .init(id: request.id, error: "unavailable") }
+                                                    return .init(id: request.id, status: 200, headers: [:], body: data, url: "desktop")
+                                                }
+                                                if revision == 0 { presentation.publishArtwork(artwork) }
+                                            }) else { process.cancel(); return }
+                                            MacOSNoViewCapabilities.$navigationCommitted.withValue(true) {
+                                                for effect in outputs {
+                                                    if case .desktop = effect { continue }
+                                                    deliver?(effect)
+                                                }
+                                                for (action, url) in desktop {
+                                                    presentation.desktop(action, url, { ticket.isCurrent() })
+                                                }
+                                            }
+                                            committedFrame.withLock { $0 = revision }
+                                        }
+                                    } catch {
+                                        process.cancel(reporting: error)
+                                    }
+                                }
+                            })
+                    })
+                }
+            }
+        } onCancel: {
+            broker.stop()
+            process.cancel()
+        }
+        try Task.checkCancellation()
+    }
+
+    private func environment(for ticket: StoreGuestRunTicket) -> [String: String] {
+        var environment: [String: String] = [:]
+        let prefix = "extension:raycast:"
+        if ticket.commandID.hasPrefix(prefix) {
+            let parts = ticket.commandID.dropFirst(prefix.count).split(separator: "/")
+            if parts.count == 3 {
+                environment = ["ownerOrAuthorName": String(parts[0]), "extensionName": String(parts[1]),
+                               "entryPointName": String(parts[2])]
+            }
+        }
+        environment["raycastVersion"] = hostVersion
+        if let display = MacOSNoViewCapabilities.displayPreferences {
+            environment["appearance"] = display.appearance.rawValue
+            environment["textSize"] = display.textSize.rawValue
+        }
+        return environment
+    }
+
+    private struct DesktopFrame: Decodable {
+        let id: Int?
+        let method: String?
+        let payload: String?
+        let result: MacOSNoViewCapabilities.Response?
+    }
+
+    private func runDesktopCommand(process: MacOSOwnedHelperProcess, helper: URL, request: Data, ticket: StoreGuestRunTicket,
+                                   grants: Set<String>, desktop: @escaping MacOSNoViewCapabilities.Desktop) throws -> Data {
+        let reply = OSAllocatedUnfairLock(initialState: Optional<Data>.none)
+        var pending: Task<Void, Never>?
+        defer { pending?.cancel() }
+        var sequence = 0
+        var final: Data?
+        _ = try process.run(helper: helper, input: request + Data([10]), timeout: .seconds(45), outputLimit: 384 * 1024,
+                            ownership: ownership?.descriptor, frameInputLimit: 32 * 1024,
+                            arguments: ["--reviewed-no-view-desktop"], nextFrame: { data in
+            guard ticket.isCurrent(), final == nil else { throw Failure.rejected }
+            let frame = try JSONDecoder().decode(DesktopFrame.self, from: data)
+            if frame.result != nil {
+                guard frame.id == nil, frame.method == nil, frame.payload == nil,
+                      let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      Set(object.keys) == ["result"], let result = object["result"] else { throw Failure.rejected }
+                final = try JSONSerialization.data(withJSONObject: result)
+                return .finish
+            }
+            guard let id = frame.id, id == sequence + 1, id <= 8,
+                  let action = MacOSReviewedDesktopAction.Interaction(method: frame.method, payload: frame.payload),
+                  grants.contains(action.capability) else { throw Failure.rejected }
+            sequence = id
+            pending = Task { @MainActor in
+                let current: @Sendable () -> Bool = { ticket.allowsEffect(action.capability) }
+                let result = current() && !Task.isCancelled ? await desktop(action, current) : nil
+                let accepted = current() && !Task.isCancelled ? result.flatMap { $0.count <= 8 * 1024 ? $0 : nil } : nil
+                let message = (try? JSONEncoder().encode(accepted.map { String(decoding: $0, as: UTF8.self) })) ?? Data("null".utf8)
+                reply.withLock { $0 = message + Data([10]) }
+            }
+            return .wait
+        }, pollFrame: {
+            guard ticket.isCurrent() else { throw Failure.rejected }
+            guard let data = reply.withLock({ value in defer { value = nil }; return value }) else { return .wait }
+            pending = nil
+            return .send(data)
+        })
+        guard let final else { throw Failure.rejected }
+        return final
+    }
+
+    static func desktopGrants(commandID: String, capabilities: Set<String>, foreground: Bool) throws -> Set<String> {
+        let available = capabilities.intersection(MacOSReviewedDesktopAction.Interaction.noViewCapabilities)
+        if commandID == MacOSReviewedUnixTimestamp.currentCommandID {
+            // This reviewed command promises a copy receipt. Do not silently
+            // fall back to the historical fire-and-forget presentation.
+            guard foreground, available == [MacOSNoViewCapabilities.clipboard] else { throw Failure.rejected }
+            return available
+        }
+        return foreground && !available.isSubset(of: [MacOSNoViewCapabilities.clipboard]) ? available : []
+    }
+
+    package func run(bytes: Data, ticket: StoreGuestRunTicket) async throws {
+        guard !bytes.isEmpty, bytes.count <= 4 * 1024 * 1024,
+              MacOSExtensionBuild.hash(bytes) == ticket.receipt.artifactDigest else { throw Failure.invalidArtifact }
+        guard canDeliver(capabilities: ticket.capabilities),
+              let source = String(data: bytes, encoding: .utf8) else { throw Failure.rejected }
+        let canRead = ticket.capabilities.contains(MacOSNoViewCapabilities.preferences)
+        let values = canRead ? try ticket.launchContext.macOSPreferences(
+            includeSecrets: ticket.capabilities.contains(MacOSNoViewCapabilities.secretPreferences)) : [:]
+        let fields = canRead ? try ticket.launchContext.validatedPreferenceFields() : []
+        let restricted = Set(fields.compactMap { field -> String? in
+            if field.type == "password", !ticket.capabilities.contains(MacOSNoViewCapabilities.secretPreferences) {
+                return field.name
+            }
+            if ["file", "directory", "appPicker"].contains(field.type),
+               !ticket.capabilities.contains(MacOSNoViewCapabilities.selectedPreferences) { return field.name }
+            return nil
+        })
+        let environment = environment(for: ticket)
+        let canUseCache = ticket.capabilities.contains(MacOSReviewedRaycastCache.capability)
+        let canUseStorage = ticket.capabilities.contains(MacOSReviewedRaycastLocalStorage.capability)
+        let canUseSupport = ticket.capabilities.contains(MacOSReviewedRaycastAssets.supportCapability)
+        let snapshots: (cache: String?, localStorage: String?, supportFiles: [String: Data]?)
+        if canUseCache || canUseStorage || canUseSupport {
+            guard let storage, ticket.isCurrent() else { throw Failure.rejected }
+            snapshots = try storage.read(for: ticket, cache: canUseCache, localStorage: canUseStorage, support: canUseSupport)
+        } else {
+            snapshots = (nil, nil, nil)
+        }
+        let foregroundDesktop = ticket.launchContext.invocation.type == .userInitiated ? MacOSNoViewCapabilities.desktop : nil
+        let desktopGrants = try Self.desktopGrants(commandID: ticket.commandID, capabilities: ticket.capabilities,
+                                                   foreground: foregroundDesktop != nil)
+        let request = try JSONEncoder().encode(MacOSNoViewCapabilities.Request(
+            cacheSnapshot: snapshots.cache, localStorageSnapshot: snapshots.localStorage,
+            source: source, environment: environment, arguments: ticket.launchContext.arguments,
+            preferences: values.filter { !restricted.contains($0.key) },
+            preferenceFields: fields.filter { !restricted.contains($0.name) },
+            packagedAssets: ticket.capabilities.contains(MacOSReviewedRaycastAssets.capability) ? ticket.launchContext.packagedAssets : nil,
+            sqlite: ticket.capabilities.contains(MacOSNoViewCapabilities.sqlite) ? true : nil,
+            supportFiles: snapshots.supportFiles,
+            toast: ticket.capabilities.contains(MacOSNoViewCapabilities.toast),
+            clipboard: ticket.capabilities.contains(MacOSNoViewCapabilities.clipboard)
+                && ticket.commandID != MacOSReviewedUnixTimestamp.currentCommandID,
+            closeWindow: ticket.capabilities.contains(MacOSNoViewCapabilities.closeWindow),
+            clearSearch: ticket.capabilities.contains(MacOSNoViewCapabilities.clearSearch),
+            popToRoot: ticket.capabilities.contains(MacOSNoViewCapabilities.popToRoot),
+            openPreferences: ticket.capabilities.contains(MacOSNoViewCapabilities.openPreferences),
+            diagnostics: ticket.capabilities.contains(MacOSNoViewCapabilities.diagnostics),
+            invocation: ticket.launchContext.invocation,
+            commandLaunch: ticket.capabilities.contains(MacOSNoViewCapabilities.commandLaunch),
+            commandMetadata: ticket.capabilities.contains(MacOSNoViewCapabilities.commandMetadata),
+            desktopGrants: desktopGrants.isEmpty ? nil : desktopGrants.sorted()))
+        guard request.count <= 8 * 1024 * 1024 else { throw Failure.rejected }
+        let process = MacOSOwnedHelperProcess()
+        let output = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(with: Result {
+                        let helper = try verifiedHelper()
+                        guard ticket.consumeForStart() else { throw Failure.rejected }
+                        if let foregroundDesktop, !desktopGrants.isEmpty {
+                            return try runDesktopCommand(process: process, helper: helper, request: request, ticket: ticket,
+                                                         grants: desktopGrants, desktop: foregroundDesktop)
+                        }
+                        return try process.run(helper: helper, input: request, timeout: .seconds(5), outputLimit: 192 * 1024,
+                                               ownership: ownership?.descriptor)
+                    })
+                }
+            }
+        } onCancel: {
+            process.cancel()
+        }
+        try Task.checkCancellation()
+        guard ticket.isCurrent() else { throw Failure.rejected }
+        let response = try JSONDecoder().decode(MacOSNoViewCapabilities.Response.self, from: output)
+        let (presentations, required) = try MacOSNoViewCapabilities.validate(response, ticket: ticket)
+        guard presentations.isEmpty || deliver != nil else { throw Failure.rejected }
+        if response.cache != nil {
+            guard snapshots.cache != nil, let data = response.cache else { throw Failure.rejected }
+            try MacOSReviewedRaycastCache.validate(data)
+        }
+        if let data = response.localStorage {
+            guard snapshots.localStorage != nil else { throw Failure.rejected }
+            try MacOSReviewedRaycastLocalStorage.validate(data)
+        }
+        if let data = response.supportFiles {
+            guard canUseSupport else { throw Failure.rejected }
+            try MacOSReviewedRaycastAssets.validateSupport(data)
+        }
+        let diagnostics = response.diagnostics ?? []
+        guard diagnostics.count <= 16 else { throw Failure.rejected }
+        for diagnostic in diagnostics { try diagnostic.validate() }
+        if !presentations.isEmpty || response.cache != nil || response.localStorage != nil || response.supportFiles != nil || !diagnostics.isEmpty {
+            var requiredCaps = required
+            if !diagnostics.isEmpty { requiredCaps.insert(MacOSNoViewCapabilities.diagnostics) }
+            if response.cache != nil { requiredCaps.insert(MacOSReviewedRaycastCache.capability) }
+            if response.localStorage != nil { requiredCaps.insert(MacOSReviewedRaycastLocalStorage.capability) }
+            if response.supportFiles != nil { requiredCaps.insert(MacOSReviewedRaycastAssets.supportCapability) }
+            let commitCapabilities = requiredCaps
+            try await MainActor.run {
+                try ticket.commitMacOSEffects(commitCapabilities) {
+                    if response.cache != nil || response.localStorage != nil || response.supportFiles != nil {
+                        guard let storage else { throw Failure.rejected }
+                        try storage.write(cache: response.cache, localStorage: response.localStorage, supportFiles: response.supportFiles, for: ticket)
+                    }
+                    diagnostics.forEach { $0.log() }
+                    if let deliver {
+                        if !diagnostics.isEmpty {
+                            deliver(.diagnostics(installationID: ticket.installation.id,
+                                                 generation: ticket.installation.generation, samples: diagnostics))
+                        }
+                        let navigationAllowed = MacOSNoViewCapabilities.allowsNavigation?() == true
+                        MacOSNoViewCapabilities.$navigationCommitted.withValue(navigationAllowed) {
+                            presentations.forEach(deliver)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
