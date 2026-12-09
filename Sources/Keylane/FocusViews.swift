@@ -13,7 +13,7 @@ struct FocusCategoryForm: View {
             LauncherCreationField("名称与图标") {
                 LauncherCreationControl(focused: primaryFocused || open == "icon") {
                     HStack(spacing: 12) {
-                        TextField("为专注分类命名", text: $controller.categoryDraft.name).textFieldStyle(.plain).focused($primaryFocused)
+                        LauncherFormTextEntry("为专注分类命名", text: $controller.categoryDraft.name).focused($primaryFocused)
                         Divider().frame(height: 20)
                         FocusIconPicker(selection: $controller.categoryDraft.symbol, open: picker("icon"))
                             .frame(width: 40)

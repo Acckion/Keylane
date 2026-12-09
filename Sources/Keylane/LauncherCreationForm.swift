@@ -11,13 +11,7 @@ struct LauncherCreationForm<Accessory: View, Fields: View>: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            ScrollView {
-                VStack(spacing: spacing, content: fields)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-            }
-            .launcherScrollInsets()
-            .launcherScrollEdgeFade()
+            LauncherFormScrollContent(spacing: spacing, fields: fields)
 
             ChromeBlur()
                 .frame(height: VisualStyle.launcherTopInset)
@@ -27,16 +21,7 @@ struct LauncherCreationForm<Accessory: View, Fields: View>: View {
                 .accessibilityHidden(true)
 
             HStack {
-                Button(action: back) {
-                    Image(systemName: "chevron.backward")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("返回")
-                .help("返回")
+                LauncherBackButton(action: back)
 
                 Spacer()
                 accessory()
@@ -45,6 +30,23 @@ struct LauncherCreationForm<Accessory: View, Fields: View>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .modifier(CreationPickerMenuHost(enabled: !menuHosted))
+    }
+}
+
+/// Shared scrolling surface. The caller supplies window chrome and can wrap
+/// this in a ScrollViewReader when its fields request programmatic focus.
+struct LauncherFormScrollContent<Fields: View>: View {
+    var spacing: CGFloat = 22
+    @ViewBuilder let fields: () -> Fields
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: spacing, content: fields)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+        }
+        .launcherScrollInsets()
+        .launcherScrollEdgeFade()
     }
 }
 
@@ -130,11 +132,13 @@ struct CreationPickerMenuPreference: PreferenceKey {
 struct LauncherCreationField<Control: View>: View {
     let title: String
     var detail: String? = nil
+    var error: String? = nil
     @ViewBuilder let control: () -> Control
 
-    init(_ title: String, detail: String? = nil, @ViewBuilder control: @escaping () -> Control) {
+    init(_ title: String, detail: String? = nil, error: String? = nil, @ViewBuilder control: @escaping () -> Control) {
         self.title = title
         self.detail = detail
+        self.error = error
         self.control = control
     }
 
@@ -151,12 +155,8 @@ struct LauncherCreationField<Control: View>: View {
             VStack(alignment: .leading, spacing: 7) {
                 if title.isEmpty { control() }
                 else { control().accessibilityLabel(title) }
-                if let detail {
-                    Text(detail)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                if let detail { LauncherFormMessage(detail, role: .detail) }
+                if let error, !error.isEmpty { LauncherFormMessage(error, role: .error) }
             }
             .frame(width: 366, alignment: .leading)
 
@@ -182,6 +182,39 @@ struct LauncherCreationControl<Content: View>: View {
                 shape.strokeBorder(.primary.opacity(focused ? 0.42 : 0.20), lineWidth: focused ? 2 : 1)
                     .allowsHitTesting(false)
             }
+    }
+}
+
+struct LauncherFormMessage: View {
+    enum Role { case detail, error }
+    let text: String
+    let role: Role
+
+    init(_ text: String, role: Role) {
+        self.text = text
+        self.role = role
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(role == .error ? Color.red : Color.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Inset-free text entry for a field with its own shared control surface.
+struct LauncherFormTextEntry: View {
+    let placeholder: String
+    @Binding var text: String
+
+    init(_ placeholder: String, text: Binding<String>) {
+        self.placeholder = placeholder
+        _text = text
+    }
+
+    var body: some View {
+        TextField(placeholder, text: $text).textFieldStyle(.plain)
     }
 }
 

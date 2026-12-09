@@ -146,6 +146,15 @@ click(.init(x: 545, y: 470 - 148))
 expect(boundary() != nil && boundary()!.bounds.height >= 300, "duration picker also uses the larger viewport")
 escape()
 show(FocusCategoryForm(controller: controller, catalog: catalog, back: {}))
+let categoryName = fields().first { $0.placeholderString == "为专注分类命名" }!
+let categoryNameCenter = categoryName.convert(
+    NSPoint(x: categoryName.bounds.midX, y: categoryName.bounds.midY), to: nil)
+click(categoryNameCenter)
+let categoryEditor = categoryName.currentEditor() as! NSTextView
+expect(categoryEditor === window.firstResponder, "shared category name field owns native focus")
+categoryEditor.insertText("Shared UI", replacementRange: NSRange(location: 0, length: categoryEditor.string.utf16.count))
+pump()
+expect(controller.categoryDraft.name == "Shared UI", "shared category name field writes the existing draft")
 click(.init(x: 545, y: 470 - 90))
 try capture("focus-category-icons")
 expect(boundary() != nil, "category icon picker opens")

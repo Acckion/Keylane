@@ -32,28 +32,24 @@ struct MacOSLauncherExtensionForm: View {
 
     var body: some View {
         ScrollViewReader { scroll in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(form.fields) { field in
+            LauncherFormScrollContent() {
+                ForEach(form.fields) { field in
+                    LauncherCreationField(
+                        field.kind == .checkbox ? "" : field.title ?? "",
+                        detail: field.kind == .description ? nil : field.info,
+                        error: field.error
+                    ) {
                         VStack(alignment: .leading, spacing: 5) {
-                            if field.kind != .checkbox, let title = field.title { Text(title).font(VisualStyle.rowText.weight(.medium)) }
                             control(field)
-                            if field.kind != .description, let info = field.info {
-                                Text(info).foregroundStyle(.secondary).font(.caption)
-                            }
-                            if let error = field.error { Text(error).foregroundStyle(.red).font(.caption) }
                             if let link = field.link, Session.ArtworkAccess.webLink(link) != nil {
                                 Button(field.linkText ?? link) { open(link) }.buttonStyle(.link)
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .id(field.id)
                     }
+                    .id(field.id)
                 }
-                .padding(.horizontal, 20).padding(.bottom, VisualStyle.launcherEdgeInset)
             }
-            .launcherScrollInsets().launcherScrollEdgeFade()
-            .onSubmit(submit)
+            .onSubmit { if !SearchField.isComposing { submit() } }
             .onChange(of: focused, focusChanged)
             .task(id: FocusIntent(revision: requestedField?.focusRequest, initial: initialField)) {
                 if let field = requestedField, let request = field.focusRequest, request > appliedFocusRequest {
@@ -80,7 +76,11 @@ struct MacOSLauncherExtensionForm: View {
     @ViewBuilder
     private func control(_ field: Session.FormSnapshot.Field) -> some View {
         switch field.kind {
-        case .text: TextField(field.placeholder ?? "", text: text(field)).focused($focused, equals: field.id)
+        case .text:
+            LauncherCreationControl(focused: focused == field.id) {
+                LauncherFormTextEntry(field.placeholder ?? "", text: text(field))
+                    .focused($focused, equals: field.id)
+            }
         case .password: SecureField(field.placeholder ?? "", text: text(field)).focused($focused, equals: field.id)
         case .area:
             ExtensionFormTextArea(text: text(field), markdown: field.enableMarkdown == true)

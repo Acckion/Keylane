@@ -359,14 +359,14 @@ private struct ContactCreationView: View {
             ForEach(Field.allCases, id: \.self) { field in
                 LauncherCreationField(field.title) {
                     LauncherCreationControl(focused: focused == field) {
-                        TextField(field.title, text: $editor.draft[dynamicMember: field.keyPath])
-                            .textFieldStyle(.plain).focused($focused, equals: field)
+                        LauncherFormTextEntry(field.title, text: $editor.draft[dynamicMember: field.keyPath])
+                            .focused($focused, equals: field)
                     }
                     .disabled(editor.saving)
                 }
             }
             if !editor.error.isEmpty {
-                LauncherCreationField("") { Text(editor.error).foregroundStyle(.red) }
+                LauncherCreationField("") { LauncherFormMessage(editor.error, role: .error) }
             }
         }
         .task { focused = .familyName }
