@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import KeylaneCore
 import UniformTypeIdentifiers
+import CoreServices
 
 let app = NSApplication.shared
 let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["KEYLANE_FILE_TEST_ROOT"]!)
@@ -162,13 +163,40 @@ for name in ["报告 预算2026.txt", "作业-2.pdf", "预算-fixture.md", "syno
     try fixtureDB.stageMetadata(.init(path: url.path, name: name, volume: "/", modified: modified.timeIntervalSince1970,
                                       directory: false, symlink: false), root: scope.path, epoch: "c:test", contentSearch: true)
 }
+var fixtureTexts: [String: String] = [:]
 while let job = try fixtureDB.nextContentJob() {
-    _ = try fixtureDB.completeContent(job, body: (try? FileContentReader.read(job)) ?? "")
+    let text = (try? FileContentReader.read(job)) ?? ""
+    fixtureTexts[job.path] = text
+    let wrote = try fixtureDB.completeContent(job, body: text)
+    precondition(wrote == !text.isEmpty)
 }
-var fixtureOptions = config
-fixtureOptions.contentSearch = true
+// Exercise the real MDQuery expression, independently of the legacy SQL search.
+let expression = IncrementalBody.predicate(for: "预算 季度材料")!
+precondition(expression.hasPrefix(#"(kMDItemFSName == "*预算*"cd || kMDItemTextContent == "*预算*"cd) && (kMDItemFSName == "*季度材料*"cd || "#))
+precondition(expression.contains(#"kMDItemTextContent == "*季度材料*"cd"#))
+precondition(MDQueryCreate(nil, expression as CFString, nil, nil) != nil)
+let split = IncrementalBody.predicate(for: "alpha beta")!
+precondition(split == #"(kMDItemFSName == "*alpha*"cd || kMDItemTextContent == "*alpha*"cd) && (kMDItemFSName == "*beta*"cd || kMDItemTextContent == "*beta*"cd)"#)
+for invalid in ["pr", "a", "foo*", "foo?", "foo\\bar", "foo\"bar", "foo\nbar"] {
+    precondition(IncrementalBody.predicate(for: invalid) == nil)
+}
+let candidates = (0...204).map { index in
+    IncrementalBody.hit(path: scope.appendingPathComponent(String(format: "%03d.txt", index)).path) { key in
+        guard key as String == kMDItemFSContentChangeDate as String else { return nil }
+        return Date(timeIntervalSince1970: Double(index))
+    }
+}.sorted { $0.precedes($1) }
+let topBodies = FileSearchMerge.top(local: [], system: candidates, acceptsLocal: { _ in true },
+                                    acceptsSystem: { $0.file.name != "203.txt" })!
+precondition(topBodies.count == 200 && topBodies.first?.file.name == "204.txt" && topBodies.last?.file.name == "004.txt")
+precondition(!topBodies.contains { $0.file.name == "203.txt" })
+print("PASS Spotlight predicates, short-word and literal guards, date ordering before filtered top 200")
 controller.testSpotlight = { term, _, reply in
-    reply(try! fixtureDB.search(term, options: fixtureOptions).filter(\.matchesContent).map(\.id))
+    let words = FileSearchRules.tokens(term)
+    reply(fixtureTexts.compactMap { path, text in
+        let name = (path as NSString).lastPathComponent
+        return words.allSatisfy { name.localizedCaseInsensitiveContains($0) || text.localizedCaseInsensitiveContains($0) } ? path : nil
+    })
 }
 controller.search("LOCAL CONTENT")
 wait("Body query settles before opting into content search") { !controller.isSearching && controller.lastPublishedQuery == "LOCAL CONTENT" }

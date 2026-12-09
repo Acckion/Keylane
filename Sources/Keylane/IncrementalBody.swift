@@ -1,5 +1,6 @@
 import Foundation
 import CoreServices
+import NaturalLanguage
 import KeylaneCore
 
 // A query owns its notifications, timer and cached candidates.
@@ -55,7 +56,19 @@ final class IncrementalBody {
         let words = FileSearchRules.tokens(term)
         guard !words.isEmpty else { return nil }
         return words.map { word in
-            let body = "kMDItemTextContent == \"*\(word)*\"cd"
+            func contains(_ text: String) -> String { "kMDItemTextContent == \"*\(text)*\"cd" }
+            var body = contains(word)
+            // Spotlight indexes some unspaced CJK compounds as separate words.
+            // Keep literal hits and require every component for the tokenized alternative.
+            if word.count > 2, word.range(of: #"[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]"#,
+                                         options: .regularExpression) != nil {
+                let tokenizer = NLTokenizer(unit: .word)
+                tokenizer.string = word
+                let parts = tokenizer.tokens(for: word.startIndex..<word.endIndex).map { String(word[$0]) }
+                if (2...8).contains(parts.count), parts.joined() == word {
+                    body = "(\(body) || (\(parts.map(contains).joined(separator: " && "))))"
+                }
+            }
             // Single-word name hits already come from the local index.
             if words.count == 1 { return body }
             return "(kMDItemFSName == \"*\(word)*\"cd || \(body))"

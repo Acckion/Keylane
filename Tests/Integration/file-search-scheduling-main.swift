@@ -101,10 +101,18 @@ controller.updated = { rows, _ in
     results = rows
     if controller.lastPublishedQuery == "match-latest" && !controller.isSearching { repeatedRoot += 1 }
 }
+var completeRoot: (([String]) -> Void)?
+controller.testSpotlight = { _, _, reply in completeRoot = reply }
 controller.search("match-other", standalone: false)
 controller.search("match-latest", standalone: false)
+wait("Second A publishes its preview while Spotlight is pending") {
+    controller.isSearching && completeRoot != nil && controller.lastPublishedQuery == "match-latest" && results.map(\.name) == ["match-latest.txt"]
+}
+precondition(repeatedRoot == 0)
+completeRoot?([])
 wait("Second A republishes identical files") { repeatedRoot == 1 && results.map(\.name) == ["match-latest.txt"] }
 controller.updated = { rows, _ in results = rows }
+controller.testSpotlight = { _, _, reply in reply([]) }
 print("PASS root A-B-A republishes identical files with completion")
 // Start with the real page empty, then delete and retype the same Chinese term.
 for (name, body) in [("进程说明.txt", ""), ("notes.txt", "后台进程")] {

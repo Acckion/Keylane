@@ -993,8 +993,8 @@ final class FileSearchController: ObservableObject {
         pendingQuery = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
-    private func emit(_ rows: [SpotlightFile], _ status: String) {
-        guard lastPublished != rows || lastPublishedStatus != status || lastPublishedQuery != currentQuery else { return }
+    private func emit(_ rows: [SpotlightFile], _ status: String, completingRoot: Bool = false) {
+        guard completingRoot || lastPublished != rows || lastPublishedStatus != status || lastPublishedQuery != currentQuery else { return }
         lastPublished = rows; lastPublishedStatus = status; lastPublishedQuery = currentQuery; updated?(rows, status)
     }
     private func cancelMerge() {
@@ -1065,7 +1065,8 @@ final class FileSearchController: ObservableObject {
                 }
                 let completed = self.isSearching && resolved
                 if completed { self.isSearching = false }
-                self.emit(rows, status)
+                // The root stream must see completion even if Spotlight added no rows.
+                self.emit(rows, status, completingRoot: completed && !self.standalone)
                 if completed {
                     if let databaseMS, self.standalone {
                         let elapsed = Int((ProcessInfo.processInfo.systemUptime - self.queryStartedAt) * 1000)
