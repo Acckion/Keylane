@@ -246,6 +246,27 @@ expect(controller.categoryDraft.applications.last?.id == "org.keylane.focus.fixt
 escape()
 // Export final previews with the production session form and menu.
 show(sessionForm()); openTargets(); try capture("focus-picker-final")
+// Exercise the production extension form renderer with a synthetic snapshot.
+func decodeForm<T: Decodable>() throws -> T {
+    let json = """
+    {"fields":[
+        {"id":"notes","kind":"area","title":"Fixture notes","value":"Draft","autoFocus":true,"observesChange":true,"observesBlur":false},
+        {"id":"separator","kind":"separator","observesChange":false,"observesBlur":false},
+        {"id":"checked","kind":"checkbox","title":"Fixture checkbox","observesChange":true,"observesBlur":false}
+    ]}
+    """
+    return try JSONDecoder().decode(T.self, from: Data(json.utf8))
+}
+var changedExtensionField: String?
+show(MacOSLauncherExtensionForm(form: try decodeForm(), values: [:],
+    change: { id, _ in changedExtensionField = id }, focusChanged: { _, _ in },
+    open: { _ in }, submit: {}, selectFiles: { _ in }, clearFiles: { _ in }, selectedFiles: [:]))
+let notesInput = descendants(window.contentView!).compactMap { $0 as? NSTextView }
+    .first { $0.string == "Draft" }!
+expect(notesInput === window.firstResponder, "extension multiline autofocus reaches the native editor")
+notesInput.insertText(" revised", replacementRange: NSRange(location: notesInput.string.utf16.count, length: 0))
+pump()
+expect(changedExtensionField == "notes", "shared multiline editor preserves the extension field callback")
 window.close(); registry.shutdown(); defaults.removePersistentDomain(forName: suite)
 try? FileManager.default.removeItem(at: directory)
 print("FOCUS_PICKER_UI_PASS")

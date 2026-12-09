@@ -318,12 +318,12 @@ private struct AppleNoteForm: View {
             }
             LauncherCreationField("内容", detail: "保存到 Apple 备忘录的默认文件夹。") {
                 LauncherCreationControl(focused: focus == "body") {
-                    TextEditor(text: $controller.body).scrollContentBackground(.hidden).frame(minHeight: 110)
+                    LauncherFormTextArea(text: $controller.body).frame(minHeight: 110)
                         .focused($focus, equals: "body")
                 }.disabled(controller.saving || controller.createdID != nil)
             }
             if !controller.draftError.isEmpty {
-                LauncherCreationField("") { Text(controller.draftError).foregroundStyle(.red) }
+                LauncherCreationField("") { LauncherFormMessage(controller.draftError, role: .error) }
             }
         }
         .task { focus = "title" }

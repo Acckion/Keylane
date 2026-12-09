@@ -218,6 +218,45 @@ struct LauncherFormTextEntry: View {
     }
 }
 
+/// Native editor behavior is shared. The form chooses height and owns focus.
+struct LauncherFormTextArea: View {
+    @Binding var text: String
+    private let selection: Binding<TextSelection?>?
+
+    init(text: Binding<String>, selection: Binding<TextSelection?>? = nil) {
+        _text = text
+        self.selection = selection
+    }
+
+    var body: some View {
+        Group {
+            if let selection { TextEditor(text: $text, selection: selection) }
+            else { TextEditor(text: $text) }
+        }.scrollContentBackground(.hidden)
+    }
+}
+
+struct LauncherFormCheckbox: View {
+    let title: String
+    @Binding var isOn: Bool
+    let showsLabel: Bool
+
+    init(_ title: String, isOn: Binding<Bool>, showsLabel: Bool = true) {
+        self.title = title
+        _isOn = isOn
+        self.showsLabel = showsLabel
+    }
+
+    var body: some View {
+        let toggle = Toggle(title, isOn: $isOn).toggleStyle(.checkbox)
+        if showsLabel { toggle } else { toggle.labelsHidden() }
+    }
+}
+
+struct LauncherFormSeparator: View {
+    var body: some View { Divider().accessibilityHidden(true) }
+}
+
 /// A full-width field whose searchable menu is hosted above the scroll content.
 struct LauncherCreationPicker<Value: Hashable>: View {
     let label: String

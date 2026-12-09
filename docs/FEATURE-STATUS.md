@@ -754,3 +754,5 @@
 原生分页复验（2026-12-09，FILE-01）：在支持 Spotlight 的临时目录设置 `KEYLANE_SPOTLIGHT_TEST_PARENT`，使用 `KEYLANE_FILE_TEST_SOURCE=Tests/Integration/file-spotlight-pages-main.swift bash scripts/verify-files.sh`。235 项真实正文命中首批提取 100 项，已验证过滤补取、尾页顺序和取消。独立控制器 + 原生 Spotlight 在 525 个合成文件中排除 200 个，325 项跨页无遗漏。不能据此推算日用耗电。
 
 维护记录：2026-12-09，BASE-02／EXT-01-a，公共表单 UI-00／UI-01 首段。专注分类、新建联系人和扩展表单接入公共布局及单行输入。Debug 构建、5 项表单协议测试与专注离屏夹具通过，待合并。官方示例实机、主题及性能对照待验收。见[公共表单建设与验收](LAUNCHER-FORM-UI-PLAN.md)。
+
+维护记录：2026-12-09，BASE-02／EXT-01-a，公共表单续作。备忘录、日历与扩展共用多行输入、复选框及相应字段样式。Debug 构建、5 项表单协议测试、专注与合成扩展表单离屏验证通过。改动待合并，真实示例交互待验收。

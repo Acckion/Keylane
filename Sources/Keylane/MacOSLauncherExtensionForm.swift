@@ -83,11 +83,13 @@ struct MacOSLauncherExtensionForm: View {
             }
         case .password: SecureField(field.placeholder ?? "", text: text(field)).focused($focused, equals: field.id)
         case .area:
-            ExtensionFormTextArea(text: text(field), markdown: field.enableMarkdown == true)
-                .font(VisualStyle.rowText).frame(minHeight: 76, maxHeight: 130)
-                .focused($focused, equals: field.id).accessibilityLabel(field.title ?? "多行文本")
+            LauncherCreationControl(focused: focused == field.id) {
+                ExtensionFormTextArea(text: text(field), markdown: field.enableMarkdown == true)
+                    .font(VisualStyle.rowText).frame(minHeight: 76, maxHeight: 130)
+                    .focused($focused, equals: field.id).accessibilityLabel(field.title ?? "多行文本")
+            }
         case .checkbox:
-            Toggle(field.title ?? "", isOn: Binding(get: {
+            LauncherFormCheckbox(field.title ?? "", isOn: Binding(get: {
                 if case .toggle(let flag) = value(field) { return flag }
                 return false
             }, set: { change(field.id, .toggle($0)) })).focused($focused, equals: field.id)
@@ -121,7 +123,7 @@ struct MacOSLauncherExtensionForm: View {
                 ExtensionDateControl(date: date, value: text(field), focus: $focused, fieldID: field.id)
             }
         case .description: if let info = field.info { AIConversationMarkdownBody(text: info, allowsLinks: false) }
-        case .separator: Divider()
+        case .separator: LauncherFormSeparator()
         case .file:
             if field.filePicker != nil {
                 HStack {
@@ -146,7 +148,7 @@ private struct ExtensionFormTextArea: View {
     @State private var selection: TextSelection?
 
     var body: some View {
-        TextEditor(text: $text, selection: $selection)
+        LauncherFormTextArea(text: $text, selection: $selection)
             .onKeyPress(keys: ["b", "i"], phases: .down) { key in
                 guard markdown, key.modifiers == .command,
                       (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true,

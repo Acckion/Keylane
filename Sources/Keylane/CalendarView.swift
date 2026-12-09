@@ -166,7 +166,7 @@ struct CalendarEventForm: View {
                     }
                 }
             }
-            LauncherCreationField("全天") { Toggle("全天", isOn: $controller.draft.allDay).labelsHidden().toggleStyle(.checkbox) }
+            LauncherCreationField("全天") { LauncherFormCheckbox("全天", isOn: $controller.draft.allDay, showsLabel: false) }
             reminderField
             if controller.editingEvent?.canInvite != false {
                 LauncherCreationField("邀请参与者", detail: "保存时由 Apple 日历添加受邀人。") {
@@ -201,7 +201,7 @@ struct CalendarEventForm: View {
             }
             if !controller.formError.isEmpty {
                 LauncherCreationField("") {
-                    Text(controller.formError).foregroundStyle(.red)
+                    LauncherFormMessage(controller.formError, role: .error)
                     if let event = controller.editingEvent, !controller.draft.invitees.isEmpty {
                         HStack {
                             Button("复制邮箱") { _ = UtilityActions.copy(controller.draft.invitees) }
