@@ -874,13 +874,7 @@ struct Launcher: View {
                 RootScriptArgumentBar(script: script, controller: model.scripts, submit: run)
                     .id(script.id)
             } else {
-                if case .backOnly = page?.headerInput {
-                    Button(action: goBack) {
-                        Image(systemName: "chevron.backward").font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(.secondary).frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel("返回")
-                } else if model.pageID != .root {
+                if model.pageID != .root {
                     LauncherBackButton(action: goBack)
                 }
                 if model.pageID == .root { Image(systemName: "magnifyingglass").font(.system(size: 19, weight: .regular)).foregroundStyle(.secondary) }
@@ -1170,7 +1164,7 @@ struct Launcher: View {
         let alignment: Alignment = application ? .bottomLeading : .bottomTrailing
         let items = open ? filteredMenu(applicationMenu: application) : []
         let editor = application ? nil : activeCommandEditor
-        let menuHeight = editor?.height ?? menuRowsHeight(items) + 87
+        let menuHeight = editor?.height ?? LauncherActionListPanel.rowsHeight(items, limit: application ? nil : page?.actionMenuRowLimit) + 87
         return LauncherExpandingMenu(open: open,
             closedSize: CGSize(width: application ? applicationWidth : actionWidth, height: 36),
             menuSize: CGSize(width: Self.footerMenuWidth, height: menuHeight), alignment: alignment,
@@ -1388,10 +1382,6 @@ struct Launcher: View {
         activate(item)
     }
 
-    private func menuRowsHeight(_ items: [MenuAction]) -> CGFloat {
-        LauncherActionListPanel.rowsHeight(items)
-    }
-
     @ViewBuilder private func menuPanel(applicationMenu: Bool, items: [MenuAction]) -> some View {
         if !applicationMenu, let editor = activeCommandEditor {
             CommandActionEditorPanel(editor: editor, model: model, back: dismissSubmenu)
@@ -1417,7 +1407,7 @@ struct Launcher: View {
         let focus = focusToken
         let selectedID = selectedAction(in: items)?.id
         return LauncherActionListPanel(title: title, back: configuration ? dismissSubmenu : nil,
-            items: items, selectedID: selectedID,
+            items: items, rowLimit: applicationMenu ? nil : page?.actionMenuRowLimit, selectedID: selectedID,
             query: Binding(get: { actionQuery }, set: { query in
                 guard actionQuery != query else { return }
                 actionQuery = query; actionSelectionID = nil
