@@ -148,17 +148,32 @@ extension Delegate {
         }
     }
 
+    @MainActor private func extensionToast(_ toast: RaycastStoreToastState.Presentation) -> (String, ToastStyle) {
+        let style: ToastStyle
+        switch toast.style {
+        case .success: style = .success
+        case .failure: style = .failure
+        case .animated: style = .neutral
+        }
+        return ([toast.title, toast.message ?? ""].filter { !$0.isEmpty }.joined(separator: " · "), style)
+    }
+
     @MainActor private func presentMacOSExtensionEffect(_ presentation: MacOSNoViewCapabilities.Presentation) {
         switch presentation {
         case .toast(let toast):
-            let style: ToastStyle
-            switch toast.style {
-            case .success: style = .success
-            case .failure: style = .failure
-            case .animated: style = .neutral
-            }
-            let message = [toast.title, toast.message ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+            let (message, style) = extensionToast(toast)
             showLauncherFeedback(message, style: style)
+        case .liveToast(let owner, let toast, let starts):
+            if let toast {
+                guard let window, window.isVisible,
+                      starts || model.footerFeedback.extensionOwner == owner else { return }
+                let (message, style) = extensionToast(toast)
+                model.footerFeedback.show(message, style: style, in: window, extensionOwner: owner)
+            } else {
+                model.footerFeedback.endExtensionFeedback(owner, keepFinal: false)
+            }
+        case .finishLiveToast(let owner, let keepFinal):
+            model.footerFeedback.endExtensionFeedback(owner, keepFinal: keepFinal)
         case .closeWindow(let clearSearch, let behavior):
             guard MacOSNoViewCapabilities.navigationCommitted else { return }
             hideLauncher(suspendReturn: behavior == .suspended)

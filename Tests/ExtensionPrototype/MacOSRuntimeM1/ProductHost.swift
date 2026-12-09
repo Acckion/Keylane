@@ -417,7 +417,7 @@ import KeylaneCore
             id: profileID, application: .main, hostIdentifier: hostID,
             deliver: { presentation in
                 switch presentation {
-                case .diagnostics, .desktop, .launchCommand, .commandMetadata, .openPreferences, .clearSearch, .popToRoot, .closeWindow: break
+                case .liveToast, .finishLiveToast, .diagnostics, .desktop, .launchCommand, .commandMetadata, .openPreferences, .clearSearch, .popToRoot, .closeWindow: break
                 case .copy(let text): clipboardEffects.append(text)
                 case .toast(let toast): toastEffects.append(toast.title)
                 }
@@ -494,7 +494,7 @@ import KeylaneCore
             id: profileID, application: .main, hostIdentifier: hostID,
             deliver: { effect in
                 switch effect {
-                case .diagnostics, .desktop, .launchCommand, .commandMetadata, .openPreferences, .clearSearch, .popToRoot, .closeWindow: break
+                case .liveToast, .finishLiveToast, .diagnostics, .desktop, .launchCommand, .commandMetadata, .openPreferences, .clearSearch, .popToRoot, .closeWindow: break
                 case .copy(let text): copies.append(text)
                 case .toast(let toast): titles.append(toast.title)
                 }
@@ -516,7 +516,7 @@ import KeylaneCore
         var effects: [String] = []
         let deliver: MacOSNoViewCapabilities.Presenter = { effect in
                 switch effect {
-                case .diagnostics, .desktop, .launchCommand, .commandMetadata, .openPreferences, .clearSearch, .popToRoot: break
+                case .liveToast, .finishLiveToast, .diagnostics, .desktop, .launchCommand, .commandMetadata, .openPreferences, .clearSearch, .popToRoot: break
                 case .closeWindow(let clear, _): effects.append("close:" + String(clear))
                 case .copy(let text): effects.append(text)
                 case .toast(let toast): effects.append(toast.title)

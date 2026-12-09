@@ -8,6 +8,7 @@ package enum MacOSNoViewCapabilities {
     static let secretPreferences = "preferences.secrets.read"
     static let sqlite = "data.sqlite.read"
     static let toast = "feedback.toast"
+    static let liveToast = "feedback.toast.live"
     static let timers = "runtime.short-timers"
     static let clipboard = "clipboard.write"
     static let closeWindow = "navigation.close"
@@ -36,7 +37,7 @@ package enum MacOSNoViewCapabilities {
     @TaskLocal package static var displayPreferences: DisplayPreferences?
     package typealias Desktop = @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data?
     @TaskLocal package static var desktop: Desktop?
-    static let supported = navigation.union(lifecycle).union(MacOSReviewedDesktopAction.Interaction.noViewCapabilities).union([preferences, selectedPreferences, secretPreferences, toast, timers, clipboard, openPreferences, diagnostics, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
+    static let supported = navigation.union(lifecycle).union(MacOSReviewedDesktopAction.Interaction.noViewCapabilities).union([preferences, selectedPreferences, secretPreferences, toast, liveToast, timers, clipboard, openPreferences, diagnostics, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
                                              MacOSReviewedRaycastLocalStorage.capability, sqlite])
 
     struct Request: Encodable {
@@ -52,6 +53,7 @@ package enum MacOSNoViewCapabilities {
         let supportFiles: [String: Data]?
         let toast: Bool
         var shortTimers: Bool? = nil
+        var liveToast: Bool? = nil
         let clipboard: Bool
         let closeWindow: Bool
         let clearSearch: Bool
@@ -118,6 +120,8 @@ package enum MacOSNoViewCapabilities {
 
     package enum Presentation: Sendable {
         case toast(RaycastStoreToastState.Presentation)
+        case liveToast(UUID, RaycastStoreToastState.Presentation?, starts: Bool)
+        case finishLiveToast(UUID, keepFinal: Bool)
         case copy(String)
         case desktop(MacOSReviewedDesktopAction)
         case launchCommand(installationID: String, generation: UInt64, source: String, launch: MacOSReviewedCommandLifecycle.Launch)

@@ -482,7 +482,8 @@ def main():
                 cases[mode] = result.returncode == 0 and not broker.helper_pids(helper)
         for mode in ['normal', 'exception', 'digest', 'helper-digest', 'replay', 'timeout',
                      'capabilities', 'capability-denied', 'capability-error', 'capability-revoked', 'registry-capabilities',
-                     'default-async', 'default-rejection', 'default-pending']:
+                     'default-async', 'default-rejection', 'default-pending',
+                     'live-toast', 'live-toast-revoked', 'live-toast-failure']:
             started_at = time.monotonic()
             result = subprocess.run([str(host), mode, str(task)], timeout=10, capture_output=True)
             cases[mode] = result.returncode == 0 and not broker.helper_pids(helper)

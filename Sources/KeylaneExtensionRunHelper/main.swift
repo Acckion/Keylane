@@ -23,13 +23,15 @@ private func evaluate() throws -> Bool {
     if CommandLine.arguments.dropFirst() == ["--reviewed-ai-tool"] {
         return try ReviewedAITool.run()
     }
-    let framed = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-desktop"]
+    let desktopMode = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-desktop"]
+    let liveToastMode = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-feedback"]
+    let framed = desktopMode || liveToastMode
     guard CommandLine.arguments.count == 1 || framed else { return false }
     if framed {
         var cpuLimit = rlimit(rlim_cur: 5, rlim_max: 5)
         guard setrlimit(RLIMIT_CPU, &cpuLimit) == 0 else { return false }
     }
-    alarm(framed ? 46 : 6)
+    alarm(desktopMode ? 46 : 6)
 
     func readInput(limit: Int, framed: Bool) throws -> Data {
         var bytes = Data()
@@ -189,7 +191,7 @@ private func evaluate() throws -> Bool {
         }
     }
 
-    if framed {
+    if desktopMode {
         // The production host independently validates the exact command grants.
         // This transport ceiling leaves room for all reviewed families.
         guard let grants = request["desktopGrants"] as? [String], (1...32).contains(grants.count),
@@ -215,7 +217,26 @@ private func evaluate() throws -> Bool {
         api.setObject(desktop, forKeyedSubscript: "desktop" as NSString)
     }
 
-    if toast { api.setObject(enqueue("toast", 4096), forKeyedSubscript: "toast" as NSString) }
+    if liveToastMode {
+        guard toast, request["liveToast"] as? Bool == true else { return false }
+        var sequence = 0
+        let live: @convention(block) (JSValue) -> Bool = { value in
+            guard !failed, sequence < 8, value.isString, let event = value.toString(),
+                  event.utf8.count <= 4096 else { return false }
+            do {
+                sequence += 1
+                let data = try JSONSerialization.data(withJSONObject: ["id": sequence, "toast": event])
+                try FileHandle.standardOutput.write(contentsOf: data + Data([10]))
+                let ack = try readInput(limit: 16, framed: true)
+                guard ack == Data("true".utf8) else { failed = true; return false }
+                return true
+            } catch {
+                failed = true
+                return false
+            }
+        }
+        api.setObject(live, forKeyedSubscript: "toast" as NSString)
+    } else if toast { api.setObject(enqueue("toast", 4096), forKeyedSubscript: "toast" as NSString) }
     if clipboard { api.setObject(enqueue("copy", 4096), forKeyedSubscript: "copy" as NSString) }
     if let closeWindow = request["closeWindow"] {
         guard let allowed = closeWindow as? Bool else { return false }

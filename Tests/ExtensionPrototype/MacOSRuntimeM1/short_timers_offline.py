@@ -1,6 +1,7 @@
 """Exercise the compiled no-view helper with first-party synthetic source only."""
 import json
 import os
+import select
 import subprocess
 import sys
 import time
@@ -91,6 +92,70 @@ class ShortTimersTests(unittest.TestCase):
         """), revoke=True)
         self.assertEqual((status, output), (70, b""))
         self.assertLess(elapsed, 1.5)
+
+    def live(self, response, *, grant=True):
+        reader, writer = os.pipe()
+        source = command("""
+            if (keylane.desktop !== undefined) throw Error("desktop bridge exposed");
+            if (!keylane.toast('{"operation":"show","id":1,"title":"Tossing","style":"ANIMATED"}')) throw Error();
+            await new Promise(resolve => setTimeout(resolve, 40));
+            if (!keylane.toast('{"operation":"update","id":1,"title":"Heads","style":"SUCCESS"}')) throw Error();
+        """)
+        request = {"source": source, "preferences": {}, "toast": True, "clipboard": False,
+                   "shortTimers": True, "liveToast": grant}
+        try:
+            with subprocess.Popen(
+                ["/bin/bash", "-c", 'exec "$1" --reviewed-no-view-feedback 3<&"$2"', "_", HELPER, str(reader)],
+                pass_fds=(reader,), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as child:
+                def frame():
+                    self.assertTrue(select.select([child.stdout], [], [], 3)[0], "missing feedback frame")
+                    return json.loads(child.stdout.readline())
+
+                child.stdin.write(json.dumps(request).encode() + b"\n")
+                child.stdin.flush()
+                if not grant:
+                    self.assertEqual(child.wait(timeout=3), 71)
+                    self.assertEqual(child.stdout.read(), b"")
+                    return
+                first = frame()
+                self.assertEqual(first["id"], 1)
+                self.assertEqual(json.loads(first["toast"])["title"], "Tossing")
+                # The child cannot progress before the host has replied.
+                self.assertFalse(select.select([child.stdout], [], [], 0.1)[0])
+                if response == "revoke":
+                    os.close(writer)
+                    writer = -1
+                    self.assertEqual(child.wait(timeout=3), 70)
+                    self.assertEqual(child.stdout.read(), b"")
+                    return
+                child.stdin.write(response.encode() + b"\n")
+                child.stdin.flush()
+                if response == "false":
+                    self.assertEqual(child.wait(timeout=3), 71)
+                    self.assertEqual(child.stdout.read(), b"")
+                    return
+                second = frame()
+                self.assertEqual(second["id"], 2)
+                self.assertEqual(json.loads(second["toast"])["title"], "Heads")
+                child.stdin.write(b"true\n")
+                child.stdin.flush()
+                self.assertEqual(frame(), {"result": {"effects": []}})
+                self.assertEqual(child.wait(timeout=3), 0)
+        finally:
+            os.close(reader)
+            if writer >= 0:
+                os.close(writer)
+
+    def test_live_feedback_waits_for_ack_and_is_separate_from_final_effects(self):
+        self.live("true")
+
+    def test_live_feedback_requires_a_grant_and_stops_on_denial(self):
+        self.live("false", grant=False)
+        self.live("false")
+
+    def test_live_feedback_cannot_send_late_update_after_ownership_loss(self):
+        self.live("revoke")
 
 
 if __name__ == "__main__":
