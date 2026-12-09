@@ -35,7 +35,8 @@ public struct RaycastStoreBuildDependencies: Sendable {
                 optionalDependencies: source.metadata.optionalDependencies ?? [:],
                 peerDependencies: source.metadata.peerDependencies ?? [:],
                 optionalPeers: Set((source.metadata.peerDependenciesMeta ?? [:]).filter { $0.value.optional == true }.keys),
-                supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target
+                supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target,
+                omitsReviewedBase64Utils: target == .macOSArm64 && MacOSReviewedBatch19.omitsBase64ViewDependency(source)
             )
         } else {
             packages = []
@@ -47,14 +48,24 @@ public struct RaycastStoreBuildDependencies: Sendable {
         plan: RaycastStoreDependencyPlan, dependencies: [String: String],
         optionalDependencies: [String: String] = [:], peerDependencies: [String: String] = [:],
         optionalPeers: Set<String> = [],
-        supportedRuntimeAPIVersions: Set<String>, target: Target = .linuxArm64
+        supportedRuntimeAPIVersions: Set<String>, target: Target = .linuxArm64,
+        omitsReviewedBase64Utils: Bool = false
     ) throws {
         guard RaycastStoreDependencyPlan.matchesRuntimeDeclarations(plan.rootEdges, dependencies: dependencies,
             optional: optionalDependencies, peers: peerDependencies, optionalPeers: optionalPeers) else {
             throw Failure.rootLockMismatch
         }
         let indexed = Dictionary(uniqueKeysWithValues: plan.nodes.map { ($0.path, $0) })
-        var queue = Array(plan.rootEdges.filter { $0.kind != .development }.reversed())
+        let rootEdges = plan.rootEdges.filter { $0.kind != .development }
+        var queue = Array(rootEdges.reversed())
+        if omitsReviewedBase64Utils {
+            guard let edge = rootEdges.first(where: { $0.name == "@raycast/utils" && $0.kind == .production }),
+                  let path = edge.targetPath, path == "node_modules/@raycast/utils",
+                  let node = indexed[path], node.name == edge.name, node.version == "2.2.2",
+                  Version.satisfies(node.version, requirement: edge.requestedVersion)
+            else { throw Failure.rootLockMismatch }
+            queue.removeAll { $0.name == edge.name && $0.kind == .production && $0.targetPath == path }
+        }
         var selected = Set<String>(), apiVersion: String?
         while let edge = queue.popLast() {
             let soft = edge.kind == .optional || edge.optionalPeer

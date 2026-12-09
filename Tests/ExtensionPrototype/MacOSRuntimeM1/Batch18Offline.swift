@@ -38,7 +38,17 @@ import Foundation
         let manifest = try MacOSReviewedRaycastCommand.manifest(data: manifestData, files: Set(project.files.map(\.path)),
             source: source, apiVersion: project.runtimeAPIVersion)
         let grants = Dictionary(uniqueKeysWithValues: MacOSReviewedRaycastCommand.commands(for: source).map { ($0.commandID, $0.capabilities) })
-        let expected = slug == MacOSReviewedBatch18.dice ? Set(["toss-coin", "throw-dice"]) : ["generate"]
+        let expected: Set<String>
+        switch slug {
+        case MacOSReviewedBatch18.dice: expected = ["toss-coin", "throw-dice"]
+        case MacOSReviewedBatch19.base64:
+            expected = ["encode", "decode"]
+            precondition(staging.archives.map(\.name) == ["js-base64"])
+            let unprojected = try RaycastStoreBuildDependencies(plan: .init(lockJSON: files["package-lock.json"]!),
+                dependencies: package.metadata.dependencies ?? [:], supportedRuntimeAPIVersions: versions, target: .macOSArm64)
+            precondition(unprojected.packages.contains { $0.name == "@raycast/utils" })
+        default: expected = ["generate"]
+        }
         precondition(Set(manifest.commands.map(\.name)) == expected)
         precondition(manifest.commands.allSatisfy { MacOSExtensionRunAdmission.supports(command: $0, manifest: manifest, capabilities: grants[$0.id] ?? []) })
         precondition(RaycastStorePresentationState.catalogAdmission(source: source, supportsMacOS: true) ==

@@ -94,7 +94,8 @@ package enum MacOSReviewedRaycastViewAdapter {
         }.map(\.entry))
         let generated = try MacOSReviewedIdentifierGeneration.buildFiles(files, entries: entries, source: project.source)
         let projected = try MacOSReviewedUnixTimestamp.buildFiles(generated, entries: entries, source: project.source)
-        return try plan(files: MacOSReviewedStoreTool.wrap(projected, entries: toolEntries, source: project.source),
+        let clipboard = try MacOSReviewedBatch19.buildFiles(projected, entries: entries, source: project.source)
+        return try plan(files: MacOSReviewedStoreTool.wrap(clipboard, entries: toolEntries, source: project.source),
                         entries: entries, wrapped: views, perEntryAdapter: true)
     }
 

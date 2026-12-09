@@ -134,7 +134,7 @@ package enum MacOSReviewedRaycastCommand {
               revision: MacOSReviewedIdentifierGeneration.revision,
               apiVersion: "1.93.2", commandID: MacOSReviewedIdentifierHistory.commandID,
               argument: nil, capabilities: ["view.render", "clipboard.write", "storage.request"])
-    ] + MacOSReviewedUnixTimestamp.entries + MacOSReviewedBatch18.entries
+    ] + MacOSReviewedUnixTimestamp.entries + MacOSReviewedBatch18.entries + MacOSReviewedBatch19.entries
 
     package static let slug = entries[0].slug
     package static let revision = entries[0].revision
@@ -182,6 +182,9 @@ package enum MacOSReviewedRaycastCommand {
         }
         if [MacOSReviewedBatch18.dice, MacOSReviewedBatch18.dates].contains(entry.slug) {
             return try MacOSReviewedBatch18.snapshot(for: source)
+        }
+        if entry.slug == MacOSReviewedBatch19.base64 {
+            return try MacOSReviewedBatch19.snapshot(for: source)
         }
         if entry.slug == "chmod-lookup" {
             let treeSHA = "b45a3a24b561b598a389a5b655fad6336526789a"
@@ -485,6 +488,12 @@ package enum MacOSReviewedRaycastCommand {
         }
         let reviewedNames = Set(reviewedIDs.compactMap { $0.split(separator: "/").last.map(String.init) })
         object["commands"] = commands.filter { ($0["name"] as? String).map(reviewedNames.contains) == true }
+        if entry.slug == MacOSReviewedBatch19.base64 {
+            guard try MacOSReviewedBatch19.snapshot(for: source).files.first(where: { $0.path == "package.json" })?.verifies(data) == true
+            else { throw RaycastStoreArtifactSeal.Failure.integrity }
+            // Only the excluded interactive view uses this preference.
+            preferences.removeAll { $0["name"] as? String == "defaultAction" }
+        }
         if entry.slug == "uuid-generator" {
             for index in preferences.indices where preferences[index]["name"] as? String == "defaultAction" {
                 let options = preferences[index]["data"] as? [[String: Any]]
