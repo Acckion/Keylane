@@ -4,6 +4,9 @@ import Foundation
 /// Inert, versioned build data. Source acquisition/SRI belongs to the Store
 /// source verifier; a build digest is never an installation or execution grant.
 public enum MacOSExtensionBuild {
+    package static let reactViewRuntimeModule = "node_modules/@keylane/reviewed-view/index.cjs"
+    package static let viewAPIAdapterPath = "node_modules/@keylane/view-api/index.js"
+    package static let viewUtilsAdapterPath = "node_modules/@keylane/view-utils/index.js"
     public enum Failure: Error, Equatable {
         case recipe, path, collision, limit, project, lifecycle, nativeContent
         case busy, stale, response, integrity, toolchainChanged
@@ -43,8 +46,13 @@ public enum MacOSExtensionBuild {
     public struct Plan: Codable, Sendable {
         public let files: [File]
         public let entries: [String]
+        package let viewEntries: [String]?
 
         public init(files: [File], entries: [String]) throws {
+            try self.init(files: files, entries: entries, viewEntries: nil)
+        }
+
+        init(files: [File], entries: [String], viewEntries: [String]?) throws {
             guard (1...4096).contains(files.count), (1...256).contains(entries.count) else { throw Failure.limit }
             var seen = Set<String>(), directories: [String: String] = [:], total = 0
             for file in files {
@@ -75,12 +83,19 @@ public enum MacOSExtensionBuild {
             guard exact.contains("package.json"), Set(entries).count == entries.count,
                   entries.allSatisfy({ safePath($0) && $0.hasPrefix("src/") && exact.contains($0)
                       && ["js", "jsx", "ts", "tsx"].contains(($0 as NSString).pathExtension) }) else { throw Failure.project }
+            if let viewEntries {
+                guard !viewEntries.isEmpty, Set(viewEntries).count == viewEntries.count,
+                      Set(viewEntries).isSubset(of: Set(entries)),
+                      exact.isSuperset(of: [viewAPIAdapterPath, viewUtilsAdapterPath, reactViewRuntimeModule]) else { throw Failure.project }
+            }
             self.files = files.sorted { $0.path < $1.path }; self.entries = entries.sorted()
+            self.viewEntries = viewEntries?.sorted()
         }
 
         public init(from decoder: Decoder) throws {
             let value = try decoder.container(keyedBy: CodingKeys.self)
-            try self.init(files: value.decode([File].self, forKey: .files), entries: value.decode([String].self, forKey: .entries))
+            try self.init(files: value.decode([File].self, forKey: .files), entries: value.decode([String].self, forKey: .entries),
+                          viewEntries: value.decodeIfPresent([String].self, forKey: .viewEntries))
         }
 
         public var digest: String { get throws { hash(try MacOSExtensionBuild.encode(self)) } }

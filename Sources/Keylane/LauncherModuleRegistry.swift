@@ -26,11 +26,15 @@ struct LauncherAction: Identifiable {
     struct Submenu {
         let title: String
         let items: [LauncherAction]
+        var search: ((String) -> Void)? = nil
         var commandEditor: CommandActionEditor? = nil
     }
 
     struct ArgumentForm {
         let title: String
+        var singleValueLabel: String? = nil
+        var allowsEmptyValue = false
+        var argumentHint: String? = nil
         let submit: ([String]) -> Void
     }
 
@@ -164,9 +168,15 @@ struct LauncherPage {
     var updates: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher()
     enum HeaderInput {
         case searchField
+        case backOnly
         case custom(() -> AnyView)
         case none
     }
+    struct SearchInput {
+        var text: Binding<String>
+        var placeholder: String
+    }
+    var searchInput: (() -> SearchInput?)?
     var headerInput: HeaderInput = .searchField
     var enter: ((String) -> String?)?
     var entryDraft: (() -> String)?
@@ -174,9 +184,11 @@ struct LauncherPage {
     var resume: (() -> Void)?
     var moveHorizontal: ((Int) -> Void)?
     var navigateWhileTyping = false
+    var typeFilterVisible: (() -> Bool)?
     var typeFilterWidth: CGFloat?
     var typeFilter: ((Binding<Bool>) -> AnyView)?
     var badgeTitle: (() -> String)?
+    var badgeArtwork: (() -> NSImage?)?
     var badgeActions: (() -> [LauncherAction])?
     var releasePreview: (() -> Void)?
     var actionShortcutsEnabled = false
@@ -282,11 +294,13 @@ struct LauncherModule {
 
         let declaration: LauncherCommandDeclaration
         var detail: (() -> String)?
+        var metadataSubtitle: (() -> String?)?
         var settingsEnabled: Binding<Bool>?
         var available: () -> Bool = { true }
         var permission: PermissionFeature?
         var acceptsFallbackQuery = false
         var fallbackAvailable: () -> Bool = { true }
+        var fallbackExecute: ((String) -> Bool)?
         var isAICommand = false
         var isInternal = false
         var aiExecute: ((LauncherCommandOrigin, AIActionSource?) -> Void)?
@@ -1129,8 +1143,10 @@ final class LauncherModuleRegistry {
             let item = command.declaration
             guard !command.isInternal, input.namespace?.contains(item.id) != false,
                   isCommandEnabled(owned), available(command.permission) else { continue }
-            visit(Entry(id: item.id.rawValue, commandID: item.id, name: item.title,
-                        detail: command.detail?() ?? item.detail, symbol: item.symbol, aliases: item.keywords), owned.module)
+            var entry = Entry(id: item.id.rawValue, commandID: item.id, name: item.title,
+                              detail: command.detail?() ?? item.detail, symbol: item.symbol, aliases: item.keywords)
+            entry.subtitle = command.metadataSubtitle?()
+            visit(entry, owned.module)
         }
         for owned in providers {
             let provider = owned.value
@@ -1157,6 +1173,7 @@ final class LauncherModuleRegistry {
     private func fallbackCommandAvailable(_ command: Owned<LauncherModule.Command>) -> Bool {
         guard command.value.acceptsFallbackQuery, command.value.fallbackAvailable(), isCommandEnabled(command),
               command.value.permission?.available != false else { return false }
+        if command.value.fallbackExecute != nil { return true }
         if let arguments = command.value.arguments { return arguments.count.contains(1) }
         guard case .page(let page) = command.value.declaration.destination else { return false }
         return self.page(page) != nil
@@ -1185,6 +1202,7 @@ final class LauncherModuleRegistry {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if let command = byID[id] {
             guard fallbackCommandAvailable(command) else { return false }
+            if let execute = command.value.fallbackExecute { return execute(query) }
             return invoke(id, origin: .search, arguments: command.value.arguments == nil ? [] : [query], navigate: navigate)
         }
         guard let owned = provider(owning: id), isCommandEnabled(id, in: owned.module),

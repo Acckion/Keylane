@@ -63,6 +63,15 @@ final class FilePreview: NSObject, QLPreviewPanelDataSource {
         checkVisibility(of: panel)
     }
 
+    func toggle(_ url: URL, owner: FilePresentationOwner) {
+        if self.owner == owner, urls == [url], panel?.isVisible == true { dismiss() }
+        else { show(url, owner: owner) }
+    }
+
+    func isVisible(owner: FilePresentationOwner) -> Bool {
+        self.owner == owner && panel?.isVisible == true && owns(panel)
+    }
+
     func dismiss(owner: FilePresentationOwner) {
         if self.owner == owner { dismiss() }
     }

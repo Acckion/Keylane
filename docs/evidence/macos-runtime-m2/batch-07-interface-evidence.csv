@@ -1,0 +1,10 @@
+interface,status,verification,boundary
+MenuBarExtra,受限接入,view-production-b07-menu;view-production-b07-countdown,加载、缓存和短期会话；安装版计时、能耗待验
+MenuBarExtra.Item,受限接入,view-production-b07-menu;view-production-b07-invalid;view-production-b07-countdown;view-production-b07-alternate;view-production-b07-right-click,原生视图捕获左右键并绑定快照；支持 Option 备用项；安装版实机待验
+MenuBarExtra.Section,受限接入,view-production-b07-menu,组内排序和原生标题；安装版样式待验
+MenuBarExtra.Separator,受限接入,view-production-b07-menu,有界树内分隔线；安装版样式待验
+MenuBarExtra.Submenu,受限接入,view-production-b07-menu,有限层级与回调；动态跟踪式菜单未接
+environment.launchContext,受限接入,view-production-b07-menu;batch-07-no-view-forward,JSON 对象，非 Buffer 或带原型对象
+environment.launchType,受限接入,view-production-b07-background;batch-07-no-view-background,前台/后台；真实调度仍待验
+launchCommand,受限接入,batch-07-no-view-forward;batch-07-no-view-denied;MacOSReviewedCommandLifecycleTests,只转发同一安装，应用跨入口实测待验
+updateCommandMetadata,受限接入,batch-07-no-view-background;view-production-b07-countdown,进程内副标题，未持久化

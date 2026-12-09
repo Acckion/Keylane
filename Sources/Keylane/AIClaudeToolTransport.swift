@@ -51,6 +51,7 @@ enum AIClaudeToolTransport {
                             do {
                                 let reply = try await control(request, tools: tools, progress: progress)
                                 try Task.checkCancellation()
+                                try await tools.validateCurrent()
                                 try process.send(["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": reply]])
                             } catch is CancellationError { }
                             catch { process.stop(error: error) }
@@ -94,6 +95,7 @@ enum AIClaudeToolTransport {
         case "initialize": response["result"] = ["protocolVersion": "2024-11-05", "capabilities": ["tools": [:]], "serverInfo": ["name": "keylane", "version": "1"]]
         case "notifications/initialized": response["result"] = [:]
         case "tools/list":
+            try await tools.validateAdvertisement()
             response["result"] = ["tools": try tools.catalog.definitions.map {
                 ["name": $0.name, "description": $0.description, "inputSchema": try AIToolWire.object($0.inputSchema)]
             }]

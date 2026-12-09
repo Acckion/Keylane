@@ -437,6 +437,7 @@ struct Launcher: View {
         }
         .keylaneTheme(backgroundOpacity: 0)
         .preferredColorScheme(model.colorScheme)
+        .environment(\.launcherScrollTopRequest, model.launcherScrollTopRequest)
     }
 
     private var observedSurface: some View {
@@ -496,6 +497,15 @@ struct Launcher: View {
             updatePresentation(visible: false)
         }
         .onExitCommand { if !SearchField.isComposing { escape() } }
+        .onReceive(model.extensionStore.commandForms) { form in
+            closeMenus()
+            argumentText = ""
+            argumentTarget = .init(title: form.title, singleValueLabel: form.singleValueLabel,
+                           allowsEmptyValue: form.allowsEmptyValue, argumentHint: form.argumentHint) { values in
+                dismissArgumentEditor()
+                form.submit(values)
+            }
+        }
         .onReceive(model.launcherPageSwipes, perform: handlePageSwipe)
         .onReceive(model.activePageUpdates) { _ in
             if launcherVisible { pageRevision &+= 1 }
@@ -512,6 +522,10 @@ struct Launcher: View {
         .onReceive(NotificationCenter.default.publisher(for: .launcherShown)) { _ in
             if launcherVisible && presentation.page == model.pageID { closeMenus() }
             updatePresentation(visible: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .launcherClearSavedSearch)) { _ in
+            mainSearchQuery = ""
+            mainSearchSelection = .init()
         }
         .onReceive(NotificationCenter.default.publisher(for: .launcherResetSearch)) { _ in
             pageHistory = .init()
@@ -837,7 +851,7 @@ struct Launcher: View {
         model.goBackInLauncher()
     }
 
-    private var showsTypeFilter: Bool { showsFileResults || page?.typeFilter != nil }
+    private var showsTypeFilter: Bool { showsFileResults || (page?.typeFilter != nil && page?.typeFilterVisible?() != false) }
 
     private func launcherSearchBar(compactSurface: Bool) -> some View {
         let split = compactSurface && model.isCompact
@@ -860,15 +874,22 @@ struct Launcher: View {
                 RootScriptArgumentBar(script: script, controller: model.scripts, submit: run)
                     .id(script.id)
             } else {
-                if model.pageID != .root {
+                if case .backOnly = page?.headerInput {
+                    Button(action: goBack) {
+                        Image(systemName: "chevron.backward").font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.secondary).frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("返回")
+                } else if model.pageID != .root {
                     LauncherBackButton(action: goBack)
                 }
                 if model.pageID == .root { Image(systemName: "magnifyingglass").font(.system(size: 19, weight: .regular)).foregroundStyle(.secondary) }
-                switch showsReadingDetail ? .none : (page?.headerInput ?? .searchField) {
+                let searchInput = page?.searchInput?()
+                switch showsReadingDetail ? .none : (searchInput != nil ? .searchField : (page?.headerInput ?? .searchField)) {
                 case let .custom(display):
                     display().frame(maxWidth: .infinity, alignment: .leading)
                 case .searchField:
-                    SearchField(text: Binding(get: { model.query }, set: { model.query = $0 }), placeholder: model.pageID == .root ? "搜索应用、文件和命令…" : moduleTitle, focusToken: focusToken, wantsFocus: !actions && !appMenu && !filterOpen && inlineEmojiTarget == nil, navigation: model.navigation, submit: { run() }, move: moveSelection, escape: escape,
+                    SearchField(text: searchInput?.text ?? Binding(get: { model.query }, set: { model.query = $0 }), placeholder: searchInput?.placeholder ?? (model.pageID == .root ? "搜索应用、文件和命令…" : moduleTitle), focusToken: focusToken, wantsFocus: !actions && !appMenu && !filterOpen && inlineEmojiTarget == nil, navigation: model.navigation, submit: { run() }, move: moveSelection, escape: escape,
                                 back: page?.moveHorizontal.map { move in { move(-1) } },
                                 forward: page?.moveHorizontal.map { move in { move(1) } },
                                 navigateWhileTyping: page?.navigateWhileTyping ?? false,
@@ -877,7 +898,7 @@ struct Launcher: View {
                                 tab: model.pageID == .root ? openQuickAI : nil,
                                 selectionRequest: model.pageID == .root ? rootQuerySelection : nil)
                         .frame(height: 30)
-                case .none:
+                case .none, .backOnly:
                     Spacer(minLength: 0)
                 }
                 if model.pageID == .root, model.aiInteraction.showsRootHint, quickAIEntryEnabled {
@@ -943,7 +964,7 @@ struct Launcher: View {
                 }
                 ResultTypeFilter(selection: $fileType, options: ResultFilterOption.files, open: filterBinding, navigation: model.navigation)
             }
-        } else if let filter = page?.typeFilter { filter(filterBinding) }
+        } else if showsTypeFilter, let filter = page?.typeFilter { filter(filterBinding) }
     }
     @ViewBuilder private func rootCommandList(_ results: [Entry], selectedIndex: Int?, previewQuery: String?) -> some View {
         let list = commandList(results, selectedIndex: selectedIndex, previewQuery: previewQuery)
@@ -1170,7 +1191,7 @@ struct Launcher: View {
             } else if application && secondary {
                 NativeHoverButton(title: "打开\(menuTitle)", action: { toggleMenu(application: true) }) {
                     SecondaryPageBadge(title: badgeTitle, symbol: badgeSymbol,
-                                       artwork: model.launcherModules?.module(forPage: model.pageID).flatMap(ModuleArtwork.module))
+                                       artwork: page?.badgeArtwork?() ?? model.launcherModules?.module(forPage: model.pageID).flatMap(ModuleArtwork.module))
                 }.frame(width: applicationWidth, height: 36)
             } else if application {
                 NativeHoverButton(title: "Keylane 菜单", action: { toggleMenu(application: true) }) {
@@ -1342,6 +1363,7 @@ struct Launcher: View {
         } else {
             items = root
         }
+        if !applicationMenu, currentSubmenu(root: root)?.search != nil { return items }
         return items.filter {
             actionQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(actionQuery)
                 || $0.value?.localizedCaseInsensitiveContains(actionQuery) == true
@@ -1399,6 +1421,9 @@ struct Launcher: View {
             query: Binding(get: { actionQuery }, set: { query in
                 guard actionQuery != query else { return }
                 actionQuery = query; actionSelectionID = nil
+                if !applicationMenu {
+                    currentSubmenu(root: rootMenuItems(applicationMenu: false))?.search?(query)
+                }
             }), focusToken: focusToken, wantsFocus: actions || appMenu, navigation: model.navigation,
             activate: { activateMenuItem($0, applicationMenu: applicationMenu, focus: focus) },
             highlight: { if focus == focusToken { actionSelectionID = $0 } },
@@ -1449,7 +1474,7 @@ struct Launcher: View {
 
     private var primaryActionEnabled: Bool {
         guard presentation.page == model.pageID else { return false }
-        if argumentTarget != nil { return true }
+        if let target = argumentTarget { return target.singleValueLabel == nil || target.allowsEmptyValue || !argumentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if rootScriptArguments != nil { return true }
         if let snapshot = pageActionSnapshot { return snapshot.primary.enabled }
         if model.pageID == .root || showsFileResults {
@@ -1460,7 +1485,7 @@ struct Launcher: View {
     }
 
     private func primaryTitle(for presentedRow: Entry?) -> String {
-        if argumentTarget != nil { return "启动新实例" }
+        if let target = argumentTarget { return target.singleValueLabel == nil ? "启动新实例" : "运行" }
         if rootScriptArguments != nil { return "运行脚本" }
         if let snapshot = pageActionSnapshot { return snapshot.footerTitle ?? snapshot.primary.title }
         if let title = page?.primaryTitle?() { return title }
@@ -1490,15 +1515,15 @@ struct Launcher: View {
         }) {
             Text(target.title).foregroundStyle(.secondary)
         } fields: {
-            LauncherCreationField("启动参数", detail: "参数是否生效取决于目标应用；不会通过 Shell 执行。") {
+            LauncherCreationField(target.singleValueLabel ?? "启动参数", detail: target.singleValueLabel == nil ? "参数是否生效取决于目标应用；不会通过 Shell 执行。" : nil) {
                 VStack(alignment: .leading, spacing: 8) {
                     LauncherCreationControl(focused: argumentsFocused) {
-                        TextField("例如：--profile \"Work Profile\"", text: $argumentText)
+                        TextField(target.singleValueLabel ?? target.argumentHint ?? "例如：--profile \"Work Profile\"", text: $argumentText)
                             .textFieldStyle(.plain)
                             .focused($argumentsFocused)
                             .onSubmit { run() }
                     }
-                    if let arguments = try? ArgumentParser.parse(argumentText), !arguments.isEmpty {
+                    if target.singleValueLabel == nil, let arguments = try? ArgumentParser.parse(argumentText), !arguments.isEmpty {
                         Text(arguments.enumerated().map { "[\($0.offset)] \($0.element)" }.joined(separator: "\n"))
                             .font(.system(.body, design: .monospaced))
                             .textSelection(.enabled)
@@ -1558,6 +1583,11 @@ struct Launcher: View {
             return
         }
         if let target = argumentTarget {
+            if target.singleValueLabel != nil {
+                let value = argumentText.trimmingCharacters(in: .whitespacesAndNewlines)
+                target.submit(value.isEmpty ? [] : [value])
+                return
+            }
             do { target.submit(try ArgumentParser.parse(argumentText)) }
             catch { model.error = "参数引号或转义未完成。" }
             return
@@ -1571,6 +1601,18 @@ struct Launcher: View {
     private func performRootEntry(_ row: Entry) {
         if row.id == CalculatorLauncherModule.resultID.rawValue, row.detail == CalculatorLauncherModule.colorDetail {
             toggleMenu(application: false)
+        } else if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: row.commandID.rawValue), let label = reviewed.argumentLabel {
+            argumentText = ""
+            argumentTarget = .init(title: row.name, singleValueLabel: reviewed.argumentNames.count > 1 ? nil
+                                   : label,
+                                   allowsEmptyValue: reviewed.argumentIsOptional,
+                                   argumentHint: reviewed.argumentNames.count > 1
+                                       ? (reviewed.argumentNames.last == "numberOfUUIDsToGenerate" ? label + " 数量（可选，用空格分隔）" : "后缀 UUID（用空格分隔）") : nil) { arguments in
+                if model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: arguments) {
+                    dismissArgumentEditor()
+                    focusToken += 1
+                }
+            }
         } else {
             model.perform(row)
         }

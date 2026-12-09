@@ -5,7 +5,8 @@ enum AIPublicWebTool {
     static func registration(read: @escaping @Sendable (AIPublicWebPage) async throws -> String = { try await $0.read() }) -> AIToolRegistration {
         var tool = AIToolRegistration(
             definition: AIPublicWebPage.definition, requiresConfirmation: true,
-            impact: .init([.publicRead, .modelDisclosure]), prepare: { input, recipient in
+            impact: .init([.publicRead, .modelDisclosure]), prepare: { call, recipient in
+                let input = call.arguments
                 guard let recipient, !recipient.destination.isEmpty, !recipient.model.isEmpty else {
                     throw AIToolContractError.unavailable
                 }
