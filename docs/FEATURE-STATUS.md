@@ -47,9 +47,9 @@
 | APP-01 | 应用发现、拼音搜索、收藏及刷新 | 部分实现 | 新安装更新及共享实时监听修复待合并；外置/网络卷、扫描深度和失效路径继续验收 | [应用生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/applications) |
 | APP-02 | 应用正常退出、卸载与残留预览 | 部分实现 | 应用差异、拒绝权限及残留范围逐项验收 | [卸载](UNINSTALL-PREVIEW.md) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
-| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；按卷启动恢复已合入 #247，短词查询提速已合入 #285，遮挡时延后刷新文件结果已合入 #286；动态元数据调度待合并；浅层增量写入去重、回放压缩、空历史扩窗和检查点归属修复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[增量写入](INDEX-INCREMENTAL-WRITES.md)、[启动恢复](FILE-INDEX-RESTART.md)、[Raycast](https://manual.raycast.com/file-search) |
+| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | Spotlight 正文查询与移除自动补录待合并，隔离回归已通过，安装版待复验；搜索范围、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；按卷启动恢复已合入 #247，短词查询提速已合入 #285，遮挡时延后刷新文件结果已合入 #286；动态元数据调度待合并；浅层增量写入去重、回放压缩、空历史扩窗和检查点归属修复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[增量写入](INDEX-INCREMENTAL-WRITES.md)、[启动恢复](FILE-INDEX-RESTART.md)、[Raycast](https://manual.raycast.com/file-search) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 无待退出应用时不再定时唤醒（待合并，AppKit 夹具）；各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
-| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 搜索范围、内容索引、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复和正文队列拆分已合入，查询调度待合并，安装版长期能耗待复验 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/file-search) |
+| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | Spotlight 正文查询与移除自动补录待合并，隔离回归已通过，安装版待复验；搜索范围、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复和正文队列拆分已合入，查询调度待合并，安装版长期能耗待复验 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/file-search) |
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
 | FILE-02-a | 文件列表拖出复制（文件搜索、剪贴板、下载） | 已实现，待合并 | 原生手势和临时文件隔离验证；安装版拖到 Finder 待验收 | [实现与验证](LIST-FILE-DRAG.md) |
 | CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | OCR 候选查询优化待合并；真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
@@ -732,3 +732,5 @@
 维护记录：2026-12-09，EXT-01-a／EXT-03／EXT-07，PR #261 同步 dev b4e893f0。补入[非 OAuth 接口状态快照](MACOS-RAYCAST-API-STATUS.md)，逐项核对 1,007 个唯一接口与原批次清单一致。商店按固定修订和命令审核，6 个扩展共 21 条普通命令，Duck Facts 另有 1 个 AI 工具。14b3ca17 使用更新后的 Apple Development 签名完成本地安装与启动复核，前述 163 未再出现。此结果不涵盖后续合并版本的装机与完整交互验收。
 
 维护记录：2026-12-06，FOCUS-02：专注过滤器合并重叠查询、限制普通激活兜底，并跳过未改变的联动状态保存。合成启动与 40 次激活由 41 次查询降为 1 次；真实高读峰值栈主要是按卷索引恢复，不归入本修复。待合并与安装复验。
+
+维护记录：2026-12-09，FILE-01（`e7d716ab`，待合并）。文件搜索默认使用 Keylane 文件名索引与 Spotlight 正文查询。新配置和重置默认开启内容搜索，已保存的关闭选择保持不变。仅查询已授权范围，正文命中须通过本地索引归属、忽略规则和可读性校验。系统索引未覆盖或尚未更新时可能缺少正文结果。包括 .noindex 在内，文件名扫描和实时更新均不再提取或补录正文。正文开关只影响查询，不触发文件名重建。保留底层提取与存储接口供后续图片与 PDF 使用。沿用体验版独立库，保留旧全文库供回退。 Swift 测试 841 项，跳过 8 项，零失败。10 组隔离集成测试覆盖真实 FSEvents、按卷恢复和模拟 Spotlight 命中。最终版本未安装验证，系统收录延迟和日用磁盘变化待测。
