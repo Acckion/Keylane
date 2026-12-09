@@ -1462,3 +1462,36 @@ do {
     precondition(registry.settingsCatalog.pages.isEmpty && registry.shortcutCommandGroups.isEmpty)
 }
 print("PASS Store settings and command directory across disable, enable and uninstall")
+
+do {
+    let install = LauncherAction(id: "store-install", title: "安装扩展", icon: "arrow.down.circle")
+    let unopened = ExtensionStoreMenu.directoryOperations([install], installed: false, artwork: nil)
+    precondition(unopened.map(\.id) == ["store-install"] && unopened[0].displayedKeys == ["⌘", "↩"])
+    let blocked = ExtensionStoreMenu.directoryOperations([], installed: false, artwork: nil)
+    precondition(blocked.count == 1 && !blocked[0].invoke())
+    let run = LauncherAction(id: "store-run-demo", title: "Demo", icon: "play", enabled: false)
+    let settings = LauncherAction(id: "store-settings", title: "配置扩展", icon: "gearshape")
+    let uninstall = LauncherAction(id: "store-uninstall", title: "卸载扩展", icon: "trash", destructive: true)
+    let installed = ExtensionStoreMenu.directoryOperations([run, settings, uninstall], installed: true, artwork: nil)
+    precondition(installed.map(\.id) == ["store-commands", "store-settings", "store-uninstall"])
+    precondition(installed[0].displayedKeys == ["⌘", "↩"] && installed[2].destructive)
+    precondition(installed[0].submenu?.items.first?.enabled == false)
+    precondition(ExtensionStoreMenu.directoryOperations([settings], installed: true, artwork: nil).map(\.id) == ["store-settings"])
+    let revision = String(repeating: "a", count: 40)
+    let source = try RaycastStoreSource(slug: "example", catalog: .init(revision: revision, slugs: ["example"]))
+    let url = URL(string: "https://www.raycast.com/fixture/example")!
+    let web = ExtensionStoreMenu.webActions(source: source, storeURL: url)
+    precondition(web.map(\.id) == ["source", "copy-url", "developer", "readme", "code", "fork", "bug", "feature"])
+    precondition(web.map(\.group) == [1, 1, 1, 1, 1, 1, 2, 2])
+    precondition(web.map { $0.displayedKeys.joined() } == ["⌘O", "⌥⌘C", "⌥⇧⌘O", "⌥⇧⌘R", "⇧⌘O", "", "⌥⌘B", "⌥⌘F"])
+    let links = StoreLinks(source: source, storeURL: url)
+    precondition(links.readme.path == "/raycast/extensions/blob/\(revision)/extensions/example/README.md")
+    precondition(links.code.path == "/raycast/extensions/tree/\(revision)/extensions/example")
+    for feature in [true, false] {
+        let query = URLComponents(url: links.issue(feature: feature)!, resolvingAgainstBaseURL: false)!.queryItems!
+        precondition(query.contains(.init(name: "extension-url", value: url.absoluteString)))
+        precondition(query.contains(.init(name: "template", value: feature ? "extension_feature_request.yml" : "extension_bug_report.yml")))
+    }
+    precondition(ExtensionStoreMenu.webActions(source: nil, storeURL: nil).allSatisfy { !$0.enabled })
+}
+print("PASS Store menu groups, shortcuts, disabled commands, Tool-only installs and pinned destinations")
