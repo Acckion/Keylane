@@ -110,7 +110,8 @@ package final class MacOSExtensionRunAdmission: Sendable {
                     }
                     if command.mode == .view, capabilities.contains(MacOSNoViewCapabilities.preferences),
                        (MacOSReviewedUnixTimestamp.permitsPreference($0, commandID: command.id) ||
-                        MacOSReviewedBatch18.permitsPreference($0, commandID: command.id)) {
+                        MacOSReviewedBatch18.permitsPreference($0, commandID: command.id) ||
+                        MacOSReviewedJSONFormat.permitsPreference($0, commandID: command.id)) {
                         return true
                     }
                     return command.mode == .menuBar && capabilities.contains(MacOSNoViewCapabilities.preferences)

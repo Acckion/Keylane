@@ -12,8 +12,9 @@ package enum MacOSReviewedStoreUpdates {
         if source.slug == MacOSReviewedJSONFormat.slug, source.revision == MacOSReviewedJSONFormat.revision {
             let form = MacOSReviewedJSONFormat.entry.commandID
             let clipboard = MacOSReviewedJSONFormat.clipboard.commandID
-            guard installed == [form] || installed == [form, clipboard] else { return [] }
-            return [clipboard, MacOSReviewedJSONFormat.selection.commandID].filter { !installed.contains($0) }
+            let selection = MacOSReviewedJSONFormat.selection.commandID
+            guard installed == [form] || installed == [form, clipboard] || installed == [form, clipboard, selection] else { return [] }
+            return [clipboard, selection, MacOSReviewedJSONFormat.lines.commandID].filter { !installed.contains($0) }
         }
         return []
     }
