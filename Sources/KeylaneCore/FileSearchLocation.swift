@@ -114,7 +114,7 @@ public struct FileSearchLocation {
         let path = Self.normalizedPath(path)
         guard let scope = roots.first(where: { Self.contains(path, in: $0.configured) || Self.contains(path, in: $0.resolved) }) else { return false }
         let root = Self.contains(path, in: scope.configured) ? scope.configured : scope.resolved
-        return (try? check(URL(fileURLWithPath: path), directory: directory, root: root)) != nil
+        return (try? check(URL(fileURLWithPath: path, isDirectory: directory), directory: directory, root: root)) != nil
     }
 
     /// Deferred content is tied to its exact owner, not any overlapping

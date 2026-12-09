@@ -32,8 +32,13 @@ enum UtilityActions {
 }
 
 final class SystemShortcutsController: ObservableObject {
+    enum FolderLayout: Equatable {
+        case awaitingFirstResult
+        case settled([SystemShortcutFolder]?)
+    }
+
     @Published private(set) var entries: [SystemShortcut] = []
-    @Published private(set) var folders: [SystemShortcutFolder]?
+    @Published private(set) var folderLayout: FolderLayout = .awaitingFirstResult
     private(set) var duplicateTitles: Set<String> = []
     @Published private(set) var loading = false
     @Published private(set) var runningID: String?
@@ -55,6 +60,8 @@ final class SystemShortcutsController: ObservableObject {
     private var iconRequest: DispatchWorkItem?
     private var catalogRequest: ExtensionProcessRequest?
     private var folderRequest: ExtensionProcessRequest?
+    private var folderTimeoutWork: DispatchWorkItem?
+    private let folderRefreshTimeout: TimeInterval
     private var runRequest: ExtensionProcessRequest?
     private var active: Bool
     private var lastRefresh = Date.distantPast
@@ -63,8 +70,9 @@ final class SystemShortcutsController: ObservableObject {
     @Published private(set) var executionMessage = ""
 
     init(loadsIcons: Bool = true, active: Bool = true,
-         executable: URL = URL(fileURLWithPath: "/usr/bin/shortcuts")) {
+         executable: URL = URL(fileURLWithPath: "/usr/bin/shortcuts"), folderRefreshTimeout: TimeInterval = 20) {
         self.executable = executable
+        self.folderRefreshTimeout = folderRefreshTimeout
         self.active = active
         self.loadsIcons = loadsIcons
         disabledIDs = Set(UserDefaults.standard.stringArray(forKey: "systemShortcuts.disabled") ?? [])
@@ -96,7 +104,7 @@ final class SystemShortcutsController: ObservableObject {
         catalogRequest?.cancel()
         catalogRequest = nil
         stopFolderRefresh()
-        folders = nil
+        folderLayout = .awaitingFirstResult
         runRequest?.cancel()
         runRequest = nil
         iconGeneration += 1
@@ -161,25 +169,40 @@ final class SystemShortcutsController: ObservableObject {
         guard active, folderRequest == nil else { return }
         let request = ExtensionProcessRequest()
         folderRequest = request
+        let timeout = DispatchWorkItem { [weak self, weak request] in
+            guard let self, let request, self.folderRequest === request else { return }
+            request.cancel()
+            // Release the UI even if the cancelled subprocess has not yet
+            // closed its pipe. A late result cannot displace this snapshot.
+            self.finishFolderRefresh(request, result: nil)
+        }
+        folderTimeoutWork = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + folderRefreshTimeout, execute: timeout)
         folderQueue.async { [weak self, executable] in
             let result = Self.readFolders(executable: executable, request: request)
-            DispatchQueue.main.async {
-                guard let self, self.folderRequest === request else { return }
-                self.folderRequest = nil
-                if self.folders != result { self.folders = result }
-            }
+            DispatchQueue.main.async { self?.finishFolderRefresh(request, result: result) }
         }
+    }
+
+    private func finishFolderRefresh(_ request: ExtensionProcessRequest, result: [SystemShortcutFolder]?) {
+        guard folderRequest === request else { return }
+        folderRequest = nil
+        folderTimeoutWork?.cancel()
+        folderTimeoutWork = nil
+        // Publish readiness and the layout together; the reveal must never see
+        // "ready" paired with the provisional flat list on successful reads.
+        let snapshot = FolderLayout.settled(result)
+        if folderLayout != snapshot { folderLayout = snapshot }
     }
 
     func stopFolderRefresh() {
         folderRequest?.cancel()
         folderRequest = nil
+        folderTimeoutWork?.cancel()
+        folderTimeoutWork = nil
     }
 
     private static func readFolders(executable: URL, request: ExtensionProcessRequest) -> [SystemShortcutFolder]? {
-        let timeout = DispatchWorkItem { request.cancel() }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20, execute: timeout)
-        defer { timeout.cancel() }
         guard let names = readShortcutList(executable: executable, options: ["--folders"], request: request) else {
             return nil
         }

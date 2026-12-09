@@ -115,11 +115,29 @@ wait("ignore-rule removal") { !scans.isEmpty && controller.testEventsIdle }
 precondition(scans.allSatisfy { !$0.0 && $0.1 == 103 }, "Rule changes must rescan their directory, not all roots")
 print("PASS ignore-rule removal recursively reconciles only its directory")
 scans.removeAll()
+let writesBeforeUnchangedSubtree = controller.testWriterMetadataAndSeenWrites
 controller.testIndexEvents(paths: [folder.path], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagItemIsDir)])
 wait("subtree recovery") { !scans.isEmpty && controller.testEventsIdle }
 precondition(scans.allSatisfy { !$0.0 && $0.1 == 103 }, "MustScan must reconcile its subtree, not all roots")
 precondition(controller.stats.entries == before)
-print("PASS scoped MustScan reconciles only the affected subtree")
+let writesAfterUnchangedSubtree = controller.testWriterMetadataAndSeenWrites
+let metadataDelta = writesAfterUnchangedSubtree.0 - writesBeforeUnchangedSubtree.0
+let seenDelta = writesAfterUnchangedSubtree.1 - writesBeforeUnchangedSubtree.1
+print("SCOPED_RECOVERY entries=103 metadata_writes=\(metadataDelta) durable_seen_writes=\(seenDelta)")
+precondition(metadataDelta == 0, "Unchanged subtree must not rewrite metadata")
+precondition(seenDelta == 0 && durableMarks() == initialMarks, "Recursive event reconciliation must not persist seen rows")
+let vanished = nested.appendingPathComponent("item-99.txt")
+try FileManager.default.removeItem(at: vanished)
+scans.removeAll()
+controller.testIndexEvents(paths: [folder.path], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagItemIsDir)])
+wait("lost-event subtree deletion") { !scans.isEmpty && controller.testEventsIdle && controller.stats.entries == before - 1 }
+precondition(durableMarks() == initialMarks, "Real deletion must not require durable scratch marks")
+try Data("restored fixture".utf8).write(to: vanished)
+scans.removeAll()
+controller.testIndexEvents(paths: [folder.path], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagItemIsDir)])
+wait("lost-event subtree addition") { !scans.isEmpty && controller.testEventsIdle && controller.stats.entries == before }
+precondition(durableMarks() == initialMarks)
+print("PASS scoped MustScan adds and removes real rows with no persistent markers")
 scans.removeAll()
 controller.testIndexEvents(paths: [folder.path], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemIsDir)])
 wait("directory rename notification") { !scans.isEmpty && controller.testEventsIdle }

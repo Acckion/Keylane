@@ -175,15 +175,14 @@ if mode == nil {
             // Feed one deterministic notification while keeping the device and
             // live watcher real. Unlike creation, it has no structural flags.
             let previous = scans
-            let marker = durableMarker(for: live.path)
-            precondition(marker != nil)
+            precondition(durableMarker(for: live.path) == nil, "Native creation must not persist a scratch marker")
             controller.testIndexEvents(paths: [live.path], flags: [FSEventStreamEventFlags(
                 kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)])
             try eventually("Shallow notification did not complete") { scans > previous && controller.testEventPipelineIdle }
-            precondition(durableMarker(for: live.path) == marker)
+            precondition(durableMarker(for: live.path) == nil)
             let shallow = try db.volumeRecovery(root: first.path)
             precondition(shallow == retained)
-            print("PASS unchanged shallow notification retains durable marker and volume proof")
+            print("PASS creation and unchanged notification leave no scratch marker and preserve the native volume proof")
         }
         if mode == "after-shallow" {
             let live = try db.search("native-live-after-recovery", options: options)

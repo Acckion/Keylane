@@ -84,7 +84,7 @@ struct ClipboardDetail: View {
         } else if urls.isEmpty {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ResultFilePreview(urls: urls).frame(height: height)
+            ResultFilePreview(urls: urls, singleFileMetadata: metrics?.singleFileMetadata).frame(height: height)
         }
     }
 
@@ -198,6 +198,7 @@ private struct ClipboardDetailMetrics: Sendable {
     var imageBytes: Int?
     var fileBytes: Int?
     var unavailableFiles = 0
+    var singleFileMetadata: FilePreviewMetadata?
     static func read(_ detail: ClipDetail, urls: [URL]) -> Self {
         var result = Self()
         if detail.item.kind == .text {
@@ -216,7 +217,8 @@ private struct ClipboardDetailMetrics: Sendable {
         for url in urls {
             let metadata = FilePreviewMetadata.read(url)
             if let bytes = metadata.size { result.fileBytes = (result.fileBytes ?? 0) + bytes }
-            if !FileManager.default.fileExists(atPath: url.path) { result.unavailableFiles += 1 }
+            if !metadata.available { result.unavailableFiles += 1 }
+            if urls.count == 1 { result.singleFileMetadata = metadata }
         }
         return result
     }
