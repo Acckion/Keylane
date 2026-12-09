@@ -8,6 +8,7 @@ extension Delegate {
         let scope = extensionNavigationScope()
         let target = previousApplication
         var selection = MacOSReviewedFileSelection()
+        var clipboardText = MacOSClipboardTextTransform()
         let windows = SystemNavigation.ReviewedWindowScope()
         let browser = MacOSReviewedBrowserSession() // No installed connector in this build.
         let owner = FilePresentationOwner.extensionActivation(UUID())
@@ -16,6 +17,15 @@ extension Delegate {
             switch interaction {
             case .creation: return nil
             case .query(let query, let token):
+                if query == .clipboardText {
+                    guard token == nil else { return nil }
+                    let board = NSPasteboard.general
+                    let generation = board.changeCount
+                    let isPrivate = self.extensionClipboardIsPrivate(board)
+                    let text = isPrivate ? nil : board.string(forType: .string)
+                    guard current(), scope(), board.changeCount == generation else { return nil }
+                    return clipboardText.read(text, generation: generation, isPrivate: isPrivate)
+                }
                 if query.readsWindows, token == nil {
                     guard let window = self.window, window.isVisible else { return nil }
                     return await self.extensionDesktopWindows(query, target: target, scope: windows) {
@@ -26,6 +36,14 @@ extension Delegate {
                 guard token == nil || file != nil else { return nil }
                 return self.extensionDesktopQuery(query, url: file, target: target, selection: &selection)
             case .operation(let action):
+                let overwriteGeneration: Int?
+                if action.kind == .copy, clipboardText.hasRead {
+                    let generation = NSPasteboard.general.changeCount
+                    guard clipboardText.consumeCopy(action, generation: generation) else { return nil }
+                    overwriteGeneration = generation
+                } else {
+                    overwriteGeneration = nil
+                }
                 let url = action.target.flatMap { action.kind == .browser ? URL(string: $0) : selection.resolve(token: $0) }
                 guard action.target == nil || url != nil else { return nil }
                 if [.openWith, .preview].contains(action.kind) {
@@ -35,7 +53,9 @@ extension Delegate {
                         current() && scope() && window.isVisible && selection.resolve(token: token) == url
                     }
                 }
-                return await self.extensionDesktopOperation(action, url: url, target: target, current: { current() && scope() })
+                return await self.extensionDesktopOperation(action, url: url, target: target, current: {
+                    current() && scope() && (overwriteGeneration.map { NSPasteboard.general.changeCount == $0 } ?? true)
+                })
             case .browserTabs, .browserText:
                 guard let window = self.window, window.isVisible else { return nil }
                 return await self.extensionDesktopBrowser(interaction, session: browser, lease: current) {
@@ -209,7 +229,7 @@ extension Delegate {
         }
         let value: Any
         switch query {
-        case .readFile, .activeWindow, .visibleWindows: return nil
+        case .clipboardText, .readFile, .activeWindow, .visibleWindows: return nil
         case .clipboard:
             let board = NSPasteboard.general
             guard !extensionClipboardIsPrivate(board) else { return nil }

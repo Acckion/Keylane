@@ -289,6 +289,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         var pending: Task<Void, Never>?
         defer { pending?.cancel() }
         var sequence = 0
+        let transformsText = grants.contains(MacOSClipboardTextTransform.capability)
+        var requestedTextSnapshot = false
         var final: Data?
         _ = try process.run(helper: helper, input: request + Data([10]), timeout: .seconds(45), outputLimit: 384 * 1024,
                             ownership: ownership?.descriptor, frameInputLimit: 32 * 1024,
@@ -305,6 +307,12 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             guard let id = frame.id, id == sequence + 1, id <= 8,
                   let action = MacOSReviewedDesktopAction.Interaction(method: frame.method, payload: frame.payload),
                   grants.contains(action.capability) else { throw Failure.rejected }
+            if transformsText {
+                if case .query(.clipboardText, nil) = action { requestedTextSnapshot = true }
+                if case .operation(let operation) = action, operation.kind == .copy, !requestedTextSnapshot {
+                    throw Failure.rejected
+                }
+            }
             sequence = id
             pending = Task { @MainActor in
                 let current: @Sendable () -> Bool = { ticket.allowsEffect(action.capability) }
@@ -456,7 +464,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             shortTimers: foregroundDesktop != nil && ticket.capabilities.contains(MacOSNoViewCapabilities.timers) ? true : nil,
             liveToast: liveFeedback ? true : nil,
             clipboard: ticket.capabilities.contains(MacOSNoViewCapabilities.clipboard)
-                && ticket.commandID != MacOSReviewedUnixTimestamp.currentCommandID,
+                && ticket.commandID != MacOSReviewedUnixTimestamp.currentCommandID
+                && !ticket.capabilities.contains(MacOSClipboardTextTransform.capability),
             closeWindow: ticket.capabilities.contains(MacOSNoViewCapabilities.closeWindow),
             clearSearch: ticket.capabilities.contains(MacOSNoViewCapabilities.clearSearch),
             popToRoot: ticket.capabilities.contains(MacOSNoViewCapabilities.popToRoot),

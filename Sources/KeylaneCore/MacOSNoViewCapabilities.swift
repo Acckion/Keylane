@@ -207,7 +207,8 @@ package enum MacOSNoViewCapabilities {
                 presentations.append(.desktop(action))
             case .copy:
                 needed.insert(clipboard)
-                guard !effect.value.isEmpty, effect.value.utf8.count <= 4096, !effect.value.contains("\0") else {
+                guard !ticket.capabilities.contains(MacOSClipboardTextTransform.capability),
+                      !effect.value.isEmpty, effect.value.utf8.count <= 4096, !effect.value.contains("\0") else {
                     throw MacOSRestrictedNoViewDriver.Failure.rejected
                 }
                 presentations.append(.copy(effect.value))
