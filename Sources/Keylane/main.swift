@@ -36,7 +36,7 @@ final class Model: ObservableObject {
     @Published var rootSearchSensitivity = LauncherSearchRanking.Sensitivity(rawValue: UserDefaults.standard.string(forKey: "rootSearchSensitivity") ?? "") ?? .low {
         didSet { UserDefaults.standard.set(rootSearchSensitivity.rawValue, forKey: "rootSearchSensitivity") }
     }
-    @Published var rootFileContentSearch = UserDefaults.standard.object(forKey: "rootFileContentSearch") as? Bool ?? true {
+    @Published var rootFileContentSearch = UserDefaults.standard.object(forKey: "rootFileContentSearch") as? Bool ?? false {
         didSet { UserDefaults.standard.set(rootFileContentSearch, forKey: "rootFileContentSearch") }
     }
     @Published var interfaceSize = UserDefaults.standard.string(forKey: "interfaceSize") ?? "medium" { didSet { UserDefaults.standard.set(interfaceSize, forKey: "interfaceSize") } }
@@ -747,7 +747,7 @@ final class Model: ObservableObject {
     var searchesFilesHere: Bool {
         fileSearch.isRunning && fileSearch.options.enabled
             && (activeLauncherPage?.contentPlacement == .fileResults
-                || (pageID == .root && (fileSearch.options.searchFromLauncher || FileSearchLocation.typedURL(query) != nil)))
+                || (pageID == .root && FileSearchLocation.allowsRootSearch(query, enabled: fileSearch.options.searchFromLauncher)))
     }
 
     func searchFiles() {
@@ -838,7 +838,7 @@ final class Model: ObservableObject {
         if returnToLauncher { (NSApp.delegate as? Delegate)?.revealLauncherDestination() }
     }
     func openFile(_ url: URL) {
-        guard !fileSearch.isSearching else { return }
+        guard fileSearch.canActivateFile(url.path, for: query) else { return }
         do {
             let file = try fileSearch.inspect(url)
             guard NSWorkspace.shared.open(file.url) else { throw CocoaError(.fileReadUnknown) }

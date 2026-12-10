@@ -121,6 +121,8 @@ final class AIConfiguration: ObservableObject {
             let index: Int
             if let existing = members[model.id] { index = existing }
             else {
+                // Ollama discovery lists candidates in settings. Only user-selected models join the catalog.
+                guard snapshot.providerID != "ollama" else { continue }
                 var copy = snapshot
                 copy.id = UUID()
                 copy.model = model.id
@@ -584,7 +586,7 @@ final class AIProviderCatalogSync {
                     // Offline, unsupported and denied catalogs keep the last working snapshot.
                     // No provider error bodies or credentials are persisted.
                     if !Task.isCancelled, let self, self.generations[key] == generation {
-                        self.configuration?.setCatalogSyncStatus("同步失败，保留已有目录；请检查网络、Key 和目录访问权限后重试。", for: key)
+                        self.configuration?.setCatalogSyncStatus("同步失败，保留已有目录。请检查网络、Key 和目录访问权限，稍后会自动重试。", for: key)
                     }
                 }
                 guard let self, self.generations[key] == generation else { return }

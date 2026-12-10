@@ -47,9 +47,9 @@
 | APP-01 | 应用发现、拼音搜索、收藏及刷新 | 部分实现 | 新安装更新及共享实时监听修复待合并；外置/网络卷、扫描深度和失效路径继续验收 | [应用生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/applications) |
 | APP-02 | 应用正常退出、卸载与残留预览 | 部分实现 | 应用差异、拒绝权限及残留范围逐项验收 | [卸载](UNINSTALL-PREVIEW.md) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
-| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | Spotlight 正文查询与移除自动补录待合并，隔离回归已通过，安装版待复验；搜索范围、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；按卷启动恢复已合入 #247，短词查询提速已合入 #285，遮挡时延后刷新文件结果已合入 #286；动态元数据调度待合并；浅层增量写入去重、回放压缩、空历史扩窗和检查点归属修复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[增量写入](INDEX-INCREMENTAL-WRITES.md)、[启动恢复](FILE-INDEX-RESTART.md)、[Raycast](https://manual.raycast.com/file-search) |
+| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 首页默认只查文件名并保留正文开关、文件页每批 100 项待合并；Spotlight 正文查询与移除自动补录已合入 #300，隔离回归已通过，安装版待复验；搜索范围、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复、正文队列和查询合并已合入；按卷启动恢复已合入 #247，短词查询提速已合入 #285，遮挡时延后刷新文件结果已合入 #286；动态元数据调度待合并；浅层增量写入去重、回放压缩、空历史扩窗和检查点归属修复待合并，安装版长期能耗待复验 | [细项](TODO.md)、[查询调度](SEARCH-WORK-COALESCING.md)、[增量写入](INDEX-INCREMENTAL-WRITES.md)、[启动恢复](FILE-INDEX-RESTART.md)、[Raycast](https://manual.raycast.com/file-search) |
 | APP-03 | 按应用闲置自动退出 | 部分实现 | 无待退出应用时不再定时唤醒（待合并，AppKit 夹具）；各应用保存对话框、退出拒绝和重启恢复实测 | [生命周期](APPLICATION-LIFECYCLE.md)、[Raycast](https://manual.raycast.com/auto-quit) |
-| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | Spotlight 正文查询与移除自动补录待合并，隔离回归已通过，安装版待复验；搜索范围、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复和正文队列拆分已合入，查询调度待合并，安装版长期能耗待复验 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/file-search) |
+| FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 首页默认只查文件名并保留正文开关、文件页每批 100 项待合并；Spotlight 正文查询与移除自动补录已合入 #300，隔离回归已通过，安装版待复验；搜索范围、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复和正文队列拆分已合入，查询调度待合并，安装版长期能耗待复验 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/file-search) |
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
 | FILE-02-a | 文件列表拖出复制（文件搜索、剪贴板、下载） | 已实现，待合并 | 原生手势和临时文件隔离验证；安装版拖到 Finder 待验收 | [实现与验证](LIST-FILE-DRAG.md) |
 | CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | OCR 候选查询优化待合并；真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
@@ -101,8 +101,8 @@
 | AI-05-a | 辅助功能窗口文字与视觉传输 | 待合并 | 共享附件/历史和 HTTP 图像编码；独立 AX 文字入口不依赖屏幕录制；新增 4 项核心视觉测试、8 条模拟视觉协议与旧会话/听写回归通过；当前全集测试见 PR | [架构与验证](AI-VISUAL-CONTEXT.md) |
 | AI-06 | AI 润色、摘要及自定义文本命令 | 部分实现 | 选区、输出替换、模型切换和命令导入完整验收 | [实现](../Sources/Keylane/AITextCommandLauncher.swift)、[参考](https://manual.raycast.com/ai/ai-commands) |
 | AI-07 | 模型、API Key、自定义提供方和 YAML | 部分实现 | 特殊云资源和多凭据提供方的一键配置仍有缺口 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/custom-providers) |
-| AI-08 | 自动发现/缓存模型、失效恢复与任务路由 | 已实现 | 真实账户和各服务商差异继续验收 | [模型目录](AI-PROVIDER-CATALOG.md) |
-| AI-09 | 本地模型 | 部分实现 | 已有 Ollama 等连接方式，模型能力与工具协议逐项核对 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/local-models) |
+| AI-08 | 自动发现/缓存模型、失效恢复与任务路由 | 已实现 | PR #302 的 API Key 保存后同步及目录访问检查待合并，真实账户及服务商差异继续验收 | [模型目录](AI-PROVIDER-CATALOG.md) |
+| AI-09 | 本地模型 | 部分实现 | 已有 Ollama 等连接方式。PR #302 的自动发现与按需加入待合并，真实服务及模型能力待验收 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/local-models) |
 | AI-10 | ChatGPT / Claude 订阅接入 | 部分实现 | 账户变化、CLI 版本、授权与实际使用量验收 | [提供方](AI-PROVIDERS.md)、[参考](https://manual.raycast.com/ai/bring-your-own-subscription) |
 | AI-11 | 内置工具调用、结果展示与确认 | 部分实现 | 各模型协议及只读/有副作用工具的运行闭环 | [共享架构](AI-CONVERSATION-ARCHITECTURE.md)、[工具实现](../Sources/Keylane/AIBuiltinTools.swift) |
 | AI-11-a | 共用会话按模块选择工具能力 | 待合并 | 草稿 #226 在已合入 #215/#217/#223/#224 的 dev `37dac2e` 上收敛增量；目录按选择过滤，发送前冻结、选择改变取消审批，真实模型及安装版待验收 | [PR #226](https://github.com/Acckion/Keylane/pull/226)、[契约](AI-CAPABILITY-CONTRACT.md) |
@@ -768,6 +768,12 @@
 维护记录：2026-12-09，EXT-01-a，PR #299 第 20 批收尾。Markdown to Plain Text 固定版本接入商店，八份归档、临时收据及四条运行助手场景通过离线验证。第 20 批未验真实剪贴板、真实粘贴与安装版。
 
 维护记录：2026-12-09，FILE-01，PR #300 同步 #298。按关键词合取文件名或正文，中文复合词保留字面匹配并允许系统分词全部命中。正文先按修改时间排序再限额，根搜索预览与最终结果相同时仍通知完成。原生 Spotlight 临时目录实测混合命中和正文分散命中各一项，缺词项未命中，205 项中正确返回最新 200 项。未安装此审查修订。
+
+维护记录：2026-12-09，FILE-01，`feat/file-search-pages` 待合并。首页未设置时只搜文件名，保留已保存的正文偏好。文件页按滚动位置加载，每次增加 100 个名额，距离底部约 2400 点时自动预取，类型筛选后不足 20 行时自动补页。文件名填满当前页时延后正文查询，Spotlight 负责按修改时间降序、路径次序排列候选，Keylane 从停止更新的查询中分批读取，权限过滤不足时补取。系统不支持降序时保留完整排序回退，翻页复用同一批候选，收集期间允许提前请求后续页。已核验的当前文件名可先操作，正文预览仍待排序完成。隔离调度验证 235 个文件名加 1 个正文结果、235 个模拟正文结果、重复滚动与换词取消。实际滚动和日用能耗待复验。
+
+原生分页复验（2026-12-09，FILE-01）：在支持 Spotlight 的临时目录设置 `KEYLANE_SPOTLIGHT_TEST_PARENT`，使用 `KEYLANE_FILE_TEST_SOURCE=Tests/Integration/file-spotlight-pages-main.swift bash scripts/verify-files.sh`。235 项真实正文命中首批提取 100 项，已验证过滤补取、尾页顺序和取消。独立控制器 + 原生 Spotlight 在 525 个合成文件中排除 200 个，325 项跨页无遗漏。不能据此推算日用耗电。
+
+维护记录：2026-12-09，AI-08 / AI-09，PR #302。添加 API Key 检查凭据或目录访问，保存后自动同步。Ollama 自动发现当前 Host，只将用户选择的模型加入目录。离线回归覆盖受限模型 Key、目录失败后自动重试和 Ollama 手动选入，真实账户与 Ollama 服务待验收。
 
 维护记录：2026-12-09，EXT-01-a，PR #299 第 21 批首段。JSON Format 固定版本单独审核字符串表单，支持本安装存储和复制。离线验证 SDK 1.81.2 不破坏旧版 Base64 签名收据。其余五条命令未准入，未做安装版验收。
 

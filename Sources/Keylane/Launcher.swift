@@ -95,6 +95,7 @@ struct Launcher: View {
     }
 
     @State private var fileType = "all"
+    @State private var nearFileEnd = false
     private enum Menu { case application, actions, filter, sort }
     @State private var menu: Menu?
     @State private var inlineEmojiTarget: (query: String, range: NSRange)?
@@ -154,6 +155,8 @@ struct Launcher: View {
             ViewObservation.changes(model.$rootFileContentSearch),
             ViewObservation.changes(model.$fileResults),
             ViewObservation.changes(model.fileSearch.$isSearching),
+            ViewObservation.changes(model.fileSearch.$namesReady),
+            ViewObservation.changes(model.fileSearch.$hasMoreFiles),
             ViewObservation.changes(model.fileSearch.$browsingDirectory),
             ViewObservation.changes(model.fileSearch.$directorySort),
             ViewObservation.changes(model.$fileSearchStatus),
@@ -165,6 +168,13 @@ struct Launcher: View {
         if showsFileResults { return model.fileEntries(ofType: fileType) }
         return model.pageID == .root && launcherVisible ? model.displayedRootCommands : []
     }
+    // A sparse filter may leave no scrollable rows to request the next page.
+    private var filePageDemand: Int? {
+        guard showsFileResults, launcherVisible, model.fileSearch.hasMoreFiles,
+              nearFileEnd || (fileType != "all" && !model.fileSearch.isSearching && rows.count < 20) else { return nil }
+        return model.fileResults.count
+    }
+
     private var selectionIsCurrent: Bool {
         presentation.page == model.pageID && selectionQuery == model.query
     }
@@ -178,9 +188,12 @@ struct Launcher: View {
         return selection.index(in: results, identifiedBy: \.commandID)
     }
 
+    private func actionable(_ row: Entry) -> Bool {
+        row.detail != "File" || model.fileSearch.canActivateFile(row.id, for: model.query)
+    }
+
     private func firstSelectable(_ results: [Entry]) -> CommandID? {
-        guard let first = results.first,
-              !(first.detail == "File" && model.fileSearch.isSearching) else { return nil }
+        guard let first = results.first, actionable(first) else { return nil }
         return first.commandID
     }
 
@@ -191,7 +204,7 @@ struct Launcher: View {
     }
 
     private func activateResult(_ id: CommandID, selectOnly: Bool = false) {
-        guard selectionIsCurrent, let row = rows.first(where: { $0.commandID == id }) else { return }
+        guard selectionIsCurrent, let row = rows.first(where: { $0.commandID == id }), actionable(row) else { return }
         if rootScriptArguments != nil { model.scripts.cancelRootArguments() }
         selection.id = id
         if !selectOnly { performRootEntry(row) }
@@ -213,7 +226,7 @@ struct Launcher: View {
         let previous = preview && !model.query.isEmpty ? model.lastDisplayedRootMatch : nil
         let showingFiles = showsFileResults && launcherVisible
         let fileQueryPending = (isRoot || showingFiles) && model.searchesFilesHere &&
-            (model.fileSearch.isSearching || model.fileSearch.lastPublishedQuery != model.query)
+            ((model.fileSearch.isSearching && !model.fileSearch.namesReady) || model.fileSearch.lastPublishedQuery != model.query)
         let retained = isRoot && fileQueryPending ? model.lastDisplayedRootMatch : nil
         let displayRows = preview ? (previous?.rows ?? model.rootSuggestions) : (retained?.rows ?? results)
         let showingPriorFiles = showingFiles && model.fileSearch.lastPublishedQuery != model.query
@@ -251,7 +264,7 @@ struct Launcher: View {
                         } detail: {
                             FileSearchDetail(url: displayIndex.map { URL(fileURLWithPath: results[$0].id) })
                         } emptyState: {
-                            if model.fileSearch.isSearching {
+                            if model.fileSearch.isSearching || (fileType != "all" && model.fileSearch.hasMoreFiles) {
                                 Text(showsRecentFiles ? "正在载入最近使用的文件…" : "正在搜索文件…")
                                     .font(VisualStyle.rowText).foregroundStyle(.secondary)
                             } else {
@@ -548,11 +561,16 @@ struct Launcher: View {
     var body: some View {
         let _ = pageRevision
         observedSurface
-        .onChange(of: fileType) { _, _ in resetResultSelection(); focusToken += 1 }
+        .task(id: filePageDemand) {
+            guard let count = filePageDemand, !Task.isCancelled else { return }
+            model.fileSearch.loadMoreFiles(for: model.query, displayedCount: count)
+        }
+        .onChange(of: fileType) { _, _ in nearFileEnd = false; resetResultSelection(); focusToken += 1 }
         .onChange(of: model.fileSearch.browsingDirectory) { _, directory in
             if directory == nil && menu == .sort { closeMenus() }
         }
         .onChange(of: model.query) { _, _ in
+            nearFileEnd = false
             guard presentation.page == model.pageID else { return }
             if rootScriptArguments != nil { cancelRootScriptArguments() }
             if showsFileResults && FileSearchLocation.typedURL(model.query) != nil { fileType = "all" }
@@ -654,7 +672,7 @@ struct Launcher: View {
         case CompactLauncherShortcut.clipboard.rawValue:
             return !model.clipboard.searching && !model.clipboard.loadingDetail
         case CompactLauncherShortcut.files.rawValue:
-            return !model.fileSearch.isSearching
+            return !model.fileSearch.isSearching || model.fileSearch.namesReady
         default:
             return destination != .root || !model.searchesFilesHere || !model.fileSearch.isSearching
         }
@@ -1028,11 +1046,17 @@ struct Launcher: View {
                     }
             }
         }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y > 0 && geometry.contentSize.height - geometry.visibleRect.maxY < 2400
+        } action: { _, nearEnd in
+            guard showsFileResults, displayedQuery == model.query else { return }
+            nearFileEnd = nearEnd
+        }
     }
     private func fileDragSource(_ row: Entry) -> ResultFileDrag? {
         guard row.detail == "File" else { return nil }
         return ResultFileDrag(id: AnyHashable(row.commandID), select: { activateResult(row.commandID, selectOnly: true) }) { completion in
-            guard selectionIsCurrent, rows.contains(where: { $0.commandID == row.commandID }) else { completion(nil); return }
+            guard selectionIsCurrent, actionable(row), rows.contains(where: { $0.commandID == row.commandID }) else { completion(nil); return }
             do { completion(try model.fileSearch.prepareFileDrag(URL(fileURLWithPath: row.id))) }
             catch { model.fileActionFeedback(error.localizedDescription, style: .failure); completion(nil) }
         }
@@ -1161,7 +1185,7 @@ struct Launcher: View {
         let rootResults = (model.pageID == .root || showsFileResults) && argumentTarget == nil && rootScriptArguments == nil
         let actionBar = LauncherFooterActionBar(title: primaryTitle(for: rootResults ? rootRow : selectedEntry),
             keys: (page?.returnBindings.primary ?? .plain).shortcut.launcherKeycaps,
-            enabled: rootResults ? rootRow.map { preview || $0.detail != "File" || !model.fileSearch.isSearching } ?? false : primaryActionEnabled,
+            enabled: rootResults ? rootRow.map { preview || actionable($0) } ?? false : primaryActionEnabled,
             acceptsPrimaryInput: !preview, showsActions: showsActions,
             perform: { if !preview { run() } }, showActions: { toggleMenu(application: false) })
         let actionWidth = conversation ? VisualStyle.launcherControlDiameter : actionBar.width
@@ -1478,7 +1502,7 @@ struct Launcher: View {
         if let snapshot = pageActionSnapshot { return snapshot.primary.enabled }
         if model.pageID == .root || showsFileResults {
             guard let row = selectedEntry else { return false }
-            return row.detail != "File" || !model.fileSearch.isSearching
+            return actionable(row)
         }
         return page?.primaryEnabled?() != false
     }
@@ -1574,13 +1598,13 @@ struct Launcher: View {
             let current = model.commands
             if let row = selection.selectPendingReturnTarget(
                 in: current, query: model.query, selectionQuery: &selectionQuery, identifiedBy: \.commandID,
-                canActivate: { $0.detail != "File" || !model.fileSearch.isSearching }
+                canActivate: { actionable($0) }
             ) {
                 performRootEntry(row)
             }
             return
         }
-        if (showsFileResults || selectedEntry?.detail == "File"), model.fileSearch.isSearching { return }
+        if (showsFileResults || selectedEntry?.detail == "File"), selectedEntry.map(actionable) != true { return }
         if actions || appMenu {
             let items = filteredMenu(applicationMenu: appMenu)
             if let item = selectedAction(in: items) { activate(item) }
