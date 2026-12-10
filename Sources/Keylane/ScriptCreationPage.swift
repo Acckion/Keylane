@@ -5,7 +5,7 @@ struct ScriptCreationPage: View {
     @ObservedObject var controller: ScriptCommandsController
     let back: () -> Void
     let cancel: () -> Void
-    private enum PickerField { case template, mode }
+    private enum PickerField: Equatable { case template, mode, argument(UUID) }
     @State private var openPicker: PickerField?
     @FocusState private var focus: String?
 
@@ -41,8 +41,8 @@ struct ScriptCreationPage: View {
             field("包名称", "例如：开发工具", $controller.draft.packageName)
             LauncherCreationField("") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("运行前确认", isOn: $controller.draft.needsConfirmation)
-                    Toggle("带参数", isOn: $controller.includeArgument)
+                    LauncherFormCheckbox("运行前确认", isOn: $controller.draft.needsConfirmation)
+                    LauncherFormCheckbox("带参数", isOn: $controller.includeArgument)
                         .disabled(controller.draft.mode == .inline)
                 }
                 .toggleStyle(.checkbox)
@@ -63,13 +63,16 @@ struct ScriptCreationPage: View {
                             if controller.creationErrorTarget == .argumentPlaceholder(id) {
                                 LauncherFormMessage(controller.creationError, role: .error)
                             }
-                            Picker("类型", selection: argument.type) {
-                                Text("文字").tag(ScriptMetadata.Argument.Kind.text)
-                                Text("密码").tag(ScriptMetadata.Argument.Kind.password)
-                                Text("下拉菜单").tag(ScriptMetadata.Argument.Kind.dropdown)
+                            LauncherCreationPicker(label: "类型", selection: argument.type,
+                                values: [.text, .password, .dropdown], open: pickerBinding(.argument(id))) { kind in
+                                switch kind {
+                                case .text: "文字"
+                                case .password: "密码"
+                                case .dropdown: "下拉菜单"
+                                }
                             }
-                            Toggle("可选参数", isOn: Binding(get: { argument.wrappedValue.optional == true }, set: { argument.wrappedValue.optional = $0 }))
-                            Toggle("百分号编码", isOn: Binding(get: { argument.wrappedValue.percentEncoded == true }, set: { argument.wrappedValue.percentEncoded = $0 }))
+                            LauncherFormCheckbox("可选参数", isOn: Binding(get: { argument.wrappedValue.optional == true }, set: { argument.wrappedValue.optional = $0 }))
+                            LauncherFormCheckbox("百分号编码", isOn: Binding(get: { argument.wrappedValue.percentEncoded == true }, set: { argument.wrappedValue.percentEncoded = $0 }))
                             if argument.wrappedValue.type == .dropdown {
                                 LauncherCreationControl(focused: focus == focusID(.argumentChoices(id)),
                                                         invalid: controller.creationErrorTarget == .argumentChoices(id)) {
@@ -83,6 +86,7 @@ struct ScriptCreationPage: View {
                             }
                             Button("移除此参数", role: .destructive) {
                                 guard let current = controller.draftArgumentIndex(id: id) else { return }
+                                if openPicker == .argument(id) { openPicker = nil }
                                 controller.removeDraftArgument(at: current)
                             }.buttonStyle(.plain)
                         }.toggleStyle(.checkbox)
@@ -111,6 +115,7 @@ struct ScriptCreationPage: View {
         .task { focus = "标题" }
         .onChange(of: controller.includeArgument) { _, enabled in
             if enabled, controller.draft.arguments.isEmpty { controller.addDraftArgument() }
+            if !enabled, case .argument = openPicker { openPicker = nil }
         }
         .onChange(of: controller.draft.mode) { _, mode in
             if mode == .inline { controller.includeArgument = false }

@@ -10,6 +10,7 @@ struct DynamicArgumentsForm: View {
     var cancel: (() -> Void)? = nil
     let submit: () -> Void
     @FocusState private var focused: String?
+    @State private var openPicker: String?
 
     var body: some View {
         LauncherCreationForm(back: back) {
@@ -17,25 +18,19 @@ struct DynamicArgumentsForm: View {
         } fields: {
             ForEach(arguments) { argument in
                 LauncherCreationField(argument.title) {
-                    LauncherCreationControl(focused: focused == argument.id) {
-                        if argument.options.isEmpty {
-                            TextField(argument.title, text: value(for: argument),
-                                      prompt: Text(argument.defaultValue ?? "必填"))
-                                .textFieldStyle(.plain)
+                    if argument.options.isEmpty {
+                        LauncherCreationControl(focused: focused == argument.id) {
+                            LauncherFormTextEntry(argument.defaultValue ?? "必填", text: value(for: argument),
+                                                  accessibilityTitle: argument.title)
                                 .focused($focused, equals: argument.id)
                                 .onSubmit {
                                     if let next = arguments.drop(while: { $0.id != argument.id }).dropFirst().first {
                                         focused = next.id
                                     } else { submit() }
                                 }
-                        } else {
-                            Picker(argument.title, selection: value(for: argument)) {
-                                Text(argument.defaultValue ?? "请选择").tag("")
-                                ForEach(argument.options, id: \.self) { Text($0).tag($0) }
-                            }
-                            .labelsHidden()
-                            .focused($focused, equals: argument.id)
                         }
+                    } else {
+                        choicePicker(argument)
                     }
                 }
             }
@@ -43,8 +38,31 @@ struct DynamicArgumentsForm: View {
         }
         .task { focused = arguments.first?.id }
         .onExitCommand {
-            if !SearchField.isComposing { (cancel ?? back)() }
+            guard !SearchField.isComposing else { return }
+            if let openPicker {
+                self.openPicker = nil
+                focused = openPicker
+            } else { (cancel ?? back)() }
         }
+    }
+
+    private func choicePicker(_ argument: DynamicTemplate.Argument) -> some View {
+        let choices = [""] + argument.options
+        let current = value(for: argument).wrappedValue
+        let selectedIndex = choices.firstIndex(of: current)
+        let options = choices.enumerated().map { index, choice in
+            ResultFilterOption(id: String(index), title: index == 0 ? (argument.defaultValue ?? "请选择") : choice, symbol: "")
+        }
+        return LauncherFormChoicePicker(id: "dynamic-argument-" + argument.id, label: argument.title,
+            displayTitle: selectedIndex.map { options[$0].title } ?? "",
+            options: options, selectedIDs: selectedIndex.map { [String($0)] } ?? [],
+            open: Binding(get: { openPicker == argument.id }, set: { showing in
+                if showing { openPicker = argument.id }
+                else if openPicker == argument.id { openPicker = nil }
+            }), fieldFocus: $focused, focusID: argument.id) { selected in
+                guard let index = Int(selected), choices.indices.contains(index) else { return }
+                value(for: argument).wrappedValue = choices[index]
+            }
     }
 
     private func value(for argument: DynamicTemplate.Argument) -> Binding<String> {

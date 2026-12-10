@@ -247,15 +247,21 @@ struct LauncherFormMessage: View {
 /// Inset-free text entry for a field with its own shared control surface.
 struct LauncherFormTextEntry: View {
     let placeholder: String
+    let accessibilityTitle: String?
     @Binding var text: String
 
-    init(_ placeholder: String, text: Binding<String>) {
+    init(_ placeholder: String, text: Binding<String>, accessibilityTitle: String? = nil) {
         self.placeholder = placeholder
+        self.accessibilityTitle = accessibilityTitle
         _text = text
     }
 
     var body: some View {
-        TextField(placeholder, text: $text).textFieldStyle(.plain)
+        if let accessibilityTitle {
+            TextField(accessibilityTitle, text: $text, prompt: Text(placeholder)).textFieldStyle(.plain)
+        } else {
+            TextField(placeholder, text: $text).textFieldStyle(.plain)
+        }
     }
 }
 
@@ -426,18 +432,29 @@ struct LauncherFormChoicePicker: View {
     var searchPlaceholder = "搜索…"
     var optionsForQuery: ((String) -> [ResultFilterOption])? = nil
     var keepsTriggerVisible = true
+    var fieldFocus: FocusState<String?>.Binding? = nil
+    var focusID: String? = nil
     let choose: (String) -> Void
     @FocusState private var triggerFocused: Bool
 
-    var body: some View {
-        Button {
-            if open { dismiss() }
-            else {
-                triggerFocused = false
-                open = true
-            }
-        } label: {
-            LauncherCreationControl(focused: open || triggerFocused) {
+    @ViewBuilder private var focusedTrigger: some View {
+        if let fieldFocus, let focusID {
+            trigger.focusable(interactions: .edit)
+                .focused(fieldFocus, equals: focusID)
+                .onKeyPress(.space) { toggle(); return .handled }
+                .onKeyPress(.downArrow) {
+                    guard !open else { return .ignored }
+                    toggle()
+                    return .handled
+                }
+        } else {
+            trigger.focusable().focused($triggerFocused)
+        }
+    }
+
+    private var trigger: some View {
+        Button(action: toggle) {
+            LauncherCreationControl(focused: open || (fieldFocus.map { $0.wrappedValue == focusID } ?? triggerFocused)) {
                 HStack {
                     if let displayIcon { displayIcon }
                     if !displayTitle.isEmpty { Text(displayTitle).lineLimit(1) }
@@ -450,11 +467,12 @@ struct LauncherFormChoicePicker: View {
             .contentShape(RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
-        .focusable()
-        .focused($triggerFocused)
         .accessibilityLabel(label)
         .accessibilityValue(displayTitle)
-        .anchorPreference(key: CreationPickerMenuPreference.self, value: .bounds) { anchor in
+    }
+
+    var body: some View {
+        focusedTrigger.anchorPreference(key: CreationPickerMenuPreference.self, value: .bounds) { anchor in
             guard open else { return nil }
             return CreationPickerMenu(id: id, anchor: anchor, keepsTriggerVisible: keepsTriggerVisible, dismiss: dismiss) { width, rows in
                 AnyView(CreationPickerOptions(options: options, selectedIDs: selectedIDs,
@@ -467,9 +485,17 @@ struct LauncherFormChoicePicker: View {
         }
     }
 
+    private func toggle() {
+        if open { dismiss(); return }
+        if let fieldFocus, fieldFocus.wrappedValue == focusID { fieldFocus.wrappedValue = nil }
+        triggerFocused = false
+        open = true
+    }
+
     private func dismiss() {
         open = false
-        triggerFocused = true
+        if let fieldFocus, let focusID { fieldFocus.wrappedValue = focusID }
+        else { triggerFocused = true }
     }
 }
 

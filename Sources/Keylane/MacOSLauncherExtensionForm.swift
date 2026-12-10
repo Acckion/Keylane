@@ -252,73 +252,16 @@ private struct ExtensionFormDateField: View {
     let placeholder: String
     let invalid: Bool
     @Binding var open: Bool
-    @State private var pending = Date()
-    @FocusState private var triggerFocused: Bool
-
     private var start: Date { date.min.flatMap(date.parse) ?? .distantPast }
     private var end: Date { date.max.flatMap(date.parse) ?? .distantFuture }
-    private var timeZone: TimeZone { date.dayOnly ? .gmt : .current }
-
-    private var display: String {
-        guard let selected = date.parse(value) else { return placeholder }
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = date.dayOnly ? .none : .short
-        formatter.timeZone = timeZone
-        return formatter.string(from: selected)
-    }
 
     var body: some View {
-        LauncherCreationControl(focused: open || triggerFocused, invalid: invalid) {
-            HStack(spacing: 8) {
-                Button {
-                    pending = date.parse(value) ?? min(max(Date(), start), end)
-                    open = true
-                } label: {
-                    HStack {
-                        Image(systemName: date.dayOnly ? "calendar" : "clock").accessibilityHidden(true)
-                        Text(display).foregroundStyle(value.isEmpty ? .secondary : .primary)
-                            .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        Image(systemName: open ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-                    }.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusable()
-                .focused($triggerFocused)
-                .accessibilityLabel(placeholder)
-                .accessibilityValue(display)
-                .popover(isPresented: $open, arrowEdge: .bottom) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        // The numeric editor allows direct year entry for birthdays.
-                        DatePicker("日期", selection: $pending, in: start...end,
-                                   displayedComponents: date.dayOnly ? [.date] : [.date, .hourAndMinute])
-                            .labelsHidden()
-                        DatePicker("选择日期", selection: $pending, in: start...end, displayedComponents: .date)
-                            .datePickerStyle(.graphical)
-                            .labelsHidden()
-                        HStack {
-                            Spacer()
-                            Button("取消") { open = false }.keyboardShortcut(.cancelAction)
-                            Button("确认") {
-                                value = date.string(min(max(pending, start), end))
-                                open = false
-                            }.keyboardShortcut(.defaultAction)
-                        }
-                    }
-                    .environment(\.timeZone, timeZone)
-                    .padding(16)
-                }
-                if !value.isEmpty {
-                    Button("清除日期", systemImage: "xmark") { value = "" }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.bordered)
-                        .help("清除日期")
-                }
-            }
-        }
-        .onChange(of: open) { wasOpen, isOpen in
-            if wasOpen && !isOpen { triggerFocused = true }
+        LauncherFormDateSelection(title: placeholder, placeholder: placeholder,
+                                  selection: date.parse(value), bounds: start...end,
+                                  components: date.dayOnly ? .date : [.date, .hourAndMinute],
+                                  timeZone: date.dayOnly ? .gmt : .current,
+                                  invalid: invalid, allowsClear: true, open: $open) { selected in
+            value = selected.map(date.string) ?? ""
         }
     }
 }

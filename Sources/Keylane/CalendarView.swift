@@ -123,12 +123,14 @@ struct CalendarEventForm: View {
     @State private var calendarPickerOpen = false
     @State private var durationPickerOpen = false
     @State private var reminderPickerOpen = false
+    @State private var startPickerOpen = false
+    @State private var endPickerOpen = false
 
     var body: some View {
         LauncherCreationForm(back: back) { EmptyView() } fields: {
             LauncherCreationField("标题") {
                 LauncherCreationControl(focused: titleFocused) {
-                    TextField("日程标题", text: $controller.draft.title).textFieldStyle(.plain).focused($titleFocused)
+                    LauncherFormTextEntry("日程标题", text: $controller.draft.title).focused($titleFocused)
                 }
             }
             LauncherCreationField("日历") {
@@ -142,7 +144,7 @@ struct CalendarEventForm: View {
                     controller.draft.calendarID = value
                 }
             }
-            dateField("开始", date: Binding(get: { controller.draft.start }, set: { start in
+            dateField("开始", open: $startPickerOpen, date: Binding(get: { controller.draft.start }, set: { start in
                 let previous = controller.draft.start
                 if controller.draft.allDay {
                     let calendar = Calendar.current
@@ -156,7 +158,7 @@ struct CalendarEventForm: View {
                 }
                 controller.draft.start = start
             }))
-            dateField("结束", date: $controller.draft.end)
+            dateField("结束", open: $endPickerOpen, date: $controller.draft.end)
             if !controller.draft.allDay {
                 LauncherCreationField("时长") {
                     let duration = Int(controller.draft.end.timeIntervalSince(controller.draft.start) / 60)
@@ -191,7 +193,7 @@ struct CalendarEventForm: View {
             if controller.editingEvent?.canInvite != false {
                 LauncherCreationField("邀请参与者", detail: "保存时由 Apple 日历添加受邀人。") {
                     LauncherCreationControl {
-                        TextField("输入邮箱，用逗号分隔", text: $controller.draft.invitees).textFieldStyle(.plain)
+                        LauncherFormTextEntry("输入邮箱，用逗号分隔", text: $controller.draft.invitees)
                     }
                 }
             }
@@ -209,14 +211,15 @@ struct CalendarEventForm: View {
                 }
             }
             LauncherCreationField("地点") {
-                LauncherCreationControl { TextField("添加地点", text: $controller.draft.location).textFieldStyle(.plain) }
+                LauncherCreationControl { LauncherFormTextEntry("添加地点", text: $controller.draft.location) }
             }
             LauncherCreationField("URL") {
-                LauncherCreationControl { TextField("添加网页或会议链接", text: $controller.draft.urlText).textFieldStyle(.plain) }
+                LauncherCreationControl { LauncherFormTextEntry("添加网页或会议链接", text: $controller.draft.urlText) }
             }
             LauncherCreationField("备注") {
                 LauncherCreationControl {
-                    TextField("添加备注", text: $controller.draft.notes, axis: .vertical).textFieldStyle(.plain).lineLimit(3...8)
+                    LauncherFormTextArea(text: $controller.draft.notes, placeholder: "添加备注")
+                        .frame(minHeight: 60, maxHeight: 140)
                 }
             }
             if !controller.formError.isEmpty {
@@ -265,11 +268,12 @@ struct CalendarEventForm: View {
         return "提前 \(minutes) 分钟"
     }
 
-    private func dateField(_ title: String, date: Binding<Date>) -> some View {
+    private func dateField(_ title: String, open: Binding<Bool>, date: Binding<Date>) -> some View {
         LauncherCreationField(title) {
-            LauncherCreationControl {
-                LauncherFormDatePicker(title, selection: date,
-                    components: controller.draft.allDay ? .date : [.date, .hourAndMinute])
+            LauncherFormDateSelection(title: title, placeholder: title, selection: date.wrappedValue,
+                                      bounds: nil, components: controller.draft.allDay ? .date : [.date, .hourAndMinute],
+                                      timeZone: .current, invalid: false, allowsClear: false, open: open) { selected in
+                if let selected { date.wrappedValue = selected }
             }
         }
     }
