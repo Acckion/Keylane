@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import KeylaneCore
 
@@ -62,6 +63,8 @@ extension EnvironmentValues {
 /// creation forms provide the same host as a fallback for reusable previews.
 struct CreationPickerMenuHost: ViewModifier {
     var enabled = true
+    var usesScreenPanel = false
+    @Environment(\.keylaneTheme) private var theme
     @ViewBuilder func body(content: Content) -> some View {
         if enabled {
             content.environment(\.creationPickerMenuHosted, true)
@@ -79,20 +82,25 @@ struct CreationPickerMenuHost: ViewModifier {
                             let width = min(menu.preferredWidth ?? trigger.width, viewport.width)
                             let rows = LauncherPickerMenuGeometry.visibleRows(in: viewport,
                                 chromeHeight: menu.keepsTriggerVisible ? 80 : 66)
-                            ZStack(alignment: .topLeading) {
-                                // A real hit target prevents transparent window background
-                                // clicks from reaching the underlying launcher or desktop.
-                                Color.clear.contentShape(Rectangle()).onTapGesture(perform: menu.dismiss)
-                                CreationPickerMenuPlacement(trigger: trigger, viewport: viewport, width: width) {
-                                    menu.content(width, rows)
-                                        .id(menu.id)
-                                        .frame(width: width)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .frame(maxHeight: menu.keepsTriggerVisible ? viewport.height : nil)
-                                        .clipped()
-                                        .background {
-                                            MenuOutsideClickDismissal(presented: true, consumesOutsideClick: true, dismiss: menu.dismiss)
-                                        }
+                            if usesScreenPanel {
+                                CreationPickerScreenHost(menu: menu, trigger: trigger, theme: theme)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            } else {
+                                ZStack(alignment: .topLeading) {
+                                    // A real hit target prevents transparent window background
+                                    // clicks from reaching the underlying launcher or desktop.
+                                    Color.clear.contentShape(Rectangle()).onTapGesture(perform: menu.dismiss)
+                                    CreationPickerMenuPlacement(trigger: trigger, viewport: viewport, width: width) {
+                                        menu.content(width, rows)
+                                            .id(menu.id)
+                                            .frame(width: width)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .frame(maxHeight: menu.keepsTriggerVisible ? viewport.height : nil)
+                                            .modifier(LauncherMenuSurface(open: true))
+                                            .background {
+                                                MenuOutsideClickDismissal(presented: true, consumesOutsideClick: true, dismiss: menu.dismiss)
+                                            }
+                                    }
                                 }
                             }
                         }
@@ -389,7 +397,18 @@ struct LauncherFormCheckbox: View {
 
 struct LauncherFormSeparator: View {
     var body: some View {
-        Divider().frame(maxWidth: .infinity).accessibilityHidden(true)
+        Divider()
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 8)
+            .mask {
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black, location: 0.14),
+                    .init(color: .black, location: 0.86),
+                    .init(color: .clear, location: 1)
+                ], startPoint: .leading, endPoint: .trailing)
+            }
+            .accessibilityHidden(true)
     }
 }
 
@@ -500,6 +519,5 @@ private struct CreationPickerOptions: View {
             dismiss()
             return .handled
         }
-        .modifier(LauncherMenuSurface(open: true))
     }
 }

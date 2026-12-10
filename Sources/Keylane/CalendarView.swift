@@ -122,6 +122,7 @@ struct CalendarEventForm: View {
     @FocusState private var titleFocused: Bool
     @State private var calendarPickerOpen = false
     @State private var durationPickerOpen = false
+    @State private var reminderPickerOpen = false
 
     var body: some View {
         LauncherCreationForm(back: back) { EmptyView() } fields: {
@@ -238,22 +239,18 @@ struct CalendarEventForm: View {
 
     private var reminderField: some View {
         LauncherCreationField("提醒") {
-            LauncherCreationControl {
-                Menu {
-                    ForEach(CalendarEventDraft.reminderOptions, id: \.self) { minutes in
-                        Toggle(reminderTitle(minutes), isOn: Binding(
-                            get: { controller.draft.reminderMinutes.contains(minutes) },
-                            set: { selected in
-                                if selected { controller.draft.reminderMinutes.insert(minutes) }
-                                else { controller.draft.reminderMinutes.remove(minutes) }
-                            }
-                        ))
-                    }
-                } label: {
-                    let labels = controller.draft.reminderMinutes.sorted().map(reminderTitle)
-                    Text(labels.isEmpty ? "选择提醒时间" : labels.joined(separator: "、")).lineLimit(1)
-                }
-                .menuStyle(.borderlessButton)
+            let chosen = controller.draft.reminderMinutes
+            let labels = chosen.sorted().map(reminderTitle)
+            let options = CalendarEventDraft.reminderOptions.map { minutes in
+                ResultFilterOption(id: String(minutes), title: reminderTitle(minutes), symbol: "")
+            }
+            LauncherFormChoicePicker(id: "calendar-event-reminders", label: "提醒",
+                displayTitle: labels.isEmpty ? "选择提醒时间" : labels.joined(separator: "、"),
+                options: options, selectedIDs: Set(chosen.map { String($0) }),
+                open: $reminderPickerOpen, keepsOpen: true, searchPlaceholder: "搜索提醒时间…") { option in
+                guard let minutes = Int(option), CalendarEventDraft.reminderOptions.contains(minutes) else { return }
+                if controller.draft.reminderMinutes.contains(minutes) { controller.draft.reminderMinutes.remove(minutes) }
+                else { controller.draft.reminderMinutes.insert(minutes) }
             }
             if controller.editingEvent?.hasOtherReminders == true {
                 Text("此日程还有其他提醒，可在 Apple 日历中管理。").font(.caption).foregroundStyle(.secondary)

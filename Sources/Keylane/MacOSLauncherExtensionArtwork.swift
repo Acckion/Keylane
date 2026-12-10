@@ -62,6 +62,26 @@ final class ExtensionPageImageCache {
     }
 }
 
+/// Measure the whole grapheme before fitting it into the icon slot so a
+/// narrow menu column cannot compress or crop color emoji text.
+struct ExtensionEmojiArtwork: View {
+    let glyph: String
+    let side: CGFloat
+
+    var body: some View {
+        Text(glyph)
+            .font(.system(size: side))
+            .fixedSize()
+            .visualEffect { content, proxy in
+                let extent = max(proxy.size.width, proxy.size.height)
+                let drawableSide = max(0, side - 2)
+                let scale = extent > 0 ? min(1, drawableSide / extent) : 1
+                return content.scaleEffect(scale)
+            }
+            .frame(width: side, height: side)
+    }
+}
+
 struct ExtensionPageIcon: View {
     typealias Artwork = MacOSReviewedViewSession.Artwork
     let artwork: Artwork?
@@ -77,7 +97,7 @@ struct ExtensionPageIcon: View {
     var body: some View {
         Group {
             if let source, Self.isEmojiGlyph(source) {
-                Text(source).font(.system(size: size.isFinite ? size * 0.9 : 32))
+                ExtensionEmojiArtwork(glyph: source, side: size.isFinite ? size : 32)
             } else if let source, let (key, image) = decoded, key == source {
                 ResultTileArtwork(content: .raster(image, mode: fill ? .fill : .fit))
             } else {

@@ -3,6 +3,14 @@ import Foundation
 /// Form pickers prefer their trigger but can float inside the launcher when
 /// neither adjacent gap is large enough. All measurements are logical points.
 public enum LauncherPickerMenuGeometry {
+    public static let screenMinimumHeight: CGFloat = 252
+
+    /// Screen-visible bounds are used instead of the launcher content rectangle.
+    /// If neither side fits the minimum, use the larger gap and scroll there.
+    public static func screenViewport(trigger: CGRect, visibleScreen: CGRect) -> CGRect {
+        adjacentViewport(trigger: trigger, viewport: visibleScreen, minimumHeight: screenMinimumHeight)
+    }
+
     public static func visibleRows(in viewport: CGRect, chromeHeight: CGFloat = 66,
                                    rowHeight: CGFloat = 43, maximum: Int = 8) -> Int {
         min(maximum, max(1, Int((max(0, viewport.height) - chromeHeight) / rowHeight)))

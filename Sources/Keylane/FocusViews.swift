@@ -131,8 +131,7 @@ private struct FocusIconPicker: View {
                     AnyView(ResultFilterPanel(selection: selection,
                                               options: ResultFilterPanel.matches(icons.map { .init(id: $0.0, title: $0.1, symbol: $0.0) }, query: query),
                                               query: $query, searchPlaceholder: "搜索图标…", width: width, maximumVisibleRows: rows,
-                                              choose: { selection = $0.id; open = false }, dismiss: { open = false })
-                        .modifier(LauncherMenuSurface(open: true)))
+                                              choose: { selection = $0.id; open = false }, dismiss: { open = false }))
                 }
             }
     }
@@ -163,8 +162,7 @@ private struct FocusDurationPicker: View {
             return CreationPickerMenu(id: "focus-duration", anchor: anchor, dismiss: { open = false }) { width, rows in
                 AnyView(ResultFilterPanel(selection: text, options: options, query: $query,
                                           searchPlaceholder: "输入时长：45 min、1:30、until 6pm", width: width, maximumVisibleRows: rows,
-                                          choose: { text = $0.id; open = false }, dismiss: { open = false })
-                    .modifier(LauncherMenuSurface(open: true)))
+                                          choose: { text = $0.id; open = false }, dismiss: { open = false }))
             }
         }
     }
@@ -237,8 +235,7 @@ private struct FocusTargets: View {
                 AnyView(ResultFilterPanel(selection: "", options: options, query: $query,
                                           searchPlaceholder: "搜索应用、网站或分类…", emptyTitle: "没有匹配项，输入完整域名以添加网站",
                                           width: width, maximumVisibleRows: rows,
-                                          choose: choose, dismiss: dismiss)
-                    .modifier(LauncherMenuSurface(open: true)))
+                                          choose: choose, dismiss: dismiss))
             }
         }
     }

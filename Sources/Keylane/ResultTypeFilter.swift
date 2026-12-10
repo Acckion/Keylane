@@ -158,6 +158,8 @@ struct ResultFilterPanel: View {
                                 highlighted = NavigationBounds.move(highlighted, by: delta, count: options.count)
                                 if options.indices.contains(highlighted) { proxy.scrollTo(options[highlighted].id) }
                             }, escape: dismiss)
+                    // A picker Return selects a row, not an enclosing form's onSubmit.
+                    .submitScope()
                     .padding(14)
                     .onChange(of: query) { _, _ in
                         highlighted = 0
@@ -194,7 +196,7 @@ struct ResultFilterPanel: View {
                     .onAppear {
                         if let index = options.firstIndex(where: { $0.id == selection }) {
                             highlighted = index
-                            proxy.scrollTo(selection)
+                            if index >= maximumVisibleRows { proxy.scrollTo(selection, anchor: .bottom) }
                         }
                     }
             }.frame(width: width, alignment: .top)

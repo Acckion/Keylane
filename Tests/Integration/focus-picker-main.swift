@@ -52,12 +52,13 @@ func click(_ point: NSPoint, type: NSEvent.EventType = .leftMouseDown) {
     pump()
 }
 func escape() { key(53, "\u{1b}") }
-func show<V: View>(_ content: V, scale: CGFloat = 1) {
+func show<V: View>(_ content: V, scale: CGFloat = 1, outerSubmit: (() -> Void)? = nil) {
     let root = ZStack(alignment: .bottomTrailing) {
         content
         Button("开始专注") { actions.primary += 1 }.buttonStyle(.plain)
             .frame(width: 140, height: 36).padding(10)
     }.modifier(CreationPickerMenuHost())
+        .onSubmit { outerSubmit?() }
         .frame(width: 760, height: 470).background(Color(nsColor: .windowBackgroundColor))
         .keylaneTheme(store: theme, backgroundOpacity: 0).environment(\.colorScheme, .dark)
         .scaleEffect(scale).frame(width: 760 * scale, height: 470 * scale)
@@ -310,17 +311,35 @@ struct PickerDraftFixture<Value, Content: View>: View {
     var body: some View { content(values, { values[$0] = $1 }) }
 }
 var pickerEvents: [(String, Data)] = []
+var pickerVisibility: [Bool] = []
+var pickerSubmitAttempts = 0
 func renderPicker(_ kind: String) throws {
     pickerEvents.removeAll()
+    pickerVisibility.removeAll()
+    pickerSubmitAttempts = 0
     show(PickerDraftFixture { values, writeBack in
         MacOSLauncherExtensionForm(form: try! decodePicker(kind), values: values,
             change: { id, value in
                 writeBack(id, value)
                 if let encoded = try? JSONEncoder().encode(value) { pickerEvents.append((id, encoded)) }
-            }, focusChanged: { _, _ in }, open: { _ in }, submitTextField: {},
-            selectFiles: { _ in }, clearFiles: { _ in }, selectedFiles: [:])
-    })
+            }, focusChanged: { _, _ in }, open: { _ in },
+            submitTextField: { pickerSubmitAttempts += 1 },
+            selectFiles: { _ in }, clearFiles: { _ in }, selectedFiles: [:],
+            pickerVisibilityChanged: { pickerVisibility.append($0) })
+    }, outerSubmit: { pickerSubmitAttempts += 1 })
 }
+// Positive control: the same synthetic Return must reach the fixture's
+// outer handler when no picker intercepts it.
+var unscopedSubmitAttempts = 0
+show(TextField("Synthetic submit control", text: .constant("sample")).frame(width: 270),
+     outerSubmit: { unscopedSubmitAttempts += 1 })
+let submitControl = fields().first { $0.placeholderString == "Synthetic submit control" }!
+window.makeFirstResponder(submitControl)
+submitControl.selectText(nil)
+pump()
+key(36, "\r")
+expect(unscopedSubmitAttempts == 1, "unscoped Return reaches the fixture outer submit handler")
+
 try renderPicker("dropdown")
 click(.init(x: 380, y: 470 - 90))
 expect(boundary() != nil, "extension dropdown opens the shared floating menu")
@@ -329,11 +348,13 @@ key(36, "\r")
 expect(pickerEvents.count == 1 && pickerEvents[0].0 == "choice" &&
        (try? JSONDecoder().decode(String.self, from: pickerEvents[0].1)) == "second",
        "extension dropdown keyboard selection returns the stable value")
-expect(boundary() == nil, "extension dropdown selection dismisses the menu")
+expect(boundary() == nil && pickerVisibility.last == false, "extension dropdown Return dismisses the menu and clears host picker state")
+expect(pickerSubmitAttempts == 0, "extension dropdown Return never submits the outer form (attempts: \(pickerSubmitAttempts))")
 click(.init(x: 380, y: 470 - 90))
 expect(boundary() != nil, "extension dropdown can reopen")
 escape()
-expect(boundary() == nil && pickerEvents.count == 1, "extension dropdown Escape closes without another change")
+expect(boundary() == nil && pickerEvents.count == 1 && pickerVisibility.last == false && pickerSubmitAttempts == 0,
+       "extension dropdown Escape closes without another change or submit")
 
 try renderPicker("tags")
 click(.init(x: 380, y: 470 - 90))
@@ -352,7 +373,8 @@ key(36, "\r")
 expect(pickerEvents.last.flatMap { try? JSONDecoder().decode([String].self, from: $0.1) } == ["second"],
        "extension tags toggle a selected ID off without closing")
 escape()
-expect(boundary() == nil && pickerEvents.count == 3, "extension tags Escape closes without another change")
+expect(boundary() == nil && pickerEvents.count == 3 && pickerVisibility.last == false && pickerSubmitAttempts == 0,
+       "extension tags Return and Escape preserve isolation from form submission")
 // Synthetic complex fields use caller-owned callbacks. The file test never opens a panel.
 func decodeComplexField<T: Decodable>(_ field: String) throws -> T {
     try JSONDecoder().decode(T.self, from: Data(("{\"fields\":[" + field + "]}").utf8))
@@ -536,6 +558,44 @@ expect(boundary() != nil, "calendar duration can reopen")
 escape()
 expect(boundary() == nil && calendar.draft.end.timeIntervalSince(calendar.draft.start) == 90 * 60,
        "calendar duration Escape leaves the draft intact")
+// Real CalendarEventForm with a synthetic draft and disabled EventKit access.
+var calendarSubmitAttempts = 0
+calendar.draft.title = "Synthetic reminder"
+calendar.draft.reminderMinutes = [30]
+show(CalendarEventForm(controller: calendar, back: {}), outerSubmit: { calendarSubmitAttempts += 1 })
+let calendarScroll = descendants(window.contentView!).compactMap { $0 as? NSScrollView }.first!
+let clip = calendarScroll.contentView
+clip.scroll(to: .init(x: clip.bounds.minX, y: clip.bounds.minY + 120))
+calendarScroll.reflectScrolledClipView(clip)
+pump()
+func openReminder() {
+    for y in stride(from: 150, through: 100, by: -5) {
+        click(.init(x: 380, y: CGFloat(y)))
+        if fields().contains(where: { $0.placeholderString == "搜索提醒时间…" }) { return }
+        if boundary() != nil { escape() }
+    }
+    preconditionFailure("The calendar reminder picker should be visible after scrolling")
+}
+openReminder()
+expect(boundary() != nil, "calendar reminder opens the shared searchable picker")
+let reminderInput = fields().first { $0.placeholderString == "搜索提醒时间…" }!
+let reminderEditor = reminderInput.currentEditor() as! NSTextView
+reminderEditor.insertText("提前 5 分钟", replacementRange: reminderEditor.selectedRange())
+pump()
+key(36, "\r")
+expect(calendar.draft.reminderMinutes == [5, 30] && boundary() != nil && calendarSubmitAttempts == 0,
+       "calendar reminder Return adds only the selected draft value, not an outer submit")
+escape()
+expect(boundary() == nil && calendar.draft.reminderMinutes == [5, 30] && calendarSubmitAttempts == 0,
+       "calendar reminder Escape closes without modifying the draft or submitting")
+openReminder()
+let reopenedReminder = fields().first { $0.placeholderString == "搜索提醒时间…" }!
+expect(reopenedReminder.currentEditor() != nil, "calendar reminder reopens with a local search editor")
+escape()
+if ProcessInfo.processInfo.environment["KEYLANE_FOCUS_STOP_AFTER_PICKER_PAIR"] == "1" {
+    print("PASS paired picker regression completed")
+    return 0
+}
 var accepted = 0
 var cancelled = 0
 show(LauncherConfirmationContent(title: "删除测试记录？", message: "仅用于离屏测试。",
