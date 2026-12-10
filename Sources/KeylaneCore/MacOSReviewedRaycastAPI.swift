@@ -227,14 +227,14 @@ package enum MacOSReviewedRaycastAPI {
         if (api === Clipboard.copy || api === copyTextToClipboard) return grants.includes("clipboard.write") || typeof globalThis.keylane.copy === "function";
         if (api === Clipboard.paste) return grants.includes("clipboard.paste");
         if (api === Clipboard.clear) return grants.includes("clipboard.clear");
-        if (api === Clipboard.read || api === Clipboard.readText) return grants.includes("clipboard.read") || grants.includes("clipboard.history.read");
+        if (api === Clipboard.read || api === Clipboard.readText) return grants.includes("clipboard.text.read") || grants.includes("clipboard.read") || grants.includes("clipboard.history.read");
         if ([getApplications, getDefaultApplication, getFrontmostApplication].includes(api)) return grants.includes("desktop.applications.read");
         if (api === WindowManagement) return grants.includes("desktop.windows.active.read") && grants.includes("desktop.windows.visible.read");
         if (api === WindowManagement.setWindowBounds) return grants.includes(windowWrite);
         if (api === WindowManagement.getActiveWindow) return grants.includes("desktop.windows.active.read");
         if (api === WindowManagement.getWindowsOnActiveDesktop) return grants.includes("desktop.windows.visible.read");
         if (api === getSelectedFinderItems) return grants.includes("desktop.finder.selection");
-        if (api === getSelectedText) return grants.includes("desktop.selection.read");
+        if (api === getSelectedText) return grants.includes("desktop.selection.transform") || grants.includes("desktop.selection.read");
         if (api === open) return grants.includes("files.selection.open") || grants.includes("desktop.web.open");
         if (api === showInFinder || api === __keylanePreviewSelectedFile || api === __keylaneOpenSelectedFileWith)
           return grants.includes("files.selection.open");
@@ -319,6 +319,9 @@ package enum MacOSReviewedRaycastAPI {
         const offset = typeof options === "number" ? options : options?.offset ?? 0;
         if (!Number.isInteger(offset) || offset < 0 || offset > 5) throw new RangeError("Invalid clipboard history offset");
         if (offset !== 0) return desktopRequest("clipboardHistory", "clipboard.history.read", String(offset));
+        if (globalThis.keylane.desktopGrants?.includes("clipboard.text.read")) {
+          return desktopQuery("clipboardText", "clipboard.text.read");
+        }
         return desktopQuery("clipboard", "clipboard.read");
       },
       async readText(options) { return (await Clipboard.read(options)).text; }
@@ -342,7 +345,12 @@ package enum MacOSReviewedRaycastAPI {
       async getWindowsOnActiveDesktop() { return desktopQuery("visibleWindows", "desktop.windows.visible.read").map(reviewedWindow); },
       async setWindowBounds(options) { desktopRequest("setWindowBounds", windowWrite, JSON.stringify(options)); },
     });
-    export async function getSelectedText() { return desktopQuery("selectedText", "desktop.selection.read"); }
+    export async function getSelectedText() {
+      if (globalThis.keylane.desktopGrants?.includes("desktop.selection.transform")) {
+        return desktopQuery("transformSelection", "desktop.selection.transform");
+      }
+      return desktopQuery("selectedText", "desktop.selection.read");
+    }
     export async function getSelectedFinderItems() { return desktopQuery("selectedFinderItems", "desktop.finder.selection"); }
     export async function getFrontmostApplication() { return desktopQuery("frontmostApplication", "desktop.applications.read"); }
     export async function getApplications(target) { return desktopQuery("applications", "desktop.applications.read", target); }

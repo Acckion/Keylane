@@ -25,8 +25,8 @@ final class MacOSReviewedUnixTimestampTests: XCTestCase {
             capabilities: entries[0].capabilities.union(["clipboard.read"]), foreground: true))
         XCTAssertEqual(try MacOSRestrictedNoViewDriver.desktopGrants(commandID: MacOSReviewedRaycastCommand.commandID,
             capabilities: entries[0].capabilities, foreground: true), [])
-        for slug in ["base64", "json-format"] {
-            let unreviewed = try RaycastStoreSource(slug: slug, catalog: .init(revision: Review.revision, slugs: [slug]))
+        for (slug, revision) in [("base64", Review.revision), ("json-format", MacOSReviewedBatch18.revision)] {
+            let unreviewed = try RaycastStoreSource(slug: slug, catalog: .init(revision: revision, slugs: [slug]))
             XCTAssertFalse(MacOSReviewedRaycastCommand.supports(unreviewed))
         }
     }

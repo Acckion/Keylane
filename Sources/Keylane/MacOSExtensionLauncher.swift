@@ -148,17 +148,50 @@ extension Delegate {
         }
     }
 
+    @MainActor private func openMacOSExtensionFeedbackSettings(_ link: MacOSNoViewCapabilities.FeedbackSettingsLink) {
+        guard let backend = model.extensionStore.backend else { return }
+        Task { @MainActor [weak self] in
+            guard await backend.isFeedbackSettingsCurrent(link), let self,
+                  self.window?.isVisible == true, self.model.extensionStore.backend === backend,
+                  self.model.extensionStore.activeInstallation(commandID: link.commandID, id: link.installationID.uuidString,
+                                                               generation: link.generation) != nil,
+                  self.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: link.commandID)) == true else { return }
+            self.model.extensionStore.showPreferences(installationID: link.installationID.uuidString,
+                                                       generation: link.generation, commandID: link.commandID, model: self.model)
+        }
+    }
+
+    @MainActor private func extensionToast(_ toast: RaycastStoreToastState.Presentation) -> (String, ToastStyle) {
+        let style: ToastStyle
+        switch toast.style {
+        case .success: style = .success
+        case .failure: style = .failure
+        case .animated: style = .neutral
+        }
+        return ([toast.title, toast.message ?? ""].filter { !$0.isEmpty }.joined(separator: " · "), style)
+    }
+
     @MainActor private func presentMacOSExtensionEffect(_ presentation: MacOSNoViewCapabilities.Presentation) {
         switch presentation {
         case .toast(let toast):
-            let style: ToastStyle
-            switch toast.style {
-            case .success: style = .success
-            case .failure: style = .failure
-            case .animated: style = .neutral
-            }
-            let message = [toast.title, toast.message ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+            let (message, style) = extensionToast(toast)
             showLauncherFeedback(message, style: style)
+        case .liveToast(let owner, let toast, let starts):
+            if let toast {
+                guard let window, window.isVisible,
+                      starts || model.footerFeedback.extensionOwner == owner else { return }
+                let (message, style) = extensionToast(toast)
+                model.footerFeedback.show(message, style: style, in: window, extensionOwner: owner)
+            } else {
+                model.footerFeedback.endExtensionFeedback(owner, keepFinal: false)
+            }
+        case .finishLiveToast(let owner, let keepFinal, let settings):
+            if keepFinal, let settings, let window, window.isVisible {
+                model.footerFeedback.offerExtensionFailureAction(owner, in: window, message: "骰子范围无效", title: "打开命令设置") { [weak self] in
+                    self?.openMacOSExtensionFeedbackSettings(settings)
+                }
+            }
+            model.footerFeedback.endExtensionFeedback(owner, keepFinal: keepFinal)
         case .closeWindow(let clearSearch, let behavior):
             guard MacOSNoViewCapabilities.navigationCommitted else { return }
             hideLauncher(suspendReturn: behavior == .suspended)
@@ -222,10 +255,13 @@ extension Delegate {
     func module() async -> LauncherModule? {
         guard let model = delegate?.model else { return nil }
         let settingsID = ExtensionStoreController.settingsID(installation.id)
+        let developerExample = installation.source == MacOSReviewedDeveloperExamples.source
+        let store = model.extensionStore
+        let available = { [weak store] in !developerExample || store?.developerMode == true }
         var commands: [LauncherModule.Command] = []
         var pages: [LauncherPage] = []
         var menus: [MacOSExtensionMenuBarCommand] = []
-        for command in installation.manifest.commands where installation.enabled && !command.disabledByDefault {
+        for command in installation.manifest.commands where installation.allowsCommand(command) {
             guard let readiness = try? await backend.launchReadiness(installationID: installation.id, commandID: command.id),
                   readiness == .ready || readiness == .preferencesRequired else { continue }
             let subtitle: () -> String? = { [weak delegate] in
@@ -252,8 +288,8 @@ extension Delegate {
                 let names = reviewed?.argumentNames ?? []
                 commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
                     detail: command.description ?? installation.manifest.title, symbol: "puzzlepiece.extension",
-                    keywords: command.keywords, settingsPage: settingsID), metadataSubtitle: subtitle,
-                    acceptsFallbackQuery: true, fallbackExecute: { query in
+                    keywords: command.keywords, settingsPage: settingsID), metadataSubtitle: subtitle, available: available,
+                    acceptsFallbackQuery: !developerExample, fallbackExecute: developerExample ? nil : { query in
                         let input = MacOSReviewedCommandLifecycle.Input(fallbackText: query)
                         guard input.valid else { return false }
                         MacOSExtensionInvocation.$input.withValue(input) { view.open(origin: .search) }
@@ -271,10 +307,13 @@ extension Delegate {
             guard command.mode == .noView else { continue }
             let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: command.id)
             let inputs = reviewed?.argumentNames ?? []
+            let allowsFallbackInput = !developerExample && inputs.count <= 1 && reviewed?.argumentChoices.isEmpty != false
             commands.append(.init(declaration: .init(id: .init(rawValue: command.id), title: command.title,
                 detail: command.description ?? installation.manifest.title, symbol: "puzzlepiece.extension",
                 keywords: command.keywords, settingsPage: settingsID), metadataSubtitle: subtitle,
-                acceptsFallbackQuery: inputs.count <= 1, fallbackExecute: inputs.count > 1 ? nil : { query in
+                settingsEnabled: installation.canOptIn(command) ? model.extensionStore.defaultOffBinding(installation, command: command) : nil,
+                available: available, acceptsFallbackQuery: allowsFallbackInput && !command.disabledByDefault,
+                fallbackExecute: !allowsFallbackInput || command.disabledByDefault ? nil : { query in
                     let input = MacOSReviewedCommandLifecycle.Input(fallbackText: query)
                     guard input.valid, inputs.isEmpty || query.utf8.count <= 256 else { return false }
                     self.run(command.id, arguments: inputs.first.map { [$0: query] } ?? [:], input: input)
@@ -295,7 +334,8 @@ extension Delegate {
                              stop: { self.stopRefresh(); menus.forEach { $0.stop() } })],
             searchUpdates: delegate.map { delegate in
                 let id = installation.id
-                return [delegate.model.extensionStore.metadataUpdates.filter { $0 == id }.map { _ in () }.eraseToAnyPublisher()]
+                let metadata = delegate.model.extensionStore.metadataUpdates.filter { $0 == id }.map { _ in () }.eraseToAnyPublisher()
+                return developerExample ? [metadata, store.$developerMode.dropFirst().map { _ in () }.eraseToAnyPublisher()] : [metadata]
             } ?? [],
             registration: .init(isPresent: { true }, updates: Empty<Void, Never>().eraseToAnyPublisher(),
                                 isEnabled: { self.installation.enabled }, generation: { self.installation.generation }))

@@ -66,7 +66,7 @@ def bundle_reviewed_fixture(host, task, compiler_archive, command):
                    cwd=task, capture_output=True, check=True, timeout=10)
 
 
-def bundle_react_fixture(task, archive_directory):
+def stage_react_fixture_packages(task, archive_directory):
     # Fixture dependencies only. Production dependency admission is unchanged.
     hashes = {
         'react': '2178ec02d41c09f60b5a7dc21844787afd0a41f268faa6ea9ac7a06ccf64eca6',
@@ -87,6 +87,10 @@ def bundle_react_fixture(task, archive_directory):
                 output = task/'node_modules'/name/Path(*parts[1:])
                 output.parent.mkdir(parents=True, exist_ok=True)
                 output.write_bytes(archive.extractfile(member).read())
+
+
+def bundle_react_fixture(task, archive_directory):
+    stage_react_fixture_packages(task, archive_directory)
     source = ROOT/'Tests/ExtensionPrototype/MacOSRuntimeM2/Batch03React.cjs'
     shutil.copyfile(source, task/source.name)
     subprocess.run([str(task/'fixture-esbuild'), source.name, '--bundle', '--platform=neutral',
@@ -482,7 +486,8 @@ def main():
                 cases[mode] = result.returncode == 0 and not broker.helper_pids(helper)
         for mode in ['normal', 'exception', 'digest', 'helper-digest', 'replay', 'timeout',
                      'capabilities', 'capability-denied', 'capability-error', 'capability-revoked', 'registry-capabilities',
-                     'default-async', 'default-rejection', 'default-pending']:
+                     'default-async', 'default-rejection', 'default-pending',
+                     'live-toast', 'live-toast-revoked', 'live-toast-failure']:
             started_at = time.monotonic()
             result = subprocess.run([str(host), mode, str(task)], timeout=10, capture_output=True)
             cases[mode] = result.returncode == 0 and not broker.helper_pids(helper)

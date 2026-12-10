@@ -8,6 +8,8 @@ extension Delegate {
         let scope = extensionNavigationScope()
         let target = previousApplication
         var selection = MacOSReviewedFileSelection()
+        var textTransform = MacOSClipboardTextTransform()
+        var transformSelection: SnippetTextTarget.Position?
         let windows = SystemNavigation.ReviewedWindowScope()
         let browser = MacOSReviewedBrowserSession() // No installed connector in this build.
         let owner = FilePresentationOwner.extensionActivation(UUID())
@@ -16,6 +18,35 @@ extension Delegate {
             switch interaction {
             case .creation: return nil
             case .query(let query, let token):
+                if query == .clipboardText {
+                    guard token == nil, textTransform.begin(.clipboard) else { return nil }
+                    let board = NSPasteboard.general
+                    let generation = board.changeCount
+                    guard !self.extensionClipboardIsPrivate(board) else {
+                        _ = textTransform.finish(.clipboard, text: nil, generation: generation)
+                        return nil
+                    }
+                    let text = board.string(forType: .string)
+                    guard current(), scope(), board.changeCount == generation else {
+                        _ = textTransform.finish(.clipboard, text: nil, generation: generation)
+                        return nil
+                    }
+                    return textTransform.finish(.clipboard, text: text, generation: generation)
+                }
+                if query == .transformSelection {
+                    guard token == nil, textTransform.begin(.selection) else { return nil }
+                    let board = NSPasteboard.general
+                    let generation = board.changeCount
+                    guard let target, let original = SnippetTextTarget.position(in: target),
+                          let text = MacOSVerifiedTextPaste.selectedText(in: original.text, location: original.range.location,
+                                                                         length: original.range.length),
+                          current(), scope(), board.changeCount == generation else {
+                        return textTransform.finish(.selection, text: nil, generation: generation)
+                    }
+                    guard let response = textTransform.finish(.selection, text: text, generation: generation) else { return nil }
+                    transformSelection = original
+                    return response
+                }
                 if query.readsWindows, token == nil {
                     guard let window = self.window, window.isVisible else { return nil }
                     return await self.extensionDesktopWindows(query, target: target, scope: windows) {
@@ -26,6 +57,22 @@ extension Delegate {
                 guard token == nil || file != nil else { return nil }
                 return self.extensionDesktopQuery(query, url: file, target: target, selection: &selection)
             case .operation(let action):
+                let overwriteGeneration: Int?
+                let expectedSelection: SnippetTextTarget.Position?
+                if [.copy, .paste].contains(action.kind), textTransform.started {
+                    let generation = NSPasteboard.general.changeCount
+                    guard let source = textTransform.consumeWrite(action, generation: generation) else { return nil }
+                    if source == .selection {
+                        guard let transformSelection else { return nil }
+                        expectedSelection = transformSelection
+                    } else {
+                        expectedSelection = nil
+                    }
+                    overwriteGeneration = generation
+                } else {
+                    overwriteGeneration = nil
+                    expectedSelection = nil
+                }
                 let url = action.target.flatMap { action.kind == .browser ? URL(string: $0) : selection.resolve(token: $0) }
                 guard action.target == nil || url != nil else { return nil }
                 if [.openWith, .preview].contains(action.kind) {
@@ -35,7 +82,10 @@ extension Delegate {
                         current() && scope() && window.isVisible && selection.resolve(token: token) == url
                     }
                 }
-                return await self.extensionDesktopOperation(action, url: url, target: target, current: { current() && scope() })
+                return await self.extensionDesktopOperation(action, url: url, target: target,
+                    expectedSelection: expectedSelection, expectedClipboardGeneration: overwriteGeneration) {
+                    current() && scope()
+                }
             case .browserTabs, .browserText:
                 guard let window = self.window, window.isVisible else { return nil }
                 return await self.extensionDesktopBrowser(interaction, session: browser, lease: current) {
@@ -209,7 +259,7 @@ extension Delegate {
         }
         let value: Any
         switch query {
-        case .readFile, .activeWindow, .visibleWindows: return nil
+        case .clipboardText, .transformSelection, .readFile, .activeWindow, .visibleWindows: return nil
         case .clipboard:
             let board = NSPasteboard.general
             guard !extensionClipboardIsPrivate(board) else { return nil }
@@ -291,6 +341,8 @@ extension Delegate {
     }
 
     @MainActor func extensionDesktopOperation(_ action: MacOSReviewedDesktopAction, url: URL?, target: NSRunningApplication?,
+                                              expectedSelection: SnippetTextTarget.Position? = nil,
+                                              expectedClipboardGeneration: Int? = nil,
                                               current: @escaping @MainActor () -> Bool) async -> Data? {
         guard current(), !Task.isCancelled else { return nil }
         let workspace = NSWorkspace.shared
@@ -299,33 +351,49 @@ extension Delegate {
         case .copy, .paste:
             let board = NSPasteboard.general
             let content = ExtensionClipboardContent(text: action.text, html: action.html, file: url?.path)
-            if action.kind == .copy { return content.write(to: board, concealed: action.concealed == true) ? done : nil }
+            func canWrite() -> Bool {
+                current() && !Task.isCancelled && (expectedClipboardGeneration.map { board.changeCount == $0 } ?? true)
+            }
+            if action.kind == .copy {
+                if let expectedSelection {
+                    guard let target, let now = SnippetTextTarget.position(in: target),
+                          CFEqual(now.element, expectedSelection.element),
+                          now.range.location == expectedSelection.range.location, now.range.length == expectedSelection.range.length,
+                          now.text.utf16.elementsEqual(expectedSelection.text.utf16) else { return nil }
+                }
+                return canWrite() && content.write(to: board, concealed: action.concealed == true) ? done : nil
+            }
             guard model.crossAppPaste.available, let target, !target.isTerminated,
-                  let text = action.text, !text.isEmpty, url == nil, !extensionPastePending else { return nil }
-            guard content.write(to: board, concealed: action.concealed == true) else { return nil }
+                  let text = action.text, !text.isEmpty, url == nil, !extensionPastePending,
+                  let original = SnippetTextTarget.position(in: target),
+                  let receipt = MacOSVerifiedTextPaste(baseline: original.text, location: original.range.location,
+                                                     length: original.range.length, replacement: text),
+                  current(), !Task.isCancelled else { return nil }
+            if let expectedSelection {
+                guard CFEqual(expectedSelection.element, original.element),
+                      receipt.matchesBefore(text: expectedSelection.text, location: expectedSelection.range.location,
+                                            length: expectedSelection.range.length) else { return nil }
+            }
+            guard canWrite(), content.write(to: board, concealed: action.concealed == true) else { return nil }
             let generation = board.changeCount
-            var baseline: SnippetTextTarget.Position?
             let verified: Bool = await withCheckedContinuation { continuation in
                 var sent = false
                 pasteIntoPreviousApplication(keepOpen: true, clipboardGeneration: generation, targetApplication: target,
-                    validation: { current() },
+                    validation: { current() && !Task.isCancelled },
                     willDispatch: {
-                        baseline = SnippetTextTarget.position(in: target)
-                        guard let baseline, baseline.text.utf8.count <= 64 * 1024 else { return false }
-                        return (baseline.text as NSString).substring(with: NSRange(location: baseline.range.location, length: baseline.range.length)) != text
+                        guard current(), let now = SnippetTextTarget.position(in: target),
+                              CFEqual(now.element, original.element) else { return false }
+                        return receipt.matchesBefore(text: now.text, location: now.range.location, length: now.range.length)
                     }, didFinish: {
                         if !sent { continuation.resume(returning: false) }
                     }, didDispatch: {
-                        guard let baseline else { return }
                         sent = true
-                        let expected = (baseline.text as NSString).replacingCharacters(
-                            in: NSRange(location: baseline.range.location, length: baseline.range.length), with: text)
                         Task { @MainActor in
                             for _ in 0..<6 {
                                 guard current(), !target.isTerminated else { break }
-                                if let observed = SnippetTextTarget.position(in: target), CFEqual(observed.element, baseline.element),
-                                   observed.text == expected, observed.range.length == 0,
-                                   observed.range.location == baseline.range.location + text.utf16.count {
+                                if let observed = SnippetTextTarget.position(in: target), CFEqual(observed.element, original.element),
+                                   receipt.matchesAfter(text: observed.text, location: observed.range.location,
+                                                        length: observed.range.length) {
                                     continuation.resume(returning: true)
                                     return
                                 }

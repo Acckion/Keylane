@@ -61,6 +61,8 @@ package final class MacOSExtensionRunAdmission: Sendable {
             guard let command = trusted.manifest.commands.first(where: { $0.id == context.commandID }) else {
                 throw Failure.unsupportedCommand
             }
+            guard !command.disabledByDefault || (context.input.type == .userInitiated && !context.input.forwarded)
+            else { throw Failure.unsupportedCommand }
             let presentation = MacOSReviewedViewSession.presentation
             guard context.input.valid, command.mode == .noView || presentation != nil,
                   context.input.type != .background || command.mode != .view else { throw Failure.unsupportedCommand }
@@ -107,7 +109,9 @@ package final class MacOSExtensionRunAdmission: Sendable {
                         return MacOSReviewedIdentifierHistory.permitsUnusedPreference($0)
                     }
                     if command.mode == .view, capabilities.contains(MacOSNoViewCapabilities.preferences),
-                       MacOSReviewedUnixTimestamp.permitsPreference($0, commandID: command.id) {
+                       (MacOSReviewedUnixTimestamp.permitsPreference($0, commandID: command.id) ||
+                        MacOSReviewedBatch18.permitsPreference($0, commandID: command.id) ||
+                        MacOSReviewedJSONFormat.permitsPreference($0, commandID: command.id)) {
                         return true
                     }
                     return command.mode == .menuBar && capabilities.contains(MacOSNoViewCapabilities.preferences)
@@ -115,7 +119,8 @@ package final class MacOSExtensionRunAdmission: Sendable {
                 }) == true
         }
         guard command.mode == .noView, command.arguments.isEmpty || MacOSReviewedRaycastCommand.entry(forCommandID: command.id)?.argument != nil,
-              !command.disabledByDefault, capabilities.isSubset(of: MacOSNoViewCapabilities.supported),
+              (!command.disabledByDefault || MacOSReviewedDefaultOffCommand.supports(command)),
+              capabilities.isSubset(of: MacOSNoViewCapabilities.supported),
               let schema = try? RaycastStorePreferenceSchema(manifest: manifest, commandID: command.id) else { return false }
         return schema.entries.isEmpty || (capabilities.contains(MacOSNoViewCapabilities.preferences)
             && schema.entries.allSatisfy {

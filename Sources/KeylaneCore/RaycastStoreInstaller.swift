@@ -105,7 +105,7 @@ public actor RaycastStoreInstaller {
                 guard existing.id == expected.id, existing.source == expected.source,
                       existing.generation == expected.generation, existing.enabled == expected.enabled,
                       existing.pendingOperation == expected.pendingOperation else { throw Failure.invalidReceipt }
-                if existing.source == source, MacOSReviewedIdentifierGeneration.upgradeAdditions(existing).isEmpty { return existing }
+                if existing.source == source, MacOSReviewedStoreUpdates.additions(existing).isEmpty { return existing }
             } else {
                 guard existing.source == source else { throw Failure.existingDifferentRevision }; return existing
             }
@@ -181,6 +181,25 @@ public actor RaycastStoreInstaller {
         catch { markUnresolved(slug); throw Failure.operationOutcomeUnknown }
         guard updated.id == installed.id, updated.source == installed.source, updated.enabled == enabled,
               updated.generation >= installed.generation else {
+            markUnresolved(slug); throw Failure.invalidReceipt
+        }
+        installations[slug] = updated
+        states[slug] = .installed(updated)
+    }
+
+    package func setDefaultOffCommand(_ expected: RaycastStoreInstallation, commandID: String, enabled: Bool) async throws {
+        let slug = expected.source.slug
+        let (backend, installed) = try beginMutation(slug)
+        defer { active.remove(slug) }
+        guard let backend = backend as? RaycastStoreInstallCoordinator, installed.id == expected.id,
+              installed.generation == expected.generation, installed.enabled,
+              let command = installed.manifest.commands.first(where: { $0.id == commandID }), installed.canOptIn(command)
+        else { throw Failure.notInstalled }
+        let updated: RaycastStoreInstallation
+        do { updated = try await backend.setDefaultOffCommand(installed, commandID: commandID, enabled: enabled) }
+        catch { markUnresolved(slug); throw Failure.operationOutcomeUnknown }
+        guard updated.id == installed.id, updated.source == installed.source, updated.enabled,
+              updated.generation >= installed.generation, updated.allowsCommand(command) == enabled else {
             markUnresolved(slug); throw Failure.invalidReceipt
         }
         installations[slug] = updated

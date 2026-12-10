@@ -460,6 +460,10 @@ import os
                 exit(1)
             }
         }
+        if ["live-toast", "live-toast-revoked", "live-toast-failure"].contains(mode) {
+            do { try await exerciseLiveToast(mode, driver: driver, observed: observed); exit(0) }
+            catch { fputs("live toast: \(error)\n", stderr); exit(72) }
+        }
         if ["capabilities", "capability-denied", "capability-error", "capability-revoked",
             "default-async", "default-rejection", "default-pending"].contains(mode) {
             do { try await exerciseCapabilities(mode, driver: driver, observed: observed); exit(0) }
@@ -714,6 +718,7 @@ import os
 
     @MainActor private final class ObservedEffects {
         var history: [String] = []
+        var onLive: (() -> Void)?
         var diagnostics: [MacOSNoViewCapabilities.Diagnostic] = []
         var launches: [MacOSReviewedCommandLifecycle.Launch] = []
         func record(_ effect: MacOSNoViewCapabilities.Presentation) {
@@ -730,8 +735,48 @@ import os
             case .desktop: break
             case .copy(let text): history.append(text)
             case .toast(let presentation): history.append(presentation.title)
+            case .liveToast(_, let presentation, _):
+                history.append("live:" + (presentation?.title ?? "<hide>"))
+                if let onLive { onLive() }
+            case .finishLiveToast(_, let keep, _): history.append("finish:" + String(keep))
             }
         }
+    }
+
+    @MainActor private static func exerciseLiveToast(_ mode: String, driver: MacOSRestrictedNoViewDriver,
+                                                    observed: ObservedEffects) async throws {
+        let status = mode == "live-toast-failure" ? "throw new Error('fixture');" : ""
+        let bytes = Data("""
+            globalThis.__keylaneCommandExports = {default: async () => {
+                if (!keylane.toast('{"operation":"show","id":1,"title":"Tossing","style":"ANIMATED"}')) throw Error();
+                await new Promise(resolve => setTimeout(resolve, 100));
+                \(status)
+                if (!keylane.toast('{"operation":"update","id":1,"title":"Heads","style":"SUCCESS"}')) throw Error();
+            }};
+            """.utf8)
+        let id = UUID(), installation = StoreRuntimeBridge.Installation(id: id.uuidString, generation: 1)
+        let receipt = StoreRuntimeBridge.Receipt(
+            provenance: .init(installation: installation, entry: "src/main.js", projectDigest: "", runtimeDigest: ""),
+            artifactDigest: MacOSExtensionBuild.hash(bytes))
+        let lease = OSAllocatedUnfairLock(initialState: true)
+        let ticket = StoreGuestRunTicket(id: UUID(), profileID: id, installation: installation, receipt: receipt,
+            commandID: "synthetic-toast", capabilities: [MacOSNoViewCapabilities.toast,
+                MacOSNoViewCapabilities.liveToast, MacOSNoViewCapabilities.timers], launchContext: .init(),
+            macOSLease: lease, liveLease: { lease.withLock { $0 } })
+        if mode == "live-toast-revoked" {
+            observed.onLive = {
+                // Revoke as soon as the first MainActor publication releases the lease.
+                Task { @MainActor in lease.withLock { $0 = false } }
+            }
+        }
+        do {
+            try await driver.run(bytes: bytes, ticket: ticket)
+        } catch {
+            guard mode != "live-toast", observed.history == ["live:Tossing", "finish:false"] else { throw error }
+            return
+        }
+        guard mode == "live-toast", observed.history == ["live:Tossing", "live:Heads", "finish:true"]
+        else { throw CocoaError(.fileReadCorruptFile) }
     }
 
     private static let feedbackFixtureCapabilities: Set<String> = MacOSNoViewCapabilities.navigation.union([

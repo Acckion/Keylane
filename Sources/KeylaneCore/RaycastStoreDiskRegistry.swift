@@ -89,6 +89,14 @@ public actor RaycastStoreDiskRegistry {
         var baseGeneration: UInt64? = nil
         var baseEnabled: Bool? = nil
         var toolAuthorizations: [String: UUID]? = nil
+        var enabledDefaultOffCommands: Set<String>? = nil
+
+        func allows(_ command: RaycastExtensionManifest.Command) throws -> Bool {
+            guard command.disabledByDefault else { return true }
+            return try enabledDefaultOffCommands?.contains(command.id) == true
+                && MacOSReviewedDefaultOffCommand.permitsOptIn(command, source: source)
+        }
+
         var aiRequestAuthorizations: [String: RaycastStoreInstallation.AIRequestAuthorization]? = nil
         var source: RaycastStoreSource { get throws { try .init(slug: slug, catalog: .init(revision: revision, slugs: [slug])) } }
     }
@@ -319,6 +327,11 @@ public actor RaycastStoreDiskRegistry {
                   Set(grants.keys).isSubset(of: description.reviewedAICommands),
                   grants.values.allSatisfy({ $0.modelSelector.map(MacOSReviewedAIModels.recognizes) ?? true }) else { throw Failure.capability }
         }
+        if let ids = record.enabledDefaultOffCommands {
+            let source = try record.source
+            let permitted = description.manifest.commands.filter { MacOSReviewedDefaultOffCommand.permitsOptIn($0, source: source) }
+            guard record.phase != .prepared, ids.isSubset(of: Set(permitted.map(\.id))) else { throw Failure.capability }
+        }
         _ = try preferenceValues(record, manifest: description.manifest)
         return description
     }
@@ -336,7 +349,8 @@ public actor RaycastStoreDiskRegistry {
         }
         return .init(id: record.id, source: try record.source, generation: record.generation, manifest: description.manifest,
                      enabled: record.enabled && record.phase == .active, pendingOperation: record.phase == .pending, tools: tools,
-                     reviewedAICommands: description.reviewedAICommands, aiRequestAuthorizations: record.aiRequestAuthorizations ?? [:])
+                     reviewedAICommands: description.reviewedAICommands, aiRequestAuthorizations: record.aiRequestAuthorizations ?? [:],
+                     enabledDefaultOffCommands: record.enabledDefaultOffCommands ?? [])
     }
 
     func setAIRequestAuthorization(installation: RaycastStoreInstallation, commandID: String,
@@ -494,7 +508,7 @@ public actor RaycastStoreDiskRegistry {
         let verifiedCandidate = try verified(candidate)
         if expected.source == source {
             let existing = try verified(installed)
-            if !MacOSReviewedIdentifierGeneration.isExpectedUpgrade(expected, replacement: verifiedCandidate.manifest) ||
+            if !MacOSReviewedStoreUpdates.accepts(expected, replacement: verifiedCandidate.manifest) ||
                 !existing.manifest.commands.allSatisfy({ existing.capabilities(for: $0.id) == verifiedCandidate.capabilities(for: $0.id) }) {
                 if installed.phase == .pending { throw Failure.stale }
                 return nil
@@ -540,7 +554,7 @@ public actor RaycastStoreDiskRegistry {
         let verifiedRecord = try verified(record)
         if expected.source == source {
             let existing = try verified(base)
-            guard MacOSReviewedIdentifierGeneration.isExpectedUpgrade(expected, replacement: verifiedRecord.manifest),
+            guard MacOSReviewedStoreUpdates.accepts(expected, replacement: verifiedRecord.manifest),
                   existing.manifest.commands.allSatisfy({ existing.capabilities(for: $0.id) == verifiedRecord.capabilities(for: $0.id) })
             else { throw Failure.stale }
         }
@@ -607,7 +621,12 @@ public actor RaycastStoreDiskRegistry {
                 }
             }
              candidate.baseGeneration = nil; candidate.baseEnabled = nil
-            _ = try verified(candidate) // incompatible preference schema fails before old state is touched
+            let next = try verified(candidate) // incompatible preference schema fails before old state is touched
+            if candidate.revision == old.revision, let ids = old.enabledDefaultOffCommands {
+                let allowed = Set(next.manifest.commands.map(\.id))
+                let surviving = ids.intersection(allowed)
+                candidate.enabledDefaultOffCommands = surviving.isEmpty ? nil : surviving
+            }
             try Task.checkCancellation()
             try trust.quarantine(installationID: old.id, before: target)
             if old.phase != .pending {
@@ -639,7 +658,8 @@ public actor RaycastStoreDiskRegistry {
         guard record.generation == generation else { throw Failure.stale }
         guard record.phase == .active, record.enabled else { throw Failure.inactive }
         let description = try verified(record)
-        guard description.manifest.commands.contains(where: { $0.id == commandID }) else { throw Failure.identity }
+        guard let command = description.manifest.commands.first(where: { $0.id == commandID }) else { throw Failure.identity }
+        guard try record.allows(command) else { throw Failure.inactive }
         guard capabilities.isSubset(of: record.grants) else { throw Failure.capability }
         return .init(source: try record.source, digest: record.digest, bytes: record.bytes)
     }
@@ -658,7 +678,8 @@ public actor RaycastStoreDiskRegistry {
         guard try record.source == context.artifact.source, record.digest == context.artifact.digest,
               record.bytes == context.artifact.bytes else { throw Failure.integrity }
         let trusted = try verified(record)
-        guard trusted.manifest.commands.contains(where: { $0.id == context.commandID }) else { throw Failure.identity }
+        guard let command = trusted.manifest.commands.first(where: { $0.id == context.commandID }) else { throw Failure.identity }
+        guard try record.allows(command) else { throw Failure.inactive }
         let secrets = try secrets(for: record)
         var snapshot = RaycastStorePreferenceSnapshot(values: try preferenceValues(record, manifest: trusted.manifest),
                                                        storedSecretKeys: Set(secrets.keys))
@@ -789,19 +810,41 @@ public actor RaycastStoreDiskRegistry {
         }
         return receipt
     }
+    func setDefaultOffCommand(_ installation: RaycastStoreInstallation, commandID: String, enabled: Bool) async throws
+        -> RaycastStoreInstallation {
+        guard let receipt = try await mutate(installationID: installation.id, expectedGeneration: installation.generation,
+            enabled: true, remove: false, commandChange: (commandID, enabled)) else { throw Failure.corrupt }
+        return receipt
+    }
+
     public func uninstall(installationID: UUID, expectedGeneration: UInt64) async throws {
         _ = try await mutate(installationID: installationID, expectedGeneration: expectedGeneration, enabled: false, remove: true)
     }
-    private func mutate(installationID: UUID, expectedGeneration: UInt64, enabled: Bool, remove: Bool) async throws -> RaycastStoreInstallation? {
+    private func mutate(installationID: UUID, expectedGeneration: UInt64, enabled: Bool, remove: Bool,
+                        commandChange: (id: String, enabled: Bool)? = nil) async throws -> RaycastStoreInstallation? {
         let fd = try lock(); defer { unlock(fd) }
         var state = try read()
         guard let index = state.records.firstIndex(where: { $0.id == installationID }) else { throw Failure.missing }
         var record = state.records[index]
         guard record.generation == expectedGeneration, record.phase != .prepared, record.generation < UInt64.max else { throw Failure.stale }
+        var nextEnabledCommands = record.enabledDefaultOffCommands
+        if let commandChange {
+            guard anchor != nil, record.phase == .active, record.enabled else { throw Failure.inactive }
+            let source = try record.source
+            guard let command = try verified(record).manifest.commands.first(where: { $0.id == commandChange.id }),
+                  MacOSReviewedDefaultOffCommand.permitsOptIn(command, source: source) else { throw Failure.identity }
+            var ids = nextEnabledCommands ?? []
+            guard ids.contains(command.id) != commandChange.enabled else { return try receipt(record) }
+            if commandChange.enabled { ids.insert(command.id) } else { ids.remove(command.id) }
+            nextEnabledCommands = ids.isEmpty ? nil : ids
+        }
         record.generation += 1; record.enabled = false; record.phase = .pending
         record.toolAuthorizations = nil
         record.aiRequestAuthorizations = nil
         try trust.quarantine(installationID: record.id, before: record.generation)
+        if commandChange?.enabled == false {
+            record.enabledDefaultOffCommands = nextEnabledCommands
+        }
         state.records[index] = record
         // Lifecycle changes invalidate the user's earlier update confirmation.
         // Persist candidate removal with quarantine, including failed stop paths.
@@ -826,7 +869,9 @@ public actor RaycastStoreDiskRegistry {
             }
             return nil
         }
-        record.phase = .active; record.enabled = enabled; state.records[index] = record
+        record.phase = .active; record.enabled = enabled
+        record.enabledDefaultOffCommands = nextEnabledCommands
+        state.records[index] = record
         try write(state); return try receipt(record)
     }
 }

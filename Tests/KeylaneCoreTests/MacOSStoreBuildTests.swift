@@ -54,29 +54,140 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
 }
 
 @MainActor final class MacOSStoreBuildTests: XCTestCase {
+    func testCustomDiceSettingsLinkIsBoundToReviewedForegroundInvocation() throws {
+        let id = UUID()
+        let installation = StoreRuntimeBridge.Installation(id: id.uuidString, generation: 42)
+        let entry = MacOSReviewedCustomDice.entry
+        func link(_ command: String, _ grants: Set<String>, _ input: MacOSReviewedCommandLifecycle.Input = .init(),
+                  _ target: StoreRuntimeBridge.Installation? = nil) -> MacOSNoViewCapabilities.FeedbackSettingsLink? {
+            .reviewed(commandID: command, installation: target ?? installation, grants: grants, invocation: input)
+        }
+
+        let active = try XCTUnwrap(link(entry.commandID, entry.capabilities))
+        XCTAssertEqual(active.installationID, id)
+        XCTAssertEqual(active.generation, 42)
+        XCTAssertEqual(active.commandID, entry.commandID)
+        XCTAssertNil(link("extension:raycast:yonbergman/dice-and-coin/throw-dice", entry.capabilities))
+        XCTAssertNil(link(entry.commandID, entry.capabilities.subtracting(["preferences.read"])))
+        XCTAssertNil(link(entry.commandID, entry.capabilities, .init(type: .background)))
+        XCTAssertNil(link(entry.commandID, entry.capabilities, .init(forwarded: true)))
+        XCTAssertNil(link(entry.commandID, entry.capabilities, .init(), .init(id: "invalid", generation: 42)))
+
+        var toast = RaycastStoreToastState()
+        let forged = #"{"operation":"show","id":1,"title":"Oops","style":"FAILURE","settings":{"commandID":"other"}}"#
+        XCTAssertThrowsError(try toast.apply(forged, from: id))
+    }
+
     let key = P256.Signing.PrivateKey()
     func testReviewedCommandCohortsBindRevisionVersionModeAndGrants() throws {
-        let all = MacOSReviewedRaycastCommand.entries
-        XCTAssertEqual(all.count, 21)
-        XCTAssertEqual(Set(all.map(\.commandID)).count, all.count)
-        for (slug, count) in [("uuid-generator", 9), ("silent-mention", 2), ("lorem-ipsum", 5)] {
-            let entry = try XCTUnwrap(all.first { $0.slug == slug })
-            let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: entry.revision, slugs: [slug]))
-            let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: entry.apiVersion)
-            XCTAssertEqual(reviewed.count, count)
-            XCTAssertTrue(reviewed.allSatisfy {
-                if $0.commandID == MacOSReviewedIdentifierHistory.commandID {
-                    return $0.mode == .view && $0.capabilities == ["view.render", "clipboard.write", "storage.request"]
+        typealias Group = (names: [String], mode: RaycastExtensionManifest.Mode, grants: Set<String>)
+        typealias Cohort = (identity: String, revision: String, sdk: String, groups: [Group])
+        let sharedRevision = "6fa104a181b1d68d1b012a363eb5c8f7cfa92409"
+        let unixRevision = "e38232e713cc42a58cac81b8d3af9261fd1624e5"
+        let batch18And19Revision = "a35d16d7452ec42feaa1a1b7a62ba0fbceaf8ed6"
+        let uuidGrants: Set<String> = ["preferences.read", "feedback.toast", "clipboard.write"]
+        let clipboardTransformGrants: Set<String> = ["clipboard.text.read", "clipboard.write", "feedback.toast"]
+        let cohorts: [Cohort] = [
+            ("jmaeso/uuid-generator", "886cbd73fe377ad1d8f0c17083e6cd4c96748a33", "1.93.2", [
+                (["formatUuid", "parseTypeID", "packTypeID"], .noView, uuidGrants),
+                (["generate", "generateV5", "generateV7", "generateUlid", "generateTypeID"], .noView,
+                 uuidGrants.union(["storage.request"])),
+                (["viewHistory"], .view, ["view.render", "clipboard.write", "storage.request"]),
+            ]),
+            ("peduarte/silent-mention", sharedRevision, "1.85.2", [
+                (["copy-zero-width-space", "index"], .noView, ["feedback.toast", "clipboard.write"]),
+            ]),
+            ("AntonNiklasson/lorem-ipsum", sharedRevision, "2.12.1", [
+                (["markdown", "html", "paragraphs", "sentences", "words"], .noView,
+                 ["preferences.read", "feedback.toast", "clipboard.write", "navigation.close"]),
+            ]),
+            ("thomas/work-time-countdown", "72ab63313b0e2f0afbeb8eae9a6b48435583037e", "1.43.2", [
+                (["index"], .menuBar, ["view.render", "preferences.read", "preferences.open", "command.metadata"]),
+            ]),
+            ("taha_harradi/chmod-lookup", "d1e3f6e498147698d981c6a1d5be848b80a6c744", "1.104.24", [
+                (["chmod"], .view, ["view.render", "clipboard.write"]),
+            ]),
+            ("destiner/unix-timestamp", unixRevision, "1.104.25", [
+                (["current-timestamp"], .noView, ["clipboard.write", "feedback.toast", "preferences.read"]),
+                (["timestamp-to-date"], .view, ["view.render", "preferences.read"]),
+                (["date-to-timestamp"], .view, ["view.render", "preferences.read", "clipboard.write"]),
+            ]),
+            ("yonbergman/dice-and-coin", batch18And19Revision, "1.104.25", [
+                (["toss-coin", "throw-dice"], .noView, ["feedback.toast", "feedback.toast.live", "runtime.short-timers"]),
+                (["throw-custom-dice"], .noView, ["preferences.read", "command.metadata", "feedback.toast",
+                                                 "feedback.toast.live", "runtime.short-timers"]),
+            ]),
+            ("yasinozmeen/random-date-generator", batch18And19Revision, "1.104.25", [
+                (["generate"], .view, ["view.render", "preferences.read", "clipboard.write", "preferences.open"]),
+            ]),
+            ("DanielSinclair/base64", batch18And19Revision, "1.104.25", [
+                (["encode", "decode"], .noView, clipboardTransformGrants.union(["navigation.close"])),
+            ]),
+            ("unreadablename/slugify", batch18And19Revision, "1.104.25", [
+                (["slugify"], .noView, clipboardTransformGrants),
+            ]),
+            ("erics118/change-case", batch18And19Revision, "1.104.25", [
+                (["convert-alternating-case", "convert-camel-case", "convert-capital-case", "convert-constant-case",
+                  "convert-dot-case", "convert-header-case", "convert-kebab-case", "convert-kebab-upper-case",
+                  "convert-lower-case", "convert-lower-first", "convert-no-case", "convert-pascal-case",
+                  "convert-pascal-snake-case", "convert-path-case", "convert-random-case", "convert-sentence-case",
+                  "convert-snake-case", "convert-swap-case", "convert-title-case", "convert-upper-case",
+                  "convert-upper-first"], .noView, clipboardTransformGrants.union(
+                    ["desktop.selection.transform", "clipboard.paste", "preferences.read", "navigation.popToRoot"])),
+            ]),
+            ("skyline-123/markdown-to-plain-text", batch18And19Revision, "1.104.25", [
+                (["index"], .noView, ["clipboard.text.read", "clipboard.paste", "feedback.toast"]),
+            ]),
+            ("destiner/json-format", "e38232e713cc42a58cac81b8d3af9261fd1624e5", "1.81.2", [
+                (["formatToJsonValue"], .view, ["view.render", "storage.request", "clipboard.write"]),
+                (["formatClipboard"], .noView, ["clipboard.text.read", "clipboard.write", "clipboard.paste",
+                                                "preferences.read", "navigation.close", "feedback.toast"]),
+                (["formatSelection"], .noView, ["desktop.selection.transform", "clipboard.write", "clipboard.paste",
+                                                "preferences.read", "navigation.close", "feedback.toast"]),
+                (["formatJsonLines", "index"], .view, ["view.render", "clipboard.write", "clipboard.paste", "preferences.read"]),
+                (["formatSelectionAndShow"], .view, ["view.render", "desktop.selection.read", "clipboard.write", "preferences.read"]),
+            ]),
+        ]
+        var allExpectedIDs = Set<String>()
+        for cohort in cohorts {
+            let slug = try XCTUnwrap(cohort.identity.split(separator: "/").last.map(String.init))
+            let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: cohort.revision, slugs: [slug]))
+            let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: cohort.sdk)
+            var expectedIDs = Set<String>()
+            for group in cohort.groups {
+                for name in group.names {
+                    let id = "extension:raycast:\(cohort.identity)/\(name)"
+                    XCTAssertTrue(expectedIDs.insert(id).inserted, id)
+                    XCTAssertTrue(allExpectedIDs.insert(id).inserted, id)
+                    let entry = try XCTUnwrap(reviewed.first { $0.commandID == id }, id)
+                    XCTAssertEqual(entry.slug, slug, id)
+                    XCTAssertEqual(entry.revision, cohort.revision, id)
+                    XCTAssertEqual(entry.apiVersion, cohort.sdk, id)
+                    XCTAssertEqual(entry.mode, group.mode, id)
+                    XCTAssertEqual(entry.capabilities, group.grants, id)
+                    if entry.mode == .noView {
+                        XCTAssertTrue(entry.capabilities.isSubset(of: MacOSNoViewCapabilities.supported), id)
+                    }
                 }
-                let generation = MacOSReviewedIdentifierGeneration.command($0.commandID) != nil
-                return $0.mode == .noView && $0.capabilities == (generation ? entry.capabilities.union(["storage.request"]) : entry.capabilities)
-            })
-            XCTAssertTrue(entry.capabilities.isSubset(of: MacOSNoViewCapabilities.supported))
-            XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "0.0.0"))
+            }
+            XCTAssertEqual(reviewed.map(\.commandID).sorted(), expectedIDs.sorted(), slug)
+            XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "0.0.0"), slug)
             let differentRevision = try RaycastStoreSource(slug: slug,
                 catalog: .init(revision: String(repeating: "0", count: 40), slugs: [slug]))
-            XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: differentRevision, apiVersion: entry.apiVersion))
+            XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: differentRevision, apiVersion: cohort.sdk), slug)
         }
+        XCTAssertEqual(MacOSReviewedRaycastCommand.entries.map(\.commandID).sorted(), allExpectedIDs.sorted())
+    }
+
+    func testReviewedStoreToolsDoNotGrantOrdinaryCommandAdmission() throws {
+        let tools = MacOSReviewedStoreTool.production
+        XCTAssertEqual(tools.map(\.source.slug), ["duck-facts"])
+        let tool = try XCTUnwrap(tools.first)
+        XCTAssertEqual(tool.source.revision, "e38232e713cc42a58cac81b8d3af9261fd1624e5")
+        XCTAssertEqual(tool.sdkVersion, "1.104.25")
+        XCTAssertEqual(Set(tool.entries.keys), ["src/tools/generate-fact.ts"])
+        XCTAssertTrue(MacOSReviewedRaycastCommand.commands(for: tool.source).isEmpty)
+        XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: tool.source, apiVersion: "1.104.25"))
     }
 
     func testUUIDSameRevisionRefreshPreservesInstallationAndActivatesNewCommands() async throws {
@@ -207,7 +318,7 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         XCTAssertTrue(entry.argumentNames.isEmpty)
         XCTAssertEqual(entry.capabilities, ["view.render", "preferences.read", "preferences.open", "command.metadata"])
         XCTAssertTrue(entry.networkHosts.isEmpty)
-        XCTAssertEqual(MacOSBuildProfile.qualifiedRuntimeSDKVersions, MacOSBuildProfile.sdkVersionsBeforeDuckTool.union(["1.104.25"]))
+        XCTAssertEqual(MacOSBuildProfile.qualifiedRuntimeSDKVersions, MacOSBuildProfile.sdkVersionsBeforeJSONFormat.union(["1.81.2"]))
         let differentRevision = try RaycastStoreSource(slug: slug,
             catalog: .init(revision: String(repeating: "0", count: 40), slugs: [slug]))
         XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: differentRevision, apiVersion: "1.43.2"))
@@ -782,5 +893,25 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         try await registry.uninstall(installationID:id,expectedGeneration:1)
         let list = try await registry.installations(); XCTAssertTrue(list.isEmpty)
         let staged = try await registry.stagedArtifact(for:b); XCTAssertNil(staged)
+    }
+}
+
+extension MacOSStoreBuildTests {
+    func testBatch18StoreAdmitsOnlyPinnedDiceAndDateCommands() throws {
+        for (slug, names) in [(MacOSReviewedBatch18.dice, Set(["toss-coin", "throw-dice", "throw-custom-dice"])),
+                              (MacOSReviewedBatch18.dates, Set(["generate"]))] {
+            let revision = MacOSReviewedBatch18.revision
+            let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: revision, slugs: [slug]))
+            let snapshot = try MacOSReviewedRaycastCommand.snapshot(for: source)
+            let entries = try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "1.104.25")
+            XCTAssertEqual(Set(entries.compactMap { $0.commandID.split(separator: "/").last.map(String.init) }), names)
+            XCTAssertTrue(names.allSatisfy { name in snapshot.files.contains { $0.path == "src/\(name).tsx" } })
+            XCTAssertEqual(RaycastStorePresentationState.catalogAdmission(source: source, supportsMacOS: true),
+                           .reviewed(commands: names.count, tools: 0))
+            XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "1.104.24"))
+            let other = try RaycastStoreSource(slug: slug, catalog: .init(revision: String(repeating: "f", count: 40), slugs: [slug]))
+            XCTAssertEqual(RaycastStorePresentationState.catalogAdmission(source: other, supportsMacOS: true), .browseOnly)
+            XCTAssertThrowsError(try MacOSReviewedRaycastCommand.snapshot(for: other))
+        }
     }
 }

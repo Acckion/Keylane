@@ -43,7 +43,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
     }
 
     func canDeliver(capabilities: Set<String>) -> Bool {
-        deliver != nil || capabilities.isDisjoint(with: MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union([MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.openPreferences]))
+        deliver != nil || capabilities.isDisjoint(with: MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union([MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.liveToast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.openPreferences]))
     }
 
     enum ToolPhase: String, Encodable { case confirmation, approvedExecution }
@@ -285,10 +285,14 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
 
     private func runDesktopCommand(process: MacOSOwnedHelperProcess, helper: URL, request: Data, ticket: StoreGuestRunTicket,
                                    grants: Set<String>, desktop: @escaping MacOSNoViewCapabilities.Desktop) throws -> Data {
-        let reply = OSAllocatedUnfairLock(initialState: Optional<Data>.none)
+        let reply = OSAllocatedUnfairLock(initialState: Optional<(data: Data, containsText: Bool)>.none)
         var pending: Task<Void, Never>?
         defer { pending?.cancel() }
         var sequence = 0
+        let transformsText = MacOSClipboardTextTransform.applies(to: grants)
+        var acceptedTextSnapshot = false
+        var attemptedSources = Set<MacOSClipboardTextTransform.Source>()
+        var attemptedWrite = false
         var final: Data?
         _ = try process.run(helper: helper, input: request + Data([10]), timeout: .seconds(45), outputLimit: 384 * 1024,
                             ownership: ownership?.descriptor, frameInputLimit: 32 * 1024,
@@ -305,20 +309,36 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             guard let id = frame.id, id == sequence + 1, id <= 8,
                   let action = MacOSReviewedDesktopAction.Interaction(method: frame.method, payload: frame.payload),
                   grants.contains(action.capability) else { throw Failure.rejected }
+            let transformSource = MacOSClipboardTextTransform.source(of: action)
+            if transformsText {
+                if let transformSource {
+                    guard !acceptedTextSnapshot, !attemptedWrite, attemptedSources.insert(transformSource).inserted
+                    else { throw Failure.rejected }
+                }
+                if case .operation(let operation) = action, [.copy, .paste].contains(operation.kind) {
+                    guard acceptedTextSnapshot, !attemptedWrite, MacOSClipboardTextTransform.isPlainWrite(operation)
+                    else { throw Failure.rejected }
+                    attemptedWrite = true
+                }
+            }
             sequence = id
             pending = Task { @MainActor in
                 let current: @Sendable () -> Bool = { ticket.allowsEffect(action.capability) }
                 let result = current() && !Task.isCancelled ? await desktop(action, current) : nil
                 let accepted = current() && !Task.isCancelled ? result.flatMap { $0.count <= 8 * 1024 ? $0 : nil } : nil
                 let message = (try? JSONEncoder().encode(accepted.map { String(decoding: $0, as: UTF8.self) })) ?? Data("null".utf8)
-                reply.withLock { $0 = message + Data([10]) }
+                let containsText = transformSource.flatMap { source in
+                    accepted.map { MacOSClipboardTextTransform.containsText($0, from: source) }
+                } ?? false
+                reply.withLock { $0 = (message + Data([10]), containsText) }
             }
             return .wait
         }, pollFrame: {
             guard ticket.isCurrent() else { throw Failure.rejected }
-            guard let data = reply.withLock({ value in defer { value = nil }; return value }) else { return .wait }
+            guard let response = reply.withLock({ value in defer { value = nil }; return value }) else { return .wait }
             pending = nil
-            return .send(data)
+            acceptedTextSnapshot = acceptedTextSnapshot || response.containsText
+            return .send(response.data)
         })
         guard let final else { throw Failure.rejected }
         return final
@@ -335,7 +355,89 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         return foreground && !available.isSubset(of: [MacOSNoViewCapabilities.clipboard]) ? available : []
     }
 
+    private static var feedbackGrants: Set<String> {
+        [MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.liveToast]
+    }
+
+    private struct FeedbackFrame: Decodable {
+        let id: Int?
+        let toast: String?
+        let result: MacOSNoViewCapabilities.Response?
+    }
+
+    private func runLiveFeedback(process: MacOSOwnedHelperProcess, helper: URL, request: Data,
+                                 ticket: StoreGuestRunTicket, deliver: @escaping MacOSNoViewCapabilities.Presenter) throws -> Data {
+        let reply = OSAllocatedUnfairLock(initialState: Optional<Data>.none)
+        var pending: Task<Void, Never>?
+        defer { pending?.cancel() }
+        var state = RaycastStoreToastState()
+        var sequence = 0
+        var final: Data?
+        _ = try process.run(helper: helper, input: request + Data([10]), timeout: .seconds(5), outputLimit: 240 * 1024,
+                            ownership: ownership?.descriptor, frameInputLimit: 16,
+                            arguments: ["--reviewed-no-view-feedback"], nextFrame: { data in
+            guard ticket.isCurrent(), final == nil else { throw Failure.rejected }
+            let frame = try JSONDecoder().decode(FeedbackFrame.self, from: data)
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw Failure.rejected }
+            if let result = frame.result {
+                guard Set(object.keys) == ["result"], !result.effects.contains(where: { $0.kind == .toast }),
+                      let payload = object["result"] else { throw Failure.rejected }
+                final = try JSONSerialization.data(withJSONObject: payload)
+                return .finish
+            }
+            guard Set(object.keys) == ["id", "toast"], let id = frame.id, id == sequence + 1, id <= 8,
+                  let event = frame.toast, event.utf8.count <= 4096 else { throw Failure.rejected }
+            sequence = id
+            let presentation: RaycastStoreToastState.Presentation?
+            let operation = (try JSONSerialization.jsonObject(with: Data(event.utf8)) as? [String: Any])?["operation"] as? String
+            if operation == "hide" {
+                try state.withdraw(event, from: ticket.id)
+                presentation = nil
+            } else {
+                presentation = try state.apply(event, from: ticket.id)
+            }
+            pending = Task { @MainActor in
+                let accepted: Bool
+                do {
+                    try ticket.commitMacOSEffects(Self.feedbackGrants) {
+                        deliver(.liveToast(ticket.id, presentation, starts: operation == "show"))
+                    }
+                    accepted = true
+                } catch { accepted = false }
+                reply.withLock { $0 = Data(accepted ? "true\n".utf8 : "false\n".utf8) }
+            }
+            return .wait
+        }, pollFrame: {
+            guard ticket.isCurrent() else { throw Failure.rejected }
+            guard let data = reply.withLock({ value in defer { value = nil }; return value }) else { return .wait }
+            pending = nil
+            return .send(data)
+        })
+        guard let final else { throw Failure.rejected }
+        return final
+    }
+
     package func run(bytes: Data, ticket: StoreGuestRunTicket) async throws {
+        let wantsLiveFeedback = ticket.capabilities.contains(MacOSNoViewCapabilities.liveToast)
+        guard !wantsLiveFeedback || ticket.launchContext.invocation.type == .userInitiated else { throw Failure.rejected }
+        do {
+            try await runCommand(bytes: bytes, ticket: ticket, liveFeedback: wantsLiveFeedback)
+            if wantsLiveFeedback {
+                await MainActor.run {
+                    let keepFinal = ticket.isCurrent() && !Task.isCancelled
+                    let settings = keepFinal ? MacOSNoViewCapabilities.FeedbackSettingsLink.reviewed(
+                        commandID: ticket.commandID, installation: ticket.installation,
+                        grants: ticket.capabilities, invocation: ticket.launchContext.invocation) : nil
+                    deliver?(.finishLiveToast(ticket.id, keepFinal: keepFinal, settings: settings))
+                }
+            }
+        } catch {
+            if wantsLiveFeedback { await MainActor.run { deliver?(.finishLiveToast(ticket.id, keepFinal: false)) } }
+            throw error
+        }
+    }
+
+    private func runCommand(bytes: Data, ticket: StoreGuestRunTicket, liveFeedback: Bool) async throws {
         guard !bytes.isEmpty, bytes.count <= 4 * 1024 * 1024,
               MacOSExtensionBuild.hash(bytes) == ticket.receipt.artifactDigest else { throw Failure.invalidArtifact }
         guard canDeliver(capabilities: ticket.capabilities),
@@ -366,6 +468,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         let foregroundDesktop = ticket.launchContext.invocation.type == .userInitiated ? MacOSNoViewCapabilities.desktop : nil
         let desktopGrants = try Self.desktopGrants(commandID: ticket.commandID, capabilities: ticket.capabilities,
                                                    foreground: foregroundDesktop != nil)
+        guard !liveFeedback || (desktopGrants.isEmpty && Self.feedbackGrants.isSubset(of: ticket.capabilities) && deliver != nil)
+        else { throw Failure.rejected }
         let request = try JSONEncoder().encode(MacOSNoViewCapabilities.Request(
             cacheSnapshot: snapshots.cache, localStorageSnapshot: snapshots.localStorage,
             source: source, environment: environment, arguments: ticket.launchContext.arguments,
@@ -375,8 +479,11 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             sqlite: ticket.capabilities.contains(MacOSNoViewCapabilities.sqlite) ? true : nil,
             supportFiles: snapshots.supportFiles,
             toast: ticket.capabilities.contains(MacOSNoViewCapabilities.toast),
+            shortTimers: foregroundDesktop != nil && ticket.capabilities.contains(MacOSNoViewCapabilities.timers) ? true : nil,
+            liveToast: liveFeedback ? true : nil,
             clipboard: ticket.capabilities.contains(MacOSNoViewCapabilities.clipboard)
-                && ticket.commandID != MacOSReviewedUnixTimestamp.currentCommandID,
+                && ticket.commandID != MacOSReviewedUnixTimestamp.currentCommandID
+                && !MacOSClipboardTextTransform.applies(to: ticket.capabilities),
             closeWindow: ticket.capabilities.contains(MacOSNoViewCapabilities.closeWindow),
             clearSearch: ticket.capabilities.contains(MacOSNoViewCapabilities.clearSearch),
             popToRoot: ticket.capabilities.contains(MacOSNoViewCapabilities.popToRoot),
@@ -395,6 +502,9 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                     continuation.resume(with: Result {
                         let helper = try verifiedHelper()
                         guard ticket.consumeForStart() else { throw Failure.rejected }
+                        if liveFeedback, let deliver {
+                            return try runLiveFeedback(process: process, helper: helper, request: request, ticket: ticket, deliver: deliver)
+                        }
                         if let foregroundDesktop, !desktopGrants.isEmpty {
                             return try runDesktopCommand(process: process, helper: helper, request: request, ticket: ticket,
                                                          grants: desktopGrants, desktop: foregroundDesktop)

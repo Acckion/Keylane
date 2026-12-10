@@ -193,6 +193,16 @@ public struct RaycastPublicCatalog {
         return try RaycastStoreBuildProject(source: source, supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, tarballs: archives, target: target)
     }
 
+    func prepareDeveloperExamples(supportedRuntimeAPIVersions: Set<String>) async throws -> RaycastStoreBuildProject {
+        var files: [String: Data] = [:]
+        for asset in MacOSReviewedDeveloperExamples.assets {
+            try Task.checkCancellation()
+            files[asset.path] = try await download(asset.remote, maxBytes: 64 * 1024)
+        }
+        return try await prepareBuildProject(MacOSReviewedDeveloperExamples.package(files),
+            supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: .macOSArm64)
+    }
+
     private func tree(_ sha: String) async throws -> Tree {
         let tree: Tree = try await decode(Self.api.appendingPathComponent("git/trees").appendingPathComponent(sha),
                                           maxBytes: 4 * 1024 * 1024)

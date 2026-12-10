@@ -8,6 +8,8 @@ package enum MacOSNoViewCapabilities {
     static let secretPreferences = "preferences.secrets.read"
     static let sqlite = "data.sqlite.read"
     static let toast = "feedback.toast"
+    static let liveToast = "feedback.toast.live"
+    static let timers = "runtime.short-timers"
     static let clipboard = "clipboard.write"
     static let closeWindow = "navigation.close"
     static let clearSearch = "navigation.clearSearch"
@@ -35,7 +37,7 @@ package enum MacOSNoViewCapabilities {
     @TaskLocal package static var displayPreferences: DisplayPreferences?
     package typealias Desktop = @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data?
     @TaskLocal package static var desktop: Desktop?
-    static let supported = navigation.union(lifecycle).union(MacOSReviewedDesktopAction.Interaction.noViewCapabilities).union([preferences, selectedPreferences, secretPreferences, toast, clipboard, openPreferences, diagnostics, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
+    static let supported = navigation.union(lifecycle).union(MacOSReviewedDesktopAction.Interaction.noViewCapabilities).union([preferences, selectedPreferences, secretPreferences, toast, liveToast, timers, clipboard, openPreferences, diagnostics, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
                                              MacOSReviewedRaycastLocalStorage.capability, sqlite])
 
     struct Request: Encodable {
@@ -50,6 +52,8 @@ package enum MacOSNoViewCapabilities {
         var sqlite: Bool? = nil
         let supportFiles: [String: Data]?
         let toast: Bool
+        var shortTimers: Bool? = nil
+        var liveToast: Bool? = nil
         let clipboard: Bool
         let closeWindow: Bool
         let clearSearch: Bool
@@ -114,8 +118,31 @@ package enum MacOSNoViewCapabilities {
         case `default`, immediate, suspended
     }
 
+    // Synthesized by the native host, never decoded from a guest Toast.
+    package struct FeedbackSettingsLink: Equatable, Sendable {
+        package let installationID: UUID
+        package let generation: UInt64
+        package let commandID: String
+
+        static func reviewed(commandID: String, installation: StoreRuntimeBridge.Installation,
+                             grants: Set<String>, invocation: MacOSReviewedCommandLifecycle.Input) -> Self? {
+            guard commandID == MacOSReviewedCustomDice.commandID,
+                  grants == MacOSReviewedCustomDice.entry.capabilities,
+                  invocation.type == .userInitiated, !invocation.forwarded,
+                  let id = UUID(uuidString: installation.id) else { return nil }
+            return .init(installationID: id, generation: installation.generation, commandID: commandID)
+        }
+
+        package func isCurrent(in registry: RaycastStoreDiskRegistry) async -> Bool {
+            (try? await registry.validate(installationID: installationID, generation: generation, commandID: commandID,
+                                          capabilities: MacOSReviewedCustomDice.entry.capabilities)) != nil
+        }
+    }
+
     package enum Presentation: Sendable {
         case toast(RaycastStoreToastState.Presentation)
+        case liveToast(UUID, RaycastStoreToastState.Presentation?, starts: Bool)
+        case finishLiveToast(UUID, keepFinal: Bool, settings: FeedbackSettingsLink? = nil)
         case copy(String)
         case desktop(MacOSReviewedDesktopAction)
         case launchCommand(installationID: String, generation: UInt64, source: String, launch: MacOSReviewedCommandLifecycle.Launch)
@@ -201,7 +228,8 @@ package enum MacOSNoViewCapabilities {
                 presentations.append(.desktop(action))
             case .copy:
                 needed.insert(clipboard)
-                guard !effect.value.isEmpty, effect.value.utf8.count <= 4096, !effect.value.contains("\0") else {
+                guard !MacOSClipboardTextTransform.applies(to: ticket.capabilities),
+                      !effect.value.isEmpty, effect.value.utf8.count <= 4096, !effect.value.contains("\0") else {
                     throw MacOSRestrictedNoViewDriver.Failure.rejected
                 }
                 presentations.append(.copy(effect.value))

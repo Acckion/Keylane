@@ -35,6 +35,45 @@ final class ExtensionStoreController: ObservableObject {
     @Published var configuring = false
     @Published var configurationError: String?
     @Published var canReplaceIncompatibleProfile = false
+    static let developerModeKey = "extensionStore.developerToolsEnabled"
+    @Published private(set) var developerMode = UserDefaults.standard.bool(forKey: developerModeKey)
+    @Published private(set) var developerDiagnostic: String?
+    var developerExamples: RaycastStoreInstallation? { installed[MacOSReviewedDeveloperExamples.slug] }
+    var developerBusy: Bool { pendingInstallations.contains(MacOSReviewedDeveloperExamples.slug) }
+
+    @MainActor func setDeveloperMode(_ enabled: Bool) async {
+        guard !developerBusy, enabled != developerMode else { return }
+        if let receipt = developerExamples, receipt.enabled != enabled {
+            await mutate(receipt.source, operation: .toggle(enabled))
+            guard developerExamples?.enabled == enabled else { return }
+        }
+        developerMode = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.developerModeKey)
+    }
+
+    @MainActor func importDeveloperExamples() async {
+        guard developerMode, backendReady, developerExamples == nil else { return }
+        await mutate(MacOSReviewedDeveloperExamples.source, operation: .installDeveloperExamples)
+    }
+
+    @MainActor func removeDeveloperExamples() async {
+        guard let receipt = developerExamples else { return }
+        await mutate(receipt.source, operation: .uninstall)
+    }
+
+    @MainActor func inspectDeveloperExamples() async {
+        guard let backend, let receipt = developerExamples, receipt.enabled else {
+            developerDiagnostic = !backendReady ? "扩展运行环境尚未配置。" : "API Examples 尚未导入或未启用。"
+            return
+        }
+        var ready = 0
+        for command in receipt.manifest.commands {
+            if (try? await backend.launchReadiness(installationID: receipt.id, commandID: command.id)) == .ready { ready += 1 }
+        }
+        guard isCurrent(receipt) else { return }
+        developerDiagnostic = "\(ready) / \(receipt.manifest.commands.count) 条示例命令可运行。"
+    }
+
     private let runtimeConfiguration = Bundle.main.url(
         forResource: "ExtensionBuild", withExtension: "json"
     ).flatMap { try? Data(contentsOf: $0) }.flatMap {
@@ -46,11 +85,11 @@ final class ExtensionStoreController: ObservableObject {
             : "extensionStore.activeMacOSProfile"
     }
     var canConfigure: Bool { runtimeConfiguration?.runHelperSHA256 != nil && !configuring && !backendReady }
-    @Published private var pendingInstallations: Set<String> = []
+    @Published fileprivate private(set) var pendingInstallations: Set<String> = []
     @Published private(set) var inventoryStatus: String?
     @Published private var presentation = RaycastStorePresentationState()
     var readinessMessages: [String: String] { presentation.readinessMessages }
-    @Published private var installed: [String: RaycastStoreInstallation] = [:]
+    @Published fileprivate private(set) var installed: [String: RaycastStoreInstallation] = [:]
     private typealias MCPDeclaration = MacOSReviewedDesktopAction.Creation.MCPServerDeclaration
     private struct SavedMCPDeclaration: Codable, Identifiable {
         let id: UUID
@@ -87,7 +126,7 @@ final class ExtensionStoreController: ObservableObject {
         installed.values.first { installation in
             installation.enabled && (id == nil || id == installation.id.uuidString) &&
               (generation == nil || generation == installation.generation) &&
-              installation.manifest.commands.contains { $0.id == commandID && !$0.disabledByDefault }
+              installation.manifest.commands.contains { $0.id == commandID && installation.allowsCommand($0) }
         }
     }
 
@@ -154,6 +193,21 @@ final class ExtensionStoreController: ObservableObject {
             return AnyView(InstalledExtensionSettings(store: self, model: model, slug: slug,
                                                       commands: commands).settingsAnchor(item))
         }
+    }
+
+    @MainActor func defaultOffBinding(_ receipt: RaycastStoreInstallation,
+                                       command: RaycastExtensionManifest.Command) -> Binding<Bool> {
+        let slug = receipt.source.slug
+        return Binding(get: {
+            guard let current = self.installed[slug], current.id == receipt.id else { return false }
+            return current.enabledDefaultOffCommands.contains(command.id)
+        }, set: { value in
+            Task { @MainActor in
+                guard let current = self.installed[slug], current.id == receipt.id, current.enabled,
+                      current.canOptIn(command), current.enabledDefaultOffCommands.contains(command.id) != value else { return }
+                await self.mutate(current.source, operation: .toggleCommand(current, command.id, value))
+            }
+        })
     }
 
     func preferencesView(_ slug: String) -> AnyView? {
@@ -384,18 +438,23 @@ final class ExtensionStoreController: ObservableObject {
                         }
                         self.presentation.installationMessages[slug] = nil
                     }
-                    if let reviewed, reviewed.argumentCount.lowerBound > 0 {
+                    if let reviewed, reviewed.argumentCount.lowerBound > 0 || !reviewed.argumentChoices.isEmpty {
                         self.commandFormRequests.send(.init(title: command.title,
                             singleValueLabel: reviewed.argumentNames.count == 1 ? reviewed.argumentLabel : nil,
-                            argumentHint: reviewed.argumentNames.joined(separator: " "), submit: run))
+                            argumentHint: reviewed.argumentNames.joined(separator: " "), choices: reviewed.argumentChoices, submit: run))
                     } else { run([]) }
                 }
             }
-            let refresh: [LauncherAction] = MacOSReviewedIdentifierGeneration.upgradeAdditions(receipt).isEmpty ? [] : [
-                .init(id: "store-refresh-uuid", title: "更新此版本的命令", icon: "arrow.trianglehead.clockwise", enabled: available) {
+            let refresh: [LauncherAction] = MacOSReviewedStoreUpdates.additions(receipt).isEmpty ? [] : [
+                .init(id: "store-refresh-reviewed-commands", title: "更新此版本的命令", icon: "arrow.trianglehead.clockwise", enabled: available) {
+                    guard self.isCurrent(receipt) else { return }
                     let alert = NSAlert()
-                    alert.messageText = "更新 UUID Generator 的命令？"
-                    alert.informativeText = "加入当前版本新增审核的命令。历史页可读取、复制、删除或清空此扩展自己的历史。原命令、设置和历史保留。"
+                    alert.messageText = "更新“" + receipt.manifest.title + "”的命令？"
+                    alert.informativeText = slug == "json-format"
+                        ? "加入此版本新增审核的 JSON 格式化命令。默认复制结果，可在命令设置中开启自动粘贴。原命令、设置和已保存的文本保留。"
+                        : slug == "dice-and-coin"
+                        ? "新增自定义骰子。安装后默认关闭，可在扩展设置逐条启用并填写整数范围。原有抛硬币和六面骰不变。"
+                        : "加入当前版本新增审核的命令。历史页可读取、复制、删除或清空此扩展自己的历史。原命令、设置和历史保留。"
                     alert.addButton(withTitle: "更新")
                     alert.addButton(withTitle: "取消")
                     guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -425,11 +484,15 @@ final class ExtensionStoreController: ObservableObject {
         }]
     }
 
-    private enum Mutation { case install, reviewedUpdate(RaycastStoreInstallation), toggle(Bool), uninstall, reconcile }
+    private enum Mutation {
+        case install, installDeveloperExamples, reviewedUpdate(RaycastStoreInstallation), toggle(Bool), uninstall, reconcile
+        case toggleCommand(RaycastStoreInstallation, String, Bool)
+    }
 
     @MainActor private func mutate(_ source: RaycastStoreSource, operation: Mutation) async {
         guard pendingInstallations.insert(source.slug).inserted else { return }
         defer { pendingInstallations.remove(source.slug) }
+        if source == MacOSReviewedDeveloperExamples.source { developerDiagnostic = nil }
         let previousID = installed[source.slug]?.id
         presentation.invalidateReadiness(installationID: previousID, slug: source.slug)
         presentation.installationMessages[source.slug] = "正在处理…"
@@ -440,8 +503,15 @@ final class ExtensionStoreController: ObservableObject {
                     throw RaycastStoreInstaller.Failure.noRunnableCommands
                 }
                 _ = try await installer.prepareAndInstall(source)
+            case .installDeveloperExamples:
+                guard developerMode, source == MacOSReviewedDeveloperExamples.source else {
+                    throw RaycastStoreInstaller.Failure.noRunnableCommands
+                }
+                _ = try await installer.prepareAndInstall(source)
             case .reviewedUpdate(let receipt): _ = try await installer.prepareAndUpdate(source, replacing: receipt)
             case .toggle(let enabled): try await installer.setEnabled(slug: source.slug, enabled: enabled)
+            case .toggleCommand(let receipt, let id, let enabled):
+                try await installer.setDefaultOffCommand(receipt, commandID: id, enabled: enabled)
             case .uninstall: try await installer.uninstall(slug: source.slug)
             case .reconcile: try await installer.reconcile(slug: source.slug)
             }
@@ -545,6 +615,7 @@ final class ExtensionStoreController: ObservableObject {
         for command in receipt.manifest.commands {
             let key = receipt.id.uuidString + "/" + command.id
             presentation.launchReady.remove(key)
+            guard receipt.allowsCommand(command) else { continue }
             let state = try? await installer.launchReadiness(slug: slug, commandID: command.id)
             if state == .ready, installed[slug]?.id == receipt.id, installed[slug]?.generation == receipt.generation, installed[slug]?.enabled == true { presentation.launchReady.insert(key) }
             else {
@@ -639,6 +710,7 @@ final class ExtensionStoreController: ObservableObject {
         let names = category == "__installed" ? installed.keys.sorted()
             : Set((index?.slugs ?? []) + installed.keys + reviewed).sorted()
         return names.filter { slug in
+            guard slug != MacOSReviewedDeveloperExamples.slug else { return false }
             let info = metadata[slug]
             guard matchesCategory(slug) else { return false }
             guard !query.isEmpty else { return true }
@@ -869,10 +941,28 @@ private struct InstalledExtensionSettings: View {
     let slug: String
     let commands: [LauncherModule.Command]
 
+    private var commandRows: [LauncherModule.Command] {
+        guard let receipt = store.installed[slug] else { return commands }
+        let registered = Dictionary(uniqueKeysWithValues: commands.map { ($0.declaration.id.rawValue, $0) })
+        return receipt.manifest.commands.compactMap { command -> LauncherModule.Command? in
+            guard receipt.canOptIn(command) else { return registered[command.id] }
+            var row = registered[command.id] ?? LauncherModule.Command(
+                declaration: .init(id: .init(rawValue: command.id), title: command.title,
+                                   detail: command.description ?? receipt.manifest.title, symbol: "puzzlepiece.extension",
+                                   keywords: command.keywords, settingsPage: ExtensionStoreController.settingsID(receipt.id)))
+            row.settingsEnabled = store.defaultOffBinding(receipt, command: command)
+            return row
+        }
+    }
+
     var body: some View {
         SettingsPageSections {
             if let message = store.operationMessage(slug) { SettingsDescription(message) }
-            if !commands.isEmpty { ExtensionCommandPreferences(model: model, commands: commands) }
+            let settingsCommands = commandRows
+            if !settingsCommands.isEmpty {
+                ExtensionCommandPreferences(model: model, commands: settingsCommands)
+                    .disabled(store.installed[slug]?.enabled != true || store.pendingInstallations.contains(slug))
+            }
             if let preferences = store.preferencesView(slug) { preferences }
             let samples = store.diagnostics(slug)
             if !samples.isEmpty {
@@ -911,18 +1001,7 @@ private struct ExtensionStoreView: View {
             else { directory }
         }
         .task(id: store.refresh) { if !showsDetail { await store.restoreInstalled(); await store.loadDirectory() } }
-        .alert(store.canReplaceIncompatibleProfile ? "重新配置扩展运行？" : "启用扩展运行？",
-               isPresented: $confirmsSetup) {
-            Button("取消", role: .cancel) {}
-            Button(store.canReplaceIncompatibleProfile ? "创建新配置" : "启用") {
-                (NSApp.delegate as? Delegate)?.connectInstalledMacOSExtensions(
-                    createIfMissing: true, replaceIncompatibleProfile: store.canReplaceIncompatibleProfile)
-            }
-        } message: {
-            Text(store.canReplaceIncompatibleProfile
-                 ? "旧配置和已安装扩展数据会保留。新配置起初为空，需要重新安装要用的扩展。"
-                 : "Keylane 将在此 Mac 创建扩展运行配置。安装扩展时会下载并构建所选版本。")
-        }
+        .extensionRuntimeSetupConfirmation(store: store, isPresented: $confirmsSetup)
     }
 
     @ViewBuilder private var runtimeSetup: some View {
@@ -1218,6 +1297,22 @@ private struct StoreMedia: View {
                   ] as CFDictionary), !Task.isCancelled else { return }
             Self.thumbnails.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
             thumbnail = image
+        }
+    }
+}
+
+extension View {
+    func extensionRuntimeSetupConfirmation(store: ExtensionStoreController, isPresented: Binding<Bool>) -> some View {
+        alert(store.canReplaceIncompatibleProfile ? "重新配置扩展运行？" : "启用扩展运行？", isPresented: isPresented) {
+            Button("取消", role: .cancel) {}
+            Button(store.canReplaceIncompatibleProfile ? "创建新配置" : "启用") {
+                (NSApp.delegate as? Delegate)?.connectInstalledMacOSExtensions(
+                    createIfMissing: true, replaceIncompatibleProfile: store.canReplaceIncompatibleProfile)
+            }
+        } message: {
+            Text(store.canReplaceIncompatibleProfile
+                 ? "旧配置和已安装扩展数据会保留。新配置起初为空，需要重新安装要用的扩展。"
+                 : "Keylane 将在此 Mac 创建扩展运行配置。安装扩展时会下载并构建所选版本。")
         }
     }
 }

@@ -57,6 +57,9 @@ package final class MacOSBuildProfile: @unchecked Sendable {
     static let sdkVersionsBefore1432: Set<String> = ["1.85.2", "1.93.2", "2.12.1"]
     static let sdkVersionsBeforeCHMOD = sdkVersionsBefore1432.union(["1.43.2"])
     static let sdkVersionsBeforeDuckTool = sdkVersionsBeforeCHMOD.union(["1.104.24"])
+    static let sdkVersionsBeforeJSONFormat = sdkVersionsBeforeDuckTool.union(["1.104.25"])
+    static let previousQualifiedRuntimeSDKVersions: Set<Set<String>> =
+        [sdkVersionsBefore1432, sdkVersionsBeforeCHMOD, sdkVersionsBeforeDuckTool, sdkVersionsBeforeJSONFormat]
     static let qualifiedRuntimeSDKVersions = Set(MacOSReviewedRaycastCommand.entries.map(\.apiVersion))
         .union(["1.43.2"]).union(MacOSReviewedStoreTool.production.compactMap(\.sdkVersion))
 
@@ -78,7 +81,7 @@ package final class MacOSBuildProfile: @unchecked Sendable {
                 rootDevice: directory.device, rootInode: directory.inode, lockDevice: owner.device, lockInode: owner.inode)
             let recipe = try sealRecipe
             let previous: Set<Set<String>> = recipe.qualifiedAPIVersions == Self.qualifiedRuntimeSDKVersions
-                ? [Self.sdkVersionsBefore1432, Self.sdkVersionsBeforeCHMOD, Self.sdkVersionsBeforeDuckTool] : []
+                ? Self.previousQualifiedRuntimeSDKVersions : []
             return try .init(storage: storage, registryID: id, publicKey: publicKey, recipe: recipe,
                              owner: binding, previousQualifiedAPIVersions: previous)
         }

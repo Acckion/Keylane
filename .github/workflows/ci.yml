@@ -81,6 +81,8 @@ jobs:
         run: python3 scripts/check-installer-scope.py
       - name: Core tests
         run: swift test --scratch-path .build-current --disable-sandbox
+      - name: Launcher registration smoke test
+        run: bash scripts/verify-launcher-registration.sh
       - name: Process resource sampler calibration
         run: |
           swiftc -O scripts/sample-process-resources.swift -o /private/tmp/keylane-resource-sampler

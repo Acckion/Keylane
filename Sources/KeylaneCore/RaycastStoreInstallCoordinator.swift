@@ -71,6 +71,10 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         validateSource = { _ in }
         acquireProject = { source, versions in
             let catalog = RaycastPublicCatalog()
+            if source == MacOSReviewedDeveloperExamples.source {
+                guard service is MacOSStoreBuildInstallationService else { throw RaycastStoreInstaller.Failure.noRunnableCommands }
+                return try await catalog.prepareDeveloperExamples(supportedRuntimeAPIVersions: versions)
+            }
             let allowsToolOnly = (service as? MacOSStoreBuildInstallationService)?.allowsToolOnlySource(source) == true
             let package = try await catalog.prepareSource(source, allowsToolOnly: allowsToolOnly)
             return try await catalog.prepareBuildProject(package, supportedRuntimeAPIVersions: versions, target: service.buildTarget)
@@ -231,9 +235,18 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         return try await registry.setEnabled(installationID: installationID, expectedGeneration: receipt.generation, enabled: enabled)
     }
 
+    func setDefaultOffCommand(_ installation: RaycastStoreInstallation, commandID: String, enabled: Bool) async throws
+        -> RaycastStoreInstallation {
+        try await registry.setDefaultOffCommand(installation, commandID: commandID, enabled: enabled)
+    }
+
     public func uninstall(installationID: UUID) async throws {
         let receipt = try await installation(id: installationID)
         try await registry.uninstall(installationID: installationID, expectedGeneration: receipt.generation)
+    }
+
+    package func isFeedbackSettingsCurrent(_ link: MacOSNoViewCapabilities.FeedbackSettingsLink) async -> Bool {
+        await link.isCurrent(in: registry)
     }
 
     public func launchReadiness(installationID: UUID, commandID: String) async throws -> RaycastStoreLaunchReadiness {

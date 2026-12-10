@@ -23,13 +23,15 @@ private func evaluate() throws -> Bool {
     if CommandLine.arguments.dropFirst() == ["--reviewed-ai-tool"] {
         return try ReviewedAITool.run()
     }
-    let framed = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-desktop"]
+    let desktopMode = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-desktop"]
+    let liveToastMode = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-feedback"]
+    let framed = desktopMode || liveToastMode
     guard CommandLine.arguments.count == 1 || framed else { return false }
     if framed {
         var cpuLimit = rlimit(rlim_cur: 5, rlim_max: 5)
         guard setrlimit(RLIMIT_CPU, &cpuLimit) == 0 else { return false }
     }
-    alarm(framed ? 46 : 6)
+    alarm(desktopMode ? 46 : 6)
 
     func readInput(limit: Int, framed: Bool) throws -> Data {
         var bytes = Data()
@@ -189,7 +191,7 @@ private func evaluate() throws -> Bool {
         }
     }
 
-    if framed {
+    if desktopMode {
         // The production host independently validates the exact command grants.
         // This transport ceiling leaves room for all reviewed families.
         guard let grants = request["desktopGrants"] as? [String], (1...32).contains(grants.count),
@@ -215,7 +217,26 @@ private func evaluate() throws -> Bool {
         api.setObject(desktop, forKeyedSubscript: "desktop" as NSString)
     }
 
-    if toast { api.setObject(enqueue("toast", 4096), forKeyedSubscript: "toast" as NSString) }
+    if liveToastMode {
+        guard toast, request["liveToast"] as? Bool == true else { return false }
+        var sequence = 0
+        let live: @convention(block) (JSValue) -> Bool = { value in
+            guard !failed, sequence < 8, value.isString, let event = value.toString(),
+                  event.utf8.count <= 4096 else { return false }
+            do {
+                sequence += 1
+                let data = try JSONSerialization.data(withJSONObject: ["id": sequence, "toast": event])
+                try FileHandle.standardOutput.write(contentsOf: data + Data([10]))
+                let ack = try readInput(limit: 16, framed: true)
+                guard ack == Data("true".utf8) else { failed = true; return false }
+                return true
+            } catch {
+                failed = true
+                return false
+            }
+        }
+        api.setObject(live, forKeyedSubscript: "toast" as NSString)
+    } else if toast { api.setObject(enqueue("toast", 4096), forKeyedSubscript: "toast" as NSString) }
     if clipboard { api.setObject(enqueue("copy", 4096), forKeyedSubscript: "copy" as NSString) }
     if let closeWindow = request["closeWindow"] {
         guard let allowed = closeWindow as? Bool else { return false }
@@ -279,9 +300,10 @@ private func evaluate() throws -> Bool {
     context.setObject(api, forKeyedSubscript: "keylane" as NSString)
     context.evaluateScript("Object.freeze(globalThis.keylane)")
     installRuntimeTextEncoder(in: context)
+    let timers = request["shortTimers"] as? Bool == true ? ShortCommandTimers() : nil
+    if let timers { timers.install(in: context) }
     // Capture the Promise and property primitives before running guest code.
-    // Calling through JavaScriptCore services resolved Promise jobs; this
-    // runtime supplies no external event source for a promise left pending.
+    // The optional timer queue is pumped only while this command is pending.
     let invokeCommand = context.evaluateScript("""
         (() => {
             const hasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
@@ -305,11 +327,14 @@ private func evaluate() throws -> Bool {
     context.evaluateScript(script)
     guard !failed, let invokeCommand,
           let namespace = context.objectForKeyedSubscript("__keylaneCommandExports") else { return false }
-    var completed = false
+    var completed: Bool?
     let finish: @convention(block) (Bool) -> Void = { success in completed = success }
     guard let callback = JSValue(object: finish, in: context) else { return false }
     invokeCommand.call(withArguments: [namespace, argumentObject, invocationObject, !arguments.isEmpty, callback])
-    guard !failed, completed else { return false }
+    while !failed && completed == nil {
+        guard timers?.fireNext() == true else { return false }
+    }
+    guard !failed, completed == true else { return false }
     var response: [String: Any] = ["effects": effects]
     if !diagnosticSamples.isEmpty { response["diagnostics"] = diagnosticSamples }
     if let cacheUpdate {
