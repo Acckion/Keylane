@@ -13,24 +13,21 @@ struct ScreenshotLibraryPage: View {
                    itemTitle: { $0.name }) { item in
             ScreenshotThumbnail(item: item)
         } emptyState: {
-            VStack(spacing: 14) {
+            Group {
                 if library.scanning || library.searchingText {
-                    Text(library.scanning ? "正在查找截图…" : "正在识别图片文字…")
+                    ResultContentStatus(kind: .loading, title: library.scanning ? "正在查找截图…" : "正在识别图片文字…")
                 } else if !ScreenshotQuery(query).text.isEmpty && !library.recognizesText {
-                    Text("文字搜索需要启用图片文字识别")
-                    Button("启用文字识别") {
-                        library.recognizesText = true
-                    }.buttonStyle(ContentActionButtonStyle())
+                    ResultContentStatus(kind: .empty, title: "文字搜索需要启用图片文字识别",
+                                        action: .init(title: "启用文字识别", perform: { library.recognizesText = true }))
                 } else {
-                    Image(systemName: "viewfinder").font(.system(size: 30))
-                    Text(library.unavailableScopePaths.isEmpty && library.inaccessibleFolders == 0
-                         ? "没有匹配的截图或录屏" : "部分搜索位置不可访问")
-                    if !library.unavailableScopePaths.isEmpty {
-                        Text("请在截图设置中重新选择已移动或无法访问的文件夹。")
-                    }
-                    Button("添加搜索文件夹…", action: chooseFolders).buttonStyle(ContentActionButtonStyle())
+                    ResultContentStatus(kind: .empty,
+                        title: library.unavailableScopePaths.isEmpty && library.inaccessibleFolders == 0
+                            ? "没有匹配的截图或录屏" : "部分搜索位置不可访问",
+                        customIcon: AnyView(Image(systemName: "viewfinder").font(.system(size: 30)).foregroundStyle(.secondary)),
+                        message: library.unavailableScopePaths.isEmpty ? nil : "请在截图设置中重新选择已移动或无法访问的文件夹。",
+                        action: .init(title: "添加搜索文件夹…", perform: chooseFolders))
                 }
-            }.foregroundStyle(.secondary).padding(.top, 68)
+            }.padding(.top, 68)
         }
         .overlay(alignment: .bottomLeading) {
             VStack(alignment: .leading, spacing: 3) {

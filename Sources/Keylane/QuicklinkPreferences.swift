@@ -22,7 +22,7 @@ struct QuicklinkPreferences: View {
     var body: some View {
         SettingsPageSections {
             if let error = controller.storageError {
-                Text(error).foregroundStyle(.secondary)
+                SettingsDescription(error)
             } else {
                 SettingsSectionTitle(title: "命令")
                 CommandSettingsList(items: QuicklinksModule.Command.allCases, id: \.rawValue) { command in

@@ -596,9 +596,38 @@ if ProcessInfo.processInfo.environment["KEYLANE_FOCUS_STOP_AFTER_PICKER_PAIR"] =
     print("PASS paired picker regression completed")
     return 0
 }
+let dynamicPlan = try DynamicTemplate(#"{argument name=first default=start} {argument name=mode options="Alpha, Beta"} {argument name=last default=end}"#).plan()
+var dynamicValues: [String: String] = [:]
+var dynamicSubmits = 0
+var dynamicCancels = 0
+show(DynamicArgumentsForm(title: "Synthetic command", arguments: dynamicPlan.arguments,
+    values: Binding(get: { dynamicValues }, set: { dynamicValues = $0 }), error: nil,
+    back: { dynamicCancels += 1 }, submit: { dynamicSubmits += 1 }))
+expect(fields().first { $0.placeholderString == "start" }?.currentEditor() != nil,
+       "dynamic arguments starts on the text field and shows an independent prompt")
+key(36, "\r")
+key(49, " ")
+expect(boundary() != nil && dynamicSubmits == 0,
+       "dynamic text Return focuses the shared choice trigger without submitting")
+escape()
+expect(boundary() == nil && dynamicCancels == 0,
+       "dynamic picker Escape closes only the picker")
+key(49, " ")
+expect(boundary() != nil, "dynamic picker trigger regains focus after Escape")
+key(125, "\u{F701}")
+key(36, "\r")
+expect(dynamicValues[dynamicPlan.arguments[1].id] == "Alpha" && dynamicSubmits == 0 && boundary() == nil,
+       "dynamic picker Return chooses the stable option without submitting")
+let finalArgumentField = fields().first { $0.placeholderString == "end" }!
+window.makeFirstResponder(finalArgumentField)
+finalArgumentField.selectText(nil)
+pump()
+key(36, "\r")
+expect(dynamicSubmits == 1, "dynamic final text Return submits once")
 var accepted = 0
 var cancelled = 0
-show(LauncherConfirmationContent(title: "删除测试记录？", message: "仅用于离屏测试。",
+func confirmation() -> some View {
+    LauncherConfirmationContent(title: "删除测试记录？", message: "仅用于离屏测试。",
     cancelTitle: "取消", acceptTitle: "删除", destructive: true, emphasizesAccept: true,
     cancel: { cancelled += 1 }, accept: { accepted += 1 }) {
     Image(systemName: "exclamationmark.circle")
@@ -606,15 +635,19 @@ show(LauncherConfirmationContent(title: "删除测试记录？", message: "仅�
     EmptyView()
 }
 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-.padding(.top, 90).padding(.leading, 200))
+.padding(.top, 90).padding(.leading, 200)
+}
+show(confirmation())
 key(36, "\r")
 expect(accepted == 0 && cancelled == 0, "bare Return does not approve or reject the shared confirmation")
 try capture("launcher-confirmation")
 // Fixed fixture origin: each point falls inside one rendered SwiftUI button.
 click(.init(x: 225, y: 313))
 expect(cancelled == 1 && accepted == 0, "confirmation cancel dispatches only its callback")
+// Cancel removes the prompt in production; accept must be tested on a newly shown prompt.
+show(confirmation())
 click(.init(x: 283, y: 313))
-expect(cancelled == 1 && accepted == 1, "destructive confirmation dispatches only after its explicit click")
+expect(cancelled == 1 && accepted == 1, "destructive confirmation dispatches only after its explicit click (accepted: \(accepted), cancelled: \(cancelled))")
 var feedbackPrimary = 0
 var feedbackSecondary = 0
 show(LauncherFeedbackCard(title: "任务已完成", kind: .message(.success), message: "固定样板。",

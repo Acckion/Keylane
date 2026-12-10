@@ -25,6 +25,9 @@ final class ThemePreviewState: ObservableObject {
     @Published var formTextArea = ""
     @Published var formChoice = "Apple"
     @Published var formDropdownOpen = false
+    @Published var formDate: Date?
+    @Published var formDateOpen = false
+    @Published var formTags = ["Design", "Review"]
     @Published var query = ""
     @Published private(set) var selectedID = rows[0].id
     @Published private(set) var menu: Menu?
@@ -50,6 +53,7 @@ final class ThemePreviewState: ObservableObject {
     func toggle(_ target: Menu) {
         if menu == target { closeMenu(); return }
         formDropdownOpen = false
+        formDateOpen = false
         feedback = nil; menu = target; submenu = nil; menuQuery = ""; menuSelection = nil
         interacted = true; focusToken += 1
     }
@@ -156,7 +160,7 @@ struct ThemePreview: View {
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }.padding(.horizontal, 8)
-                    section("Form", count: 4).padding(.top, 30).padding(.bottom, 24)
+                    section("Form", count: 6).padding(.top, 30).padding(.bottom, 24)
                     form
                     section("Empty State", count: 0).padding(.top, 30).padding(.bottom, 16)
                     ResultContentStatus(kind: .empty, title: "No Results", message: "This is a preview.",
@@ -258,6 +262,20 @@ struct ThemePreview: View {
                 LauncherCreationControl(focused: formFocus == .area) {
                     LauncherFormTextArea(text: $state.formTextArea, placeholder: "Write something…")
                         .frame(height: 82).focused($formFocus, equals: .area)
+                }
+            }
+            LauncherCreationField("Date") {
+                LauncherFormDateSelection(title: "Date", placeholder: "No Date", selection: state.formDate,
+                    bounds: nil, components: .date, timeZone: .current, invalid: false,
+                    allowsClear: true, open: $state.formDateOpen) { state.formDate = $0 }
+            }
+            LauncherCreationField("Tags") {
+                LauncherFormTokenLayout {
+                    ForEach(state.formTags, id: \.self) { tag in
+                        LauncherFormToken(title: tag, remove: { state.formTags.removeAll { $0 == tag } }) {
+                            Image(systemName: "tag").accessibilityHidden(true)
+                        }
+                    }
                 }
             }
             LauncherCreationField("") {
