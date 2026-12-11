@@ -130,6 +130,35 @@ extension MacOSReviewedViewSession {
             package let inset: String
             package let fit: String
             package let aspectRatio: Double
+
+            private enum CodingKeys: String, CodingKey { case columns, inset, fit, aspectRatio }
+
+            package init(from decoder: any Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                columns = try fields.decode(Int.self, forKey: .columns)
+                inset = try fields.decode(String.self, forKey: .inset)
+                fit = try fields.decode(String.self, forKey: .fit)
+                if let ratio = try? fields.decode(Double.self, forKey: .aspectRatio) {
+                    aspectRatio = ratio
+                } else {
+                    // Signed bundles already in use can forward the SDK's raw
+                    // string enum. Normalize at the host boundary so they don't
+                    // need a new build or authorization to render.
+                    let literal = try fields.decode(String.self, forKey: .aspectRatio)
+                    switch literal {
+                    case "1": aspectRatio = 1
+                    case "3/2": aspectRatio = 3.0 / 2
+                    case "2/3": aspectRatio = 2.0 / 3
+                    case "4/3": aspectRatio = 4.0 / 3
+                    case "3/4": aspectRatio = 3.0 / 4
+                    case "16/9": aspectRatio = 16.0 / 9
+                    case "9/16": aspectRatio = 9.0 / 16
+                    default: throw DecodingError.dataCorruptedError(forKey: .aspectRatio, in: fields,
+                        debugDescription: "Unsupported grid aspect ratio")
+                    }
+                }
+            }
+
             var valid: Bool {
                 (1...16).contains(columns) && ["zero", "sm", "md", "lg"].contains(inset)
                     && ["contain", "fill"].contains(fit) && (0.25...4).contains(aspectRatio)
