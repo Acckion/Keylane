@@ -3,6 +3,11 @@ import Foundation
 /// The macOS preview qualifies reviewed commands at pinned official revisions.
 package enum MacOSReviewedRaycastCommand {
     package struct Entry: Sendable {
+        package struct ArgumentChoice: Sendable {
+            package let value: String
+            package let title: String
+        }
+
         package var mode: RaycastExtensionManifest.Mode = .noView
         package static let runtimeImport = "@raycast/api"
         package let slug: String
@@ -16,19 +21,29 @@ package enum MacOSReviewedRaycastCommand {
         var networkHosts: Set<String> = []
         package var argumentNames: [String] { argument.map { [$0] + additionalArguments } ?? [] }
         var optionalTrailingArgumentCount: Int? = nil
+        package var argumentChoices: [ArgumentChoice] = []
         var argumentContract: MacOSReviewedCommandArguments {
             let optionalCount = optionalTrailingArgumentCount ?? (slug == "lorem-ipsum" || slug == "chmod-lookup" ? argumentNames.count : 0)
             return .init(names: argumentNames, requiredCount: argumentNames.count - optionalCount)
         }
         package var argumentCount: ClosedRange<Int> { argumentContract.count }
         package var argumentIsOptional: Bool { argumentCount.lowerBound == 0 && !argumentNames.isEmpty }
-        package func orderedArguments(_ values: [String: String]) -> [String]? { argumentContract.ordered(values) }
-        package func namedArguments(_ values: [String]) -> [String: String]? { argumentContract.named(values) }
+        package func orderedArguments(_ values: [String: String]) -> [String]? {
+            guard let ordered = argumentContract.ordered(values) else { return nil }
+            if !argumentChoices.isEmpty, let value = ordered.first,
+               !argumentChoices.contains(where: { $0.value == value }) { return nil }
+            return ordered
+        }
+        package func namedArguments(_ values: [String]) -> [String: String]? {
+            guard let named = argumentContract.named(values), orderedArguments(named) != nil else { return nil }
+            return named
+        }
         package var argumentLabel: String? {
             guard let argument else { return nil }
             switch argument {
             case "uuid": return "输入要格式化的 UUID"
             case "typeID": return "输入 TypeID"
+            case "strict": return "严格模式"
             case "text": return "输入要转换的文本"
             case "input": return "770 或 rwxrwx---（可选）"
             case "name": return "UUID 名称"
@@ -134,7 +149,7 @@ package enum MacOSReviewedRaycastCommand {
               revision: MacOSReviewedIdentifierGeneration.revision,
               apiVersion: "1.93.2", commandID: MacOSReviewedIdentifierHistory.commandID,
               argument: nil, capabilities: ["view.render", "clipboard.write", "storage.request"])
-    ] + MacOSReviewedUnixTimestamp.entries
+    ] + MacOSReviewedUnixTimestamp.entries + MacOSReviewedBatch18.entries + MacOSReviewedBatch19.entries + MacOSReviewedChangeCase.entries + [MacOSReviewedMarkdownPlainText.entry, MacOSReviewedJSONFormat.entry, MacOSReviewedJSONFormat.clipboard, MacOSReviewedJSONFormat.selection, MacOSReviewedJSONFormat.lines, MacOSReviewedJSONFormat.form, MacOSReviewedJSONFormat.selectionPreview]
 
     package static let slug = entries[0].slug
     package static let revision = entries[0].revision
@@ -142,22 +157,31 @@ package enum MacOSReviewedRaycastCommand {
     package static let commandID = entries[0].commandID
     package static let argument = entries[0].argument!
 
+    private static let bySlug = Dictionary(grouping: entries, by: \.slug)
+    private static let byCommandID = Dictionary(uniqueKeysWithValues: (entries + MacOSReviewedDeveloperExamples.entries)
+        .map { ($0.commandID, $0) })
+
+    static func commands(for source: RaycastStoreSource) -> [Entry] {
+        if source == MacOSReviewedDeveloperExamples.source { return MacOSReviewedDeveloperExamples.entries }
+        return bySlug[source.slug, default: []].filter { $0.revision == source.revision }
+    }
+
     package static func entry(for source: RaycastStoreSource) -> Entry? {
-        entries.first { $0.slug == source.slug && $0.revision == source.revision }
+        commands(for: source).first
     }
 
     static func buildEntries(for source: RaycastStoreSource, apiVersion: String) throws -> [Entry] {
-        let reviewed = entries.filter { $0.slug == source.slug && $0.revision == source.revision }
+        let reviewed = commands(for: source)
         guard !reviewed.isEmpty, reviewed.allSatisfy({ $0.apiVersion == apiVersion }) else { throw RaycastStoreBuildDependencies.Failure.unsupportedRuntimeAPI(apiVersion) }
         return reviewed
     }
 
     package static func entry(forCommandID commandID: String) -> Entry? {
-        entries.first { $0.commandID == commandID }
+        byCommandID[commandID]
     }
 
     package static func entry(forSlug slug: String) -> Entry? {
-        entries.first { $0.slug == slug }
+        bySlug[slug]?.first
     }
 
     package static func supports(_ source: RaycastStoreSource) -> Bool {
@@ -172,6 +196,15 @@ package enum MacOSReviewedRaycastCommand {
         }
         if entry.slug == MacOSReviewedUnixTimestamp.slug {
             return try MacOSReviewedUnixTimestamp.snapshot(for: source)
+        }
+        if [MacOSReviewedBatch18.dice, MacOSReviewedBatch18.dates].contains(entry.slug) {
+            return try MacOSReviewedBatch18.snapshot(for: source)
+        }
+        if entry.slug == MacOSReviewedChangeCase.slug { return try MacOSReviewedChangeCase.snapshot(for: source) }
+        if entry.slug == MacOSReviewedMarkdownPlainText.slug { return try MacOSReviewedMarkdownPlainText.snapshot(for: source) }
+        if entry.slug == MacOSReviewedJSONFormat.slug { return try MacOSReviewedJSONFormat.snapshot(for: source) }
+        if [MacOSReviewedBatch19.base64, MacOSReviewedBatch19.slugify].contains(entry.slug) {
+            return try MacOSReviewedBatch19.snapshot(for: source)
         }
         if entry.slug == "chmod-lookup" {
             let treeSHA = "b45a3a24b561b598a389a5b655fad6336526789a"
@@ -466,6 +499,9 @@ package enum MacOSReviewedRaycastCommand {
               let commands = object["commands"] as? [[String: Any]] else {
             throw RaycastStoreArtifactSeal.Failure.recipe
         }
+        if source == MacOSReviewedDeveloperExamples.source, data != MacOSReviewedDeveloperExamples.manifest {
+            throw RaycastStoreArtifactSeal.Failure.integrity
+        }
         var preferences = object["preferences"] as? [[String: Any]] ?? []
         var reviewedIDs = Set(reviewed.map(\.commandID))
         if (entry.slug == "lorem-ipsum" && sealedEntries == ["src/markdown.tsx"]) ||
@@ -474,7 +510,47 @@ package enum MacOSReviewedRaycastCommand {
             reviewedIDs = [entry.commandID]
         }
         let reviewedNames = Set(reviewedIDs.compactMap { $0.split(separator: "/").last.map(String.init) })
-        object["commands"] = commands.filter { ($0["name"] as? String).map(reviewedNames.contains) == true }
+        var selectedCommands = commands.filter { ($0["name"] as? String).map(reviewedNames.contains) == true }
+        if entry.slug == MacOSReviewedBatch18.dice {
+            guard try MacOSReviewedBatch18.snapshot(for: source).files.first(where: { $0.path == "package.json" })?.verifies(data) == true
+            else { throw RaycastStoreArtifactSeal.Failure.integrity }
+        }
+        if entry.slug == MacOSReviewedChangeCase.slug {
+            guard try MacOSReviewedChangeCase.snapshot(for: source).files.first(where: { $0.path == "package.json" })?.verifies(data) == true
+            else { throw RaycastStoreArtifactSeal.Failure.integrity }
+        }
+        if entry.slug == MacOSReviewedMarkdownPlainText.slug {
+            guard try MacOSReviewedMarkdownPlainText.snapshot(for: source).files.first(where: { $0.path == "package.json" })?.verifies(data) == true
+            else { throw RaycastStoreArtifactSeal.Failure.integrity }
+        }
+        if entry.slug == MacOSReviewedJSONFormat.slug {
+            guard try MacOSReviewedJSONFormat.snapshot(for: source).files.first(where: { $0.path == "package.json" })?.verifies(data) == true
+            else { throw RaycastStoreArtifactSeal.Failure.integrity }
+            // The string form keeps its previous empty schema. Only the transforms
+            // receive indentation and opt-in paste settings.
+            let transformPreferences = preferences.filter {
+                guard let name = $0["name"] as? String else { return false }
+                return ["indent", "autopaste"].contains(name)
+            }
+            for index in selectedCommands.indices {
+                switch selectedCommands[index]["name"] as? String {
+                case "formatClipboard", "formatSelection", "index":
+                    selectedCommands[index]["preferences"] = transformPreferences
+                case "formatJsonLines":
+                    selectedCommands[index]["preferences"] = transformPreferences.filter { $0["name"] as? String == "autopaste" }
+                case "formatSelectionAndShow":
+                    selectedCommands[index]["preferences"] = transformPreferences.filter { $0["name"] as? String == "indent" }
+                default: break
+                }
+            }
+            preferences.removeAll()
+        }
+        if entry.slug == MacOSReviewedBatch19.base64 {
+            guard try MacOSReviewedBatch19.snapshot(for: source).files.first(where: { $0.path == "package.json" })?.verifies(data) == true
+            else { throw RaycastStoreArtifactSeal.Failure.integrity }
+            // Only the excluded interactive view uses this preference.
+            preferences.removeAll { $0["name"] as? String == "defaultAction" }
+        }
         if entry.slug == "uuid-generator" {
             for index in preferences.indices where preferences[index]["name"] as? String == "defaultAction" {
                 let options = preferences[index]["data"] as? [[String: Any]]
@@ -487,18 +563,29 @@ package enum MacOSReviewedRaycastCommand {
                 preferences[index]["data"] = options?.filter { $0["value"] as? String == "clipboard" }
             }
         }
+        object["commands"] = selectedCommands
         object["preferences"] = preferences
         let verified = try RaycastExtensionManifest.readStoreManifest(JSONSerialization.data(withJSONObject: object), files: files)
         let reviewedByID = Dictionary(uniqueKeysWithValues: reviewed.map { ($0.commandID, $0) })
         guard Set(verified.commands.map(\.id)) == reviewedIDs,
               verified.commands.allSatisfy({ command in
                   guard let review = reviewedByID[command.id], review.mode == command.mode else { return false }
+                  if review.slug == MacOSReviewedChangeCase.slug { return MacOSReviewedChangeCase.supports(command) }
+                  if review.commandID == MacOSReviewedCustomDice.commandID { return MacOSReviewedCustomDice.supports(command) }
                   if let generator = MacOSReviewedIdentifierGeneration.command(command.id) {
                       let contract = generator.arguments
                       return command.arguments.map(\.name) == contract.names &&
                           command.arguments.enumerated().allSatisfy {
                               $0.element.type == "text" && $0.element.required == ($0.offset < contract.requiredCount)
                           }
+                  }
+                  if !review.argumentChoices.isEmpty {
+                      guard command.arguments.count == 1, let argument = command.arguments.first,
+                            argument.name == review.argument, argument.type == "dropdown",
+                            argument.required == !review.argumentIsOptional,
+                            let options = argument.options, options.count == review.argumentChoices.count
+                      else { return false }
+                      return Set(options.map(\.value)) == Set(review.argumentChoices.map(\.value))
                   }
                   if review.mode == .view {
                       return review.argumentNames.isEmpty ? command.arguments.isEmpty : review.permitsViewArguments(command.arguments)

@@ -149,7 +149,10 @@ final class RaycastStoreProtectedReceiptStateTests: XCTestCase {
 
     func testAllKnownReviewSDKPredecessorsUpgradeWithoutReplacingTheProtectedHead() throws {
         let approved = MacOSBuildProfile.qualifiedRuntimeSDKVersions
-        let known = [MacOSBuildProfile.sdkVersionsBefore1432, MacOSBuildProfile.sdkVersionsBeforeCHMOD, MacOSBuildProfile.sdkVersionsBeforeDuckTool]
+        let known = MacOSBuildProfile.previousQualifiedRuntimeSDKVersions
+        XCTAssertEqual(known, [MacOSBuildProfile.sdkVersionsBefore1432, MacOSBuildProfile.sdkVersionsBeforeCHMOD,
+                               MacOSBuildProfile.sdkVersionsBeforeDuckTool, MacOSBuildProfile.sdkVersionsBeforeJSONFormat])
+        XCTAssertEqual(approved.subtracting(MacOSBuildProfile.sdkVersionsBeforeJSONFormat), ["1.81.2"])
         for versions in known {
             let storage = ProtectedReceiptFixtureStore(), id = UUID(), key = P256.Signing.PrivateKey().publicKey
             let original = try RaycastStoreProtectedReceiptState(storage: storage, registryID: id, publicKey: key, recipe: scheme(versions: versions))

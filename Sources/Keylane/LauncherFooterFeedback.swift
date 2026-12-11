@@ -13,11 +13,13 @@ final class LauncherFooterFeedbackPresenter {
     @Published private(set) var current: LauncherFooterFeedback?
     private var dismissal: DispatchWorkItem?
     private var action: (() -> Void)?
+    private(set) var extensionOwner: UUID?
 
     func show(_ message: String, style: ToastStyle, in window: NSWindow,
-              actionTitle: String? = nil, action: (() -> Void)? = nil) {
+              actionTitle: String? = nil, action: (() -> Void)? = nil, extensionOwner: UUID? = nil) {
         dismissal?.cancel()
         self.action = action
+        self.extensionOwner = extensionOwner
         let feedback = LauncherFooterFeedback(message: message, style: style, actionTitle: actionTitle)
         current = feedback
         NSAccessibility.post(element: window, notification: .announcementRequested,
@@ -33,10 +35,24 @@ final class LauncherFooterFeedbackPresenter {
         action?()
     }
 
+    func endExtensionFeedback(_ owner: UUID, keepFinal: Bool) {
+        guard extensionOwner == owner else { return }
+        if keepFinal, let current, current.style != .neutral { extensionOwner = nil }
+        else { clear() }
+    }
+
+    // An action is offered only after the extension successfully finishes with
+    // its own failure feedback still on screen. A newer toast cannot inherit it.
+    func offerExtensionFailureAction(_ owner: UUID, in window: NSWindow, message: String, title: String, action: @escaping () -> Void) {
+        guard extensionOwner == owner, current?.style == .failure else { return }
+        show(message, style: .failure, in: window, actionTitle: title, action: action)
+    }
+
     func clear() {
         dismissal?.cancel()
         dismissal = nil
         action = nil
+        extensionOwner = nil
         current = nil
     }
 }

@@ -39,3 +39,7 @@
 以后更新某行时，应注明对应构建、入口、权限与通过证据。单独增加装机验证记录，不用更改状态定义来提升数字。
 
 [历史基线](RAYCAST-API-COVERAGE.csv) · [批次分派](MACOS-RAYCAST-API-BATCHES.csv) · [原始验收记录](MACOS-RAYCAST-API-PLAN.md)
+
+## 官方示例交叉验收
+
+[API Examples 固定版本验收表](MACOS-RAYCAST-API-EXAMPLES.md) 把公开样例的行为证据和已知差异独立记账。本轮未重算上述 1,007 项分类，也不把覆盖的示例命令数当作商店新增数量。

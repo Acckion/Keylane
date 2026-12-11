@@ -94,7 +94,12 @@ package enum MacOSReviewedRaycastViewAdapter {
         }.map(\.entry))
         let generated = try MacOSReviewedIdentifierGeneration.buildFiles(files, entries: entries, source: project.source)
         let projected = try MacOSReviewedUnixTimestamp.buildFiles(generated, entries: entries, source: project.source)
-        return try plan(files: MacOSReviewedStoreTool.wrap(projected, entries: toolEntries, source: project.source),
+        let clipboard = try MacOSReviewedBatch19.buildFiles(projected, entries: entries, source: project.source)
+        let transforms = try MacOSReviewedChangeCase.buildFiles(clipboard, entries: entries, source: project.source)
+        let plainText = try MacOSReviewedMarkdownPlainText.buildFiles(transforms, entries: entries, source: project.source)
+        let json = try MacOSReviewedJSONFormat.buildFiles(plainText, entries: entries, source: project.source)
+        let dice = try MacOSReviewedCustomDice.buildFiles(json, entries: entries, source: project.source)
+        return try plan(files: MacOSReviewedStoreTool.wrap(dice, entries: toolEntries, source: project.source),
                         entries: entries, wrapped: views, perEntryAdapter: true)
     }
 
@@ -115,7 +120,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     private static let api = #"""
     import runtime from "@keylane/reviewed-view";
     export { Cache, __keylaneReadCacheIndex } from "@keylane/reviewed-view/cache.js";
-    export const { AI, __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
+    export const { AI, __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
       ActionPanelSubmenu, PushAction, confirmAlert, Toast, ToastStyle, showToast, render,
       showHUD, closeMainWindow, clearSearchBar, popToRoot,
       useNavigation, useActionPanel, useId } = runtime;
@@ -292,7 +297,8 @@ package enum MacOSReviewedRaycastViewAdapter {
       h(Action, { ...props, title, onAction: () => {
         const concealed = props.concealed ?? props.transient;
         const copied = Clipboard.copy(content, concealed == null ? undefined : { concealed });
-        return copied.then(() => onCopy?.(content));
+        return copied.then(() => onCopy?.(content), () =>
+          showToast({ style: Toast.Style.Failure, title: "Could Not Copy to Clipboard" }));
       } });
     function desktop(kind, fields = {}) {
       const capability = {
@@ -472,6 +478,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       if (!grants.has("preferences.read")) throw new Error("Preferences are unavailable");
       return JSON.parse(host.preferencesJSON ?? "{}");
     }
+    async function openExtensionPreferences() { effect("preferences.open", "openPreferences", "extension"); }
     async function openCommandPreferences() { effect("preferences.open", "openPreferences", "command"); }
     const { launchCommand, updateCommandMetadata } = reviewedLifecycle((kind, value) =>
       effect(kind === "launchCommand" ? "command.launch" : "command.metadata", kind, value));
@@ -745,7 +752,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       });
       return settle();
     }
-    module.exports = { AI, __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
+    module.exports = { AI, __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
       FormCheckbox: Form.Checkbox, FormDatePicker: Form.DatePicker, FormDropdown: Form.Dropdown,
       FormDropdownItem: Form.Dropdown.Item, FormDropdownSection: Form.Dropdown.Section,
       FormSeparator: Form.Separator, FormTagPicker: Form.TagPicker, FormTagPickerItem: Form.TagPicker.Item,

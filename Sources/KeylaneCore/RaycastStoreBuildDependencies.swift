@@ -29,13 +29,21 @@ public struct RaycastStoreBuildDependencies: Sendable {
                 MacOSReviewedRaycastCommand.entry(for: source.source)?.slug == "work-time-countdown" &&
                 (try? MacOSReviewedRaycastCommand.snapshot(for: source.source).files
                     .first { $0.path == "package-lock.json" }?.verifies(lockJSON)) == true
+            let jsonProjection = target == .macOSArm64 && MacOSReviewedJSONFormat.matches(source)
+            let omittedRoots: [String: String]
+            if target == .macOSArm64 && MacOSReviewedBatch19.omitsBase64ViewDependency(source) {
+                omittedRoots = ["@raycast/utils": "2.2.2"]
+            } else {
+                omittedRoots = jsonProjection ? ["@raycast/utils": "1.19.1"] : [:]
+            }
             self = try Self(
                 plan: .init(lockJSON: lockJSON, acceptsReviewedCountdownV2: acceptsReviewedCountdownV2),
                 dependencies: source.metadata.dependencies ?? [:],
                 optionalDependencies: source.metadata.optionalDependencies ?? [:],
                 peerDependencies: source.metadata.peerDependencies ?? [:],
                 optionalPeers: Set((source.metadata.peerDependenciesMeta ?? [:]).filter { $0.value.optional == true }.keys),
-                supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target
+                supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target,
+                reviewedRootOmissions: omittedRoots, browserBeautifierSource: jsonProjection ? source.source : nil
             )
         } else {
             packages = []
@@ -47,14 +55,24 @@ public struct RaycastStoreBuildDependencies: Sendable {
         plan: RaycastStoreDependencyPlan, dependencies: [String: String],
         optionalDependencies: [String: String] = [:], peerDependencies: [String: String] = [:],
         optionalPeers: Set<String> = [],
-        supportedRuntimeAPIVersions: Set<String>, target: Target = .linuxArm64
+        supportedRuntimeAPIVersions: Set<String>, target: Target = .linuxArm64,
+        reviewedRootOmissions: [String: String] = [:], browserBeautifierSource: RaycastStoreSource? = nil
     ) throws {
         guard RaycastStoreDependencyPlan.matchesRuntimeDeclarations(plan.rootEdges, dependencies: dependencies,
             optional: optionalDependencies, peers: peerDependencies, optionalPeers: optionalPeers) else {
             throw Failure.rootLockMismatch
         }
         let indexed = Dictionary(uniqueKeysWithValues: plan.nodes.map { ($0.path, $0) })
-        var queue = Array(plan.rootEdges.filter { $0.kind != .development }.reversed())
+        let rootEdges = plan.rootEdges.filter { $0.kind != .development }
+        var queue = Array(rootEdges.reversed())
+        for (name, version) in reviewedRootOmissions {
+            guard let edge = rootEdges.first(where: { $0.name == name && $0.kind == .production }),
+                  let path = edge.targetPath, path == "node_modules/" + name,
+                  let node = indexed[path], node.name == name, node.version == version,
+                  Version.satisfies(node.version, requirement: edge.requestedVersion)
+            else { throw Failure.rootLockMismatch }
+            queue.removeAll { $0.name == name && $0.kind == .production && $0.targetPath == path }
+        }
         var selected = Set<String>(), apiVersion: String?
         while let edge = queue.popLast() {
             let soft = edge.kind == .optional || edge.optionalPeer
@@ -81,7 +99,10 @@ public struct RaycastStoreBuildDependencies: Sendable {
                 throw Failure.unsupportedPackage(node.name)
             }
             guard node.blockers(for: target).isEmpty else { throw Failure.unsupportedPackage(node.name) }
-            if selected.insert(path).inserted { queue.append(contentsOf: node.edges.reversed()) }
+            if selected.insert(path).inserted &&
+                !MacOSReviewedJSONFormat.usesBrowserBeautifier(node, source: browserBeautifierSource, target: target) {
+                queue.append(contentsOf: node.edges.reversed())
+            }
         }
         packages = selected.sorted().compactMap { indexed[$0] }
         runtimeAPIVersion = apiVersion

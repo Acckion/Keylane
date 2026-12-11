@@ -20,7 +20,7 @@ struct SettingsWindowActions: View {
     static func width(for page: LauncherSettingsPage?, hasExtensionSwitch: Bool) -> CGFloat {
         if page?.id == "hotkeys" { return 258 }
         if page?.trailingToolbar != nil { return hasExtensionSwitch ? 226 : 214 }
-        if page?.guideURL != nil { return hasExtensionSwitch ? 100 : 52 }
+        if page?.guideURL != nil { return hasExtensionSwitch || page?.titlebar != nil ? 100 : 52 }
         if hasExtensionSwitch { return 64 }
         return page?.titlebar == nil ? 0 : 64
     }

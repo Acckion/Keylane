@@ -35,6 +35,7 @@ struct LauncherAction: Identifiable {
         var singleValueLabel: String? = nil
         var allowsEmptyValue = false
         var argumentHint: String? = nil
+        var choices: [MacOSReviewedRaycastCommand.Entry.ArgumentChoice] = []
         let submit: ([String]) -> Void
     }
 
