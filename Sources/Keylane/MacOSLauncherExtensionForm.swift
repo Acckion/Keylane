@@ -9,14 +9,26 @@ struct MacOSLauncherExtensionForm: View {
     let change: (String, Session.FieldValue) -> Void
     let focusChanged: (String?, String?) -> Void
     let open: (String) -> Void
-    let submit: () -> Void
+    let submitTextField: () -> Void
     let selectFiles: (String) -> Void
     let clearFiles: (String) -> Void
     let selectedFiles: [String: [String]]
+    var pickerVisibilityChanged: (Bool) -> Void = { _ in }
+    var pickerDismissal: Int = 0
+    var errorRevealRequest: Int = 0
+    var artworkAccess: Session.ArtworkAccess?
+    var artworkCache: ExtensionPageImageCache?
+    @State private var fallbackArtworkCache = ExtensionPageImageCache()
+    @State private var openPicker: String?
     @FocusState private var focused: String?
 
     @State private var didAutofocus = false
     @State private var appliedFocusRequest = 0
+    @State private var reportedFocus: String?
+
+    // Search and date editors in an open picker are part of the same logical
+    // field. Moving AppKit focus into that editor is not an SDK onBlur.
+    private var logicalFocus: String? { openPicker ?? focused }
 
     private var requestedField: Session.FormSnapshot.Field? {
         form.fields.filter { $0.focusRequest != nil }.max { ($0.focusRequest ?? 0) < ($1.focusRequest ?? 0) }
@@ -25,44 +37,82 @@ struct MacOSLauncherExtensionForm: View {
         form.fields.first { $0.input && $0.autoFocus == true }?.id
             ?? form.fields.first { $0.kind == .text && $0.autoFocus != false }?.id
     }
+    private var firstInvalidField: Session.FormSnapshot.Field? {
+        form.fields.first { $0.input && $0.error != nil }
+    }
     private struct FocusIntent: Equatable {
+        let requestedID: String?
         let revision: Int?
         let initial: String?
     }
 
     var body: some View {
         ScrollViewReader { scroll in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(form.fields) { field in
-                        VStack(alignment: .leading, spacing: 5) {
-                            if field.kind != .checkbox, let title = field.title { Text(title).font(VisualStyle.rowText.weight(.medium)) }
-                            control(field)
-                            if field.kind != .description, let info = field.info {
-                                Text(info).foregroundStyle(.secondary).font(.caption)
-                            }
-                            if let error = field.error { Text(error).foregroundStyle(.red).font(.caption) }
-                            if let link = field.link, Session.ArtworkAccess.webLink(link) != nil {
-                                Button(field.linkText ?? link) { open(link) }.buttonStyle(.link)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .id(field.id)
+            LauncherFormScrollContent(spacing: 0) {
+                if let field = firstInvalidField {
+                    LauncherCreationField("") {
+                        Button("定位到首个错误字段", systemImage: "exclamationmark.circle") {
+                            reveal(field, scroll: scroll)
+                        }.buttonStyle(.link)
                     }
                 }
-                .padding(.horizontal, 20).padding(.bottom, VisualStyle.launcherEdgeInset)
+                ForEach(Array(form.fields.enumerated()), id: \.element.id) { index, field in
+                    Group {
+                        if field.kind == .separator { LauncherFormSeparator() }
+                        else {
+                            LauncherCreationField(
+                                field.kind == .checkbox ? field.checkboxGroupTitle ?? "" : field.title ?? "",
+                                detail: field.kind == .description ? nil : field.info,
+                                error: field.error.map { $0.isEmpty ? "请检查此字段。" : $0 },
+                                presentation: field.kind == .description ? .description : field.kind == .checkbox ? .checkbox : .standard
+                            ) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    control(field)
+                                    if let link = field.link, Session.ArtworkAccess.webLink(link) != nil {
+                                        LauncherFormAccessoryLink(field.linkText ?? link) { open(link) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.top, rowSpacing(at: index, field: field))
+                    .id(field.id)
+                }
             }
-            .launcherScrollInsets().launcherScrollEdgeFade()
-            .onSubmit(submit)
-            .onChange(of: focused, focusChanged)
-            .task(id: FocusIntent(revision: requestedField?.focusRequest, initial: initialField)) {
+            .task(id: logicalFocus) { [target = logicalFocus] in
+                // AppKit briefly clears the first responder while removing the
+                // popup. Delay only the unowned-focus event, not a new field.
+                if target == nil {
+                    do { try await Task.sleep(for: .milliseconds(60)) }
+                    catch { return }
+                }
+                guard !Task.isCancelled, target != reportedFocus else { return }
+                let previous = reportedFocus
+                reportedFocus = target
+                focusChanged(previous, target)
+            }
+            .onChange(of: form.fields.filter(\.input).map(\.id)) { _, ids in
+                if let focused, !ids.contains(focused) { self.focused = nil }
+            }
+            .onChange(of: errorRevealRequest) { _, _ in
+                if let field = firstInvalidField { reveal(field, scroll: scroll) }
+            }
+            .onChange(of: openPicker) { _, value in pickerVisibilityChanged(value != nil) }
+            .onChange(of: pickerDismissal) { _, _ in
+                if let openPicker {
+                    self.openPicker = nil
+                    focused = openPicker
+                }
+            }
+            .onChange(of: form.fields.filter { $0.kind == .dropdown || $0.kind == .tags || $0.kind == .date }.map(\.id)) { _, ids in
+                if let openPicker, !ids.contains(openPicker) { self.openPicker = nil }
+            }
+            .onDisappear { pickerVisibilityChanged(false) }
+            .task(id: FocusIntent(requestedID: requestedField?.id, revision: requestedField?.focusRequest, initial: initialField)) {
                 if let field = requestedField, let request = field.focusRequest, request > appliedFocusRequest {
                     appliedFocusRequest = request
                     didAutofocus = true
-                    if focused != field.id {
-                        scroll.scrollTo(field.id)
-                        focused = field.id
-                    }
+                    reveal(field, scroll: scroll)
                 } else if !didAutofocus, let initialField {
                     didAutofocus = true
                     if focused == nil { focused = initialField }
@@ -71,66 +121,118 @@ struct MacOSLauncherExtensionForm: View {
         }
     }
 
+    private func rowSpacing(at index: Int, field: Session.FormSnapshot.Field) -> CGFloat {
+        guard index > 0 else { return firstInvalidField == nil ? 0 : LauncherFormLayoutMetrics.rowSpacing }
+        let previous = form.fields[index - 1].kind
+        if field.kind == .separator || previous == .separator { return LauncherFormLayoutMetrics.separatorSpacing }
+        if field.kind == .checkbox {
+            if previous == .checkbox { return LauncherFormLayoutMetrics.checkboxSpacing }
+            if previous == .description { return LauncherFormLayoutMetrics.separatorSpacing }
+        }
+        return LauncherFormLayoutMetrics.rowSpacing
+    }
+
+    private func reveal(_ field: Session.FormSnapshot.Field, scroll: ScrollViewProxy) {
+        openPicker = nil
+        scroll.scrollTo(field.id, anchor: .center)
+        focused = field.id
+    }
+
+    private func submitSingleLine() {
+        if !SearchField.isComposing { submitTextField() }
+    }
+
     private func value(_ field: Session.FormSnapshot.Field) -> Session.FieldValue { values[field.id] ?? field.initial }
 
     private func text(_ field: Session.FormSnapshot.Field) -> Binding<String> {
         Binding(get: { value(field).text }, set: { change(field.id, .text($0)) })
     }
 
+    private func pickerBinding(_ id: String) -> Binding<Bool> {
+        Binding(get: { openPicker == id }, set: { isOpen in
+            if isOpen { openPicker = id }
+            else if openPicker == id { openPicker = nil }
+        })
+    }
+
+    private func pickerOptions(_ field: Session.FormSnapshot.Field) -> [ResultFilterOption] {
+        (field.options ?? []).map { option in
+            .init(id: option.value, title: option.title, symbol: "",
+                  customIcon: option.icon.map { AnyView(ExtensionPageIcon(artwork: $0,
+                      access: artworkAccess, cache: artworkCache ?? fallbackArtworkCache, size: 18)) },
+                  keywords: option.group.map { [$0] } ?? [], sectionTitle: option.group)
+        }
+    }
+
     @ViewBuilder
     private func control(_ field: Session.FormSnapshot.Field) -> some View {
         switch field.kind {
-        case .text: TextField(field.placeholder ?? "", text: text(field)).focused($focused, equals: field.id)
-        case .password: SecureField(field.placeholder ?? "", text: text(field)).focused($focused, equals: field.id)
+        case .text:
+            LauncherCreationControl(focused: focused == field.id, invalid: field.error != nil) {
+                LauncherFormTextEntry(field.placeholder ?? "", text: text(field))
+                    .focused($focused, equals: field.id)
+                    .onSubmit(submitSingleLine)
+            }
+        case .password:
+            LauncherCreationControl(focused: focused == field.id, invalid: field.error != nil) {
+                LauncherFormPasswordEntry(field.placeholder ?? "", text: text(field))
+                    .textFieldStyle(.plain).focused($focused, equals: field.id).onSubmit(submitSingleLine)
+            }
         case .area:
-            ExtensionFormTextArea(text: text(field), markdown: field.enableMarkdown == true)
-                .font(VisualStyle.rowText).frame(minHeight: 76, maxHeight: 130)
-                .focused($focused, equals: field.id).accessibilityLabel(field.title ?? "多行文本")
+            LauncherCreationControl(focused: focused == field.id, invalid: field.error != nil) {
+                ExtensionFormTextArea(text: text(field), markdown: field.enableMarkdown == true,
+                                      placeholder: field.placeholder ?? "")
+                    .font(VisualStyle.rowText).frame(minHeight: 76, maxHeight: 130)
+                    .focused($focused, equals: field.id).accessibilityLabel(field.title ?? "多行文本")
+            }
         case .checkbox:
-            Toggle(field.title ?? "", isOn: Binding(get: {
+            LauncherFormCheckbox(field.title ?? "", isOn: Binding(get: {
                 if case .toggle(let flag) = value(field) { return flag }
                 return false
             }, set: { change(field.id, .toggle($0)) })).focused($focused, equals: field.id)
         case .dropdown:
-            Picker(field.title ?? "", selection: text(field)) {
-                Text("未选择").tag("")
-                ForEach(field.options ?? []) { option in
-                    Text(option.group.map { $0 + " · " + option.title } ?? option.title).tag(option.value)
+            let current = value(field).text
+            let options = pickerOptions(field)
+            let selected = options.first { $0.id == current }
+            LauncherFormChoicePicker(id: field.id, label: field.title ?? "选择",
+                displayTitle: selected?.title ?? field.placeholder ?? "未选择",
+                options: [.init(id: "", title: "未选择", symbol: "")] + options,
+                selectedIDs: [current], open: pickerBinding(field.id), displayIcon: selected?.customIcon,
+                fieldFocus: $focused, focusID: field.id) { id in
+                    guard id != current else { return }
+                    change(field.id, .text(id))
                 }
-            }.labelsHidden().focused($focused, equals: field.id)
         case .tags:
-            Menu {
-                ForEach(field.options ?? []) { option in
-                    Toggle(option.title, isOn: Binding(get: {
-                        if case .tags(let ids) = value(field) { return ids.contains(option.value) }
-                        return false
-                    }, set: { enabled in
-                        var ids: [String] = []
-                        if case .tags(let current) = value(field) { ids = current }
-                        ids.removeAll { $0 == option.value }
-                        if enabled, ids.count < 16 { ids.append(option.value) }
-                        change(field.id, .tags(ids))
-                    }))
+            let ids = if case .tags(let current) = value(field) { current } else { [String]() }
+            let options = pickerOptions(field)
+            let display = options.filter { ids.contains($0.id) }.map(\.title).joined(separator: "、")
+            LauncherFormChoicePicker(id: field.id, label: field.title ?? "选择标签",
+                displayTitle: display.isEmpty ? field.placeholder ?? "" : display,
+                options: options, selectedIDs: Set(ids), open: pickerBinding(field.id), keepsOpen: true,
+                fieldFocus: $focused, focusID: field.id) { id in
+                    var updated = ids
+                    if let index = updated.firstIndex(of: id) { updated.remove(at: index) }
+                    else if updated.count < 16 { updated.append(id) }
+                    guard updated != ids else { return }
+                    change(field.id, .tags(updated))
                 }
-            } label: {
-                let ids = if case .tags(let ids) = value(field) { ids } else { [String]() }
-                Text(ids.isEmpty ? field.placeholder ?? "选择标签" : (field.options ?? []).filter { ids.contains($0.value) }.map(\.title).joined(separator: "、"))
-            }.focused($focused, equals: field.id)
         case .date:
             if let date = field.date {
-                ExtensionDateControl(date: date, value: text(field), focus: $focused, fieldID: field.id)
+                ExtensionFormDateField(date: date, value: text(field),
+                                       placeholder: field.placeholder ?? "选择日期",
+                                       invalid: field.error != nil, open: pickerBinding(field.id),
+                                       fieldFocus: $focused, focusID: field.id)
             }
         case .description: if let info = field.info { AIConversationMarkdownBody(text: info, allowsLinks: false) }
-        case .separator: Divider()
+        case .separator: EmptyView()
         case .file:
             if field.filePicker != nil {
-                HStack {
-                    Text(selectedFiles[field.id]?.joined(separator: "、") ?? "未选择文件")
-                        .foregroundStyle(.secondary).lineLimit(1)
-                    Spacer()
-                    Button("选择…") { selectFiles(field.id) }.focused($focused, equals: field.id)
-                    if selectedFiles[field.id]?.isEmpty == false {
-                        Button("清除") { clearFiles(field.id) }
+                LauncherCreationControl(focused: focused == field.id) {
+                    LauncherFormFileSelection(names: selectedFiles[field.id] ?? []) {
+                        Button("选择…") { selectFiles(field.id) }.focused($focused, equals: field.id)
+                        if selectedFiles[field.id]?.isEmpty == false {
+                            Button("清除") { clearFiles(field.id) }
+                        }
                     }
                 }
             } else {
@@ -143,10 +245,11 @@ struct MacOSLauncherExtensionForm: View {
 private struct ExtensionFormTextArea: View {
     @Binding var text: String
     let markdown: Bool
+    let placeholder: String
     @State private var selection: TextSelection?
 
     var body: some View {
-        TextEditor(text: $text, selection: $selection)
+        LauncherFormTextArea(text: $text, selection: $selection, placeholder: placeholder)
             .onKeyPress(keys: ["b", "i"], phases: .down) { key in
                 guard markdown, key.modifiers == .command,
                       (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true,
@@ -163,24 +266,46 @@ private struct ExtensionFormTextArea: View {
     }
 }
 
+/// A form field keeps an unset date visibly empty. Selection stays in a local
+/// draft until confirmation, while the existing wire conversion remains owned by
+/// the reviewed session's date definition.
+private struct ExtensionFormDateField: View {
+    let date: MacOSReviewedViewSession.DateField
+    @Binding var value: String
+    let placeholder: String
+    let invalid: Bool
+    @Binding var open: Bool
+    var fieldFocus: FocusState<String?>.Binding? = nil
+    var focusID: String? = nil
+    private var start: Date { date.min.flatMap(date.parse) ?? .distantPast }
+    private var end: Date { date.max.flatMap(date.parse) ?? .distantFuture }
+
+    var body: some View {
+        LauncherFormDateSelection(title: placeholder, placeholder: placeholder,
+                                  selection: date.parse(value), bounds: start...end,
+                                  components: date.dayOnly ? .date : [.date, .hourAndMinute],
+                                  timeZone: date.dayOnly ? .gmt : .current,
+                                  invalid: invalid, allowsClear: true, open: $open,
+                                  fieldFocus: fieldFocus, focusID: focusID) { selected in
+            value = selected.map(date.string) ?? ""
+        }
+    }
+}
+
 struct ExtensionDateControl: View {
     let date: MacOSReviewedViewSession.DateField
     @Binding var value: String
-    var focus: FocusState<String?>.Binding? = nil
-    var fieldID: String? = nil
 
     var body: some View {
         let start = date.min.flatMap(date.parse) ?? .distantPast
         let end = date.max.flatMap(date.parse) ?? .distantFuture
-        HStack {
-            let picker = DatePicker(selection: Binding(get: { date.parse(value) ?? min(max(Date(), start), end) },
-                                          set: { value = date.string($0) }),
-                       in: start...end, displayedComponents: date.dayOnly ? [.date] : [.date, .hourAndMinute]) {
-                Text("日期")
-            }.labelsHidden()
-                .environment(\.timeZone, date.dayOnly ? .gmt : .current)
-            if let focus, let fieldID { picker.focused(focus, equals: fieldID) }
-            else { picker }
+        VStack(alignment: .leading, spacing: 12) {
+            LauncherFormDateEditor(title: "日期",
+                selection: Binding(get: { date.parse(value) ?? min(max(Date(), start), end) },
+                                   set: { value = date.string($0) }),
+                bounds: start...end,
+                components: date.dayOnly ? [.date] : [.date, .hourAndMinute],
+                timeZone: date.dayOnly ? .gmt : .current)
             if !value.isEmpty { Button("清除") { value = "" }.buttonStyle(.borderless) }
             else { Button("选定") { value = date.string(min(max(Date(), start), end)) }.buttonStyle(.borderless) }
         }

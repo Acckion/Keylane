@@ -63,6 +63,24 @@ final class MacOSReviewedRaycastListTests: XCTestCase {
         ] { XCTAssertEqual(try decode(bad).list?.valid, false) }
     }
 
+    func testAccessoryKindPreservesLegacyFramesAndTypedValues() throws {
+        let prefix = #"{"id":"one","title":"Café 文稿","keywords":["project"]}"#
+        let items = #"[{"text":"legacy","icon":{"source":"folder"}},{"kind":"tag","text":"Active","color":"green"},{"kind":"date","text":"2026-11-01T00:00:00.000Z"},{"kind":"text","text":"detail"}]"#
+        let source = fixture.replacingOccurrences(of: prefix, with: String(prefix.dropLast()) + #","accessories":"# + items + "}")
+        let list = try XCTUnwrap(decode(source).list)
+        XCTAssertTrue(list.valid)
+        let accessories = try XCTUnwrap(list.rows.first?.accessories)
+        XCTAssertNil(accessories[0].kind)
+        XCTAssertEqual(accessories[0].icon?.source, "folder")
+        XCTAssertEqual(accessories[1].kind, .tag)
+        XCTAssertEqual(accessories[1].text, "Active")
+        XCTAssertEqual(accessories[1].color, "green")
+        XCTAssertEqual(accessories[2].kind, .date)
+        XCTAssertEqual(accessories[2].text, "2026-11-01T00:00:00.000Z")
+        XCTAssertEqual(accessories[3].kind, .text)
+        XCTAssertThrowsError(try decode(source.replacingOccurrences(of: #""kind":"tag""#, with: #""kind":"unsupported""#)))
+    }
+
     func testExternalLinksRejectFileAndOtherSchemes() {
         XCTAssertNotNil(View.ArtworkAccess.webLink("https://example.com/doc#link"))
         for input in ["file:///private/Users", "javascript:alert(1)", "keylane://launcher", "https:relative",

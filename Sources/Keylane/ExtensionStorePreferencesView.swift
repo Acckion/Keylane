@@ -44,14 +44,16 @@ struct ExtensionStorePreferencesView: View {
                     }
                 }
                 if !issues.isEmpty {
-                    Text("请补齐必填设置，或更新无效、未支持的设置。").font(.caption)
+                    SettingsDescription("请补齐必填设置，或更新无效、未支持的设置。")
                 }
                 Button("保存设置") { Task { await save() } }
+                    .buttonStyle(.bordered).controlSize(.small)
                     .disabled(saving || !issues.isEmpty || (changes.values.isEmpty && changes.secrets.isEmpty))
             } else if failure == nil {
                 ProgressView()
             } else {
                 Button("重试") { Task { await load() } }
+                    .buttonStyle(.bordered).controlSize(.small)
             }
             if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
         }
@@ -69,16 +71,21 @@ struct ExtensionStorePreferencesView: View {
                 get: { if case .set(let value) = changes.secrets[key] { return value }; return "" },
                 set: { changes.secrets[key] = $0.isEmpty ? nil : .set($0) }
             ))
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 120)
+            .accessibilityLabel(entry.field.title ?? key.name)
             if snapshot.storedSecretKeys.contains(key) && entry.field.required != true {
                 Button("移除") { changes.secrets[key] = .remove }
+                    .controlSize(.small)
             }
         case "checkbox":
-            Toggle(entry.field.title ?? key.name, isOn: Binding(
+            SettingsInlineSwitch(title: entry.field.title ?? key.name, isOn: Binding(
                 get: { if case .bool(let value) = schema.value(for: entry, snapshot: snapshot, changes: changes) { return value }; return false },
                 set: { changes.values[key] = .set(.bool($0)) }
-            )).labelsHidden()
+            ))
             if schema.value(for: entry, snapshot: snapshot, changes: changes) == nil && entry.field.required == true {
                 Button("设为关闭") { changes.values[key] = .set(.bool(false)) }
+                    .controlSize(.small)
             }
         case "dropdown":
             Picker(entry.field.title ?? key.name, selection: Binding<String?>(
@@ -95,6 +102,9 @@ struct ExtensionStorePreferencesView: View {
                 get: { if case .string(let value) = schema.value(for: entry, snapshot: snapshot, changes: changes) { return value }; return "" },
                 set: { changes.values[key] = .set(.string($0)) }
             ))
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 120)
+            .accessibilityLabel(entry.field.title ?? key.name)
         case "file", "directory", "appPicker":
             let label: String = {
                 switch schema.value(for: entry, snapshot: snapshot, changes: changes) {
@@ -103,13 +113,15 @@ struct ExtensionStorePreferencesView: View {
                 default: return "未选择"
                 }
             }()
-            Text(label).lineLimit(1)
+            Text(label).lineLimit(1).truncationMode(.middle).frame(maxWidth: 120).help(label)
             Button("选择…") { Task { @MainActor in await choose(entry) } }
+                .controlSize(.small)
             if entry.field.required != true {
                 Button("清除") { changes.values[key] = .reset }
+                    .controlSize(.small)
             }
         default:
-            Text("此设置类型暂不支持编辑").foregroundStyle(.secondary)
+            SettingsDescription("此设置类型暂不支持编辑")
         }
     }
 

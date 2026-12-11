@@ -42,12 +42,9 @@ struct ResultDetailLayout<Results: View, Detail: View, EmptyState: View>: View {
     }
 }
 
-/// Centered presentation for a search that returned no results.
+/// Compatibility wrapper for existing result pages with a terminal empty state.
 struct ResultDetailEmptyState: View {
-    struct Action {
-        let title: String
-        let perform: () -> Void
-    }
+    typealias Action = ResultContentStatus.Action
 
     var title = "没有匹配结果"
     var customIcon: AnyView? = nil
@@ -55,34 +52,7 @@ struct ResultDetailEmptyState: View {
     var action: Action?
 
     var body: some View {
-        VStack(spacing: 14) {
-            if let customIcon {
-                customIcon.frame(width: 64, height: 64).accessibilityHidden(true)
-            } else {
-                ZStack(alignment: .topLeading) {
-                    Image(systemName: "macwindow")
-                        .font(.system(size: 48, weight: .light))
-                        .foregroundStyle(.quaternary)
-                        .padding(.leading, 8)
-                        .padding(.top, 6)
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 28, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                .accessibilityHidden(true)
-            }
-            Text(title).font(VisualStyle.rowText.weight(.medium)).foregroundStyle(.secondary)
-            if let message {
-                Text(message).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            }
-            if let action {
-                Button(action.title, action: action.perform)
-                    .font(VisualStyle.rowText.weight(.medium))
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                    .padding(.top, 4)
-            }
-        }
+        ResultContentStatus(kind: .empty, title: title, customIcon: customIcon, message: message, action: action)
     }
 }
 

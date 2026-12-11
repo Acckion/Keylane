@@ -25,16 +25,21 @@ enum ThemeModule {
                      ], pages: [
                         .init(id: pageID, placeholder: "搜索主题…", badge: ("主题", "paintpalette"), contentPlacement: .underChrome,
                               content: { AnyView(ThemeSwitcherView(switcher: switcher)) }, queryChanged: { switcher.query = $0; switcher.reconcile() },
-                              move: switcher.move, submit: apply, primaryTitle: { "应用主题" }, primaryEnabled: { switcher.selected != nil },
-                              actions: { [weak model] in [
-                                .init(id: "apply-theme", title: "应用主题", icon: "checkmark", shortcut: .init(.return, modifiers: []), perform: apply),
-                                .init(id: "open-theme-studio", title: "在 Theme Studio 中打开", icon: "paintpalette") {
-                                    guard let model else { return }
-                                    if let theme = switcher.selected { model.themeStudio.select(theme.id) }
-                                    (NSApp.delegate as? Delegate)?.hideLauncher(); model.themeStudio.show()
-                                }
-                              ] }, updates: switcher.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
-                              enter: { query in switcher.query = query; switcher.reconcile(); return query })
+                              move: switcher.move, updates: switcher.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+                              enter: { query in switcher.query = query; switcher.reconcile(); return query },
+                              actionSnapshot: { [weak model] in
+                                let primary = LauncherAction(id: "theme-primary", title: "应用主题", icon: "checkmark",
+                                                             enabled: switcher.selected != nil, perform: apply)
+                                let items: [LauncherAction] = [
+                                    .init(id: "apply-theme", title: "应用主题", icon: "checkmark", shortcut: .init(.return, modifiers: []), perform: apply),
+                                    .init(id: "open-theme-studio", title: "在 Theme Studio 中打开", icon: "paintpalette") {
+                                        guard let model else { return }
+                                        if let theme = switcher.selected { model.themeStudio.select(theme.id) }
+                                        (NSApp.delegate as? Delegate)?.hideLauncher(); model.themeStudio.show()
+                                    }
+                                ]
+                                return .init(primary: primary, items: items, showsEmptyMenu: true)
+                              })
                      ])
     }
 }

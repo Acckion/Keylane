@@ -63,6 +63,8 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
     var tileAspectRatio: CGFloat = 1
     var reachedEnd: ((Item) -> Void)? = nil
     var caption: ((Item) -> String)? = nil
+    var subtitle: ((Item) -> String?)? = nil
+    var loadingTitle: String? = nil
     let itemTitle: (Item) -> String
     var activate: ((Item) -> Void)? = nil
     @ViewBuilder let tile: (Item) -> Tile
@@ -105,8 +107,12 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
                                     }
                                     .accessibilityLabel(itemTitle(item))
                                     if let caption {
-                                        Text(caption(item)).font(VisualStyle.rowText).lineLimit(1)
-                                            .accessibilityHidden(true)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(caption(item)).font(VisualStyle.rowText).lineLimit(1)
+                                            if let text = subtitle?(item), !text.isEmpty {
+                                                Text(verbatim: text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            }
+                                        }.accessibilityHidden(true)
                                     }
                                 }
                                 .help(itemTitle(item))
@@ -121,6 +127,9 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
                     }
                     .padding(.vertical, spacing)
                 }
+                if !visibleSections.isEmpty, let loadingTitle {
+                    ResultContentLoadingLabel(title: loadingTitle)
+                }
             }
             .onChange(of: selection) { _, value in
                 if let value { proxy.scrollTo(value) }
@@ -132,7 +141,32 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
     }
 }
 
-private struct ResultGridTile<Content: View>: View {
+/// Paints host-owned media only. Loading and authorization remain with its caller.
+struct ResultTileArtwork: View {
+    enum Content {
+        case glyph(String, size: CGFloat)
+        case raster(NSImage, mode: ContentMode)
+        case swatch(Color)
+    }
+
+    let content: Content
+
+    var body: some View {
+        Group {
+            switch content {
+            case .glyph(let text, let size):
+                Text(verbatim: text).font(.system(size: size)).lineLimit(1).minimumScaleFactor(0.55)
+            case .raster(let image, let mode):
+                Image(nsImage: image).resizable().aspectRatio(contentMode: mode)
+            case .swatch(let color):
+                Rectangle().fill(color)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct ResultGridTile<Content: View>: View {
     let selected: Bool
     let inset: CGFloat
     let aspectRatio: CGFloat
@@ -146,7 +180,10 @@ private struct ResultGridTile<Content: View>: View {
             Color.clear
                 .aspectRatio(aspectRatio, contentMode: .fit)
                 .overlay { content().padding(inset) }
-                .background(.primary.opacity(selected ? 0.14 : hovered ? 0.10 : 0.05), in: shape)
+                .background {
+                    if selected { shape.fill(ThemeSelectionStyle(normalOpacity: 0.14, increasedOpacity: 0.24)) }
+                    else { shape.fill(.primary.opacity(hovered ? 0.10 : 0.05)) }
+                }
                 .clipShape(shape)
                 .overlay {
                     if selected { shape.strokeBorder(.primary.opacity(0.85), lineWidth: 2) }

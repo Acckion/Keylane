@@ -634,6 +634,7 @@ final class Model: ObservableObject {
         else { pageID = .root }
     }
     func cancelLauncherPage() {
+        if activeLauncherPage?.dismissTransientUI?() == true { return }
         if launcherEscapeBehavior.returnsToParent(from: pageID) { goBackInLauncher() }
         else { (NSApp.delegate as? Delegate)?.hideLauncher() }
     }
@@ -1357,6 +1358,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             case .unrelated: break
             }
             if event.window !== self.window, self.window.attachedSheet == nil,
+               (event.window as? CreationPickerPanel)?.parent !== self.window,
                !FilePreview.shared.owns(event.window) {
                 let location = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
                 if self.routeCompactShortcutClick(event, at: location) { return nil }
@@ -1497,6 +1499,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         guard let resigned = notification.object as? NSWindow, resigned === window, window.attachedSheet == nil,
               !FilePreview.shared.takesLauncherFocus, !launcherPaste.keepsLauncherOpen, extensionDesktopFocusHolds == 0 else { return }
+        guard !CreationPickerPanel.takesFocus(from: resigned) else { return }
         hideLauncher(reason: "resignKey")
     }
     func applicationWillTerminate(_ notification: Notification) {

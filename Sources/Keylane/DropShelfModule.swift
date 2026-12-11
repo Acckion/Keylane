@@ -37,29 +37,7 @@ enum DropShelfModule {
             move: { [weak model] delta in
                 controller.searchShelves(model?.query ?? ""); controller.moveShelf(delta, vertical: true)
             },
-            submit: { [weak model] in
-                controller.searchShelves(model?.query ?? ""); controller.openSelectedShelf()
-            },
             actionContextTitle: { controller.selectedShelf?.title },
-            primaryTitle: { "打开浮动暂存架" },
-            primaryEnabled: { controller.selectedShelf != nil },
-            actions: { [weak model] in
-                var actions: [LauncherAction] = []
-                if let shelf = controller.selectedShelf {
-                    let onDesktop = controller.isShelfOpen(shelf.id)
-                    actions += [
-                        .init(id: "shelf-open", title: "打开浮动暂存架", icon: "arrow.up.forward.app", perform: controller.openSelectedShelf),
-                        .init(id: "shelf-pin", title: onDesktop ? "取消固定" : "固定暂存架", icon: onDesktop ? "pin.slash" : "pin", perform: controller.toggleSelectedPin),
-                        .init(id: "shelf-rename", title: "重命名…", icon: "pencil", perform: { controller.pendingRename = shelf }),
-                        .init(id: "shelf-remove", title: "移除暂存架…", icon: "trash", group: 2, destructive: true, perform: { controller.pendingRemoval = shelf })
-                    ]
-                }
-                actions += [
-                    .init(id: "shelf-new", title: "新建暂存架", icon: "plus", group: 1, perform: { model?.runCommand(.init(rawValue: "drop-shelf-new"), origin: .menu) }),
-                    .init(id: "shelf-clipboard", title: "从剪贴板创建", icon: "doc.on.clipboard", group: 1, perform: { model?.runCommand(.init(rawValue: "drop-shelf-clipboard"), origin: .menu) })
-                ]
-                return actions
-            },
             updates: Publishers.Merge3(
                 ViewObservation.changes(controller.$managedShelves),
                 ViewObservation.changes(controller.$selectedShelfID),
@@ -75,7 +53,28 @@ enum DropShelfModule {
                                                    .init(id: "recent", title: "未在桌面显示", symbol: "clock")],
                                          open: open, navigation: model?.navigation ?? "arrows"))
             },
-            actionShortcutsEnabled: true
+            actionShortcutsEnabled: true,
+            actionSnapshot: { [weak model] in
+                var actions: [LauncherAction] = []
+                if let shelf = controller.selectedShelf {
+                    let onDesktop = controller.isShelfOpen(shelf.id)
+                    actions += [
+                        .init(id: "shelf-open", title: "打开浮动暂存架", icon: "arrow.up.forward.app", perform: controller.openSelectedShelf),
+                        .init(id: "shelf-pin", title: onDesktop ? "取消固定" : "固定暂存架", icon: onDesktop ? "pin.slash" : "pin", perform: controller.toggleSelectedPin),
+                        .init(id: "shelf-rename", title: "重命名…", icon: "pencil", perform: { controller.pendingRename = shelf }),
+                        .init(id: "shelf-remove", title: "移除暂存架…", icon: "trash", group: 2, destructive: true, perform: { controller.pendingRemoval = shelf })
+                    ]
+                }
+                actions += [
+                    .init(id: "shelf-new", title: "新建暂存架", icon: "plus", group: 1, perform: { model?.runCommand(.init(rawValue: "drop-shelf-new"), origin: .menu) }),
+                    .init(id: "shelf-clipboard", title: "从剪贴板创建", icon: "doc.on.clipboard", group: 1, perform: { model?.runCommand(.init(rawValue: "drop-shelf-clipboard"), origin: .menu) })
+                ]
+                let primary = LauncherAction(id: "shelf-primary", title: "打开浮动暂存架", icon: "arrow.up.forward.app",
+                                             enabled: controller.selectedShelf != nil) { [weak model] in
+                    controller.searchShelves(model?.query ?? ""); controller.openSelectedShelf()
+                }
+                return .init(primary: primary, items: actions, showsEmptyMenu: true)
+            }
         )
         page.moveHorizontal = { controller.moveShelf($0) }
         page.navigateWhileTyping = true

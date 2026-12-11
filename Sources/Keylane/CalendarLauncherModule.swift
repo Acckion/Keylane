@@ -42,14 +42,8 @@ enum CalendarLauncherModule {
                 queryChanged: { calendar.updatePresentation(query: $0) },
                 leave: { calendar.endPresentation() },
                 move: { calendar.move($0) },
-                submit: { primary(calendar) },
                 actionSelectionID: { calendar.selectedEvent?.id },
                 actionContextTitle: { calendar.selectedEvent?.title },
-                primaryTitle: { calendar.selectedEvent.map(primaryTitle) ?? "打开日历" },
-                actions: { [weak model] in
-                    guard let model else { return [] }
-                    return actions(model)
-                },
                 updates: Publishers.MergeMany([
                     ViewObservation.changes(calendar.$selectedID),
                     ViewObservation.changes(calendar.$events),
@@ -61,21 +55,29 @@ enum CalendarLauncherModule {
                     AnyView(CalendarAgendaFilter(controller: calendar, open: open, navigation: model?.navigation ?? "arrows"))
                 },
                 actionShortcutsEnabled: true,
-                loading: calendar.$loading.eraseToAnyPublisher()
+                loading: calendar.$loading.eraseToAnyPublisher(),
+                actionSnapshot: { [weak model] in
+                    .init(primary: .init(id: "calendar-primary", title: calendar.selectedEvent.map(primaryTitle) ?? "打开日历",
+                                         icon: "calendar", perform: { primary(calendar) }),
+                          items: model.map { actions($0) } ?? [], showsEmptyMenu: true)
+                }
             ), .init(
                 id: formID, placeholder: "", badge: ("日历日程", "calendar.badge.plus"),
                 contentPlacement: .form,
                 content: { [weak model] in
                     AnyView(CalendarEventForm(controller: calendar) { model?.pageID = pageID })
                 },
-                submit: { [weak model] in calendar.saveDraft { if model?.pageID == formID { model?.pageID = pageID } } },
                 returnBindings: .init(primary: .command),
-                primaryTitle: { calendar.formTitle },
-                primaryEnabled: { calendar.canSave },
                 updates: Publishers.Merge(
                     ViewObservation.changes(calendar.$draft.map { [$0.title, $0.invitees] }),
                     ViewObservation.changes(calendar.$saving)
-                ).eraseToAnyPublisher()
+                ).eraseToAnyPublisher(),
+                actionSnapshot: { [weak model] in
+                    .init(primary: .init(id: "calendar-save", title: calendar.formTitle, icon: "checkmark",
+                                         enabled: calendar.canSave) {
+                        calendar.saveDraft { if model?.pageID == formID { model?.pageID = pageID } }
+                    })
+                }
             )],
             settings: [.init(
                 id: settingsID, title: "日历", symbol: "calendar", subtitle: "查看日程和会议。", order: 50,

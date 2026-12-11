@@ -75,20 +75,20 @@ enum SnippetsModule {
             content: { AnyView(SnippetsList(controller: snippets, create: create)) },
             queryChanged: { snippets.query = $0 },
             move: snippets.move,
-            submit: { if snippets.entries.isEmpty { create() } else { useSelected() } },
             returnBindings: .init(alternates: [.command: .init(actionID: {
                 snippets.options.primary == .paste ? "snippet-copy" : "snippet-paste"
             })]),
             actionSelectionID: { snippets.selected?.id },
-            primaryTitle: {
-                if snippets.entries.isEmpty { return "创建文字片段" }
-                if snippets.options.primary == .paste, let name = (NSApp.delegate as? Delegate)?.pasteTargetName {
-                    return "粘贴到 \(name)"
-                }
-                return "复制片段"
+            updates: Publishers.MergeMany(ViewObservation.changes(snippets.$selectedID),
+                                          ViewObservation.changes(snippets.$entries),
+                                          ViewObservation.changes(snippets.$query),
+                                          ViewObservation.changes(snippets.$options)).eraseToAnyPublisher(),
+            enter: { _ in snippets.tag = ""; snippets.query = ""; return "" },
+            typeFilterWidth: 124,
+            typeFilter: { open in
+                AnyView(SnippetTagFilter(controller: snippets, open: open))
             },
-            primaryEnabled: { snippets.entries.isEmpty || snippets.selected != nil },
-            actions: { [weak model] in
+            actionSnapshot: { [weak model] in
                 var actions = [LauncherAction(id: "snippet-create", title: "创建片段", icon: "plus",
                                               perform: create)]
                 if let selected = snippets.selected {
@@ -120,16 +120,16 @@ enum SnippetsModule {
                         })
                     }
                 }
-                return actions
-            },
-            updates: Publishers.MergeMany(ViewObservation.changes(snippets.$selectedID),
-                                          ViewObservation.changes(snippets.$entries),
-                                          ViewObservation.changes(snippets.$query),
-                                          ViewObservation.changes(snippets.$options)).eraseToAnyPublisher(),
-            enter: { _ in snippets.tag = ""; snippets.query = ""; return "" },
-            typeFilterWidth: 124,
-            typeFilter: { open in
-                AnyView(SnippetTagFilter(controller: snippets, open: open))
+                let title: String
+                if snippets.entries.isEmpty { title = "创建文字片段" }
+                else if snippets.options.primary == .paste, let name = (NSApp.delegate as? Delegate)?.pasteTargetName {
+                    title = "粘贴到 \(name)"
+                } else { title = "复制片段" }
+                let primary = LauncherAction(id: "snippet-primary", title: title, icon: "doc.on.doc",
+                                             enabled: snippets.entries.isEmpty || snippets.selected != nil) {
+                    if snippets.entries.isEmpty { create() } else { useSelected() }
+                }
+                return .init(primary: primary, items: actions, showsEmptyMenu: true)
             }
         )
         let editor = LauncherPage(
@@ -147,8 +147,9 @@ enum SnippetsModule {
                 if model.launcherModules?.page(origin) != nil { model.pageID = origin }
                 else { model.pageID = .root }
             },
-            submit: save, returnBindings: .init(primary: .command), primaryTitle: { "保存片段" },
-            badgeTitle: { snippets.entries.contains { $0.id == snippets.draft.id } ? "编辑文字片段" : "创建文字片段" }
+            returnBindings: .init(primary: .command),
+            badgeTitle: { snippets.entries.contains { $0.id == snippets.draft.id } ? "编辑文字片段" : "创建文字片段" },
+            actionSnapshot: { .init(primary: .init(id: "snippet-save", title: "保存片段", icon: "checkmark", perform: save)) }
         )
         let submitArguments: () -> Void = { [weak model] in
             let isAutomatic = snippets.input?.trigger != nil
@@ -165,8 +166,9 @@ enum SnippetsModule {
                 }, submit: submitArguments))
             },
             leave: snippets.clearInput,
-            submit: submitArguments, returnBindings: .init(primary: .command),
-            primaryTitle: { snippets.input?.paste == true ? "插入片段" : "复制片段" }
+            returnBindings: .init(primary: .command),
+            actionSnapshot: { .init(primary: .init(id: "snippet-submit", title: snippets.input?.paste == true ? "插入片段" : "复制片段",
+                                                  icon: "checkmark", perform: submitArguments)) }
         )
         let commands: [LauncherModule.Command] = Command.allCases.map { command in
             let destination: LauncherCommandDeclaration.Destination

@@ -43,7 +43,7 @@ struct SnippetEditor: View {
                         TextField("关键词", text: $controller.draft.keyword).focused($focus, equals: .keyword)
                     }
                     field("标签", focus: .tags) {
-                        TextField("输入标签，以逗号分隔", text: $tagText)
+                        LauncherFormTagTextEntry("输入标签，以逗号分隔", text: $tagText)
                             .focused($focus, equals: .tags)
                             .onChange(of: tagText) { _, value in
                                 controller.draft.tags = Snippet.normalizedTags(value.components(separatedBy: CharacterSet(charactersIn: ",，")))

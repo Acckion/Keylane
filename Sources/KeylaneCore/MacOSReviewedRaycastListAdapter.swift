@@ -119,7 +119,8 @@ enum MacOSReviewedRaycastListAdapter {
         rows.set(id, row);
         return { ...(list.type === "grid" ? gridMedia(p.gridContent) : {}), id, title: richText(p.title), subtitle: richText(p.subtitle), keywords: p.keywords,
           ...(p.icon !== undefined ? { icon: artwork(p.icon) } : {}), accessories: (p.accessories ?? []).map(a =>
-            ({ text: richText(a.tag ?? a.text ?? a.date), color: a.tag?.color ?? a.text?.color,
+            ({ kind: a.tag != null ? "tag" : a.text != null ? "text" : a.date != null ? "date" : undefined,
+               text: richText(a.tag ?? a.text ?? a.date), color: a.tag?.color ?? a.text?.color,
                icon: artwork(a.icon), tooltip: a.tooltip })) };
       };
       for (const [index, child] of visible(list).entries()) {

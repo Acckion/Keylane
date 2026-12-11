@@ -51,9 +51,12 @@ enum WindowManagementModule {
         let editor = LauncherPage(
             id: WindowManagementController.editorPage, placeholder: "", badge: ("窗口管理", "macwindow"), contentPlacement: .form,
             content: { AnyView(WindowActionEditor(controller: controller, back: back)) },
-            back: back, submit: controller.saveDraft, returnBindings: .init(primary: .command),
-            primaryTitle: { "保存命令" },
-            primaryEnabled: { controller.draft.isValid }, updates: draftUpdates
+            back: back, returnBindings: .init(primary: .command), updates: draftUpdates,
+            actionSnapshot: {
+                .init(primary: .init(id: "window-command-save", title: "保存命令", icon: "checkmark",
+                    shortcut: .init(.return, modifiers: .command), enabled: controller.draft.isValid,
+                    perform: controller.saveDraft))
+            }
         )
         let layout = LauncherPage(
             id: WindowManagementController.layoutPage, placeholder: "", badge: ("窗口布局", "macwindow"),
@@ -73,20 +76,26 @@ enum WindowManagementModule {
             }, leave: { [weak model] in
                 controller.leaveLayout()
                 model?.releaseApplicationCatalog(for: .windowLayout)
-            }, back: back, submit: controller.saveLayoutDraft,
-            returnBindings: .init(primary: .command), primaryTitle: { "保存布局" },
-            primaryEnabled: { controller.layoutIsValid }, updates: layoutUpdates,
+            }, back: back, returnBindings: .init(primary: .command), updates: layoutUpdates,
             enter: { [weak model] _ in
                 model?.acquireApplicationCatalog(for: .windowLayout)
                 return nil
+            }, actionSnapshot: {
+                .init(primary: .init(id: "window-layout-save", title: "保存布局", icon: "checkmark",
+                    shortcut: .init(.return, modifiers: .command), enabled: controller.layoutIsValid,
+                    perform: controller.saveLayoutDraft))
             }
         )
         let coordinates = LauncherPage(
             id: WindowManagementController.coordinatesPage, placeholder: "", badge: ("窗口管理", "macwindow"), contentPlacement: .form,
             content: { AnyView(WindowCoordinatesForm(controller: controller, back: back)) },
-            back: back, submit: controller.submitCoordinates, returnBindings: .init(primary: .command),
-            primaryTitle: { controller.coordinates.resize ? "调整大小" : "移动窗口" },
-            primaryEnabled: { controller.coordinates.placement != nil }, updates: coordinateUpdates
+            back: back, returnBindings: .init(primary: .command), updates: coordinateUpdates,
+            actionSnapshot: {
+                .init(primary: .init(id: "window-coordinates-apply",
+                    title: controller.coordinates.resize ? "调整大小" : "移动窗口", icon: "macwindow",
+                    shortcut: .init(.return, modifiers: .command), enabled: controller.coordinates.placement != nil,
+                    perform: controller.submitCoordinates))
+            }
         )
         let settingsAnchor = SettingsItem(id: id, page: id, title: title,
                                           keywords: WindowCommand.all.flatMap { [$0.chinese, $0.english] }.joined(separator: " ")

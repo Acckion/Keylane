@@ -10,8 +10,11 @@ struct ResultFilterOption: Identifiable {
     var iconPath: String? = nil
     var subtitle: String? = nil
     var artwork: NSImage? = nil
+    var customIcon: AnyView? = nil
     var destructive = false
     var keywords: [String] = []
+    /// nil searches id for existing callers; an empty string excludes opaque IDs.
+    var searchID: String? = nil
     var sectionTitle: String? = nil
     var separatesFollowingGroup = false
     static let clipboard: [Self] = [
@@ -127,6 +130,8 @@ struct ResultFilterPanel: View {
     var width: CGFloat = 220
     var maximumVisibleRows = 8
     var showsProgress = false
+    var checkedIDs: Set<String>? = nil
+    var preservesHighlightOnChoose = false
     let choose: (ResultFilterOption) -> Void
     let dismiss: () -> Void
     @State private var highlighted = 0
@@ -140,7 +145,7 @@ struct ResultFilterPanel: View {
 
     static func matches(_ options: [ResultFilterOption], query: String) -> [ResultFilterOption] {
         options.filter {
-            query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)
+            query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || ($0.searchID.map { $0.localizedCaseInsensitiveContains(query) } ?? $0.id.localizedCaseInsensitiveContains(query))
                 || $0.keywords.contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }
@@ -155,6 +160,8 @@ struct ResultFilterPanel: View {
                                 highlighted = NavigationBounds.move(highlighted, by: delta, count: options.count)
                                 if options.indices.contains(highlighted) { proxy.scrollTo(options[highlighted].id) }
                             }, escape: dismiss)
+                    // A picker Return selects a row, not an enclosing form's onSubmit.
+                    .submitScope()
                     .padding(14)
                     .onChange(of: query) { _, _ in
                         highlighted = 0
@@ -171,7 +178,7 @@ struct ResultFilterPanel: View {
                                     .accessibilityAddTraits(.isHeader)
                             }
                             LauncherMenuRow(title: option.title, symbol: option.symbol, selected: highlighted == index,
-                                            style: .filter, destructive: option.destructive, artwork: option.artwork, iconPath: option.iconPath,
+                                            style: .filter, destructive: option.destructive, artwork: option.artwork, iconPath: option.iconPath, customIcon: option.customIcon,
                                             activate: { activate(option) }, highlight: { highlighted = index }) {
                                 if let help = option.help {
                                     Image(systemName: "info.circle").help(help).accessibilityLabel(help)
@@ -179,7 +186,7 @@ struct ResultFilterPanel: View {
                                     Text(subtitle).font(.caption).foregroundStyle(.secondary)
                                         .lineLimit(1).truncationMode(.middle)
                                         .frame(maxWidth: width / 2, alignment: .trailing)
-                                } else if selection == option.id { Image(systemName: "checkmark").font(.caption) }
+                                } else if checkedIDs?.contains(option.id) ?? (selection == option.id) { Image(systemName: "checkmark").font(.caption) }
                             }.id(option.id)
                             if option.separatesFollowingGroup && index + 1 < options.count {
                                 Divider().padding(.vertical, 6)
@@ -191,13 +198,14 @@ struct ResultFilterPanel: View {
                     .onAppear {
                         if let index = options.firstIndex(where: { $0.id == selection }) {
                             highlighted = index
-                            proxy.scrollTo(selection)
+                            if index >= maximumVisibleRows { proxy.scrollTo(selection, anchor: .bottom) }
                         }
                     }
             }.frame(width: width, alignment: .top)
                 .onChange(of: options.map(\.id)) { previous, current in
                     let previousID = previous.indices.contains(highlighted) ? previous[highlighted] : nil
-                    highlighted = min(highlighted, max(0, current.count - 1))
+                    highlighted = previousID.flatMap { current.firstIndex(of: $0) }
+                        ?? min(highlighted, max(0, current.count - 1))
                     if current.indices.contains(highlighted), previousID != current[highlighted] {
                         proxy.scrollTo(current[highlighted])
                     }
@@ -213,8 +221,10 @@ struct ResultFilterPanel: View {
         // Multi-select callers keep the panel mounted and may remove this row.
         // Reset the index actually used by its keyboard navigation, even when
         // the empty query remains unchanged after a selection.
-        highlighted = 0
-        selectionReset &+= 1
+        if !preservesHighlightOnChoose {
+            highlighted = 0
+            selectionReset &+= 1
+        }
         choose(option)
     }
 }
@@ -250,6 +260,7 @@ struct LauncherMenuRow<Trailing: View>: View {
     var compact = false
     var artwork: NSImage? = nil
     var iconPath: String? = nil
+    var customIcon: AnyView? = nil
     let activate: () -> Void
     let highlight: () -> Void
     @ViewBuilder let trailing: () -> Trailing
@@ -257,9 +268,10 @@ struct LauncherMenuRow<Trailing: View>: View {
     var body: some View {
         Button(action: activate) {
             HStack(spacing: style == .action ? VisualStyle.actionSpacing : 11) {
-                if artwork != nil || iconPath != nil || !symbol.isEmpty {
+                if customIcon != nil || artwork != nil || iconPath != nil || !symbol.isEmpty {
                     Group {
-                        if let iconPath { WorkspaceItemIcon(path: iconPath).frame(width: 18, height: 18) }
+                        if let customIcon { customIcon }
+                        else if let iconPath { WorkspaceItemIcon(path: iconPath).frame(width: 18, height: 18) }
                         else if let artwork { Image(nsImage: artwork).resizable().scaledToFit().frame(width: 18, height: 18) }
                         else { Image(systemName: symbol).font(compact ? .system(size: 12) : VisualStyle.actionSymbol).symbolRenderingMode(.monochrome) }
                     }

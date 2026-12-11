@@ -7,7 +7,7 @@ struct AIConversationMarkdownBody: View {
     var allowsLinks = true
 
     var body: some View {
-        ReleaseNotesBody(notes: text, textScale: scale, allowsLinks: allowsLinks)
+        LauncherMarkdownBody(text: text, textScale: scale, links: allowsLinks ? .web : .disabled)
             .font(.system(size: 14 * scale))
     }
 }

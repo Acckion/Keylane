@@ -40,19 +40,30 @@ final class ReleaseNotesLauncher: ObservableObject {
                          queryChanged: {
                              if self.query != $0 { self.query = $0; self.selectedTag = nil }
                          },
-                         move: move, submit: { if let release = self.selected { self.show(release) } },
-                         actionSelectionID: { self.selected?.tag }, primaryTitle: { "查看详情" }, primaryEnabled: { self.selected != nil },
-                         actions: {
-                             guard let release = self.selected else { return [] }
-                             return [.init(id: "show-release-details", title: "查看详情", icon: "doc.text",
-                                           perform: { self.show(release) })] + self.actions(for: release)
-                         }, updates: changes),
+                         move: move, actionSelectionID: { self.selected?.tag }, updates: changes,
+                         actionSnapshot: {
+                             let primary = LauncherAction(id: "release-list-primary", title: "查看详情", icon: "doc.text",
+                                                          enabled: self.selected != nil) {
+                                 if let release = self.selected { self.show(release) }
+                             }
+                             let items = self.selected.map { release in
+                                 [LauncherAction(id: "show-release-details", title: "查看详情", icon: "doc.text",
+                                                 perform: { self.show(release) })] + self.actions(for: release)
+                             } ?? []
+                             return .init(primary: primary, items: items, showsEmptyMenu: true)
+                         }),
             LauncherPage(id: Self.detailID, placeholder: "", badge: ("更新日志", "doc.text"),
                          contentPlacement: .readingDetail, content: { AnyView(self.detailView) },
                          leave: { self.detail = nil }, keepsStateWhenHidden: true, parent: Self.listID,
-                         submit: { if let release = self.detail { self.open(release) } },
-                         returnBindings: .init(primary: .plain), actionSelectionID: { self.detail?.tag }, primaryTitle: { "在浏览器中打开" }, primaryEnabled: { self.detail != nil },
-                         actions: { self.actions(for: self.detail) }, badgeTitle: { self.detail?.tag ?? "更新日志" })
+                         returnBindings: .init(primary: .plain), actionSelectionID: { self.detail?.tag },
+                         badgeTitle: { self.detail?.tag ?? "更新日志" },
+                         actionSnapshot: {
+                             let primary = LauncherAction(id: "release-detail-primary", title: "在浏览器中打开", icon: "globe",
+                                                          enabled: self.detail != nil) {
+                                 if let release = self.detail { self.open(release) }
+                             }
+                             return .init(primary: primary, items: self.actions(for: self.detail), showsEmptyMenu: true)
+                         })
         ]
     }
 
@@ -139,46 +150,5 @@ final class ReleaseNotesLauncher: ObservableObject {
                 if updates.releaseHistory == nil { await updates.loadReleaseHistory() }
             }
         }
-    }
-}
-
-struct ReleaseNotesBody: View {
-    let notes: String?
-    var textScale: Double? = nil
-    var allowsLinks = true
-    var openLink: ((URL) -> Bool)? = nil
-
-    var body: some View {
-        let body = notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let lines = body.isEmpty ? ["此版本未附更新说明。"] : body.components(separatedBy: .newlines)
-        VStack(alignment: .leading, spacing: 5) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                if line.isEmpty {
-                    Spacer().frame(height: 4)
-                } else if line.hasPrefix("#"), let space = line.firstIndex(of: " "),
-                          line[..<space].allSatisfy({ $0 == "#" }) {
-                    formatted(String(line[line.index(after: space)...])).font(textScale.map { .system(size: 16 * $0, weight: .semibold) } ?? .headline)
-                        .accessibilityAddTraits(.isHeader)
-                } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
-                    HStack(alignment: .firstTextBaseline, spacing: 9) {
-                        Text("•").foregroundStyle(.secondary)
-                        formatted(String(line.dropFirst(2)))
-                    }
-                } else {
-                    formatted(line)
-                }
-            }
-        }
-        .textSelection(.enabled)
-        .environment(\.openURL, OpenURLAction { url in
-            guard allowsLinks && ["https", "http"].contains(url.scheme?.lowercased()) else { return .discarded }
-            if let openLink { return openLink(url) ? .handled : .discarded }
-            return .systemAction
-        })
-    }
-
-    private func formatted(_ line: String) -> Text {
-        Text((try? AttributedString(markdown: line, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-             ?? AttributedString(line))
     }
 }

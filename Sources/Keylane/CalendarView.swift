@@ -120,23 +120,31 @@ struct CalendarEventForm: View {
     @ObservedObject var controller: CalendarController
     let back: () -> Void
     @FocusState private var titleFocused: Bool
+    @State private var calendarPickerOpen = false
+    @State private var durationPickerOpen = false
+    @State private var reminderPickerOpen = false
+    @State private var startPickerOpen = false
+    @State private var endPickerOpen = false
 
     var body: some View {
         LauncherCreationForm(back: back) { EmptyView() } fields: {
             LauncherCreationField("标题") {
                 LauncherCreationControl(focused: titleFocused) {
-                    TextField("日程标题", text: $controller.draft.title).textFieldStyle(.plain).focused($titleFocused)
+                    LauncherFormTextEntry("日程标题", text: $controller.draft.title).focused($titleFocused)
                 }
             }
             LauncherCreationField("日历") {
-                LauncherCreationControl {
-                    Picker("日历", selection: $controller.draft.calendarID) {
-                        Text("默认日历").tag("")
-                        ForEach(controller.calendars.filter(\.writable)) { Text($0.title).tag($0.id) }
-                    }.labelsHidden()
+                let writable = controller.calendars.filter(\.writable)
+                let selected = controller.draft.calendarID
+                LauncherFormChoicePicker(id: "calendar-event-calendar", label: "日历",
+                    displayTitle: selected.isEmpty ? "默认日历" : (writable.first { $0.id == selected }?.title ?? selected),
+                    options: [ResultFilterOption(id: "", title: "默认日历", symbol: "calendar")]
+                        + writable.map { ResultFilterOption(id: $0.id, title: $0.title, symbol: "calendar") },
+                    selectedIDs: [selected], open: $calendarPickerOpen) { value in
+                    controller.draft.calendarID = value
                 }
             }
-            dateField("开始", date: Binding(get: { controller.draft.start }, set: { start in
+            dateField("开始", open: $startPickerOpen, date: Binding(get: { controller.draft.start }, set: { start in
                 let previous = controller.draft.start
                 if controller.draft.allDay {
                     let calendar = Calendar.current
@@ -150,28 +158,42 @@ struct CalendarEventForm: View {
                 }
                 controller.draft.start = start
             }))
-            dateField("结束", date: $controller.draft.end)
+            dateField("结束", open: $endPickerOpen, date: $controller.draft.end)
             if !controller.draft.allDay {
                 LauncherCreationField("时长") {
-                    LauncherCreationControl {
-                        Picker("时长", selection: Binding(
-                            get: { Int(controller.draft.end.timeIntervalSince(controller.draft.start) / 60) },
-                            set: { minutes in controller.draft.end = controller.draft.start.addingTimeInterval(TimeInterval(minutes) * 60) }
-                        )) {
-                            let duration = Int(controller.draft.end.timeIntervalSince(controller.draft.start) / 60)
-                            ForEach(Array(Set([15, 30, 45, 60, 90, 120, duration])).sorted(), id: \.self) {
-                                Text($0 > 0 ? "\($0) 分钟" : "未设置").tag($0)
-                            }
-                        }.labelsHidden()
+                    let duration = Int(controller.draft.end.timeIntervalSince(controller.draft.start) / 60)
+                    let presets = [15, 30, 60, 90, 120, 240].map {
+                        ResultFilterOption(id: String($0), title: calendarDurationTitle($0), symbol: "")
                     }
+                    LauncherFormChoicePicker(id: "calendar-event-duration", label: "时长",
+                        displayTitle: calendarDurationTitle(duration), options: presets,
+                        selectedIDs: [String(duration)], open: $durationPickerOpen,
+                        triggerSymbol: "clock", searchPlaceholder: "输入时长：45 分钟、1:30、2 小时",
+                        optionsForQuery: { query in
+                            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty else { return presets }
+                            let matches = ResultFilterPanel.matches(presets, query: trimmed)
+                            guard !trimmed.lowercased().hasPrefix("until "), !trimmed.hasPrefix("直到"),
+                                  let seconds = try? FocusDuration.parse(trimmed),
+                                  seconds.truncatingRemainder(dividingBy: 60) == 0 else { return matches }
+                            let minutes = Int(seconds / 60)
+                            if matches.contains(where: { $0.id == String(minutes) }) { return matches }
+                            return [ResultFilterOption(id: String(minutes), title: calendarDurationTitle(minutes), symbol: "")] + matches
+                        }) { value in
+                            guard let minutes = Int(value), minutes > 0 else { return }
+                            controller.draft.end = controller.draft.start.addingTimeInterval(TimeInterval(minutes) * 60)
+                        }
                 }
             }
-            LauncherCreationField("全天") { Toggle("全天", isOn: $controller.draft.allDay).labelsHidden().toggleStyle(.checkbox) }
+            LauncherCreationField("全天") {
+                LauncherFormCheckbox("全天", isOn: $controller.draft.allDay, showsLabel: false)
+                    .frame(minHeight: 36, alignment: .leading)
+            }
             reminderField
             if controller.editingEvent?.canInvite != false {
                 LauncherCreationField("邀请参与者", detail: "保存时由 Apple 日历添加受邀人。") {
                     LauncherCreationControl {
-                        TextField("输入邮箱，用逗号分隔", text: $controller.draft.invitees).textFieldStyle(.plain)
+                        LauncherFormTextEntry("输入邮箱，用逗号分隔", text: $controller.draft.invitees)
                     }
                 }
             }
@@ -189,19 +211,20 @@ struct CalendarEventForm: View {
                 }
             }
             LauncherCreationField("地点") {
-                LauncherCreationControl { TextField("添加地点", text: $controller.draft.location).textFieldStyle(.plain) }
+                LauncherCreationControl { LauncherFormTextEntry("添加地点", text: $controller.draft.location) }
             }
             LauncherCreationField("URL") {
-                LauncherCreationControl { TextField("添加网页或会议链接", text: $controller.draft.urlText).textFieldStyle(.plain) }
+                LauncherCreationControl { LauncherFormTextEntry("添加网页或会议链接", text: $controller.draft.urlText) }
             }
             LauncherCreationField("备注") {
                 LauncherCreationControl {
-                    TextField("添加备注", text: $controller.draft.notes, axis: .vertical).textFieldStyle(.plain).lineLimit(3...8)
+                    LauncherFormTextArea(text: $controller.draft.notes, placeholder: "添加备注")
+                        .frame(minHeight: 60, maxHeight: 140)
                 }
             }
             if !controller.formError.isEmpty {
                 LauncherCreationField("") {
-                    Text(controller.formError).foregroundStyle(.red)
+                    LauncherFormMessage(controller.formError, role: .error)
                     if let event = controller.editingEvent, !controller.draft.invitees.isEmpty {
                         HStack {
                             Button("复制邮箱") { _ = UtilityActions.copy(controller.draft.invitees) }
@@ -219,22 +242,18 @@ struct CalendarEventForm: View {
 
     private var reminderField: some View {
         LauncherCreationField("提醒") {
-            LauncherCreationControl {
-                Menu {
-                    ForEach(CalendarEventDraft.reminderOptions, id: \.self) { minutes in
-                        Toggle(reminderTitle(minutes), isOn: Binding(
-                            get: { controller.draft.reminderMinutes.contains(minutes) },
-                            set: { selected in
-                                if selected { controller.draft.reminderMinutes.insert(minutes) }
-                                else { controller.draft.reminderMinutes.remove(minutes) }
-                            }
-                        ))
-                    }
-                } label: {
-                    let labels = controller.draft.reminderMinutes.sorted().map(reminderTitle)
-                    Text(labels.isEmpty ? "选择提醒时间" : labels.joined(separator: "、")).lineLimit(1)
-                }
-                .menuStyle(.borderlessButton)
+            let chosen = controller.draft.reminderMinutes
+            let labels = chosen.sorted().map(reminderTitle)
+            let options = CalendarEventDraft.reminderOptions.map { minutes in
+                ResultFilterOption(id: String(minutes), title: reminderTitle(minutes), symbol: "")
+            }
+            LauncherFormChoicePicker(id: "calendar-event-reminders", label: "提醒",
+                displayTitle: labels.isEmpty ? "选择提醒时间" : labels.joined(separator: "、"),
+                options: options, selectedIDs: Set(chosen.map { String($0) }),
+                open: $reminderPickerOpen, keepsOpen: true, searchPlaceholder: "搜索提醒时间…") { option in
+                guard let minutes = Int(option), CalendarEventDraft.reminderOptions.contains(minutes) else { return }
+                if controller.draft.reminderMinutes.contains(minutes) { controller.draft.reminderMinutes.remove(minutes) }
+                else { controller.draft.reminderMinutes.insert(minutes) }
             }
             if controller.editingEvent?.hasOtherReminders == true {
                 Text("此日程还有其他提醒，可在 Apple 日历中管理。").font(.caption).foregroundStyle(.secondary)
@@ -249,11 +268,12 @@ struct CalendarEventForm: View {
         return "提前 \(minutes) 分钟"
     }
 
-    private func dateField(_ title: String, date: Binding<Date>) -> some View {
+    private func dateField(_ title: String, open: Binding<Bool>, date: Binding<Date>) -> some View {
         LauncherCreationField(title) {
-            LauncherCreationControl {
-                DatePicker(title, selection: date, displayedComponents: controller.draft.allDay ? .date : [.date, .hourAndMinute])
-                    .labelsHidden()
+            LauncherFormDateSelection(title: title, placeholder: title, selection: date.wrappedValue,
+                                      bounds: nil, components: controller.draft.allDay ? .date : [.date, .hourAndMinute],
+                                      timeZone: .current, invalid: false, allowsClear: false, open: open) { selected in
+                if let selected { date.wrappedValue = selected }
             }
         }
     }
@@ -509,4 +529,13 @@ private struct CalendarSettingsGroups: View {
             }
         }
     }
+}
+
+private func calendarDurationTitle(_ minutes: Int) -> String {
+    guard minutes > 0 else { return "未设置" }
+    let hours = minutes / 60
+    let remainder = minutes % 60
+    if hours == 0 { return "\(remainder) 分钟" }
+    if remainder == 0 { return "\(hours) 小时" }
+    return "\(hours) 小时 \(remainder) 分钟"
 }

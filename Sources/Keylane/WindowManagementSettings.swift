@@ -114,7 +114,7 @@ struct WindowManagementSettings: View {
     }
 
     private func sectionTitle(_ title: String, secondary: Bool = false) -> some View {
-        Text(title).font(secondary ? .subheadline : .headline)
+        SettingsTitle(title, role: secondary ? .row : .section)
             .foregroundStyle(secondary ? .secondary : .primary)
             .padding(.horizontal, 16)
             .accessibilityAddTraits(.isHeader)

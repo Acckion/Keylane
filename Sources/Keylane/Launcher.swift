@@ -83,7 +83,6 @@ struct Launcher: View {
     private var launcherVisible: Bool { presentation.visible }
     private var page: LauncherPage? { model.activeLauncherPage }
     private var showsFileResults: Bool { page?.contentPlacement == .fileResults }
-    private var showsReadingDetail: Bool { page?.contentPlacement == .readingDetail }
     private var showsRecentFiles: Bool {
         showsFileResults && model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -213,7 +212,7 @@ struct Launcher: View {
     private var launcherSurface: some View {
         let results = rows
         let selectedIndex = selectionIndex(in: results)
-        let showsSearchBar = argumentTarget == nil && page?.contentPlacement != .form && page?.contentPlacement != .conversation
+        let showsHostHeader = argumentTarget == nil && (page?.showsHostHeader ?? true)
         let resize = model.launcherResize
         let compactSurface = resize.isCompactSurface
         let compactMode = model.windowMode == "compact"
@@ -285,14 +284,7 @@ struct Launcher: View {
                             switch page.contentPlacement {
                             case .underChrome: content()
                             case .readingDetail:
-                                ScrollView {
-                                    content()
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 20)
-                                        .padding(.bottom, VisualStyle.launcherEdgeInset)
-                                }
-                                .launcherScrollInsets()
-                                .launcherScrollEdgeFade()
+                                LauncherReadingSurface(content: content)
                             case .form, .conversation:
                                 content()
                                     .environment(\.conversationInputEnabled, menu == nil)
@@ -306,7 +298,7 @@ struct Launcher: View {
             }
             .launcherResultsFade(resize)
             if !compactSurface && page?.fullBleed != true { VStack(spacing: 0) {
-                if showsSearchBar {
+                if showsHostHeader {
                     ChromeBlur().frame(height: VisualStyle.launcherTopInset)
                         .mask(LinearGradient(stops: [.init(color: .black.opacity(0.85), location: 0),
                                                      .init(color: .black.opacity(0.7), location: 0.48),
@@ -319,7 +311,7 @@ struct Launcher: View {
                     .launcherViewportBottom(resize)
             }.launcherFrameFade(resize).allowsHitTesting(false) }
             // Keep the search field interactive while the blur's full-window spacer is inert.
-            if showsSearchBar { VStack(spacing: 0) {
+            if showsHostHeader { VStack(spacing: 0) {
                 launcherSearchBar(compactSurface: compactSurface)
                 Spacer(minLength: 0)
             } }
@@ -329,7 +321,7 @@ struct Launcher: View {
                     .launcherViewportBottom(resize)
                     .launcherFrameFade(resize)
             }
-            if showsSearchBar && showsTypeFilter {
+            if showsHostHeader && showsTypeFilter {
                 typeFilter.frame(maxWidth: .infinity, alignment: .topTrailing)
                     .padding(VisualStyle.launcherEdgeInset)
                     .launcherFrameLayer(resize) { content, geometry in
@@ -390,7 +382,7 @@ struct Launcher: View {
         .background {
             if !compactSurface { LauncherBackgroundHitTarget() }
         }
-        .modifier(CreationPickerMenuHost())
+        .modifier(CreationPickerMenuHost(usesScreenPanel: true))
         .launcherFrameLayer(resize) { content, geometry in
             content.background(alignment: .top) {
                 LauncherGlassSurface(separation: split ? 1 : 1 - geometry.merge,
@@ -411,7 +403,8 @@ struct Launcher: View {
             }
             if let page {
                 ForEach(LauncherPage.ReturnKey.allCases, id: \.self) { key in
-                    if page.returnBindings.contains(key), key != .plain || menu == nil {
+                    if page.returnBindings.contains(key),
+                       key != .plain || (menu == nil && page.textInputOwnsPlainReturn?() != true) {
                         Button("") { submitReturn(key, on: page.id) }
                             .keyboardShortcut(key.shortcut)
                             .hidden().accessibilityHidden(true)
@@ -511,7 +504,7 @@ struct Launcher: View {
         .onExitCommand { if !SearchField.isComposing { escape() } }
         .onReceive(model.extensionStore.commandForms) { form in
             closeMenus()
-            argumentText = form.choices.first?.value ?? ""
+            argumentText = form.initialValue
             argumentPickerOpen = false
             argumentTarget = .init(title: form.title, singleValueLabel: form.singleValueLabel,
                            allowsEmptyValue: form.allowsEmptyValue, argumentHint: form.argumentHint, choices: form.choices) { values in
@@ -858,6 +851,7 @@ struct Launcher: View {
     private func escape() {
         if inlineEmojiTarget != nil { closeMenus(); return }
         if !submenuPath.isEmpty { dismissSubmenu(); return }
+        if rootScriptArguments != nil && model.scripts.dismissRootArgumentPicker() { return }
         if rootScriptArguments != nil { cancelRootScriptArguments(); return }
         if argumentPickerOpen { argumentPickerOpen = false; return }
         if argumentTarget != nil { dismissArgumentEditor(); focusToken += 1; return }
@@ -889,7 +883,9 @@ struct Launcher: View {
     private var searchBar: some View {
         HStack(spacing: 12) {
             if let script = rootScriptArguments {
-                LauncherBackButton(action: cancelRootScriptArguments)
+                LauncherBackButton(action: {
+                    if !model.scripts.dismissRootArgumentPicker() { cancelRootScriptArguments() }
+                })
                 RootScriptArgumentBar(script: script, controller: model.scripts, submit: run)
                     .id(script.id)
             } else {
@@ -898,7 +894,7 @@ struct Launcher: View {
                 }
                 if model.pageID == .root { Image(systemName: "magnifyingglass").font(.system(size: 19, weight: .regular)).foregroundStyle(.secondary) }
                 let searchInput = page?.searchInput?()
-                switch showsReadingDetail ? .none : (searchInput != nil ? .searchField : (page?.headerInput ?? .searchField)) {
+                switch page?.resolveHeaderInput(hasSearch: searchInput != nil) ?? .searchField {
                 case let .custom(display):
                     display().frame(maxWidth: .infinity, alignment: .leading)
                 case .searchField:
@@ -1181,7 +1177,7 @@ struct Launcher: View {
         let preferredApplicationWidth = conversation ? VisualStyle.launcherControlDiameter
             : feedback.map { LauncherFooterFeedbackLabel.width(for: $0.label) }
                 ?? (secondary ? min(420, SecondaryPageBadge.width(for: badgeTitle)) : 36)
-        let showsActions = rootScriptArguments == nil && (page?.contentPlacement != .form || !rootMenuItems(applicationMenu: false).isEmpty)
+        let showsActions = rootScriptArguments == nil && hasFooterActions
         let rootResults = (model.pageID == .root || showsFileResults) && argumentTarget == nil && rootScriptArguments == nil
         let actionBar = LauncherFooterActionBar(title: primaryTitle(for: rootResults ? rootRow : selectedEntry),
             keys: (page?.returnBindings.primary ?? .plain).shortcut.launcherKeycaps,
@@ -1235,7 +1231,7 @@ struct Launcher: View {
     private var shortcutActions: [LauncherAction] {
         let entryActions: [LauncherAction]
         if page?.actionShortcutsEnabled == true {
-            entryActions = pageActionSnapshot?.menuActions ?? page?.resolvedActions ?? []
+            entryActions = pageActionSnapshot?.menuActions ?? []
         } else if page == nil, !appMenu, submenuPath.isEmpty, argumentTarget == nil,
                   let entry = selectedEntry, entry.commandID.rawValue.hasPrefix("app:") {
             entryActions = model.applicationResultActions.shortcutActions(for: entry, model: model)
@@ -1306,7 +1302,7 @@ struct Launcher: View {
             ].filter { model.launcherModules?.isCommandModuleEnabled(CommandID(rawValue: $0.id)) != false }
         }
         if let snapshot = pageActionSnapshot { return snapshot.menuActions }
-        if let page, !showsFileResults { return page.resolvedActions }
+        if page != nil, !showsFileResults { return [] }
         guard let row = selectedEntry else { return [] }
         if row.isFallback {
             return [
@@ -1456,12 +1452,17 @@ struct Launcher: View {
             reconcile: { actionSelectionID = LauncherActionSelection.reconcile(actionSelectionID, enabledIDs: $0) })
 
     }
+    private var hasFooterActions: Bool {
+        if let snapshot = pageActionSnapshot { return snapshot.showsMenu }
+        return page?.contentPlacement != .form || !rootMenuItems(applicationMenu: false).isEmpty
+    }
+
     private func toggleMenu(application: Bool) {
         if rootScriptArguments != nil {
             guard application else { return }
             cancelRootScriptArguments()
         }
-        if !application, page?.contentPlacement == .form, rootMenuItems(applicationMenu: false).isEmpty { return }
+        if !application, !hasFooterActions { return }
         model.compactExpanded = true
         let target: Menu = application ? .application : .actions
         let open = menu != target
@@ -1492,26 +1493,29 @@ struct Launcher: View {
     }
     private var moduleTitle: String { page?.placeholder ?? "设置" }
     private var pageActionSnapshot: LauncherPage.ActionSnapshot? {
-        page?.selectionActions?(selectedEntry) ?? page?.actionSnapshot?()
+        page?.resolveActionSnapshot(selection: selectedEntry)
     }
 
     private var primaryActionEnabled: Bool {
+        primaryActionEnabled(snapshot: pageActionSnapshot)
+    }
+
+    private func primaryActionEnabled(snapshot: LauncherPage.ActionSnapshot?) -> Bool {
         guard presentation.page == model.pageID else { return false }
         if let target = argumentTarget { return target.singleValueLabel == nil || target.allowsEmptyValue || !argumentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if rootScriptArguments != nil { return true }
-        if let snapshot = pageActionSnapshot { return snapshot.primary.enabled }
+        if let snapshot { return snapshot.primary.enabled }
         if model.pageID == .root || showsFileResults {
             guard let row = selectedEntry else { return false }
             return actionable(row)
         }
-        return page?.primaryEnabled?() != false
+        return true
     }
 
     private func primaryTitle(for presentedRow: Entry?) -> String {
         if let target = argumentTarget { return target.singleValueLabel == nil ? "启动新实例" : "运行" }
         if rootScriptArguments != nil { return "运行脚本" }
         if let snapshot = pageActionSnapshot { return snapshot.footerTitle ?? snapshot.primary.title }
-        if let title = page?.primaryTitle?() { return title }
         if let row = presentedRow {
             if row.isFallback { return "运行备选命令" }
             if let title = model.launcherModules?.primaryTitle(for: row) { return title }
@@ -1540,12 +1544,7 @@ struct Launcher: View {
             Text(target.title).foregroundStyle(.secondary)
         } fields: {
             if !target.choices.isEmpty {
-                let label = target.singleValueLabel ?? "启动参数"
-                LauncherCreationField(label) {
-                    LauncherCreationPicker(label: label, selection: $argumentText, values: target.choices.map(\.value),
-                                           open: $argumentPickerOpen,
-                                           title: { value in target.choices.first { $0.value == value }?.title ?? value })
-                }
+                LauncherCommandArgumentChoiceField(target: target, selection: $argumentText, open: $argumentPickerOpen)
             } else {
                 argumentTextField(target)
             }
@@ -1577,6 +1576,7 @@ struct Launcher: View {
     private func submitReturn(_ key: LauncherPage.ReturnKey, on pageID: PageID) {
         guard presentation.page == pageID, model.pageID == pageID, let page,
               !SearchField.isComposing else { return }
+        if key == .plain, page.textInputOwnsPlainReturn?() == true { return }
         if page.returnBindings.primary == key {
             if key == .plain { run() }
             else { performPrimaryAction() }
@@ -1614,24 +1614,18 @@ struct Launcher: View {
     }
 
     private func performPrimaryAction() {
-        guard primaryActionEnabled else { return }
+        let snapshot = pageActionSnapshot
+        guard primaryActionEnabled(snapshot: snapshot) else { return }
         if rootScriptArguments != nil {
             ScriptCommandsModule.runRootArguments(model)
             return
         }
         if let target = argumentTarget {
-            guard !argumentPickerOpen else { return }
-            if target.singleValueLabel != nil {
-                let value = argumentText.trimmingCharacters(in: .whitespacesAndNewlines)
-                target.submit(value.isEmpty ? [] : [value])
-                return
-            }
-            do { target.submit(try ArgumentParser.parse(argumentText)) }
+            do { try target.submitIfReady(text: argumentText, pickerOpen: argumentPickerOpen) }
             catch { model.error = "参数引号或转义未完成。" }
             return
         }
-        if let action = pageActionSnapshot?.primary { action.invoke(); return }
-        if let submit = page?.submit { submit(); return }
+        if let action = snapshot?.primary { action.invoke(); return }
         if model.pageID != .root && !showsFileResults { goBack(); return }
         if let row = selectedEntry { performRootEntry(row) }
     }
@@ -1639,20 +1633,16 @@ struct Launcher: View {
     private func performRootEntry(_ row: Entry) {
         if row.id == CalculatorLauncherModule.resultID.rawValue, row.detail == CalculatorLauncherModule.colorDetail {
             toggleMenu(application: false)
-        } else if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: row.commandID.rawValue), let label = reviewed.argumentLabel {
-            argumentText = reviewed.argumentChoices.first?.value ?? ""
+        } else if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: row.commandID.rawValue),
+                  let form = ReviewedExtensionArgumentForm.search(title: row.name, command: reviewed, submit: { arguments in
+                      if model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: arguments) {
+                          dismissArgumentEditor()
+                          focusToken += 1
+                      }
+                  }) {
+            argumentText = form.initialValue
             argumentPickerOpen = false
-            argumentTarget = .init(title: row.name, singleValueLabel: reviewed.argumentNames.count > 1 ? nil
-                                   : label,
-                                   allowsEmptyValue: reviewed.argumentIsOptional,
-                                   argumentHint: reviewed.argumentNames.count > 1
-                                       ? (reviewed.argumentNames.last == "numberOfUUIDsToGenerate" ? label + " 数量（可选，用空格分隔）" : "后缀 UUID（用空格分隔）") : nil,
-                                   choices: reviewed.argumentChoices) { arguments in
-                if model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: arguments) {
-                    dismissArgumentEditor()
-                    focusToken += 1
-                }
-            }
+            argumentTarget = form
         } else {
             model.perform(row)
         }

@@ -21,9 +21,12 @@ enum AppleNotesModule {
             id: searchPage, placeholder: "搜索 Apple 备忘录…", badge: ("Apple 备忘录", symbol),
             contentPlacement: .underChrome, content: { AnyView(AppleNotesList(controller: notes)) },
             queryChanged: notes.search, leave: notes.clearSearch, move: notes.move,
-            submit: notes.openSelected, actionSelectionID: { notes.selectedID }, primaryTitle: { "打开备忘录" },
-            primaryEnabled: { notes.selectedID != nil && !notes.saving },
-            actions: { [weak model] in
+            actionSelectionID: { notes.selectedID },
+            updates: notes.updates,
+            enter: { query in notes.search(query); return "" },
+            loading: notes.$searching.combineLatest(notes.$saving)
+                .map { searching, saving in searching || saving }.removeDuplicates().eraseToAnyPublisher(),
+            actionSnapshot: { [weak model] in
                 var actions: [LauncherAction] = [.init(id: "create-apple-note", title: "新建 Apple 备忘录", icon: "plus") { create(.menu) }]
                 if notes.selectedID != nil {
                     actions.insert(.init(id: "open-apple-note", title: "在独立窗口打开", icon: "macwindow", shortcut: .init(.return, modifiers: []),
@@ -36,24 +39,23 @@ enum AppleNotesModule {
                         _ = model?.runCommand(AppleNotesAIActions.attachID, origin: .menu, aiSource: source)
                     })
                 }
-                return actions
-            },
-            updates: notes.updates,
-            enter: { query in notes.search(query); return "" },
-            loading: notes.$searching.combineLatest(notes.$saving)
-                .map { searching, saving in searching || saving }.removeDuplicates().eraseToAnyPublisher()
+                return .init(primary: .init(id: "apple-note-primary", title: "打开备忘录", icon: "macwindow",
+                                            enabled: notes.selectedID != nil && !notes.saving, perform: notes.openSelected),
+                             items: actions, showsEmptyMenu: true)
+            }
         )
         let editor = LauncherPage(
             id: createPage, placeholder: "", badge: ("新建 Apple 备忘录", symbol),
             contentPlacement: .form,
             content: { [weak model] in
-                AnyView(AppleNoteForm(controller: notes) { model?.pageID = .root })
+                AnyView(AppleNoteForm(controller: notes) { model?.goBackInLauncher() })
             },
-            submit: notes.create, returnBindings: .init(primary: .command),
-            primaryTitle: { notes.createdID == nil ? "创建备忘录" : "打开备忘录" },
-            primaryEnabled: { notes.canCreate && !notes.saving },
+            back: { [weak model] in model?.pageID = .root },
+            returnBindings: .init(primary: .command),
             updates: notes.updates,
-            loading: notes.$saving.eraseToAnyPublisher()
+            loading: notes.$saving.eraseToAnyPublisher(),
+            actionSnapshot: { .init(primary: .init(id: "note-create", title: notes.createdID == nil ? "创建备忘录" : "打开备忘录",
+                                                  icon: "checkmark", enabled: notes.canCreate && !notes.saving, perform: notes.create)) }
         )
         return .init(id: .init(rawValue: "keylane.apple-notes"), title: "Apple 备忘录", symbol: symbol, commands: [
             .init(declaration: .init(id: .init(rawValue: "search-apple-notes"), title: "搜索 Apple 备忘录",
@@ -318,15 +320,14 @@ private struct AppleNoteForm: View {
             }
             LauncherCreationField("内容", detail: "保存到 Apple 备忘录的默认文件夹。") {
                 LauncherCreationControl(focused: focus == "body") {
-                    TextEditor(text: $controller.body).scrollContentBackground(.hidden).frame(minHeight: 110)
+                    LauncherFormTextArea(text: $controller.body).frame(minHeight: 110)
                         .focused($focus, equals: "body")
                 }.disabled(controller.saving || controller.createdID != nil)
             }
             if !controller.draftError.isEmpty {
-                LauncherCreationField("") { Text(controller.draftError).foregroundStyle(.red) }
+                LauncherCreationField("") { LauncherFormMessage(controller.draftError, role: .error) }
             }
         }
         .task { focus = "title" }
-        .onExitCommand(perform: back)
     }
 }

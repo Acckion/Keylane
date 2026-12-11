@@ -35,8 +35,22 @@ struct LauncherAction: Identifiable {
         var singleValueLabel: String? = nil
         var allowsEmptyValue = false
         var argumentHint: String? = nil
-        var choices: [MacOSReviewedRaycastCommand.Entry.ArgumentChoice] = []
+        struct Choice { let value: String; let title: String }
+        var choices: [Choice] = []
         let submit: ([String]) -> Void
+
+        var initialValue: String { choices.first?.value ?? "" }
+
+        func submitIfReady(text: String, pickerOpen: Bool) throws {
+            guard !pickerOpen else { return }
+            if singleValueLabel != nil {
+                let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard allowsEmptyValue || !value.isEmpty else { return }
+                submit(value.isEmpty ? [] : [value])
+            } else {
+                submit(try ArgumentParser.parse(text))
+            }
+        }
     }
 
     let id: String
@@ -98,6 +112,9 @@ struct LauncherPage {
         let primary: LauncherAction
         var items: [LauncherAction] = []
         var footerTitle: String?
+        // Legacy list pages kept the Actions affordance while the menu was empty.
+        var showsEmptyMenu = false
+        var showsMenu: Bool { showsEmptyMenu || !menuActions.isEmpty }
         var menuActions: [LauncherAction] {
             items.map { $0.id == primary.id ? primary : $0 }
         }
@@ -158,14 +175,13 @@ struct LauncherPage {
     var parent: PageID?
     // A custom return action for pages that can be entered from another window or multiple routes.
     var back: (() -> Void)?
+    /// Give an active confirmation or picker first refusal before applying the Escape preference.
+    var dismissTransientUI: (() -> Bool)?
     var move: ((Int) -> Void)?
-    var submit: (() -> Void)?
     var returnBindings = ReturnBindings()
+    var textInputOwnsPlainReturn: (() -> Bool)?
     var actionSelectionID: (() -> String?)?
     var actionContextTitle: (() -> String?)?
-    var primaryTitle: (() -> String)?
-    var primaryEnabled: (() -> Bool)?
-    var actions: (() -> [LauncherAction])?
     var updates: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher()
     enum HeaderInput {
         case searchField
@@ -179,6 +195,24 @@ struct LauncherPage {
     }
     var searchInput: (() -> SearchInput?)?
     var headerInput: HeaderInput = .searchField
+    var showsHostHeader: Bool {
+        switch contentPlacement {
+        case .form, .conversation:
+            if case .backOnly = headerInput { return true }
+            return false
+        default: return true
+        }
+    }
+    /// A nil header leaves the top surface to the content.
+    var effectiveHeaderInput: HeaderInput? { resolveHeaderInput(hasSearch: searchInput?() != nil) }
+
+    func resolveHeaderInput(hasSearch: Bool) -> HeaderInput? {
+        guard showsHostHeader else { return nil }
+        switch contentPlacement {
+        case .form, .conversation, .readingDetail: return .backOnly
+        default: return hasSearch ? .searchField : headerInput
+        }
+    }
     var enter: ((String) -> String?)?
     var entryDraft: (() -> String)?
     var consumesEntryQuery = false
@@ -199,11 +233,14 @@ struct LauncherPage {
     var actionSnapshot: (() -> ActionSnapshot)?
     var selectionActions: ((Entry?) -> ActionSnapshot)?
     var startSession: ((LauncherPageSession) -> Void)?
-    var resolvedActions: [LauncherAction] { actionSnapshot?().menuActions ?? actions?() ?? [] }
+    func resolveActionSnapshot(selection: Entry? = nil) -> ActionSnapshot? {
+        selectionActions?(selection) ?? actionSnapshot?()
+    }
+
     func action(for key: ReturnKey, selection: Entry? = nil) -> LauncherAction? {
         guard let binding = returnBindings.alternates[key] else { return nil }
         let id = binding.actionID()
-        let items = selectionActions.map { $0(selection).menuActions } ?? resolvedActions
+        let items = resolveActionSnapshot(selection: selection)?.menuActions ?? []
         return items.first { $0.id == id }
     }
 }

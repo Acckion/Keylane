@@ -62,6 +62,26 @@ final class ExtensionPageImageCache {
     }
 }
 
+/// Measure the whole grapheme before fitting it into the icon slot so a
+/// narrow menu column cannot compress or crop color emoji text.
+struct ExtensionEmojiArtwork: View {
+    let glyph: String
+    let side: CGFloat
+
+    var body: some View {
+        Text(glyph)
+            .font(.system(size: side))
+            .fixedSize()
+            .visualEffect { content, proxy in
+                let extent = max(proxy.size.width, proxy.size.height)
+                let drawableSide = max(0, side - 2)
+                let scale = extent > 0 ? min(1, drawableSide / extent) : 1
+                return content.scaleEffect(scale)
+            }
+            .frame(width: side, height: side)
+    }
+}
+
 struct ExtensionPageIcon: View {
     typealias Artwork = MacOSReviewedViewSession.Artwork
     let artwork: Artwork?
@@ -76,8 +96,10 @@ struct ExtensionPageIcon: View {
 
     var body: some View {
         Group {
-            if let source, let (key, image) = decoded, key == source {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
+            if let source, Self.isEmojiGlyph(source) {
+                ExtensionEmojiArtwork(glyph: source, side: size.isFinite ? size : 32)
+            } else if let source, let (key, image) = decoded, key == source {
+                ResultTileArtwork(content: .raster(image, mode: fill ? .fill : .fit))
             } else {
                 Image(systemName: Self.symbol(source) ?? Self.symbol(artwork?.fallback) ?? fallback)
                     .font(.system(size: (size.isFinite ? size : 42) * 0.73))
@@ -90,11 +112,17 @@ struct ExtensionPageIcon: View {
         .clipShape(RoundedRectangle(cornerRadius: artwork?.mask == "circle" ? (size.isFinite ? size / 2 : 128) : artwork?.mask == "roundedRectangle" ? 4 : 0))
         .accessibilityHidden(true)
         .task(id: source) {
-            guard let source, Self.symbol(source) == nil, let access else { return }
+            guard let source, !Self.isEmojiGlyph(source), Self.symbol(source) == nil, let access else { return }
             if let image = await cache.image(source, access: access), !Task.isCancelled {
                 decoded = (source, image)
             }
         }
+    }
+
+    static func isEmojiGlyph(_ value: String) -> Bool {
+        value.utf8.count <= 64 && value.count == 1
+            && value.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0.value == 0xFE0F || $0.value == 0x20E3 }
+            && value.unicodeScalars.contains { $0.properties.isEmoji }
     }
 
     static func symbol(_ value: String?) -> String? {
@@ -159,7 +187,7 @@ struct ExtensionPageMarkdown: View {
             ForEach(blocks) { block in
                 if let source = block.source { DocumentImage(source: source, alt: block.text, access: access, cache: cache) }
                 else if !block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ReleaseNotesBody(notes: block.text, textScale: 1, openLink: link).font(.system(size: 14))
+                    LauncherMarkdownBody(text: block.text, textScale: 1, links: .host(link)).font(.system(size: 14))
                 }
             }
         }

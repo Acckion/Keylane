@@ -5,6 +5,29 @@ import Foundation
 import SwiftUI
 import KeylaneCore
 
+do {
+    var page = LauncherPage(id: .init(rawValue: "HeaderFixture"), placeholder: "")
+    page.contentPlacement = .underChrome
+    page.headerInput = .backOnly
+    guard case .backOnly? = page.effectiveHeaderInput else { fatalError("form snapshot should provide only Back") }
+    page.searchInput = { .init(text: .constant(""), placeholder: "Find") }
+    guard case .searchField? = page.effectiveHeaderInput else { fatalError("list snapshot should provide search") }
+    page.searchInput = nil
+    page.headerInput = .none
+    guard case .some(.none) = page.effectiveHeaderInput else { fatalError("explicit empty input still preserves host chrome") }
+    page.contentPlacement = .readingDetail
+    guard case .backOnly? = page.effectiveHeaderInput else { fatalError("reading detail should provide only Back") }
+    for placement in [LauncherPage.ContentPlacement.form, .conversation] {
+        page.contentPlacement = placement
+        page.headerInput = .searchField
+        page.searchInput = { .init(text: .constant(""), placeholder: "Find") }
+        precondition(!page.showsHostHeader && page.effectiveHeaderInput == nil)
+        page.headerInput = .backOnly
+        guard page.showsHostHeader, case .backOnly? = page.effectiveHeaderInput else { fatalError("custom body may opt in to a host Back button") }
+    }
+    print("PASS host header ownership, reading detail and extension List/Form projection")
+}
+
 let formReturn = LauncherPage.ReturnBindings(primary: .command)
 precondition(formReturn.reserves(.init(.return, modifiers: .command)))
 precondition(!formReturn.reserves(.init(.return, modifiers: [])))
@@ -1167,12 +1190,70 @@ let snapshotPage = LauncherPage(id: PageID(rawValue: "Snapshot"), placeholder: "
     return .init(primary: primary, items: [.init(id: "save", title: "Stale title", icon: "xmark")])
 })
 precondition(snapshotPage.actionSnapshot?().primary.enabled == false)
-precondition(snapshotPage.resolvedActions.first?.title == "Save")
-precondition(snapshotPage.resolvedActions.first?.invoke() == false && actionRuns == 0)
+precondition(snapshotPage.resolveActionSnapshot()?.menuActions.first?.title == "Save")
+precondition(snapshotPage.resolveActionSnapshot()?.menuActions.first?.invoke() == false && actionRuns == 0)
 actionReady = true
 precondition(snapshotPage.actionSnapshot?().primary.invoke() == true)
-precondition(snapshotPage.resolvedActions.first?.invoke() == true && actionRuns == 2)
+precondition(snapshotPage.resolveActionSnapshot()?.menuActions.first?.invoke() == true && actionRuns == 2)
 print("PASS shared action snapshot, disabled invocation, live state and primary/menu identity")
+
+// An old list may still show its empty action menu, but a submit-only form must not.
+let listPrimary = LauncherAction(id: "list-no-selection", title: "Open", icon: "arrow.right", enabled: false)
+let emptyListActions = LauncherPage.ActionSnapshot(primary: listPrimary, showsEmptyMenu: true)
+let singleSubmit = LauncherPage.ActionSnapshot(primary: listPrimary)
+precondition(emptyListActions.showsMenu && emptyListActions.menuActions.isEmpty)
+precondition(!singleSubmit.showsMenu)
+var alternates = 0
+var alternateList = LauncherPage(id: .init(rawValue: "AlternateList"), placeholder: "",
+    returnBindings: .init(alternates: [.command: .init(actionID: { "secondary" })]))
+alternateList.actionSnapshot = {
+    .init(primary: listPrimary, items: [.init(id: "secondary", title: "Copy", icon: "doc.on.doc",
+        shortcut: .init(.return, modifiers: .command), perform: { alternates += 1 })], showsEmptyMenu: true)
+}
+precondition(alternateList.resolveActionSnapshot()?.primary.invoke() == false)
+precondition(alternateList.action(for: .command)?.invoke() == true && alternates == 1)
+print("PASS list empty menu parity and alternate Return independent of disabled primary")
+
+
+// Every caller obtains a fresh projection. The menu replaces an older item
+// with the same primary identity, while selection-specific actions take precedence.
+var selectedReady = false
+var selectedRuns: [String] = []
+let selectedEntry = Entry(id: "selected-a", commandID: .init(rawValue: "selected-a"),
+                          name: "Selected", detail: "", symbol: "doc")
+var selectedPage = snapshotPage
+selectedPage.selectionActions = { entry in
+    let id = entry?.id ?? "empty"
+    let primary = LauncherAction(id: id, title: "Current " + id, icon: "doc",
+                                 enabled: selectedReady,
+                                 perform: { selectedRuns.append(id) })
+    return .init(primary: primary, items: [
+        .init(id: id, title: "Old " + id, icon: "xmark", enabled: true),
+        .init(id: "secondary", title: "Secondary", icon: "doc")
+    ], footerTitle: "Footer " + id)
+}
+let disabledSelection = selectedPage.resolveActionSnapshot(selection: selectedEntry)!
+precondition(disabledSelection.primary.id == "selected-a")
+precondition(disabledSelection.footerTitle == "Footer selected-a")
+precondition(disabledSelection.menuActions.first?.title == disabledSelection.primary.title)
+precondition(disabledSelection.menuActions.first?.invoke() == false && selectedRuns.isEmpty)
+selectedReady = true
+let enabledSelection = selectedPage.resolveActionSnapshot(selection: selectedEntry)!
+precondition(enabledSelection.primary.invoke() == true)
+precondition(enabledSelection.menuActions.first?.invoke() == true)
+precondition(selectedRuns == ["selected-a", "selected-a"])
+selectedPage.returnBindings.alternates[.command] = .init(actionID: { "selected-a" })
+precondition(selectedPage.action(for: .command, selection: selectedEntry)?.invoke() == true)
+let otherEntry = Entry(id: "selected-b", commandID: .init(rawValue: "selected-b"),
+                       name: "Other", detail: "", symbol: "doc")
+precondition(selectedPage.action(for: .command, selection: otherEntry) == nil)
+selectedReady = false
+precondition(selectedPage.action(for: .command, selection: selectedEntry)?.invoke() == false)
+precondition(selectedRuns == ["selected-a", "selected-a", "selected-a"])
+var fallbackPage = selectedPage
+fallbackPage.selectionActions = nil
+precondition(fallbackPage.resolveActionSnapshot(selection: selectedEntry)?.primary.id == "save")
+print("PASS shared action projection respects live selection, disabled state and current alternate identity")
 
 var endedWork = 0
 let visit = LauncherPageSession()

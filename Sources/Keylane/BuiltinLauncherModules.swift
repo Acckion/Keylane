@@ -95,12 +95,7 @@ enum BuiltinLauncherModules {
                             contentPlacement: .underChrome, content: { [weak model] in
                                 guard let model else { return AnyView(EmptyView()) }
                                 return AnyView(ShortcutKeyboardPage(model: model, selection: keyboard))
-                            }, back: leaveKeyboard, submit: bindShortcut,
-                            primaryTitle: { "绑定命令" }, primaryEnabled: canBind,
-                            actions: {
-                                [.init(id: "bind-shortcut", title: "绑定命令", icon: "keyboard", shortcut: .init(.return, modifiers: []),
-                                       enabled: canBind(), perform: bindShortcut)]
-                            },
+                            }, back: leaveKeyboard,
                             updates: keyboard.objectWillChange.eraseToAnyPublisher(),
                             headerInput: .custom({
                                 let keys = keyboard.displayedKeys
@@ -112,6 +107,10 @@ enum BuiltinLauncherModules {
                             typeFilter: { [weak model] open in
                                 guard let model else { return AnyView(EmptyView()) }
                                 return AnyView(ShortcutKeyboardPage(model: model, selection: keyboard, menuOpen: open))
+                            }, actionSnapshot: {
+                                let primary = LauncherAction(id: "bind-shortcut", title: "绑定命令", icon: "keyboard",
+                                    shortcut: .init(.return, modifiers: []), enabled: canBind(), perform: bindShortcut)
+                                return .init(primary: primary, items: [primary], showsEmptyMenu: true)
                             })],
               settings: [settingsPage(model, "general", "通用", "slider.horizontal.3", "管理外观、快捷键和启动方式。", 0, content: LauncherSettingsContent.general),
                          settingsPage(model, "launcher", "启动器", "magnifyingglass", "管理启动器的显示与搜索行为。", 5) {
@@ -182,15 +181,17 @@ enum BuiltinLauncherModules {
                             AnyView(ApplicationUninstallPage(selection: uninstallSelection, submit: submitUninstall))
                         },
                         queryChanged: uninstallSelection.filter, leave: applicationActions.stopUninstallSelection,
-                        move: uninstallSelection.move, submit: submitUninstall,
-                        actionContextTitle: { uninstallSelection.selected?.title }, primaryTitle: { "卸载应用…" },
-                        primaryEnabled: { uninstallSelection.selected != nil },
+                        move: uninstallSelection.move,
+                        actionContextTitle: { uninstallSelection.selected?.title },
                         updates: Publishers.Merge(ViewObservation.changes(uninstallSelection.$selectedID),
                                                     ViewObservation.changes(uninstallSelection.$items)).eraseToAnyPublisher(),
                         enter: { query in startUninstall(query); return nil },
                         resume: { [weak model] in
                             guard let model else { return }
                             startUninstall(model.query)
+                        }, actionSnapshot: {
+                            .init(primary: .init(id: "uninstall-application-primary", title: "卸载应用…", icon: "trash",
+                                                 enabled: uninstallSelection.selected != nil, perform: submitUninstall), showsEmptyMenu: true)
                         }
                      ), .init(
                         id: ApplicationUninstallReview.pageID, placeholder: "筛选文件和文件夹…", badge: ("卸载应用程序", "trash"),
@@ -201,17 +202,8 @@ enum BuiltinLauncherModules {
                         keepsStateWhenHidden: true,
                         parent: uninstallPage,
                         move: applicationActions.uninstallReview.move,
-                        submit: applicationActions.uninstallReview.submit,
                         actionSelectionID: { applicationActions.uninstallReview.highlighted },
                         actionContextTitle: { applicationActions.uninstallReview.name },
-                        primaryTitle: { applicationActions.uninstallReview.isSubmitting ? "正在移到废纸篓…" : "移到废纸篓" },
-                        primaryEnabled: { applicationActions.uninstallReview.canSubmit },
-                        actions: {
-                            [LauncherAction(id: "toggle-uninstall-file", title: "勾选或取消所选文件", icon: "checkmark.square",
-                                            enabled: !applicationActions.uninstallReview.isSubmitting) {
-                                applicationActions.uninstallReview.toggleHighlighted()
-                            }]
-                        },
                         updates: applicationActions.uninstallReview.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
                         resume: { [weak model] in
                             applicationActions.uninstallReview.resume {
@@ -222,6 +214,13 @@ enum BuiltinLauncherModules {
                         typeFilter: { [weak model] open in
                             AnyView(ApplicationUninstallSortPicker(review: applicationActions.uninstallReview,
                                                                    open: open, navigation: model?.navigation ?? "arrows"))
+                        }, actionSnapshot: {
+                            let review = applicationActions.uninstallReview
+                            return .init(primary: .init(id: "uninstall-review-primary",
+                                title: review.isSubmitting ? "正在移到废纸篓…" : "移到废纸篓", icon: "trash",
+                                enabled: review.canSubmit, perform: review.submit),
+                                items: [.init(id: "toggle-uninstall-file", title: "勾选或取消所选文件", icon: "checkmark.square",
+                                              enabled: !review.isSubmitting, perform: review.toggleHighlighted)], showsEmptyMenu: true)
                         }
                      ), .init(
                         id: ApplicationCommandEdit.pageID, placeholder: "", badge: ("编辑应用命令", "keyboard"),
@@ -230,11 +229,12 @@ enum BuiltinLauncherModules {
                             guard let model else { return AnyView(EmptyView()) }
                             return AnyView(ApplicationCommandEditPage(editor: model.applicationResultActions.commandEditor, model: model))
                         },
-                        submit: { [weak model] in
-                            guard let model else { return }
-                            model.applicationResultActions.commandEditor.save(model: model)
-                        },
-                        primaryTitle: { "保存别名" }
+                        actionSnapshot: { [weak model] in
+                            .init(primary: .init(id: "application-alias-save", title: "保存别名", icon: "checkmark") {
+                                guard let model else { return }
+                                model.applicationResultActions.commandEditor.save(model: model)
+                            })
+                        }
                      )],
                      settings: [settingsPage(model, "applications", "应用程序", "square.grid.2x2.fill", "快速查找并启动已安装的应用程序。", 10, titlebar: SettingsTitlebarContribution(
                          title: "启用应用程序", help: "启用应用搜索和应用快捷键",
@@ -516,10 +516,6 @@ enum BuiltinLauncherModules {
             queryChanged: { [weak model] in model?.clipboard.search($0) },
             leave: { [weak model] in model?.clipboard.endPresentation() },
             move: { [weak model] in model?.clipboard.move($0) },
-            submit: { [weak model] in
-                guard let controller = model?.clipboard else { return }
-                ClipboardActions.submit(controller)
-            },
             returnBindings: .init(alternates: [
                 .command: .init(dismissMenu: true, actionID: {
                     controller.primaryAction == .paste || (NSApp.delegate as? Delegate)?.pasteTargetName == nil
@@ -532,17 +528,6 @@ enum BuiltinLauncherModules {
                 guard let controller = model?.clipboard,
                       let item = controller.items.first(where: { $0.id == controller.selectedID }) else { return nil }
                 return item.preview.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            },
-            primaryTitle: {
-                if controller.primaryAction == .paste, let target = (NSApp.delegate as? Delegate)?.pasteTargetName {
-                    return "粘贴到 \(target)"
-                }
-                return "复制到剪贴板"
-            },
-            primaryEnabled: { [weak model] in model?.clipboard.selectedID != nil },
-            actions: { [weak model] in
-                guard let model else { return [] }
-                return ClipboardActions.items(model)
             },
             updates: Publishers.MergeMany([
                 ViewObservation.changes(model.clipboard.$selectedID),
@@ -577,7 +562,18 @@ enum BuiltinLauncherModules {
             actionShortcutsEnabled: true,
             loading: controller.$searching.combineLatest(controller.$loadingDetail, controller.$indexingImageText)
                 .map { searching, detail, imageText in searching || detail || imageText }
-                .removeDuplicates().eraseToAnyPublisher()
+                .removeDuplicates().eraseToAnyPublisher(),
+            actionSnapshot: { [weak model] in
+                let title: String
+                if controller.primaryAction == .paste, let target = (NSApp.delegate as? Delegate)?.pasteTargetName {
+                    title = "粘贴到 \(target)"
+                } else { title = "复制到剪贴板" }
+                return .init(primary: .init(id: "clipboard-primary", title: title, icon: "clipboard",
+                    enabled: model?.clipboard.selectedID != nil) { [weak model] in
+                        guard let controller = model?.clipboard else { return }
+                        ClipboardActions.submit(controller)
+                    }, items: model.map { ClipboardActions.items($0) } ?? [], showsEmptyMenu: true)
+            }
         )
         return .init(id: .init(rawValue: "keylane.clipboard"), commands: [
             command("clipboard", "剪贴板历史", "本地文字、图片和文件历史", "clipboard",

@@ -22,6 +22,8 @@ final class PermissionFeature {
         var privacyPane: String?
         /// Automation and security-scoped folder probes may consult other processes or storage.
         var reuseForSearch = false
+        /// Optional single passive snapshot used for settings feedback.
+        var settingsCheck: (() -> (allowed: Bool, message: String?))?
     }
 
     @Published private(set) var enabled: Bool
@@ -138,9 +140,10 @@ final class PermissionFeature {
         authorization.request { [weak self] granted in
             DispatchQueue.main.async {
                 guard let self, self.revision == ticket else { return }
-                let confirmed = self.authorization.check() ?? granted
+                let snapshot = self.authorization.settingsCheck?()
+                let confirmed = snapshot?.allowed ?? self.authorization.check() ?? granted
                 self.awaitingPermission = !confirmed && self.authorization.enableOnReturn
-                self.status = confirmed ? .init() : .init(message: self.authorization.guidance)
+                self.status = confirmed ? .init() : .init(message: snapshot?.message ?? self.authorization.guidance)
                 self.persist(confirmed)
                 completion(confirmed)
             }
@@ -149,8 +152,15 @@ final class PermissionFeature {
 
     func recheck() {
         searchCheck = nil
-        guard !status.requesting, enabled || awaitingPermission else { return }
-        let current = authorization.check()
+        guard !status.requesting else { return }
+        if !enabled && !awaitingPermission {
+            if let snapshot = authorization.settingsCheck?() {
+                status = .init(message: snapshot.message)
+            }
+            return
+        }
+        let snapshot = authorization.settingsCheck?()
+        let current = snapshot?.allowed ?? authorization.check()
         if authorization.reuseForSearch {
             searchCheck = (ProcessInfo.processInfo.systemUptime, current != false)
         }
@@ -160,7 +170,7 @@ final class PermissionFeature {
             status = .init()
             persist(true)
         } else if enabled {
-            status = .init(message: authorization.guidance)
+            status = .init(message: snapshot?.message ?? authorization.guidance)
             persist(false)
         }
     }
@@ -182,7 +192,8 @@ extension PermissionFeature.Authorization {
                 }
             default: complete(EKEventStore.authorizationStatus(for: .event) == .fullAccess)
             }
-        }, guidance: "请在「系统设置 → 隐私与安全性 → 日历」允许 Keylane 完全访问。", privacyPane: "Calendars")
+        }, guidance: "请在「系统设置 → 隐私与安全性 → 日历」允许 Keylane 完全访问。", privacyPane: "Calendars",
+        settingsCheck: { calendarSettingsStatus(EKEventStore.authorizationStatus(for: .event)) })
     }
 
     static var contacts: Self {
@@ -192,7 +203,29 @@ extension PermissionFeature.Authorization {
             } else {
                 complete(CNContactStore.authorizationStatus(for: .contacts) == .authorized)
             }
-        }, guidance: "请在「系统设置 → 隐私与安全性 → 联系人」允许 Keylane 访问。", privacyPane: "Contacts")
+        }, guidance: "请在「系统设置 → 隐私与安全性 → 联系人」允许 Keylane 访问。", privacyPane: "Contacts",
+        settingsCheck: { contactsSettingsStatus(CNContactStore.authorizationStatus(for: .contacts)) })
+    }
+
+    static func calendarSettingsStatus(_ value: EKAuthorizationStatus) -> (allowed: Bool, message: String?) {
+        switch value {
+        case .fullAccess: return (true, nil)
+        case .notDetermined: return (false, "尚未请求日历权限。开启功能时将请求完全访问。")
+        case .writeOnly: return (false, "当前仅允许添加日历事件；此功能需要完全访问。请在系统设置中更改日历权限。")
+        case .denied: return (false, "日历访问已被拒绝。请在系统设置中允许 Keylane 完全访问。")
+        case .restricted: return (false, "日历访问受到系统限制，请检查设备的限制设置。")
+        @unknown default: return (false, "无法确认日历访问权限，请检查系统设置。")
+        }
+    }
+
+    static func contactsSettingsStatus(_ value: CNAuthorizationStatus) -> (allowed: Bool, message: String?) {
+        switch value {
+        case .authorized: return (true, nil)
+        case .notDetermined: return (false, "尚未请求联系人权限。开启功能时将请求访问。")
+        case .denied: return (false, "联系人访问已被拒绝。请在系统设置中允许 Keylane 访问。")
+        case .restricted: return (false, "联系人访问受到系统限制，请检查设备的限制设置。")
+        @unknown default: return (false, "无法确认联系人访问权限，请检查系统设置。")
+        }
     }
 
     static var camera: Self {

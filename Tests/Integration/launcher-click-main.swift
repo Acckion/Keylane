@@ -37,14 +37,16 @@ func show(scale: CGFloat, lightweight: Bool) -> LauncherGlassHostView {
             ResultListButton(id: index, disabled: index == 3, lightweightClick: lightweight,
                 fileDrag: index == 2 ? .init(id: index, select: {}, prepare: { _ in counts.preparations += 1 }) : nil,
                 action: { counts.rows[index] += 1 }) {
-                ResultListRow(selected: index == 0, layout: .root) {
+                ResultListRow(selected: index == 0, layout: .root, showsIcon: index != 0) {
                     Image(systemName: index == 2 ? "doc" : "message.fill")
                 } content: {
-                    HStack {
+                    ResultRowText(subtitle: "wechat", placement: index == 1 ? .below : .inline) {
                         Text(index == 0 ? "微信（合成）" : "合成结果 \(index)")
-                        Text("wechat").font(.caption).padding(4).background(.quaternary)
-                        Spacer()
-                        Text(index == 2 ? "文件" : "应用").foregroundStyle(.secondary)
+                    } accessories: {
+                        ResultRowAccessory(text: index == 2 ? "文件" : "应用", help: "合成附件",
+                                           tint: .blue, isTag: index == 1) {
+                            Image(systemName: "circle").font(.caption2)
+                        }
                     }
                 }.background(Probe(id: "row\(index)"))
             }.disabled(index == 4)

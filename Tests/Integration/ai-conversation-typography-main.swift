@@ -17,4 +17,16 @@ for text in ["Ordinary answer text without a heading.", "- First list item\n- Se
 let inheritedSmall = height(ReleaseNotesBody(notes: "Release notes paragraph").font(.system(size: 12)))
 let inheritedLarge = height(ReleaseNotesBody(notes: "Release notes paragraph").font(.system(size: 24)))
 precondition(inheritedLarge > inheritedSmall, "Release notes must still inherit the caller's unscaled font")
-print("PASS shared conversation typography: rendered paragraphs, lists and headings zoom in/out; release notes retain inherited defaults")
+let web = URL(string: "https://example.test/path")!
+var calls = 0
+let accepted = LauncherMarkdownBody.LinkPolicy.host { _ in calls += 1; return true }
+let rejected = LauncherMarkdownBody.LinkPolicy.host { _ in calls += 1; return false }
+precondition(LauncherMarkdownBody.LinkPolicy.web.decision(for: web) == .system)
+precondition(LauncherMarkdownBody.LinkPolicy.disabled.decision(for: web) == .discard)
+precondition(accepted.decision(for: web) == .handled && calls == 1)
+precondition(rejected.decision(for: web) == .discard && calls == 2)
+for raw in ["file:///tmp/test", "custom://host/path", "https://user:password@example.test/", "https:///missing-host"] {
+    guard let url = URL(string: raw) else { continue }
+    precondition(accepted.decision(for: url) == .discard && calls == 2, "Invalid links must not reach the host")
+}
+print("PASS shared conversation typography and offline link policies")

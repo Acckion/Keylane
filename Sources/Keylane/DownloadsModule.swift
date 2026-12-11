@@ -23,18 +23,20 @@ enum DownloadsModule {
             content: { AnyView(DownloadsView(controller: controller)) },
             queryChanged: { controller.query = $0 },
             move: controller.move,
-            submit: controller.openSelected,
             actionSelectionID: { controller.selectedID },
             actionContextTitle: { controller.selected?.url.lastPathComponent },
-            primaryTitle: { "打开" }, primaryEnabled: { controller.selected != nil },
-            actions: { actions(controller, model: model) },
             updates: Publishers.Merge4(ViewObservation.changes(controller.$files), ViewObservation.changes(controller.$selectedID), ViewObservation.changes(controller.$operationError), ViewObservation.changes(controller.$scanError)).eraseToAnyPublisher(),
             enter: { controller.query = $0; controller.refresh(); return nil },
             resume: { controller.refresh() },
             badgeActions: { [
                 .init(id: "downloads-refresh", title: "刷新", icon: "arrow.clockwise", perform: controller.refresh),
                 .init(id: "downloads-settings", title: "下载设置…", icon: "gearshape", perform: { model.openSettings(page: settingsID) })
-            ] }, actionShortcutsEnabled: true)
+            ] }, actionShortcutsEnabled: true,
+            actionSnapshot: {
+                .init(primary: .init(id: "downloads-primary", title: "打开", icon: "arrow.up.forward.app",
+                                     enabled: controller.selected != nil, perform: controller.openSelected),
+                      items: actions(controller, model: model), showsEmptyMenu: true)
+            })
         let anchor = SettingsItem(id: "downloads.folder", page: settingsID, title: "下载文件夹", keywords: "下载 Downloads 目录 自动 暂存架")
         return .init(id: .init(rawValue: settingsID), title: "下载", symbol: "arrow.down.circle", commands: commands, pages: [page],
             settings: [.init(id: settingsID, title: "下载", symbol: "arrow.down.circle", subtitle: "在 Keylane 中管理本机下载文件。", order: 86,
@@ -111,8 +113,36 @@ private struct DownloadsView: View {
                 }
             }
         } detail: { FileSearchDetail(url: controller.selected?.url) }
-        emptyState: { ResultDetailEmptyState(title: "没有匹配的下载文件", message: controller.error.isEmpty ? "仅显示下载文件夹第一层的文件；临时下载文件不会显示。" : controller.error) }
+        emptyState: {
+            DownloadsResultPlaceholder(scanning: controller.scanning, scanError: controller.scanError,
+                operationError: controller.operationError, scanWarning: controller.scanWarning, retry: controller.refresh)
+        }
     }
+}
+
+struct DownloadsResultPlaceholder: View {
+    let scanning: Bool
+    let scanError: String
+    let operationError: String
+    let scanWarning: String
+    let retry: () -> Void
+
+    var status: ResultContentStatus {
+        if scanning {
+            return .init(kind: .loading, title: "正在读取下载文件…")
+        }
+        if !scanError.isEmpty {
+            return .init(kind: .failure, title: "下载文件夹不可用", message: scanError,
+                         action: .init(title: "重试", perform: retry))
+        }
+        if !operationError.isEmpty {
+            return .init(kind: .failure, title: "下载操作未完成", message: operationError)
+        }
+        return .init(kind: .empty, title: "没有匹配的下载文件",
+                     message: scanWarning.isEmpty ? "仅显示下载文件夹第一层的文件；临时下载文件不会显示。" : scanWarning)
+    }
+
+    var body: some View { status }
 }
 
 private struct DownloadsPreferences: View {

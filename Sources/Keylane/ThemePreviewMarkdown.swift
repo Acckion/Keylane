@@ -33,10 +33,3 @@ struct ThemePreviewMarkdown: View {
     @Environment(\.keylaneTheme) private var selectedTheme
     private var theme: ThemeDefinition { selectedTheme ?? ThemeDefinition.builtins[0] }
 }
-
-struct ThemePreviewFieldSurface: ViewModifier {
-    func body(content: Content) -> some View {
-        content.background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(.primary.opacity(0.16)))
-    }
-}

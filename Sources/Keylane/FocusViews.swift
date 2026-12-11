@@ -13,7 +13,7 @@ struct FocusCategoryForm: View {
             LauncherCreationField("名称与图标") {
                 LauncherCreationControl(focused: primaryFocused || open == "icon") {
                     HStack(spacing: 12) {
-                        TextField("为专注分类命名", text: $controller.categoryDraft.name).textFieldStyle(.plain).focused($primaryFocused)
+                        LauncherFormTextEntry("为专注分类命名", text: $controller.categoryDraft.name).focused($primaryFocused)
                         Divider().frame(height: 20)
                         FocusIconPicker(selection: $controller.categoryDraft.symbol, open: picker("icon"))
                             .frame(width: 40)
@@ -45,7 +45,7 @@ struct FocusSessionForm: View {
             LauncherCreationField("时长") { FocusDurationPicker(text: $controller.durationText, open: picker("duration")) }
             LauncherCreationField("模式") {
                 LauncherCreationPicker(label: "专注模式", selection: $controller.draft.mode,
-                                       values: FocusConfiguration.Mode.allCases, open: picker("mode")) {
+                                       values: FocusConfiguration.Mode.allCases, open: picker("mode"), choiceID: \.rawValue) {
                     $0 == .block ? "屏蔽应用与网站" : "允许应用与网站"
                 }
             }
@@ -131,8 +131,7 @@ private struct FocusIconPicker: View {
                     AnyView(ResultFilterPanel(selection: selection,
                                               options: ResultFilterPanel.matches(icons.map { .init(id: $0.0, title: $0.1, symbol: $0.0) }, query: query),
                                               query: $query, searchPlaceholder: "搜索图标…", width: width, maximumVisibleRows: rows,
-                                              choose: { selection = $0.id; open = false }, dismiss: { open = false })
-                        .modifier(LauncherMenuSurface(open: true)))
+                                              choose: { selection = $0.id; open = false }, dismiss: { open = false }))
                 }
             }
     }
@@ -163,8 +162,7 @@ private struct FocusDurationPicker: View {
             return CreationPickerMenu(id: "focus-duration", anchor: anchor, dismiss: { open = false }) { width, rows in
                 AnyView(ResultFilterPanel(selection: text, options: options, query: $query,
                                           searchPlaceholder: "输入时长：45 min、1:30、until 6pm", width: width, maximumVisibleRows: rows,
-                                          choose: { text = $0.id; open = false }, dismiss: { open = false })
-                    .modifier(LauncherMenuSurface(open: true)))
+                                          choose: { text = $0.id; open = false }, dismiss: { open = false }))
             }
         }
     }
@@ -198,8 +196,8 @@ private struct FocusTargets: View {
     }
     var body: some View {
         LauncherCreationControl(focused: open) {
-            HStack(alignment: .top, spacing: 4) {
-                FocusFlowLayout {
+            HStack(alignment: .center, spacing: 4) {
+                LauncherFormTokenLayout {
                     ForEach(websites, id: \.self) { site in chip(site, symbol: "link") { websites.removeAll { $0 == site } } }
                     ForEach(applications) { app in
                         chip(app.name, symbol: "app", appID: app.id) { applications.removeAll { $0.id == app.id } }
@@ -223,17 +221,21 @@ private struct FocusTargets: View {
                             guard open, !SearchField.isComposing else { return .ignored }; dismiss(); return .handled
                         }
                 }
-                Button { if open { dismiss() } else { open = true } } label: { Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption2) }
-                    .buttonStyle(.plain).help("选择应用与网站")
+                Button { if open { dismiss() } else { open = true } } label: {
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("选择应用与网站").accessibilityLabel("选择应用与网站")
             }
         }.anchorPreference(key: CreationPickerMenuPreference.self, value: .bounds) { anchor in
             guard open else { return nil }
-            return CreationPickerMenu(id: "focus-targets", anchor: anchor, dismiss: dismiss) { width, rows in
+            return CreationPickerMenu(id: "focus-targets", anchor: anchor, keepsTriggerVisible: true, dismiss: dismiss) { width, rows in
                 AnyView(ResultFilterPanel(selection: "", options: options, query: $query,
                                           searchPlaceholder: "搜索应用、网站或分类…", emptyTitle: "没有匹配项，输入完整域名以添加网站",
                                           width: width, maximumVisibleRows: rows,
-                                          choose: choose, dismiss: dismiss)
-                    .modifier(LauncherMenuSurface(open: true)))
+                                          choose: choose, dismiss: dismiss))
             }
         }
     }
@@ -245,13 +247,11 @@ private struct FocusTargets: View {
         inputFocused = true
     }
     private func chip(_ title: String, symbol: String, appID: String? = nil, remove: @escaping () -> Void) -> some View {
-        HStack(spacing: 5) {
+        LauncherFormToken(title: title, remove: remove) {
             if let appID, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appID) {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 15, height: 15)
             } else { Image(systemName: symbol).font(.caption) }
-            Text(title).lineLimit(1).truncationMode(.middle).frame(maxWidth: 240)
-            Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9)) }.buttonStyle(.plain).help("移除 " + title)
-        }.padding(.horizontal, 7).padding(.vertical, 4).background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+        }
     }
     private func move(_ delta: Int) -> KeyPress.Result {
         guard !SearchField.isComposing else { return .ignored }
@@ -265,28 +265,5 @@ private struct FocusTargets: View {
             websites += category.websites.filter { !websites.contains($0) }
         }
         query = ""; highlighted = 0; inputFocused = false
-    }
-}
-
-struct FocusFlowLayout: Layout {
-    private func placements(_ views: Subviews, width: CGFloat) -> ([CGPoint], CGFloat) {
-        var x: CGFloat = 0, y: CGFloat = 0, height: CGFloat = 0
-        var points: [CGPoint] = []
-        for view in views {
-            let size = view.sizeThatFits(.unspecified)
-            if x > 0, x + size.width > width { x = 0; y += height + 4; height = 0 }
-            points.append(CGPoint(x: x, y: y)); x += size.width + 4; height = max(height, size.height)
-        }
-        return (points, y + height)
-    }
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? 340
-        return CGSize(width: width, height: placements(subviews, width: width).1)
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let (points, _) = placements(subviews, width: bounds.width)
-        for (index, view) in subviews.enumerated() {
-            view.place(at: CGPoint(x: bounds.minX + points[index].x, y: bounds.minY + points[index].y), proposal: .unspecified)
-        }
     }
 }

@@ -113,17 +113,18 @@ enum NavigationLauncherModules {
         page.queryChanged = { controller.query = $0 }
         page.leave = controller.stop
         page.move = controller.move
-        page.submit = {
-            if let item = controller.selected { activate(item) }
-        }
-        page.primaryTitle = { mode.action }
         page.actionSelectionID = { controller.actionSelectionID }
-        page.actions = {
+        page.actionSnapshot = {
             let refresh = LauncherAction(id: "refresh-navigation", title: NavigationText.label("刷新结果", "Refresh Results"),
                                          icon: "arrow.clockwise", perform: reload)
-            guard let item = controller.selected else { return [refresh] }
-            return [LauncherAction(id: "run-navigation", title: mode.action, icon: mode.symbol, shortcut: .init(.return, modifiers: []),
-                                   perform: { activate(item) }), refresh]
+            let items: [LauncherAction]
+            if let item = controller.selected {
+                items = [LauncherAction(id: "run-navigation", title: mode.action, icon: mode.symbol,
+                                        shortcut: .init(.return, modifiers: []), perform: { activate(item) }), refresh]
+            } else { items = [refresh] }
+            return .init(primary: .init(id: "navigation-primary", title: mode.action, icon: mode.symbol) {
+                if let item = controller.selected { activate(item) }
+            }, items: items, showsEmptyMenu: true)
         }
         page.updates = Publishers.Merge(
             ViewObservation.changes(controller.$selection),
@@ -251,18 +252,15 @@ enum NavigationLauncherModules {
         page.move = { library.move($0, vertical: true) }
         page.moveHorizontal = { library.move($0, vertical: false) }
         page.navigateWhileTyping = true
-        page.submit = { [weak model] in
-            guard let model, let item = library.selected else { return }
-            ScreenshotActions.copy(item, model: model)
-        }
-        page.primaryTitle = { "复制到剪贴板" }
-        page.primaryEnabled = { library.selected != nil }
         page.actionSelectionID = { library.selected?.id }
         page.actionContextTitle = { library.selected?.name ?? "截图操作" }
         page.actionShortcutsEnabled = true
-        page.actions = { [weak model] in
-            guard let model else { return [] }
-            return ScreenshotActions.items(model)
+        page.actionSnapshot = { [weak model] in
+            .init(primary: .init(id: "screenshot-primary", title: "复制到剪贴板", icon: "clipboard",
+                                 enabled: library.selected != nil) { [weak model] in
+                guard let model, let item = library.selected else { return }
+                ScreenshotActions.copy(item, model: model)
+            }, items: model.map { ScreenshotActions.items($0) } ?? [], showsEmptyMenu: true)
         }
         page.badgeActions = { [weak model] in
             guard let model else { return [] }

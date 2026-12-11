@@ -60,13 +60,15 @@ struct QuicklinksList: View {
                 .id(link.id)
             }
         } emptyState: {
-            let canCreate = controller.links.isEmpty && controller.storageError == nil
-                && !model.disabledCommands.contains(QuicklinksModule.Command.create.rawValue)
-            ResultDetailEmptyState(
-                title: controller.links.isEmpty ? "暂无快捷链接" : "没有匹配的快捷链接",
-                message: controller.storageError,
-                action: canCreate ? .init(title: "创建快捷链接", perform: create) : nil
-            )
+            if let error = controller.storageError {
+                ResultContentStatus(kind: .failure, title: "快捷链接不可用", message: error)
+            } else {
+                let canCreate = controller.links.isEmpty
+                    && !model.disabledCommands.contains(QuicklinksModule.Command.create.rawValue)
+                ResultContentStatus(kind: .empty,
+                    title: controller.links.isEmpty ? "暂无快捷链接" : "没有匹配的快捷链接",
+                    action: canCreate ? .init(title: "创建快捷链接", perform: create) : nil)
+            }
         }
     }
 }
@@ -101,13 +103,13 @@ struct QuicklinkLauncherEditor: View {
         } fields: {
             LauncherCreationField("名称") {
                 LauncherCreationControl(focused: focused == .title) {
-                    TextField("快捷链接名称", text: field(\.title)).textFieldStyle(.plain)
+                    LauncherFormTextEntry("快捷链接名称", text: field(\.title))
                         .focused($focused, equals: .title).onSubmit { if !SearchField.isComposing { focused = .link } }
                 }
             }
             LauncherCreationField("链接", detail: "支持网页、邮件、应用深链接和本地路径。") {
                 LauncherCreationControl(focused: focused == .link) {
-                    TextField("https://example.com/?q={关键词}", text: field(\.template)).textFieldStyle(.plain)
+                    LauncherFormTextEntry("https://example.com/?q={关键词}", text: field(\.template))
                         .focused($focused, equals: .link).onSubmit { if !SearchField.isComposing { focused = .tags } }
                         .autocorrectionDisabled()
                 }
@@ -125,7 +127,7 @@ struct QuicklinkLauncherEditor: View {
             }
             LauncherCreationField("标签", detail: "用逗号分隔多个标签。") {
                 LauncherCreationControl(focused: focused == .tags) {
-                    TextField("例如 工作, 资料", text: $controller.draftTags).textFieldStyle(.plain)
+                    LauncherFormTagTextEntry("例如 工作, 资料", text: $controller.draftTags)
                         .focused($focused, equals: .tags)
                 }
             }

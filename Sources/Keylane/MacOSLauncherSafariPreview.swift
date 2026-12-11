@@ -44,13 +44,13 @@ final class MacOSLauncherSafariPreview: ObservableObject {
     private var page: LauncherPage {
         LauncherPage(id: Self.pageID, placeholder: "", badge: ("Safari 预览", "safari"),
             contentPlacement: .readingDetail, content: { AnyView(self.content) },
-            leave: stop, parent: .root, submit: begin, returnBindings: .init(primary: .plain),
-            primaryTitle: { "请求读取" }, primaryEnabled: { self.readTask == nil && self.visit != nil },
-            actions: {
-                [.init(id: "safari-preview-approve", title: "请求读取", icon: "text.page",
-                       enabled: self.readTask == nil && self.visit != nil, perform: self.begin)]
-            }, updates: objectWillChange.map { _ in () }.eraseToAnyPublisher(),
-            headerInput: .none, startSession: { [self] owner in
+            leave: stop, parent: .root, returnBindings: .init(primary: .plain),
+            updates: objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            headerInput: .none, actionSnapshot: {
+                let read = LauncherAction(id: "safari-preview-approve", title: "请求读取", icon: "text.page",
+                                          enabled: self.readTask == nil && self.visit != nil, perform: self.begin)
+                return .init(primary: read, items: [read], showsEmptyMenu: true)
+            }, startSession: { [self] owner in
                 self.stop()
                 let token = UUID()
                 self.visit = token

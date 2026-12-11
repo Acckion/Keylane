@@ -152,11 +152,12 @@ struct ResultListRow<Icon: View, Content: View>: View {
     let selected: Bool
     var height: CGFloat = 40
     var layout: ResultListRowLayout = .standard
+    var showsIcon = true
     @ViewBuilder let icon: () -> Icon
     @ViewBuilder let content: () -> Content
     var body: some View {
         HStack(spacing: layout.horizontalInset) {
-            icon().frame(width: 26, height: 26)
+            if showsIcon { icon().frame(width: 26, height: 26) }
             content().frame(maxWidth: .infinity, alignment: .leading)
         }.padding(.horizontal, layout.horizontalInset).frame(height: height)
             .background {
@@ -164,5 +165,85 @@ struct ResultListRow<Icon: View, Content: View>: View {
             }
             .contentShape(Rectangle())
             .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+
+/// Content layout for result rows. Callers can supply highlighted title text
+/// while the row retains ownership of selection and hit testing.
+struct ResultRowText<Title: View, Accessories: View>: View {
+    enum Placement { case inline, below }
+    let subtitle: String?
+    var placement: Placement = .inline
+    var subtitleFont: Font = .caption
+    @ViewBuilder let title: () -> Title
+    @ViewBuilder let accessories: () -> Accessories
+
+    var body: some View {
+        HStack(spacing: 8) {
+            switch placement {
+            case .inline:
+                title()
+                subtitleView
+            case .below:
+                VStack(alignment: .leading, spacing: 2) {
+                    title()
+                    subtitleView
+                }
+            }
+            Spacer(minLength: 2)
+            accessories()
+        }
+    }
+
+    @ViewBuilder private var subtitleView: some View {
+        if let subtitle, !subtitle.isEmpty {
+            Text(verbatim: subtitle).font(subtitleFont).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+}
+
+struct ResultRowAccessory<Icon: View>: View {
+    let text: String?
+    let help: String?
+    var tint: Color? = nil
+    var isTag = false
+    @ViewBuilder let icon: () -> Icon
+
+    var body: some View {
+        HStack(spacing: 3) {
+            icon()
+            if let text { Text(verbatim: text).font(.caption).lineLimit(1) }
+        }
+        .foregroundStyle(tint ?? Color.secondary)
+        .padding(.horizontal, isTag ? 6 : 0)
+        .padding(.vertical, isTag ? 2 : 0)
+        .background(isTag ? (tint ?? Color.secondary).opacity(0.14) : Color.clear, in: Capsule())
+        .help(help ?? text ?? "")
+    }
+}
+
+/// Compact activity indication while the previously published results remain usable.
+struct ResultContentLoadingLabel: View {
+    var title = "正在载入结果…"
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small).accessibilityHidden(true)
+            Text(title).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+    }
+}
+
+struct ResultListLoadingRow: View {
+    var body: some View {
+        ResultListRow(selected: false) {
+            Image(systemName: "doc.text").foregroundStyle(.tertiary)
+        } content: {
+            Text("载入中").font(VisualStyle.rowText).redacted(reason: .placeholder)
+        }
+        .accessibilityHidden(true)
     }
 }

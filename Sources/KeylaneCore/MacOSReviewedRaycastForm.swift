@@ -81,11 +81,13 @@ extension MacOSReviewedViewSession {
                 package let value: String
                 package let title: String
                 package let group: String?
+                package let icon: Artwork?
             }
 
             package let id: String
             package let kind: Kind
             package let title: String?
+            package let checkboxGroupTitle: String?
             package let placeholder: String?
             package let info: String?
             package let error: String?
@@ -139,6 +141,7 @@ extension MacOSReviewedViewSession {
             var valid: Bool {
                 let choices = options ?? []
                 return !id.isEmpty && id.utf8.count <= 96 && (title?.utf8.count ?? 0) <= 256
+                    && (checkboxGroupTitle.map { kind == .checkbox && $0.utf8.count <= 256 } ?? true)
                     && (placeholder?.utf8.count ?? 0) <= 256 && (info?.utf8.count ?? 0) <= 4096
                     && (error?.utf8.count ?? 0) <= 1024 && (link?.utf8.count ?? 0) <= 2048
                     && (linkText?.utf8.count ?? 0) <= 256 && (![.password, .file].contains(kind) || value == nil)
@@ -150,6 +153,7 @@ extension MacOSReviewedViewSession {
                     && (value.map(accepts) ?? true) && choices.count <= 80 && Set(choices.map(\.value)).count == choices.count
                     && choices.allSatisfy {
                         !$0.value.isEmpty && $0.value.utf8.count <= 128 && $0.title.utf8.count <= 256 && ($0.group?.utf8.count ?? 0) <= 256
+                            && $0.icon?.valid != false
                     }
             }
         }

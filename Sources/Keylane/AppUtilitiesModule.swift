@@ -134,10 +134,7 @@ enum AppUtilitiesModule {
             id: cameraPageID, placeholder: "", badge: ("相机预览", "camera"), contentPlacement: .form,
             content: { AnyView(CameraPreviewPage(camera: camera, back: back)) },
             leave: { camera.stop() }, back: back,
-            submit: submit, returnBindings: .init(primary: .plain),
-            primaryTitle: { camera.meeting == nil ? camera.primaryDestination.title : "加入会议" },
-            primaryEnabled: { camera.meeting != nil || camera.canTakePhoto },
-            actions: { cameraActions(camera, takePhoto: takePhoto) },
+            returnBindings: .init(primary: .plain),
             updates: Publishers.MergeMany([
                 camera.$meeting.dropFirst().map { _ in () }.eraseToAnyPublisher(),
                 ViewObservation.changes(camera.$state),
@@ -149,7 +146,12 @@ enum AppUtilitiesModule {
                 ViewObservation.changes(camera.$primaryDestination)
             ]).eraseToAnyPublisher(),
             enter: { _ in start(); return nil }, resume: start,
-            fullBleed: true
+            fullBleed: true,
+            actionSnapshot: {
+                .init(primary: .init(id: "camera-primary", title: camera.meeting == nil ? camera.primaryDestination.title : "加入会议",
+                                     icon: "camera", enabled: camera.meeting != nil || camera.canTakePhoto, perform: submit),
+                      items: cameraActions(camera, takePhoto: takePhoto))
+            }
         )
     }
 

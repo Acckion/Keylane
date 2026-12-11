@@ -79,12 +79,7 @@ enum TranslatorModule {
             return { begin(query, item, .search) }
         }))
         let copy = { use(controller, paste: controller.preferences.pastePrimary) }
-        var page = LauncherPage(id: pageID, placeholder: "", badge: ("翻译", "translate"),
-                                contentPlacement: .form, content: { [weak model] in
-            AnyView(TranslatorView(controller: controller, back: { model?.goBackInLauncher() }, navigation: model?.navigation ?? "arrows"))
-        }, leave: controller.stop, submit: copy, returnBindings: .init(primary: .command),
-                                primaryTitle: { controller.preferences.pastePrimary ? "粘贴译文" : "复制译文" },
-                                primaryEnabled: { controller.canUseOutput }, actions: { [weak model] in
+        let menuActions: () -> [LauncherAction] = { [weak model] in
             var actions: [LauncherAction] = [
                 .init(id: "translate-copy", title: "复制译文", icon: "doc.on.doc", shortcut: .init(.return, modifiers: .command),
                       enabled: controller.canUseOutput) { use(controller, paste: false) },
@@ -112,8 +107,15 @@ enum TranslatorModule {
             }
             actions.append(.init(id: "translate-settings", title: "翻译设置…", icon: "gearshape", group: 3) { model?.openSettings(page: settingsID) })
             return actions
-        }, updates: controller.objectWillChange.receive(on: DispatchQueue.main).eraseToAnyPublisher(), headerInput: .none,
-                                actionShortcutsEnabled: true)
+        }
+        var page = LauncherPage(id: pageID, placeholder: "", badge: ("翻译", "translate"),
+                                contentPlacement: .form, content: { [weak model] in
+            AnyView(TranslatorView(controller: controller, back: { model?.goBackInLauncher() }, navigation: model?.navigation ?? "arrows"))
+        }, leave: controller.stop, returnBindings: .init(primary: .command),
+        updates: controller.objectWillChange.receive(on: DispatchQueue.main).eraseToAnyPublisher(), headerInput: .none,
+                                actionShortcutsEnabled: true,
+                                actionSnapshot: { .init(primary: .init(id: "translate-primary", title: controller.preferences.pastePrimary ? "粘贴译文" : "复制译文",
+                                                                      icon: "doc.on.doc", enabled: controller.canUseOutput, perform: copy), items: menuActions()) })
         page.fullBleed = true
         page.enter = { _ in controller.resume(); return nil }
         page.resume = controller.resume

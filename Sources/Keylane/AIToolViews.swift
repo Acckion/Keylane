@@ -50,19 +50,21 @@ struct AIToolApprovalView: View {
     @ObservedObject var broker: AIToolApprovalBroker
     var body: some View {
         if let request = broker.pending {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("允许本次“\(request.title)”操作？", systemImage: "hand.raised").font(.headline)
+            LauncherConfirmationContent(
+                title: "允许本次“\(request.title)”操作？", cancelTitle: "拒绝", acceptTitle: "允许本次",
+                cancel: { broker.resolve(request.id, allow: false) },
+                accept: { broker.resolve(request.id, allow: true) }
+            ) {
+                Image(systemName: "hand.raised")
+            } details: {
                 if !request.impact.effects.isEmpty {
                     Text(request.impact.summary).font(.caption).foregroundStyle(.secondary)
                 }
                 Text(request.arguments).font(.caption.monospaced()).textSelection(.enabled)
                 Text("仅本次有效，60 秒未确认将自动拒绝。").font(.caption).foregroundStyle(.secondary)
-                HStack {
-                    Button("拒绝") { broker.resolve(request.id, allow: false) }
-                    Button("允许本次") { broker.resolve(request.id, allow: true) }
-                }.buttonStyle(.bordered)
-            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            }
+            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
         }
     }
 }

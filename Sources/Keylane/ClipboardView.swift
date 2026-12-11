@@ -32,18 +32,16 @@ struct ClipboardHistoryView: View {
         } detail: {
             ClipboardHistoryDetail(controller: controller)
         } emptyState: {
-            VStack(spacing: 12) {
-                if controller.searching || controller.indexingImageText {
-                    Text(controller.indexingImageText ? "正在搜索图片文字…" : "正在搜索剪贴板…")
-                        .font(VisualStyle.rowText).foregroundStyle(.secondary)
-                } else {
-                    ResultDetailEmptyState(title: query.isEmpty ? "没有剪贴板记录" : "没有匹配结果",
-                                           message: query.isEmpty ? clipboardEmptyMessage : nil)
-                    if query.isEmpty || !controller.captureEnabled {
-                        Button("剪贴板设置…") { (NSApp.delegate as? Delegate)?.model.openSettings(page: "clipboard") }
-                            .buttonStyle(ContentActionButtonStyle())
-                    }
-                }
+            if controller.searching || controller.indexingImageText {
+                ResultContentStatus(kind: .loading,
+                                    title: controller.indexingImageText ? "正在搜索图片文字…" : "正在搜索剪贴板…")
+            } else {
+                ResultContentStatus(kind: .empty, title: query.isEmpty ? "没有剪贴板记录" : "没有匹配结果",
+                                    message: query.isEmpty ? clipboardEmptyMessage : nil,
+                                    action: query.isEmpty || !controller.captureEnabled
+                                        ? .init(title: "剪贴板设置…", perform: {
+                                            (NSApp.delegate as? Delegate)?.model.openSettings(page: "clipboard")
+                                        }) : nil)
             }
         }
         .onAppear { controller.resetPresentationSelection() }

@@ -19,7 +19,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     @Published private var picking: Snapshot.Action?
     private enum FieldEventKind { case edit, blur, focus }
     private var fieldEvents: [(id: String, value: FieldValue, kind: FieldEventKind)] = []
-    private var submitID: String?
+    @Published private var focusedFormField: String?
+    @Published private var formPickerOpen = false
+    @Published private var formPickerDismissal = 0
+    @Published private var formErrorRevealRequest = 0
+    @Published private var submitID: String?
+    @Published private var sentFormRevision: Int?
     private var externalSelection = MacOSReviewedFileSelection()
     private var reviewedBrowser = MacOSReviewedBrowserSession()
     private var safariConsent: MacOSLauncherSafariConsent?
@@ -103,7 +108,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         result.badge = (command.title, "puzzlepiece.extension")
         result.contentPlacement = .underChrome
         result.content = { AnyView(Content(state: self, approval: self.aiApproval)) }
-        result.headerInput = .none
+        result.headerInput = .backOnly
         result.searchInput = {
             guard self.aiApproval.pending == nil, self.frame?.detail.confirmation == nil, let list = self.frame?.detail.list else { return nil }
             return .init(text: Binding(get: { self.list?.query ?? "" }, set: { self.changeQuery($0) }),
@@ -116,6 +121,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         result.navigateWhileTyping = true
         result.actionSelectionID = { self.list?.selected }
         result.back = { self.back() }
+        result.dismissTransientUI = { self.dismissTransientUI() }
         result.parent = .root
         result.leave = {
             self.aiRequest?.retire()
@@ -141,22 +147,43 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         result.badgeTitle = { self.frame?.detail.navigationTitle ?? self.command.title }
         result.updates = objectWillChange.merge(with: aiApproval.objectWillChange).map { _ in () }.eraseToAnyPublisher()
         result.actionShortcutsEnabled = true
-        result.actions = { self.actions }
-        result.primaryTitle = { self.frame?.detail.confirmation?.acceptTitle ?? self.primary?.title ?? "操作" }
-        result.primaryEnabled = { self.aiApproval.pending == nil && (self.frame?.detail.confirmation != nil || self.primary != nil) }
-        result.submit = {
-            guard self.aiApproval.pending == nil else { return }
-            if let frame = self.frame, frame.detail.confirmation != nil { self.answerConfirmation(true, frame: frame) }
-            else { self.primary?.invoke() }
-        }
+        result.actionSnapshot = { self.actionSnapshot() }
         result.returnBindings.primary = .plain
+        result.textInputOwnsPlainReturn = { self.focusedTextKind != nil || self.formPickerOpen }
         result.returnBindings.alternates[.command] = .init { self.leafActions.dropFirst().first?.id ?? "" }
         result.startSession = { self.start($0) }
         return result
     }
 
     private var leafActions: [LauncherAction] { actions.filter { $0.submenu == nil } }
-    private var primary: LauncherAction? { leafActions.first }
+    private var focusedTextKind: MacOSReviewedViewSession.FormSnapshot.Field.Kind? {
+        guard aiApproval.pending == nil, picking == nil, let detail = frame?.detail, detail.confirmation == nil,
+              let kind = detail.form?.fields.first(where: { $0.id == focusedFormField })?.kind else { return nil }
+        switch kind {
+        case .text, .password, .area: return kind
+        default: return nil
+        }
+    }
+
+    private func actionSnapshot() -> LauncherPage.ActionSnapshot {
+        if aiApproval.pending == nil, picking == nil, let frame, let confirmation = frame.detail.confirmation {
+            return .init(primary: confirmationAction(confirmation, frame: frame))
+        }
+        let items = actions
+        let primary = items.first(where: { $0.submenu == nil })
+            ?? LauncherAction(id: "extension-unavailable", title: "操作", icon: "circle", enabled: false)
+        let submitOnly = frame?.detail.form != nil && frame?.detail.actions.count == 1
+            && frame?.detail.actions.first?.submitsForm == true
+        return .init(primary: primary, items: submitOnly ? [] : items)
+    }
+
+    private func confirmationAction(_ confirmation: Snapshot.Confirmation, frame: Frame) -> LauncherAction {
+        LauncherAction(id: "extension-confirm:r\(frame.revision)", title: confirmation.acceptTitle,
+            icon: "checkmark", destructive: confirmation.destructive == true, perform: { [weak self] in
+                guard let self, self.aiApproval.pending == nil, self.picking == nil else { return }
+                self.answerConfirmation(true, frame: frame)
+            })
+    }
 
     private func start(_ owner: LauncherPageSession) {
         failed = false
@@ -216,12 +243,26 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         owner.onEnd { Task { @MainActor in task.cancel() } }
     }
 
+    private func dismissTransientUI() -> Bool {
+        if formPickerOpen {
+            formPickerOpen = false
+            formPickerDismissal &+= 1
+            return true
+        }
+        if aiApproval.pending != nil { aiApproval.cancel(); return true }
+        if picking != nil { picking = nil; return true }
+        if let frame, frame.detail.confirmation != nil {
+            answerConfirmation(false, frame: frame, persist: false)
+            return true
+        }
+        return false
+    }
+
     private func back() {
-        if aiApproval.pending != nil { aiApproval.cancel(); return }
-        if picking != nil { picking = nil; return }
-        if let frame {
-            if frame.detail.confirmation != nil { answerConfirmation(false, frame: frame, persist: false); return }
-            if (frame.detail.depth ?? 0) > 0 { send(.back, frame: frame); return }
+        if dismissTransientUI() { return }
+        if let frame, (frame.detail.depth ?? 0) > 0 {
+            send(.back, frame: frame)
+            return
         }
         guard let model = delegate?.model else { return }
         model.pageID = parent == id || model.launcherModules?.page(parent) == nil ? .root : parent
@@ -254,7 +295,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private var actions: [LauncherAction] {
-        guard aiApproval.pending == nil, let frame, frame.detail.confirmation == nil else { return [] }
+        guard aiApproval.pending == nil, picking == nil, !formPickerOpen,
+              let frame, frame.detail.confirmation == nil else { return [] }
         if let snapshot = frame.detail.list {
             guard let list, snapshot.selectedID == list.selected, !list.selectionPending, list.queuedQuery == nil,
                   list.queuedDropdown == nil else { return [] }
@@ -293,9 +335,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         return LauncherAction(id: "extension-action:" + descriptor.id + (submenu == nil ? ":r\(frame.revision)" : ""), title: descriptor.title,
             icon: submenu == nil ? "arrow.turn.down.left" : "list.bullet",
             shortcut: descriptor.shortcut.flatMap(Self.keyboardShortcut), submenu: submenu, group: descriptor.group ?? 0,
+            enabled: descriptor.submitsForm != true || self.canQueueFormSubmission(frame),
             destructive: descriptor.style == .destructive, perform: {
-                guard self.frame?.revision == frame.revision, self.actionsReady(frame) else { return }
+                guard self.aiApproval.pending == nil, self.picking == nil, !self.formPickerOpen, self.visit == frame.id,
+                      self.frame?.revision == frame.revision, self.actionsReady(frame) else { return }
                 if descriptor.submitsForm == true {
+                    guard self.canQueueFormSubmission(frame) else { return }
                     self.submitID = descriptor.id
                     self.formEditTask?.cancel()
                     self.formEditTask = nil
@@ -349,6 +394,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
         if current?.detail.confirmation != newFrame.detail.confirmation { rememberConfirmation = false }
         frame = newFrame
+        if pageID == current?.detail.pageID, let submitted = sentFormRevision,
+           submitted == current?.revision, newFrame.revision != submitted,
+           newFrame.detail.confirmation == nil,
+           newFrame.detail.form?.fields.contains(where: { $0.input && $0.error != nil }) == true {
+            formErrorRevealRequest &+= 1
+        }
         if let confirmation = newFrame.detail.confirmation, let key = confirmationKey(confirmation),
            let choice = UserDefaults.standard.dictionary(forKey: confirmationPreference)?[key] as? Bool,
            newFrame.mailbox.submit(.action(.rememberedChoice(choice)), revision: newFrame.revision) { return }
@@ -577,6 +628,9 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         draft.removeAll()
         fieldEvents.removeAll()
         submitID = nil
+        sentFormRevision = nil
+        focusedFormField = nil
+        formPickerOpen = false
         picking = nil
     }
 
@@ -835,12 +889,18 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private func formFocusChanged(from previous: String?, to current: String?, frame source: Frame) {
         guard let frame, frame.id == source.id, frame.detail.pageID == source.detail.pageID,
               let form = frame.detail.form else { return }
+        focusedFormField = current
         if let previous, let field = form.fields.first(where: { $0.id == previous }), field.observesBlur {
             editForm(previous, value: draft[previous] ?? field.initial, kind: .blur)
         }
         if let current, let field = form.fields.first(where: { $0.id == current }), field.observesFocus == true {
             editForm(current, value: draft[current] ?? field.initial, kind: .focus)
         }
+    }
+
+    private func canQueueFormSubmission(_ frame: Frame) -> Bool {
+        let hasErrors = frame.detail.form?.fields.contains { $0.kind != .password && $0.error != nil } == true
+        return !hasErrors && submitID == nil && sentFormRevision != frame.revision
     }
 
     private func flushForm() {
@@ -855,6 +915,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             let event = Event.formSubmit(id, values: draft)
             guard event.allowed(in: frame.detail) else { submitID = nil; return }
             if frame.mailbox.submit(.action(event), revision: frame.revision) {
+                sentFormRevision = frame.revision
                 submitID = nil
                 for field in form.fields where field.kind == .password { draft[field.id] = .text("") }
             }
@@ -872,30 +933,46 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 } else if let frame = state.frame {
                     if let confirmation = frame.detail.confirmation {
                         reading {
-                            VStack(alignment: .leading, spacing: 8) {
+                            LauncherConfirmationContent(title: confirmation.title, message: confirmation.message,
+                                cancelTitle: confirmation.cancelTitle ?? "取消", acceptTitle: confirmation.acceptTitle,
+                                destructive: confirmation.destructive == true, emphasizesAccept: true,
+                                cancel: { state.answerConfirmation(false, frame: frame) },
+                                accept: { state.confirmationAction(confirmation, frame: frame).invoke() }) {
                                 if let icon = confirmation.icon {
-                                    ExtensionPageIcon(artwork: icon, access: state.artwork, cache: state.images, fallback: "exclamationmark.circle", size: 32)
+                                    ExtensionPageIcon(artwork: icon, access: state.artwork, cache: state.images, fallback: "exclamationmark.circle", size: 24)
                                 }
-                                Text(confirmation.title).font(.headline)
-                                if let message = confirmation.message { Text(message).foregroundStyle(.secondary) }
+                            } details: {
                                 if confirmation.rememberUserChoice == true {
                                     Toggle("不再显示此确认", isOn: $state.rememberConfirmation).toggleStyle(.checkbox)
                                 }
-                                HStack {
-                                    Button(confirmation.cancelTitle ?? "取消") { state.answerConfirmation(false, frame: frame) }
-                                    Button(confirmation.acceptTitle, role: confirmation.destructive == true ? .destructive : nil) {
-                                        state.answerConfirmation(true, frame: frame)
-                                    }.buttonStyle(.borderedProminent)
-                                }
-                            }.accessibilityAddTraits(.isModal)
+                            }
+                            .accessibilityAddTraits(.isModal)
                         }
                     } else if let form = frame.detail.form {
                         MacOSLauncherExtensionForm(form: form, values: state.draft,
                             change: { state.editForm($0, value: $1) },
                             focusChanged: { state.formFocusChanged(from: $0, to: $1, frame: frame) },
-                            open: { _ = state.openLink($0, frame: frame) }, submit: { state.primary?.invoke() }, selectFiles: { state.chooseFiles($0) },
-                            clearFiles: { state.setFiles($0, urls: []) }, selectedFiles: state.selectedFiles)
+                            open: { _ = state.openLink($0, frame: frame) },
+                            submitTextField: {
+                                guard state.frame?.id == frame.id, state.frame?.detail.pageID == frame.detail.pageID,
+                                      state.focusedTextKind == .text || state.focusedTextKind == .password else { return }
+                                state.actionSnapshot().primary.invoke()
+                            }, selectFiles: { state.chooseFiles($0) },
+                            clearFiles: { state.setFiles($0, urls: []) }, selectedFiles: state.selectedFiles,
+                            pickerVisibilityChanged: { isOpen in
+                                guard state.frame?.id == frame.id,
+                                      state.frame?.detail.pageID == frame.detail.pageID else { return }
+                                state.formPickerOpen = isOpen
+                            }, pickerDismissal: state.formPickerDismissal,
+                            errorRevealRequest: state.formErrorRevealRequest,
+                            artworkAccess: state.artwork, artworkCache: state.images)
                         .id(frame.detail.pageID)
+                        .overlay(alignment: .topTrailing) {
+                            if frame.detail.isLoading == true {
+                                ProgressView().controlSize(.small)
+                                    .padding(VisualStyle.launcherEdgeInset)
+                            }
+                        }
                     } else if let snapshot = frame.detail.list, let list = state.list {
                         listContent(snapshot, list: list, frame: frame).id(list.id)
                     } else {
@@ -911,6 +988,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .modifier(ExtensionPageFeedback(toast: state.frame?.detail.toast,
+                isBlocked: approval.pending != nil || state.frame?.detail.confirmation != nil,
+                send: { [frame = state.frame] id in
+                    guard let frame else { return }
+                    state.send(.toastAction(id), frame: frame)
+                }))
             .popover(isPresented: Binding(get: { approval.pending == nil && state.picking != nil }, set: { if !$0 { state.picking = nil } })) {
                 if let action = state.picking, let date = action.date, let frame = state.frame {
                     ExtensionDatePopover(date: date, title: action.title, submit: { value in
@@ -923,10 +1006,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
 
         private func reading<Body: View>(@ViewBuilder _ body: () -> Body) -> some View {
-            ScrollView {
-                body().frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.bottom, VisualStyle.launcherEdgeInset)
-            }.launcherScrollInsets().launcherScrollEdgeFade()
+            LauncherReadingSurface(content: body)
         }
 
         private func listContent(_ snapshot: List, list: ListState, frame: Frame) -> some View {
@@ -945,13 +1025,6 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                     }, emptyState: { EmptyView() })
                 } else { rows(snapshot, list: list) }
             }
-            .overlay(alignment: .bottomTrailing) {
-                if let toast = frame.detail.toast {
-                    toastView(toast, frame: frame)
-                        .padding(.trailing, VisualStyle.launcherEdgeInset)
-                        .padding(.bottom, VisualStyle.launcherBottomInset)
-                }
-            }
         }
 
         private func gridContent(_ grid: List.Grid, snapshot: List, list: ListState) -> some View {
@@ -964,46 +1037,47 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                                    set: { if let id = $0?.itemID { state.select(id) } }),
                 columnCount: grid.columns, showsCounts: false, contentInset: state.gridInsets[grid.inset] ?? 8,
                 tileAspectRatio: grid.aspectRatio, reachedEnd: { state.loadMore(endingAt: $0.id) },
-                caption: { $0.title }, itemTitle: { $0.subtitle ?? $0.title }) { row in
-                    if let glyph = row.glyph { Text(glyph).font(.system(size: 36)) }
-                    else if let color = ExtensionPageIcon.color(row.color) { Rectangle().fill(color) }
+                caption: { $0.title }, subtitle: { $0.subtitle },
+                loadingTitle: list.paginationStartCount != nil && state.frame?.detail.isLoading == true ? "正在载入更多…" : nil,
+                itemTitle: { row in
+                    guard let subtitle = row.subtitle, !subtitle.isEmpty else { return row.title }
+                    return row.title + "，" + subtitle
+                }) { row in
+                    if let glyph = row.glyph { ResultTileArtwork(content: .glyph(glyph, size: 36)) }
+                    else if let color = ExtensionPageIcon.color(row.color) { ResultTileArtwork(content: .swatch(color)) }
                     else {
                         ExtensionPageIcon(artwork: row.icon, access: state.artwork, cache: state.images, size: .infinity,
                                           fill: fits[row.id] == "fill")
                     }
                 } emptyState: {
-                    if state.frame?.detail.isLoading == true { ProgressView().controlSize(.small).padding(30) }
-                    else {
-                        ResultDetailEmptyState(title: snapshot.empty?.title ?? "没有匹配结果",
-                            customIcon: snapshot.empty?.icon.map { AnyView(art($0, size: 52)) },
-                            message: snapshot.empty?.description).padding(.top, 50)
-                    }
+                    emptyResults(snapshot)
                 }
+        }
+
+        private func emptyResults(_ snapshot: List) -> some View {
+            let loading = state.frame?.detail.isLoading == true
+            return ResultContentStatus(kind: loading ? .loading : .empty,
+                title: loading ? "正在载入结果…" : snapshot.empty?.title ?? "没有匹配结果",
+                customIcon: loading ? nil : snapshot.empty?.icon.map { AnyView(art($0, fallback: "magnifyingglass", size: 52)) },
+                message: loading ? nil : snapshot.empty?.description)
+                .frame(maxWidth: .infinity).padding(.top, 50)
         }
 
         private func rows(_ snapshot: List, list: ListState) -> some View {
             SelectableResultList(selection: list.selected, query: list.query, firstResult: list.rowIDs.first,
                                  revealInitialSelection: true) {
-                if state.frame?.detail.isLoading == true { ProgressView().controlSize(.small).padding(8) }
-                if list.rowIDs.isEmpty, state.frame?.detail.isLoading != true {
-                    let empty = snapshot.empty
-                    ResultDetailEmptyState(title: empty?.title ?? "没有匹配结果",
-                        customIcon: empty?.icon.map { icon in AnyView(art(icon, fallback: "magnifyingglass", size: 52)) },
-                        message: empty?.description)
-                        .frame(maxWidth: .infinity).padding(.top, 50)
-                }
+                let loading = state.frame?.detail.isLoading == true
+                if list.rowIDs.isEmpty { emptyResults(snapshot) }
+                else if loading, list.paginationStartCount == nil { ResultContentLoadingLabel() }
                 ForEach(Array(list.sections.enumerated()), id: \.offset) { index, section in
                     if let title = section.title {
                         ResultListSection(title: title, isFirst: index == 0, subtitle: section.subtitle) { rowViews(section.rows, list: list) }
                     } else { rowViews(section.rows, list: list) }
                 }
-                if list.paginationStartCount != nil, state.frame?.detail.isLoading == true {
+                if !list.rowIDs.isEmpty, list.paginationStartCount != nil, loading {
+                    ResultContentLoadingLabel(title: "正在载入更多…")
                     ForEach(0..<min(snapshot.pageSize ?? 1, 6), id: \.self) { _ in
-                        ResultListRow(selected: false, icon: {
-                            Image(systemName: "doc.text").foregroundStyle(.tertiary)
-                        }, content: {
-                            Text("载入中").font(VisualStyle.rowText).redacted(reason: .placeholder)
-                        }).accessibilityHidden(true)
+                        ResultListLoadingRow()
                     }
                 }
             }
@@ -1015,18 +1089,15 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                     ResultListRow(selected: row.id == list.selected, icon: {
                         art(row.icon, fallback: "doc.text")
                     }, content: {
-                        HStack(spacing: 8) {
+                        ResultRowText(subtitle: row.subtitle) {
                             Text(row.title).font(VisualStyle.rowText).lineLimit(1)
-                            if let subtitle = row.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                            Spacer(minLength: 2)
+                        } accessories: {
                             ForEach(Array((row.accessories ?? []).enumerated()), id: \.offset) { _, item in
-                                HStack(spacing: 3) {
+                                ResultRowAccessory(text: item.text, help: item.tooltip ?? item.text,
+                                                   tint: ExtensionPageIcon.color(item.color),
+                                                   isTag: item.kind == .tag) {
                                     if let icon = item.icon { art(icon, size: 14) }
-                                    if let text = item.text {
-                                        Text(text).font(.caption).lineLimit(1)
-                                            .foregroundStyle(ExtensionPageIcon.color(item.color) ?? .secondary)
-                                    }
-                                }.help(item.tooltip ?? item.text ?? "")
+                                }
                             }
                         }
                     })
@@ -1048,12 +1119,18 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                         ExtensionPageMarkdown(markdown: markdown, access: state.artwork, cache: state.images,
                                               link: { state.openLink($0.absoluteString, frame: frame) })
                     }
-                    if frame.detail.list == nil, let toast = frame.detail.toast { toastView(toast, frame: frame) }
                 }
             }
             return Group {
                 if metadata.isEmpty { body }
-                else if markdown.isEmpty { reading { metadataRows(metadata, frame: frame) } }
+                else if markdown.isEmpty {
+                    reading {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if loading { ProgressView().controlSize(.small) }
+                            metadataRows(metadata, frame: frame)
+                        }
+                    }
+                }
                 else {
                     ResultDetailLayout(hasResults: true, results: { body }, detail: {
                         reading { metadataRows(metadata, frame: frame) }
@@ -1067,8 +1144,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     if row.kind == .separator { Divider() }
                     else {
-                        VStack(alignment: .leading, spacing: 5) {
-                            if let title = row.title { Text(title).font(VisualStyle.sectionText).foregroundStyle(.secondary) }
+                        DetailPropertyRow(title: row.title, arrangement: .stacked) {
                             switch row.kind {
                             case .label:
                                 HStack(spacing: 4) {
@@ -1089,7 +1165,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                                 }
                             case .separator: EmptyView()
                             }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                 }
             }
@@ -1110,24 +1186,5 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             }
         }
 
-        private func toastView(_ toast: Snapshot.Toast, frame: Frame) -> some View {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    if toast.style == .animated { ProgressView().controlSize(.small) }
-                    if toast.style == .success { Image(systemName: "checkmark.circle").foregroundStyle(.green) }
-                    if toast.style == .failure { Image(systemName: "exclamationmark.circle").foregroundStyle(.red) }
-                    Text(toast.title).font(.headline)
-                }
-                if let message = toast.message { Text(message).foregroundStyle(.secondary) }
-                HStack {
-                    if let primary = toast.primary {
-                        Button(primary.title) { state.send(.toastAction(primary.id), frame: frame) }
-                    }
-                    if let secondary = toast.secondary {
-                        Button(secondary.title) { state.send(.toastAction(secondary.id), frame: frame) }
-                    }
-                }
-            }.padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        }
     }
 }

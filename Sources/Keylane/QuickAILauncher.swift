@@ -18,24 +18,27 @@ enum QuickAILauncher {
                                  $0.launcherModules?.isCommandModuleEnabled(commandID) == true
                          } ?? false
                          controller.leaveLauncher(allowPreservation: allowed)
-                     }, submit: { [weak model] in
-                         guard let model, !SearchField.isComposing else { return }
-                         if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && controller.composer.attachments.isEmpty {
-                             useResponse(controller, copyOnly: model.aiInteraction.primaryAction == .copy)
-                         } else if controller.submit(model.query) { model.query = "" }
-                     }, primaryTitle: { "发送" }, primaryEnabled: { [weak model] in
-                         guard let model else { return false }
-                         return controller.currentConnection != nil && !controller.running && !controller.loadingChat && !controller.composer.loadingFiles
-                             && (!model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || controller.lastAnswer != nil || !controller.composer.attachments.isEmpty)
-                     }, actions: { [weak model] in
-                         guard let model else { return [] }
-                         return QuickAIActions.items(model: model, controller: controller, openChat: openChat)
                      }, updates: Publishers.MergeMany([
                          controller.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
                          controller.composer.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
                          model.aiInteraction.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
                          model.aiSettings.objectWillChange.map { _ in () }.eraseToAnyPublisher()
                      ]).eraseToAnyPublisher(), actionShortcutsEnabled: true)
+        page.actionSnapshot = { [weak model] in
+            let enabled = model.map { model in
+                controller.currentConnection != nil && !controller.running && !controller.loadingChat && !controller.composer.loadingFiles
+                    && (!model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || controller.lastAnswer != nil || !controller.composer.attachments.isEmpty)
+            } ?? false
+            let primary = LauncherAction(id: "quick-ai-send-or-use-result", title: "发送", icon: "paperplane", enabled: enabled) { [weak model] in
+                guard let model, !SearchField.isComposing else { return }
+                if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && controller.composer.attachments.isEmpty {
+                    useResponse(controller, copyOnly: model.aiInteraction.primaryAction == .copy)
+                } else if controller.submit(model.query) { model.query = "" }
+            }
+            let items = model.map { QuickAIActions.items(model: $0, controller: controller, openChat: openChat) } ?? []
+            return .init(primary: primary, items: items, showsEmptyMenu: true)
+        }
         page.badgeActions = {
             [.init(id: "quick-ai-file", title: "附加文件…", icon: "doc.badge.plus", enabled: !controller.composer.loadingFiles && !controller.loadingChat, perform: { AIConversationHostActions.chooseFiles(composer: controller.composer) })]
         }
