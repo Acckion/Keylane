@@ -111,8 +111,36 @@ private struct DownloadsView: View {
                 }
             }
         } detail: { FileSearchDetail(url: controller.selected?.url) }
-        emptyState: { ResultDetailEmptyState(title: "没有匹配的下载文件", message: controller.error.isEmpty ? "仅显示下载文件夹第一层的文件；临时下载文件不会显示。" : controller.error) }
+        emptyState: {
+            DownloadsResultPlaceholder(scanning: controller.scanning, scanError: controller.scanError,
+                operationError: controller.operationError, scanWarning: controller.scanWarning, retry: controller.refresh)
+        }
     }
+}
+
+struct DownloadsResultPlaceholder: View {
+    let scanning: Bool
+    let scanError: String
+    let operationError: String
+    let scanWarning: String
+    let retry: () -> Void
+
+    var status: ResultContentStatus {
+        if scanning {
+            return .init(kind: .loading, title: "正在读取下载文件…")
+        }
+        if !scanError.isEmpty {
+            return .init(kind: .failure, title: "下载文件夹不可用", message: scanError,
+                         action: .init(title: "重试", perform: retry))
+        }
+        if !operationError.isEmpty {
+            return .init(kind: .failure, title: "下载操作未完成", message: operationError)
+        }
+        return .init(kind: .empty, title: "没有匹配的下载文件",
+                     message: scanWarning.isEmpty ? "仅显示下载文件夹第一层的文件；临时下载文件不会显示。" : scanWarning)
+    }
+
+    var body: some View { status }
 }
 
 private struct DownloadsPreferences: View {

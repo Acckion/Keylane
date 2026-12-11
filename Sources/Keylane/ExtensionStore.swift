@@ -438,7 +438,7 @@ final class ExtensionStoreController: ObservableObject {
                         }
                         self.presentation.installationMessages[slug] = nil
                     }
-                    if let reviewed, let form = LauncherAction.ArgumentForm.reviewedStore(
+                    if let reviewed, let form = ReviewedExtensionArgumentForm.store(
                         title: command.title, command: reviewed, submit: run
                     ) {
                         self.commandFormRequests.send(form)

@@ -68,14 +68,17 @@ enum CalendarLauncherModule {
                 content: { [weak model] in
                     AnyView(CalendarEventForm(controller: calendar) { model?.pageID = pageID })
                 },
-                submit: { [weak model] in calendar.saveDraft { if model?.pageID == formID { model?.pageID = pageID } } },
                 returnBindings: .init(primary: .command),
-                primaryTitle: { calendar.formTitle },
-                primaryEnabled: { calendar.canSave },
                 updates: Publishers.Merge(
                     ViewObservation.changes(calendar.$draft.map { [$0.title, $0.invitees] }),
                     ViewObservation.changes(calendar.$saving)
-                ).eraseToAnyPublisher()
+                ).eraseToAnyPublisher(),
+                actionSnapshot: { [weak model] in
+                    .init(primary: .init(id: "calendar-save", title: calendar.formTitle, icon: "checkmark",
+                                         enabled: calendar.canSave) {
+                        calendar.saveDraft { if model?.pageID == formID { model?.pageID = pageID } }
+                    })
+                }
             )],
             settings: [.init(
                 id: settingsID, title: "日历", symbol: "calendar", subtitle: "查看日程和会议。", order: 50,

@@ -147,8 +147,9 @@ enum SnippetsModule {
                 if model.launcherModules?.page(origin) != nil { model.pageID = origin }
                 else { model.pageID = .root }
             },
-            submit: save, returnBindings: .init(primary: .command), primaryTitle: { "保存片段" },
-            badgeTitle: { snippets.entries.contains { $0.id == snippets.draft.id } ? "编辑文字片段" : "创建文字片段" }
+            returnBindings: .init(primary: .command),
+            badgeTitle: { snippets.entries.contains { $0.id == snippets.draft.id } ? "编辑文字片段" : "创建文字片段" },
+            actionSnapshot: { .init(primary: .init(id: "snippet-save", title: "保存片段", icon: "checkmark", perform: save)) }
         )
         let submitArguments: () -> Void = { [weak model] in
             let isAutomatic = snippets.input?.trigger != nil
@@ -165,8 +166,9 @@ enum SnippetsModule {
                 }, submit: submitArguments))
             },
             leave: snippets.clearInput,
-            submit: submitArguments, returnBindings: .init(primary: .command),
-            primaryTitle: { snippets.input?.paste == true ? "插入片段" : "复制片段" }
+            returnBindings: .init(primary: .command),
+            actionSnapshot: { .init(primary: .init(id: "snippet-submit", title: snippets.input?.paste == true ? "插入片段" : "复制片段",
+                                                  icon: "checkmark", perform: submitArguments)) }
         )
         let commands: [LauncherModule.Command] = Command.allCases.map { command in
             let destination: LauncherCommandDeclaration.Destination

@@ -65,6 +65,7 @@ struct LauncherFeedbackCard: View {
     let message: String?
     var primary: Action? = nil
     var secondary: Action? = nil
+    var testMarker: ((String) -> AnyView)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -80,11 +81,12 @@ struct LauncherFeedbackCard: View {
         .padding(12)
         .frame(maxWidth: 360, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .background(testMarker?("feedback"))
     }
 
     @ViewBuilder private var actions: some View {
-        if let primary { Button(primary.title, action: primary.perform) }
-        if let secondary { Button(secondary.title, action: secondary.perform) }
+        if let primary { Button(primary.title, action: primary.perform).background(testMarker?("primary")) }
+        if let secondary { Button(secondary.title, action: secondary.perform).background(testMarker?("secondary")) }
     }
 }
 

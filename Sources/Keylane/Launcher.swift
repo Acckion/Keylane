@@ -851,6 +851,7 @@ struct Launcher: View {
     private func escape() {
         if inlineEmojiTarget != nil { closeMenus(); return }
         if !submenuPath.isEmpty { dismissSubmenu(); return }
+        if rootScriptArguments != nil && model.scripts.dismissRootArgumentPicker() { return }
         if rootScriptArguments != nil { cancelRootScriptArguments(); return }
         if argumentPickerOpen { argumentPickerOpen = false; return }
         if argumentTarget != nil { dismissArgumentEditor(); focusToken += 1; return }
@@ -882,7 +883,9 @@ struct Launcher: View {
     private var searchBar: some View {
         HStack(spacing: 12) {
             if let script = rootScriptArguments {
-                LauncherBackButton(action: cancelRootScriptArguments)
+                LauncherBackButton(action: {
+                    if !model.scripts.dismissRootArgumentPicker() { cancelRootScriptArguments() }
+                })
                 RootScriptArgumentBar(script: script, controller: model.scripts, submit: run)
                     .id(script.id)
             } else {
@@ -1633,7 +1636,7 @@ struct Launcher: View {
         if row.id == CalculatorLauncherModule.resultID.rawValue, row.detail == CalculatorLauncherModule.colorDetail {
             toggleMenu(application: false)
         } else if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: row.commandID.rawValue),
-                  let form = LauncherAction.ArgumentForm.reviewedSearch(title: row.name, command: reviewed, submit: { arguments in
+                  let form = ReviewedExtensionArgumentForm.search(title: row.name, command: reviewed, submit: { arguments in
                       if model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: arguments) {
                           dismissArgumentEditor()
                           focusToken += 1

@@ -45,7 +45,7 @@ struct FocusSessionForm: View {
             LauncherCreationField("时长") { FocusDurationPicker(text: $controller.durationText, open: picker("duration")) }
             LauncherCreationField("模式") {
                 LauncherCreationPicker(label: "专注模式", selection: $controller.draft.mode,
-                                       values: FocusConfiguration.Mode.allCases, open: picker("mode")) {
+                                       values: FocusConfiguration.Mode.allCases, open: picker("mode"), choiceID: \.rawValue) {
                     $0 == .block ? "屏蔽应用与网站" : "允许应用与网站"
                 }
             }

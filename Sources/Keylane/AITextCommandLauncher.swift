@@ -99,33 +99,34 @@ enum AITextCommandLauncher {
             }
                 .removeDuplicates().map { _ in () }.eraseToAnyPublisher()
         ]).eraseToAnyPublisher()
+        let menuActions: () -> [LauncherAction] = { [weak model] in
+            var actions = [LauncherAction(id: "copy-ai-command-result", title: "复制结果",
+                                           icon: "doc.on.doc", enabled: session.completedResult != nil) {
+                guard let result = session.completedResult else { return }
+                AIConversationHostActions.copyText(result.answer)
+            }]
+            actions.append(.init(id: "continue-ai-command", title: "继续到 Quick AI", icon: "bubble.left.and.bubble.right",
+                                 enabled: session.completedResult != nil) { [weak model] in
+                guard let result = session.completedResult else { return }
+                if model?.continueModuleAIAction?(result.context, result.answer) != true {
+                    (NSApp.delegate as? Delegate)?.showLauncherFeedback("无法加入草稿，请等待附件处理完成或缩小内容范围。", style: .failure)
+                }
+            })
+            if session.reply.running {
+                actions.append(.init(id: "stop-ai-command", title: "停止生成", icon: "stop.fill",
+                                     perform: session.reply.stop))
+            }
+            return actions
+        }
         return LauncherPage(id: pageID, placeholder: "", badge: ("AI 命令", "sparkles"),
                             contentPlacement: .form, content: { [weak model] in
                                 AnyView(AITextCommandForm(session: session, configuration: session.configuration,
                                                           invocationUpdates: invocationUpdates,
                                                           back: { model?.goBackInLauncher() }))
-                            }, leave: session.clear, submit: send, returnBindings: .init(primary: .command),
+                            }, leave: session.clear, returnBindings: .init(primary: .command),
                             actionSelectionID: { session.invocationID.uuidString },
-                            primaryTitle: { "发送给模型" }, primaryEnabled: { session.canSend },
-                            actions: {
-                                var actions = [LauncherAction(id: "copy-ai-command-result", title: "复制结果",
-                                                               icon: "doc.on.doc", enabled: session.completedResult != nil) {
-                                    guard let result = session.completedResult else { return }
-                                    AIConversationHostActions.copyText(result.answer)
-                                }]
-                                actions.append(.init(id: "continue-ai-command", title: "继续到 Quick AI", icon: "bubble.left.and.bubble.right",
-                                                     enabled: session.completedResult != nil) { [weak model] in
-                                    guard let result = session.completedResult else { return }
-                                    if model?.continueModuleAIAction?(result.context, result.answer) != true {
-                                        (NSApp.delegate as? Delegate)?.showLauncherFeedback("无法加入草稿，请等待附件处理完成或缩小内容范围。", style: .failure)
-                                    }
-                                })
-                                if session.reply.running {
-                                    actions.append(.init(id: "stop-ai-command", title: "停止生成", icon: "stop.fill",
-                                                         perform: session.reply.stop))
-                                }
-                                return actions
-                            }, updates: updates, badgeTitle: { session.title })
+                            updates: updates, badgeTitle: { session.title },
+                            actionSnapshot: { .init(primary: .init(id: "ai-command-send", title: "发送给模型", icon: "paperplane", enabled: session.canSend, perform: send), items: menuActions()) })
     }
 }
 

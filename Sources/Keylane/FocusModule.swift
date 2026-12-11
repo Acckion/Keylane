@@ -52,9 +52,13 @@ enum FocusModule {
                 guard let model else { return AnyView(EmptyView()) }
                 return AnyView(FocusCategoryForm(controller: controller, catalog: model.applicationSettingsCatalog, back: back).id(controller.categoryDraft.id))
             }, leave: release, keepsStateWhenHidden: true, back: back,
-            submit: { [weak model] in if controller.saveCategory() { model?.openPage(searchPage, origin: .menu) } },
-            returnBindings: .init(primary: .command), primaryTitle: { controller.editingCategory == nil ? "保存专注分类" : "更新分类" },
-            primaryEnabled: { controller.canSaveCategory }, updates: updates, enter: acquire
+            returnBindings: .init(primary: .command), updates: updates, enter: acquire,
+            actionSnapshot: { [weak model] in
+                .init(primary: .init(id: "focus-category-save", title: controller.editingCategory == nil ? "保存专注分类" : "更新分类",
+                                     icon: "checkmark", enabled: controller.canSaveCategory) {
+                    if controller.saveCategory() { model?.openPage(searchPage, origin: .menu) }
+                })
+            }
         )
         let sessionEditor = LauncherPage(
             id: sessionPage, placeholder: "", badge: ("专注", "target"), contentPlacement: .form,
@@ -62,9 +66,13 @@ enum FocusModule {
                 guard let model else { return AnyView(EmptyView()) }
                 return AnyView(FocusSessionForm(controller: controller, catalog: model.applicationSettingsCatalog, back: back))
             }, leave: { release(); controller.cancelPreparation() }, keepsStateWhenHidden: true, back: back,
-            submit: { controller.saveSession { (NSApp.delegate as? Delegate)?.hideLauncher() } },
-            returnBindings: .init(primary: .command), primaryTitle: { controller.starting ? "正在准备…" : controller.editingSession ? "更新专注" : "开始专注" },
-            primaryEnabled: { controller.canStart }, updates: updates, enter: acquire
+            returnBindings: .init(primary: .command), updates: updates, enter: acquire,
+            actionSnapshot: {
+                .init(primary: .init(id: "focus-session-save", title: controller.starting ? "正在准备…" : controller.editingSession ? "更新专注" : "开始专注",
+                                     icon: "checkmark", enabled: controller.canStart) {
+                    controller.saveSession { (NSApp.delegate as? Delegate)?.hideLauncher() }
+                })
+            }
         )
         let search = LauncherPage(
             id: searchPage, placeholder: "搜索专注分类…", badge: ("专注分类", "target"), contentPlacement: .underChrome,

@@ -58,7 +58,8 @@ enum ScriptCommandsModule {
 
     static func runRootArguments(_ model: Model, in window: NSWindow? = NSApp?.keyWindow) {
         let controller = model.scripts
-        guard let script = controller.rootArgumentScript, let metadata = script.metadata,
+        guard controller.rootArgumentPickerID == nil,
+              let script = controller.rootArgumentScript, let metadata = script.metadata,
               let session = controller.rootArgumentSession else { return }
         let submit: (Bool) -> Void = { [weak model] confirmed in
             guard let model, model.pageID == .root, controller.rootArgumentSession == session else { return }
@@ -268,21 +269,26 @@ enum ScriptCommandsModule {
             id: pageID, placeholder: "运行脚本", badge: ("脚本命令", symbol),
             contentPlacement: .underChrome,
             content: { AnyView(ScriptCommandRunView(controller: controller)) },
-            submit: { if !controller.running { controller.run() } },
+            leave: { controller.dismissRunArgumentPicker() },
+            dismissTransientUI: controller.dismissRunArgumentPicker,
             actionSelectionID: { controller.selected?.id },
-            primaryTitle: { controller.running ? "运行中" : "运行脚本" },
-            actions: {
-                if controller.running {
-                    return [.init(id: "cancel-script", title: "取消运行", icon: "stop.circle", perform: controller.cancel)]
-                }
-                guard let result = controller.result, !result.output.isEmpty else { return [] }
-                return [.init(id: "copy-script-output", title: "复制输出", icon: "doc.on.doc",
-                              perform: { UtilityActions.copy(ScriptOutputText.plain(result.output)) })]
-            },
-            updates: Publishers.Merge(ViewObservation.changes(controller.$runningScript),
-                                      ViewObservation.changes(controller.$result)).eraseToAnyPublisher(),
+            updates: Publishers.Merge3(ViewObservation.changes(controller.$runningScript),
+                                       ViewObservation.changes(controller.$result),
+                                       ViewObservation.changes(controller.$runArgumentPickerID)).eraseToAnyPublisher(),
             enter: { _ in "" },
-            loading: controller.$runningScript.map { $0 != nil }.removeDuplicates().eraseToAnyPublisher()
+            loading: controller.$runningScript.map { $0 != nil }.removeDuplicates().eraseToAnyPublisher(),
+            actionSnapshot: {
+                let items: [LauncherAction]
+                if controller.running {
+                    items = [.init(id: "cancel-script", title: "取消运行", icon: "stop.circle", perform: controller.cancel)]
+                } else if let result = controller.result, !result.output.isEmpty {
+                    items = [.init(id: "copy-script-output", title: "复制输出", icon: "doc.on.doc",
+                                   perform: { UtilityActions.copy(ScriptOutputText.plain(result.output)) })]
+                } else { items = [] }
+                return .init(primary: .init(id: "run-script", title: controller.running ? "运行中" : "运行脚本",
+                                            icon: "play", enabled: !controller.running && controller.runArgumentPickerID == nil,
+                                            perform: controller.run), items: items)
+            }
         )
         let create = LauncherPage(
             id: createPageID, placeholder: "", badge: ("创建脚本命令", "plus.square"),
@@ -354,8 +360,9 @@ struct RootScriptArgumentBar: View {
                     .lineLimit(1)
                     .frame(maxWidth: 180, alignment: .leading)
                 ForEach(Array((script.metadata?.arguments ?? []).enumerated()), id: \.offset) { index, argument in
-                    ScriptArgumentInput(argument: argument, value: ScriptArgumentInput.value($controller.rootArgumentValues, at: index),
-                                        inSearchBar: true, focusOnAppear: index == 0)
+                    ScriptArgumentInput(argument: argument, id: "root-script-\(script.id)-\(index)",
+                                        value: ScriptArgumentInput.value($controller.rootArgumentValues, at: index),
+                                        openPicker: $controller.rootArgumentPickerID, inSearchBar: true, focusOnAppear: index == 0)
                 }
             }
             if !controller.rootArgumentError.isEmpty {
@@ -364,16 +371,18 @@ struct RootScriptArgumentBar: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onSubmit { if !SearchField.isComposing { submit() } }
+        .onSubmit { if controller.rootArgumentPickerID == nil, !SearchField.isComposing { submit() } }
     }
 }
 
-private struct ScriptArgumentInput: View {
+struct ScriptArgumentInput: View {
     let argument: ScriptMetadata.Argument
+    let id: String
     @Binding var value: String
+    @Binding var openPicker: String?
     var inSearchBar = false
     var focusOnAppear = false
-    @FocusState private var focused: Bool
+    @FocusState private var focused: String?
 
     static func value(_ values: Binding<[String]>, at index: Int) -> Binding<String> {
         Binding(get: { values.wrappedValue.indices.contains(index) ? values.wrappedValue[index] : "" },
@@ -382,35 +391,45 @@ private struct ScriptArgumentInput: View {
 
     var body: some View {
         Group {
-            if inSearchBar {
-                LauncherCreationControl(focused: focused) { field.textFieldStyle(.plain) }
-                    .frame(maxWidth: .infinity)
+            if argument.kind == .dropdown {
+                dropdown
             } else {
-                field
+                LauncherCreationControl(focused: focused == id) { field }
+                    .frame(maxWidth: .infinity)
             }
         }
         .accessibilityLabel(argument.placeholder)
         .task {
             guard focusOnAppear else { return }
             await Task.yield()
-            if !Task.isCancelled { focused = true }
+            if !Task.isCancelled { focused = id }
         }
     }
 
     @ViewBuilder private var field: some View {
-        switch argument.kind {
-        case .text:
-            TextField(argument.placeholder, text: $value).focused($focused)
-        case .password:
-            LauncherFormPasswordEntry(argument.placeholder, text: $value).focused($focused)
-        case .dropdown:
-            Picker(argument.placeholder, selection: $value) {
-                Text(emptyChoice).tag("")
-                ForEach(Array((argument.data ?? []).enumerated()), id: \.offset) { _, choice in
-                    Text(choice.title).tag(choice.value)
-                }
-            }.labelsHidden().focused($focused)
+        if argument.kind == .password {
+            LauncherFormPasswordEntry(argument.placeholder, text: $value).focused($focused, equals: id)
+        } else {
+            LauncherFormTextEntry(argument.placeholder, text: $value).focused($focused, equals: id)
         }
+    }
+
+    private var dropdown: some View {
+        let choices = [ScriptMetadata.Argument.Choice(title: emptyChoice, value: "")] + (argument.data ?? [])
+        let options = choices.enumerated().map { index, choice in
+            ResultFilterOption(id: String(index), title: choice.title, symbol: "", searchID: choice.value)
+        }
+        let selected = choices.firstIndex { $0.value == value }
+        return LauncherFormChoicePicker(id: id, label: argument.placeholder,
+            displayTitle: selected.map { choices[$0].title } ?? emptyChoice,
+            options: options, selectedIDs: selected.map { [String($0)] } ?? [],
+            open: Binding(get: { openPicker == id }, set: { open in
+                if open { openPicker = id }
+                else if openPicker == id { openPicker = nil }
+            }), preferredMenuWidth: inSearchBar ? 260 : nil, fieldFocus: $focused, focusID: id) { picked in
+                guard let index = Int(picked), choices.indices.contains(index) else { return }
+                value = choices[index].value
+            }
     }
 
     private var emptyChoice: String {
@@ -572,35 +591,38 @@ private struct ScriptCommandRunView: View {
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                 }
 
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                VStack(spacing: LauncherFormLayoutMetrics.rowSpacing) {
                     if let metadata = controller.selected?.metadata {
                         ForEach(Array(metadata.arguments.enumerated()), id: \.offset) { index, argument in
-                            GridRow {
-                                Text(argument.placeholder)
-                                ScriptArgumentInput(argument: argument, value: ScriptArgumentInput.value($controller.argumentValues, at: index))
+                            LauncherCreationField(argument.placeholder) {
+                                ScriptArgumentInput(argument: argument, id: "detail-script-\(controller.selected?.id ?? "")-\(index)",
+                                    value: ScriptArgumentInput.value($controller.argumentValues, at: index),
+                                    openPicker: $controller.runArgumentPickerID)
                             }
                         }
                     } else {
-                        GridRow {
-                            Text("参数")
-                            TextField("例如：--name \"工作资料\"", text: $controller.arguments)
-                                .accessibilityLabel("脚本参数")
+                        LauncherCreationField("参数") {
+                            LauncherCreationControl {
+                                LauncherFormTextEntry("例如：--name \"工作资料\"", text: $controller.arguments)
+                                    .accessibilityLabel("脚本参数")
+                            }
                         }
                     }
-                    GridRow {
-                        Text("工作目录")
-                        TextField("输入文件夹的绝对路径", text: $controller.directory)
-                            .accessibilityLabel("工作目录")
+                    LauncherCreationField("工作目录") {
+                        LauncherCreationControl {
+                            LauncherFormTextEntry("输入文件夹的绝对路径", text: $controller.directory)
+                                .accessibilityLabel("工作目录")
+                        }
                     }
-                    GridRow {
-                        Text("超时（秒）")
-                        TextField("30", text: $controller.timeout).frame(width: 80)
-                            .accessibilityLabel("超时秒数")
+                    LauncherCreationField("超时（秒）") {
+                        LauncherCreationControl {
+                            LauncherFormTextEntry("30", text: $controller.timeout)
+                                .accessibilityLabel("超时秒数")
+                        }
                     }
                 }
-                .textFieldStyle(.roundedBorder)
                 .disabled(controller.running)
-                .onSubmit { controller.run() }
+                .onSubmit { if controller.runArgumentPickerID == nil, !SearchField.isComposing { controller.run() } }
 
                 if controller.running {
                     HStack {
@@ -610,6 +632,7 @@ private struct ScriptCommandRunView: View {
                 } else {
                     Button("运行脚本", systemImage: "play", action: controller.run)
                         .buttonStyle(ContentActionButtonStyle(prominent: true))
+                        .disabled(controller.runArgumentPickerID != nil)
                 }
 
                 if controller.running, !controller.liveOutput.isEmpty {

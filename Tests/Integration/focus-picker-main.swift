@@ -294,10 +294,10 @@ key(36, "\r")
 expect(extensionSubmits == 1, "single-line Return submits once")
 // Exercise actual extension dropdown and tag adapters with stable option values.
 // The values arrive from a synthetic snapshot and no extension service is started.
-func decodePicker<T: Decodable>(_ kind: String) throws -> T {
+func decodePicker<T: Decodable>(_ kind: String, autoFocus: Bool = false) throws -> T {
     let initial = kind == "tags" ? "[]" : #""first""#
     let json = """
-    {"fields":[{"id":"choice","kind":"\(kind)","title":"Synthetic choice",
+    {"fields":[{"id":"choice","kind":"\(kind)","title":"Synthetic choice","autoFocus":\(autoFocus),
       "value":\(initial),"observesChange":true,"observesBlur":false,
       "options":[{"value":"first","title":"Alpha","group":"One"},
                  {"value":"second","title":"Beta","group":"Two"}]}]}
@@ -312,17 +312,19 @@ struct PickerDraftFixture<Value, Content: View>: View {
 }
 var pickerEvents: [(String, Data)] = []
 var pickerVisibility: [Bool] = []
+var pickerFocusEvents: [String?] = []
 var pickerSubmitAttempts = 0
-func renderPicker(_ kind: String) throws {
+func renderPicker(_ kind: String, autoFocus: Bool = false) throws {
     pickerEvents.removeAll()
     pickerVisibility.removeAll()
+    pickerFocusEvents.removeAll()
     pickerSubmitAttempts = 0
     show(PickerDraftFixture { values, writeBack in
-        MacOSLauncherExtensionForm(form: try! decodePicker(kind), values: values,
+        MacOSLauncherExtensionForm(form: try! decodePicker(kind, autoFocus: autoFocus), values: values,
             change: { id, value in
                 writeBack(id, value)
                 if let encoded = try? JSONEncoder().encode(value) { pickerEvents.append((id, encoded)) }
-            }, focusChanged: { _, _ in }, open: { _ in },
+            }, focusChanged: { _, field in pickerFocusEvents.append(field) }, open: { _ in },
             submitTextField: { pickerSubmitAttempts += 1 },
             selectFiles: { _ in }, clearFiles: { _ in }, selectedFiles: [:],
             pickerVisibilityChanged: { pickerVisibility.append($0) })
@@ -375,6 +377,26 @@ expect(pickerEvents.last.flatMap { try? JSONDecoder().decode([String].self, from
 escape()
 expect(boundary() == nil && pickerEvents.count == 3 && pickerVisibility.last == false && pickerSubmitAttempts == 0,
        "extension tags Return and Escape preserve isolation from form submission")
+for kind in ["dropdown", "tags"] {
+    try renderPicker(kind, autoFocus: true)
+    expect(boundary() == nil, kind + " autofocus keeps the option list closed")
+    key(49, " ")
+    expect(boundary() != nil, kind + " autofocus reaches the actual trigger and Space opens")
+    escape()
+    expect(boundary() == nil && pickerEvents.isEmpty && pickerSubmitAttempts == 0,
+           kind + " Escape dismisses without value change or submit")
+    key(125, "\u{F701}")
+    expect(boundary() != nil, kind + " restores trigger focus so Down reopens")
+    escape()
+    expect(pickerFocusEvents == ["choice"], kind + " keeps one SDK field focus across picker editor and dismissals")
+}
+let idSearchOptions = [
+    ResultFilterOption(id: "opaque-17", title: "Alpha", symbol: "", searchID: ""),
+    ResultFilterOption(id: "technical-18", title: "Beta", symbol: ""),
+]
+expect(ResultFilterPanel.matches(idSearchOptions, query: "opaque-17").isEmpty &&
+       ResultFilterPanel.matches(idSearchOptions, query: "technical-18").map(\.title) == ["Beta"],
+       "search can suppress opaque identity without losing intentional legacy ID matches")
 // Synthetic complex fields use caller-owned callbacks. The file test never opens a panel.
 func decodeComplexField<T: Decodable>(_ field: String) throws -> T {
     try JSONDecoder().decode(T.self, from: Data(("{\"fields\":[" + field + "]}").utf8))
@@ -624,6 +646,50 @@ finalArgumentField.selectText(nil)
 pump()
 key(36, "\r")
 expect(dynamicSubmits == 1, "dynamic final text Return submits once")
+// The existing compact root input and run page now share the same dropdown.
+final class ScriptPickerDraft: ObservableObject {
+    @Published var value = "1"
+    @Published var open: String?
+}
+struct ScriptPickerFixture: View {
+    @ObservedObject var draft: ScriptPickerDraft
+    let compact: Bool
+
+    var body: some View {
+        LauncherCreationForm(back: {}) { EmptyView() } fields: {
+            LauncherCreationField("模式") {
+                ScriptArgumentInput(argument: .init(type: .dropdown, placeholder: "运行模式",
+                    data: [.init(title: "Strict", value: "1"), .init(title: "Loose", value: "0")]),
+                    id: compact ? "root-script-fixture" : "detail-script-fixture", value: $draft.value,
+                    openPicker: $draft.open, inSearchBar: compact, focusOnAppear: true)
+            }
+        }
+    }
+}
+for compact in [true, false] {
+    let draft = ScriptPickerDraft()
+    var submissions = 0
+    show(ScriptPickerFixture(draft: draft, compact: compact), outerSubmit: { submissions += 1 })
+    key(49, " ")
+    expect(boundary() != nil && draft.open != nil, "script runtime mode opens via common focused control (compact: \(compact))")
+    escape()
+    expect(draft.value == "1" && draft.open == nil && submissions == 0, "Esc preserves script arguments")
+    key(125, "\u{F701}")
+    let search = fields().first { $0.placeholderString == "搜索…" }!
+    let editor = search.currentEditor() as! NSTextView
+    editor.insertText("0", replacementRange: editor.selectedRange())
+    pump()
+    key(36, "\r")
+    expect(draft.value == "0" && draft.open == nil && submissions == 0,
+           "script runtime Return selects its exact value without running")
+}
+let noopRetry = {}
+let downloadLoading = DownloadsResultPlaceholder(scanning: true, scanError: "", operationError: "", scanWarning: "", retry: noopRetry)
+let downloadFailed = DownloadsResultPlaceholder(scanning: false, scanError: "读取失败样本", operationError: "", scanWarning: "", retry: noopRetry)
+let downloadEmpty = DownloadsResultPlaceholder(scanning: false, scanError: "", operationError: "", scanWarning: "暂存架不可用样本", retry: noopRetry)
+expect(downloadLoading.status.kind == .loading && downloadFailed.status.kind == .failure && downloadFailed.status.action != nil &&
+       downloadEmpty.status.kind == .empty && downloadEmpty.status.message == "暂存架不可用样本",
+       "downloads distinguishes reading, read failures with retry, and empty results with a separate warning")
 // Both production entry adapters, the actual field, and the launcher submit gate.
 // Only the command receiver and clipboard effect are replaced with counters.
 let slugify = MacOSReviewedRaycastCommand.entry(forCommandID: "extension:raycast:unreadablename/slugify/slugify")!
@@ -637,8 +703,8 @@ for entry in ["root search", "store detail Run"] {
         clipboardWrites += 1 // Synthetic guest's mock clipboard write; no NSPasteboard.
     }
     let form = (entry == "root search"
-        ? LauncherAction.ArgumentForm.reviewedSearch(title: "Slugify", command: slugify, submit: receive)
-        : LauncherAction.ArgumentForm.reviewedStore(title: "Slugify", command: slugify, submit: receive))!
+        ? ReviewedExtensionArgumentForm.search(title: "Slugify", command: slugify, submit: receive)
+        : ReviewedExtensionArgumentForm.store(title: "Slugify", command: slugify, submit: receive))!
     final class SlugifyDraft: ObservableObject {
         @Published var value: String
         @Published var open = false
@@ -658,27 +724,35 @@ for entry in ["root search", "store detail Run"] {
     let draft = SlugifyDraft(form.initialValue)
     let submit = { try! form.submitIfReady(text: draft.value, pickerOpen: draft.open) }
     show(SlugifyFormFixture(draft: draft, form: form), outerSubmit: submit, footerSubmit: submit)
-    func chooseNonStrict() {
+    func searchMode(_ query: String) {
         // Present with keyboard/menu events in a real offscreen host; never open the running app.
         draft.open = true
         pump(0.3)
         expect(boundary() != nil && draft.open, entry + ": command argument menu opens")
         let search = fields().first { $0.placeholderString == "搜索…" }!
         let editor = search.currentEditor() as! NSTextView
-        editor.insertText("非严格", replacementRange: editor.selectedRange())
+        editor.insertText(query, replacementRange: editor.selectedRange())
         pump()
     }
     expect(draft.value == "1", entry + ": starts at strict without running")
-    chooseNonStrict()
+    searchMode("0")
     submit()
     expect(calls.isEmpty && clipboardWrites == 0, entry + ": outer submit is gated while menu is open")
     escape()
     expect(!draft.open && boundary() == nil && draft.value == "1" && calls.isEmpty && clipboardWrites == 0,
            entry + ": Escape closes without changing draft, running, or copying")
-    chooseNonStrict()
+    searchMode("0")
     key(36, "\r")
     expect(draft.value == "0" && !draft.open && boundary() == nil && calls.isEmpty && clipboardWrites == 0,
            entry + ": Return selects 0 and dismisses without running or copying")
+    searchMode("1")
+    key(36, "\r")
+    expect(draft.value == "1" && !draft.open && boundary() == nil && calls.isEmpty && clipboardWrites == 0,
+           entry + ": numeric search 1 selects strict value 1 without running or copying")
+    searchMode("非严格")
+    key(36, "\r")
+    expect(draft.value == "0" && !draft.open && calls.isEmpty && clipboardWrites == 0,
+           entry + ": localized title still selects non-strict without running")
     click(.init(x: 680, y: 26))
     expect(calls == [["strict": "0"]] && clipboardWrites == 1,
            entry + ": explicit confirmation dispatches exactly one reviewed argument and one mock write")

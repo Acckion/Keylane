@@ -50,11 +50,11 @@ enum AppleNotesModule {
                 AnyView(AppleNoteForm(controller: notes) { model?.goBackInLauncher() })
             },
             back: { [weak model] in model?.pageID = .root },
-            submit: notes.create, returnBindings: .init(primary: .command),
-            primaryTitle: { notes.createdID == nil ? "创建备忘录" : "打开备忘录" },
-            primaryEnabled: { notes.canCreate && !notes.saving },
+            returnBindings: .init(primary: .command),
             updates: notes.updates,
-            loading: notes.$saving.eraseToAnyPublisher()
+            loading: notes.$saving.eraseToAnyPublisher(),
+            actionSnapshot: { .init(primary: .init(id: "note-create", title: notes.createdID == nil ? "创建备忘录" : "打开备忘录",
+                                                  icon: "checkmark", enabled: notes.canCreate && !notes.saving, perform: notes.create)) }
         )
         return .init(id: .init(rawValue: "keylane.apple-notes"), title: "Apple 备忘录", symbol: symbol, commands: [
             .init(declaration: .init(id: .init(rawValue: "search-apple-notes"), title: "搜索 Apple 备忘录",

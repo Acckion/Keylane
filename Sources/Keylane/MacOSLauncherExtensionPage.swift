@@ -967,6 +967,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                             errorRevealRequest: state.formErrorRevealRequest,
                             artworkAccess: state.artwork, artworkCache: state.images)
                         .id(frame.detail.pageID)
+                        .overlay(alignment: .topTrailing) {
+                            if frame.detail.isLoading == true {
+                                ProgressView().controlSize(.small)
+                                    .padding(VisualStyle.launcherEdgeInset)
+                            }
+                        }
                     } else if let snapshot = frame.detail.list, let list = state.list {
                         listContent(snapshot, list: list, frame: frame).id(list.id)
                     } else {
@@ -982,6 +988,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .modifier(ExtensionPageFeedback(toast: state.frame?.detail.toast,
+                isBlocked: approval.pending != nil || state.frame?.detail.confirmation != nil,
+                send: { [frame = state.frame] id in
+                    guard let frame else { return }
+                    state.send(.toastAction(id), frame: frame)
+                }))
             .popover(isPresented: Binding(get: { approval.pending == nil && state.picking != nil }, set: { if !$0 { state.picking = nil } })) {
                 if let action = state.picking, let date = action.date, let frame = state.frame {
                     ExtensionDatePopover(date: date, title: action.title, submit: { value in
@@ -1012,13 +1024,6 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                         }
                     }, emptyState: { EmptyView() })
                 } else { rows(snapshot, list: list) }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if let toast = frame.detail.toast {
-                    toastView(toast, frame: frame)
-                        .padding(.trailing, VisualStyle.launcherEdgeInset)
-                        .padding(.bottom, VisualStyle.launcherBottomInset)
-                }
             }
         }
 
@@ -1114,12 +1119,18 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                         ExtensionPageMarkdown(markdown: markdown, access: state.artwork, cache: state.images,
                                               link: { state.openLink($0.absoluteString, frame: frame) })
                     }
-                    if frame.detail.list == nil, let toast = frame.detail.toast { toastView(toast, frame: frame) }
                 }
             }
             return Group {
                 if metadata.isEmpty { body }
-                else if markdown.isEmpty { reading { metadataRows(metadata, frame: frame) } }
+                else if markdown.isEmpty {
+                    reading {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if loading { ProgressView().controlSize(.small) }
+                            metadataRows(metadata, frame: frame)
+                        }
+                    }
+                }
                 else {
                     ResultDetailLayout(hasResults: true, results: { body }, detail: {
                         reading { metadataRows(metadata, frame: frame) }
@@ -1175,20 +1186,5 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             }
         }
 
-        private func toastView(_ toast: Snapshot.Toast, frame: Frame) -> some View {
-            let kind: LauncherFeedbackTitle.Kind = switch toast.style {
-            case .animated: .progress
-            case .success: .message(.success)
-            case .failure: .message(.failure)
-            case nil: .message(.neutral)
-            }
-            func action(_ candidate: Snapshot.Action?) -> LauncherFeedbackCard.Action? {
-                candidate.map { item in
-                    .init(title: item.title, perform: { state.send(.toastAction(item.id), frame: frame) })
-                }
-            }
-            return LauncherFeedbackCard(title: toast.title, kind: kind, message: toast.message,
-                                        primary: action(toast.primary), secondary: action(toast.secondary))
-        }
     }
 }

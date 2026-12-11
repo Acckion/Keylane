@@ -230,11 +230,12 @@ enum BuiltinLauncherModules {
                             guard let model else { return AnyView(EmptyView()) }
                             return AnyView(ApplicationCommandEditPage(editor: model.applicationResultActions.commandEditor, model: model))
                         },
-                        submit: { [weak model] in
-                            guard let model else { return }
-                            model.applicationResultActions.commandEditor.save(model: model)
-                        },
-                        primaryTitle: { "保存别名" }
+                        actionSnapshot: { [weak model] in
+                            .init(primary: .init(id: "application-alias-save", title: "保存别名", icon: "checkmark") {
+                                guard let model else { return }
+                                model.applicationResultActions.commandEditor.save(model: model)
+                            })
+                        }
                      )],
                      settings: [settingsPage(model, "applications", "应用程序", "square.grid.2x2.fill", "快速查找并启动已安装的应用程序。", 10, titlebar: SettingsTitlebarContribution(
                          title: "启用应用程序", help: "启用应用搜索和应用快捷键",

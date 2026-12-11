@@ -161,11 +161,12 @@ enum SystemActionsModule {
                         content: { [weak model] in
                             AnyView(SystemVolumeView(draft: volume, title: title) { model?.pageID = .root })
                         },
-                        submit: submit, returnBindings: .init(primary: .command), primaryTitle: { chinese ? "设置音量" : "Set Volume" },
-                        primaryEnabled: { volume.available },
+                        returnBindings: .init(primary: .command),
                         updates: volume.$available.dropFirst().map { _ in () }.eraseToAnyPublisher(),
                         enter: { _ in volume.load(); return nil },
-                        resume: { volume.load() }
+                        resume: { volume.load() },
+                        actionSnapshot: { .init(primary: .init(id: "volume-set", title: chinese ? "设置音量" : "Set Volume",
+                                                              icon: "checkmark", enabled: volume.available, perform: submit)) }
                      )], settings: [settings], services: [.init(start: {
                          permissions.forEach { $0.startObserving() }
                      }, stop: {

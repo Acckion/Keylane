@@ -23,11 +23,11 @@ struct ScriptCreationPage: View {
     private var form: some View {
         LauncherCreationForm(back: back, spacing: 16) { EmptyView() } fields: {
             LauncherCreationField("模板", detail: runtimeRequirement) {
-                LauncherCreationPicker(label: "模板", selection: $controller.template, values: ScriptTemplate.allCases, open: pickerBinding(.template), title: \.title)
+                LauncherCreationPicker(label: "模板", selection: $controller.template, values: ScriptTemplate.allCases, open: pickerBinding(.template), choiceID: \.rawValue, title: \.title)
             }
             LauncherCreationField("模式") {
                 LauncherCreationPicker(label: "模式", selection: $controller.draft.mode, values: ScriptMetadata.Mode.allCases,
-                                       open: pickerBinding(.mode)) { mode in
+                                       open: pickerBinding(.mode), choiceID: \.rawValue) { mode in
                     switch mode {
                     case .silent: "静默 · Silent"
                     case .compact: "精简 · Compact"
@@ -64,7 +64,7 @@ struct ScriptCreationPage: View {
                                 LauncherFormMessage(controller.creationError, role: .error)
                             }
                             LauncherCreationPicker(label: "类型", selection: argument.type,
-                                values: [.text, .password, .dropdown], open: pickerBinding(.argument(id))) { kind in
+                                values: [.text, .password, .dropdown], open: pickerBinding(.argument(id)), choiceID: \.rawValue) { kind in
                                 switch kind {
                                 case .text: "文字"
                                 case .password: "密码"

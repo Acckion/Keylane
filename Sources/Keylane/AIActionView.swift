@@ -15,6 +15,26 @@ enum AIActionLauncher {
             session.$question.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.utf8.count <= 8_000 }.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             session.$title.removeDuplicates().map { _ in () }.eraseToAnyPublisher()
         ]).eraseToAnyPublisher()
+        let menuActions: () -> [LauncherAction] = { [weak model] in
+            var result = [LauncherAction(id: "copy-ai-action", title: "复制结果", icon: "doc.on.doc", enabled: !session.answer.isEmpty) {
+                AIConversationHostActions.copyText(session.answer)
+            }]
+            result.append(.init(id: "continue-ai-action", title: "继续到 Quick AI", icon: "bubble.left.and.bubble.right",
+                                enabled: session.canUseResult) { [weak model] in
+                guard let context = session.continuationContext else { return }
+                if model?.continueModuleAIAction?(context, session.answer) != true {
+                    (NSApp.delegate as? Delegate)?.showLauncherFeedback("无法加入草稿：请等待附件处理完成，或缩小内容范围。", style: .failure)
+                }
+            })
+            if let id = session.commandID, let destination = model?.launcherModules?.aiResultDestination(for: id) {
+                result.append(.init(id: "ai-result-destination", title: destination.title, icon: "square.and.arrow.down", enabled: session.canUseResult) { [weak model] in
+                    guard session.canUseResult, model?.launcherModules?.aiResultDestination(for: id) == destination else { return }
+                    _ = model?.runCommand(destination.commandID, origin: .menu, arguments: [session.resultArgument])
+                })
+            }
+            if session.running || session.preparing { result.append(.init(id: "stop-ai-action", title: "停止", icon: "stop.fill", perform: session.cancel)) }
+            return result
+        }
         return LauncherPage(id: pageID, placeholder: "", badge: ("AI", "sparkles"), contentPlacement: .form,
             content: { [weak model] in
                 AnyView(LauncherCreationForm(back: { model?.goBackInLauncher() }, spacing: 16) {
@@ -22,28 +42,12 @@ enum AIActionLauncher {
                 } fields: {
                     AIActionForm(session: session).padding(.horizontal, 26)
                 })
-            }, leave: session.clear, submit: { if !SearchField.isComposing { session.send() } },
-            returnBindings: .init(primary: .command), actionSelectionID: { session.invocationID.uuidString }, primaryTitle: { "发送给模型" }, primaryEnabled: { session.canSend },
-            actions: { [weak model] in
-                var result = [LauncherAction(id: "copy-ai-action", title: "复制结果", icon: "doc.on.doc", enabled: !session.answer.isEmpty) {
-                    AIConversationHostActions.copyText(session.answer)
-                }]
-                result.append(.init(id: "continue-ai-action", title: "继续到 Quick AI", icon: "bubble.left.and.bubble.right",
-                                    enabled: session.canUseResult) { [weak model] in
-                    guard let context = session.continuationContext else { return }
-                    if model?.continueModuleAIAction?(context, session.answer) != true {
-                        (NSApp.delegate as? Delegate)?.showLauncherFeedback("无法加入草稿：请等待附件处理完成，或缩小内容范围。", style: .failure)
-                    }
-                })
-                if let id = session.commandID, let destination = model?.launcherModules?.aiResultDestination(for: id) {
-                    result.append(.init(id: "ai-result-destination", title: destination.title, icon: "square.and.arrow.down", enabled: session.canUseResult) { [weak model] in
-                        guard session.canUseResult, model?.launcherModules?.aiResultDestination(for: id) == destination else { return }
-                        _ = model?.runCommand(destination.commandID, origin: .menu, arguments: [session.resultArgument])
-                    })
-                }
-                if session.running || session.preparing { result.append(.init(id: "stop-ai-action", title: "停止", icon: "stop.fill", perform: session.cancel)) }
-                return result
-            }, updates: updates, badgeTitle: { session.title })
+            }, leave: session.clear,
+            returnBindings: .init(primary: .command), actionSelectionID: { session.invocationID.uuidString },
+            updates: updates, badgeTitle: { session.title },
+            actionSnapshot: { .init(primary: .init(id: "ai-action-send", title: "发送给模型", icon: "paperplane", enabled: session.canSend) {
+                if !SearchField.isComposing { session.send() }
+            }, items: menuActions()) })
     }
 }
 

@@ -51,7 +51,7 @@ struct DynamicArgumentsForm: View {
         let current = value(for: argument).wrappedValue
         let selectedIndex = choices.firstIndex(of: current)
         let options = choices.enumerated().map { index, choice in
-            ResultFilterOption(id: String(index), title: index == 0 ? (argument.defaultValue ?? "请选择") : choice, symbol: "")
+            ResultFilterOption(id: String(index), title: index == 0 ? (argument.defaultValue ?? "请选择") : choice, symbol: "", searchID: "")
         }
         return LauncherFormChoicePicker(id: "dynamic-argument-" + argument.id, label: argument.title,
             displayTitle: selectedIndex.map { options[$0].title } ?? "",

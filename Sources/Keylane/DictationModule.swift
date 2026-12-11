@@ -98,10 +98,14 @@ enum DictationModule {
                              ]
                          }, updates: controller.updates, enter: { query in controller.historyQuery = query; controller.loadHistory(); return query }),
             LauncherPage(id: stylePage, placeholder: "", badge: ("听写样式", "textformat"), contentPlacement: .form,
-                         content: { AnyView(DictationStyleEditor(draft: draft)) }, submit: { [weak model] in
-                             guard draft.canSave else { return }; draft.save(to: settings); model?.goBackInLauncher()
-                         }, returnBindings: .init(primary: .command), primaryTitle: { "保存样式" }, primaryEnabled: { draft.canSave },
-                         updates: draft.objectWillChange.map { _ in () }.eraseToAnyPublisher())
+                         content: { AnyView(DictationStyleEditor(draft: draft)) },
+                         returnBindings: .init(primary: .command),
+                         updates: draft.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+                         actionSnapshot: { [weak model] in
+                             .init(primary: .init(id: "dictation-style-save", title: "保存样式", icon: "checkmark", enabled: draft.canSave) {
+                                 guard draft.canSave else { return }; draft.save(to: settings); model?.goBackInLauncher()
+                             })
+                         })
         ]
         let settingsPages: [LauncherSettingsPage] = [
             .init(id: "dictation", title: "听写", symbol: "mic", subtitle: "在任何应用中口述输入，由云端模型转写与整理。", order: 10,

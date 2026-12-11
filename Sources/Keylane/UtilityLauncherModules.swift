@@ -181,9 +181,11 @@ enum UtilityLauncherModules {
                 return AnyView(ApplicationCommandEditPage(editor: editor, model: model) { row in
                     AnyView(ShortcutArtwork(image: controller.icon(forCommandID: row.id)))
                 })
-            }, submit: { [weak model] in
-                if let model { editor.save(model: model) }
-            }, primaryTitle: { "保存别名" }
+            }, actionSnapshot: { [weak model] in
+                .init(primary: .init(id: "shortcut-alias-save", title: "保存别名", icon: "checkmark") {
+                    if let model { editor.save(model: model) }
+                })
+            }
         )], settings: [settings], services: [
             .init(start: controller.start, stop: controller.stop)
         ], searchUpdates: [searchUpdates], dynamicCommandSettings: .init(

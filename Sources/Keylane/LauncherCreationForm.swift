@@ -432,6 +432,7 @@ struct LauncherFormChoicePicker: View {
     var searchPlaceholder = "搜索…"
     var optionsForQuery: ((String) -> [ResultFilterOption])? = nil
     var keepsTriggerVisible = true
+    var preferredMenuWidth: CGFloat? = nil
     var fieldFocus: FocusState<String?>.Binding? = nil
     var focusID: String? = nil
     let choose: (String) -> Void
@@ -448,7 +449,13 @@ struct LauncherFormChoicePicker: View {
                     return .handled
                 }
         } else {
-            trigger.focusable().focused($triggerFocused)
+            trigger.focusable(interactions: .edit).focused($triggerFocused)
+                .onKeyPress(.space) { toggle(); return .handled }
+                .onKeyPress(.downArrow) {
+                    guard !open else { return .ignored }
+                    toggle()
+                    return .handled
+                }
         }
     }
 
@@ -474,7 +481,8 @@ struct LauncherFormChoicePicker: View {
     var body: some View {
         focusedTrigger.anchorPreference(key: CreationPickerMenuPreference.self, value: .bounds) { anchor in
             guard open else { return nil }
-            return CreationPickerMenu(id: id, anchor: anchor, keepsTriggerVisible: keepsTriggerVisible, dismiss: dismiss) { width, rows in
+            return CreationPickerMenu(id: id, anchor: anchor, preferredWidth: preferredMenuWidth,
+                                      keepsTriggerVisible: keepsTriggerVisible, dismiss: dismiss) { width, rows in
                 AnyView(CreationPickerOptions(options: options, selectedIDs: selectedIDs,
                     width: width, rows: rows, keepsOpen: keepsOpen, searchPlaceholder: searchPlaceholder,
                     optionsForQuery: optionsForQuery, choose: { option in
@@ -509,7 +517,8 @@ struct LauncherCommandArgumentChoiceField: View {
         let label = target.singleValueLabel ?? "启动参数"
         LauncherCreationField(label) {
             LauncherCreationPicker(label: label, selection: $selection, values: target.choices.map(\.value), open: $open,
-                                   title: { value in target.choices.first { $0.value == value }?.title ?? value })
+                                   choiceID: { $0 }, title: { value in target.choices.first { $0.value == value }?.title ?? value },
+                                   searchValue: { $0 })
         }
     }
 }
@@ -520,18 +529,30 @@ struct LauncherCreationPicker<Value: Hashable>: View {
     @Binding var selection: Value
     let values: [Value]
     @Binding var open: Bool
+    let choiceID: (Value) -> String
     let title: (Value) -> String
+    var searchValue: ((Value) -> String)? = nil
 
     var body: some View {
-        let options = values.indices.map { index in
-            ResultFilterOption(id: String(index), title: title(values[index]), symbol: "")
+        let choices = stableChoices()
+        let options = choices.map { choice in
+            ResultFilterOption(id: choice.id, title: title(choice.value), symbol: "",
+                               keywords: searchValue.map { [$0(choice.value)] } ?? [], searchID: "")
         }
-        let selected = values.firstIndex(of: selection).map { Set([String($0)]) } ?? []
+        let selected = choices.first { $0.value == selection }.map { Set([$0.id]) } ?? []
         LauncherFormChoicePicker(id: label, label: label, displayTitle: title(selection),
             options: options, selectedIDs: selected, open: $open, keepsTriggerVisible: false) { id in
-                guard let index = Int(id), values.indices.contains(index) else { return }
-                selection = values[index]
+                guard let choice = choices.first(where: { $0.id == id }) else { return }
+                selection = choice.value
             }
+    }
+
+    private func stableChoices() -> [(id: String, value: Value)] {
+        var seen = Set<String>()
+        return values.compactMap { value in
+            let key = choiceID(value)
+            return seen.insert(key).inserted ? (key, value) : nil
+        }
     }
 }
 

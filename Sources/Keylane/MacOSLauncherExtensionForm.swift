@@ -24,6 +24,11 @@ struct MacOSLauncherExtensionForm: View {
 
     @State private var didAutofocus = false
     @State private var appliedFocusRequest = 0
+    @State private var reportedFocus: String?
+
+    // Search and date editors in an open picker are part of the same logical
+    // field. Moving AppKit focus into that editor is not an SDK onBlur.
+    private var logicalFocus: String? { openPicker ?? focused }
 
     private var requestedField: Session.FormSnapshot.Field? {
         form.fields.filter { $0.focusRequest != nil }.max { ($0.focusRequest ?? 0) < ($1.focusRequest ?? 0) }
@@ -74,7 +79,18 @@ struct MacOSLauncherExtensionForm: View {
                     .id(field.id)
                 }
             }
-            .onChange(of: focused, focusChanged)
+            .task(id: logicalFocus) { [target = logicalFocus] in
+                // AppKit briefly clears the first responder while removing the
+                // popup. Delay only the unowned-focus event, not a new field.
+                if target == nil {
+                    do { try await Task.sleep(for: .milliseconds(60)) }
+                    catch { return }
+                }
+                guard !Task.isCancelled, target != reportedFocus else { return }
+                let previous = reportedFocus
+                reportedFocus = target
+                focusChanged(previous, target)
+            }
             .onChange(of: form.fields.filter(\.input).map(\.id)) { _, ids in
                 if let focused, !ids.contains(focused) { self.focused = nil }
             }
@@ -82,7 +98,12 @@ struct MacOSLauncherExtensionForm: View {
                 if let field = firstInvalidField { reveal(field, scroll: scroll) }
             }
             .onChange(of: openPicker) { _, value in pickerVisibilityChanged(value != nil) }
-            .onChange(of: pickerDismissal) { _, _ in openPicker = nil }
+            .onChange(of: pickerDismissal) { _, _ in
+                if let openPicker {
+                    self.openPicker = nil
+                    focused = openPicker
+                }
+            }
             .onChange(of: form.fields.filter { $0.kind == .dropdown || $0.kind == .tags || $0.kind == .date }.map(\.id)) { _, ids in
                 if let openPicker, !ids.contains(openPicker) { self.openPicker = nil }
             }
@@ -176,29 +197,31 @@ struct MacOSLauncherExtensionForm: View {
             LauncherFormChoicePicker(id: field.id, label: field.title ?? "选择",
                 displayTitle: selected?.title ?? field.placeholder ?? "未选择",
                 options: [.init(id: "", title: "未选择", symbol: "")] + options,
-                selectedIDs: [current], open: pickerBinding(field.id), displayIcon: selected?.customIcon) { id in
+                selectedIDs: [current], open: pickerBinding(field.id), displayIcon: selected?.customIcon,
+                fieldFocus: $focused, focusID: field.id) { id in
                     guard id != current else { return }
                     change(field.id, .text(id))
-                }.focused($focused, equals: field.id)
+                }
         case .tags:
             let ids = if case .tags(let current) = value(field) { current } else { [String]() }
             let options = pickerOptions(field)
             let display = options.filter { ids.contains($0.id) }.map(\.title).joined(separator: "、")
             LauncherFormChoicePicker(id: field.id, label: field.title ?? "选择标签",
                 displayTitle: display.isEmpty ? field.placeholder ?? "" : display,
-                options: options, selectedIDs: Set(ids), open: pickerBinding(field.id), keepsOpen: true) { id in
+                options: options, selectedIDs: Set(ids), open: pickerBinding(field.id), keepsOpen: true,
+                fieldFocus: $focused, focusID: field.id) { id in
                     var updated = ids
                     if let index = updated.firstIndex(of: id) { updated.remove(at: index) }
                     else if updated.count < 16 { updated.append(id) }
                     guard updated != ids else { return }
                     change(field.id, .tags(updated))
-                }.focused($focused, equals: field.id)
+                }
         case .date:
             if let date = field.date {
                 ExtensionFormDateField(date: date, value: text(field),
                                        placeholder: field.placeholder ?? "选择日期",
-                                       invalid: field.error != nil, open: pickerBinding(field.id))
-                    .focused($focused, equals: field.id)
+                                       invalid: field.error != nil, open: pickerBinding(field.id),
+                                       fieldFocus: $focused, focusID: field.id)
             }
         case .description: if let info = field.info { AIConversationMarkdownBody(text: info, allowsLinks: false) }
         case .separator: EmptyView()
@@ -252,6 +275,8 @@ private struct ExtensionFormDateField: View {
     let placeholder: String
     let invalid: Bool
     @Binding var open: Bool
+    var fieldFocus: FocusState<String?>.Binding? = nil
+    var focusID: String? = nil
     private var start: Date { date.min.flatMap(date.parse) ?? .distantPast }
     private var end: Date { date.max.flatMap(date.parse) ?? .distantFuture }
 
@@ -260,7 +285,8 @@ private struct ExtensionFormDateField: View {
                                   selection: date.parse(value), bounds: start...end,
                                   components: date.dayOnly ? .date : [.date, .hourAndMinute],
                                   timeZone: date.dayOnly ? .gmt : .current,
-                                  invalid: invalid, allowsClear: true, open: $open) { selected in
+                                  invalid: invalid, allowsClear: true, open: $open,
+                                  fieldFocus: fieldFocus, focusID: focusID) { selected in
             value = selected.map(date.string) ?? ""
         }
     }
@@ -269,21 +295,17 @@ private struct ExtensionFormDateField: View {
 struct ExtensionDateControl: View {
     let date: MacOSReviewedViewSession.DateField
     @Binding var value: String
-    var focus: FocusState<String?>.Binding? = nil
-    var fieldID: String? = nil
 
     var body: some View {
         let start = date.min.flatMap(date.parse) ?? .distantPast
         let end = date.max.flatMap(date.parse) ?? .distantFuture
-        HStack {
-            let picker = LauncherFormDatePicker("日期",
+        VStack(alignment: .leading, spacing: 12) {
+            LauncherFormDateEditor(title: "日期",
                 selection: Binding(get: { date.parse(value) ?? min(max(Date(), start), end) },
                                    set: { value = date.string($0) }),
                 bounds: start...end,
                 components: date.dayOnly ? [.date] : [.date, .hourAndMinute],
                 timeZone: date.dayOnly ? .gmt : .current)
-            if let focus, let fieldID { picker.focused(focus, equals: fieldID) }
-            else { picker }
             if !value.isEmpty { Button("清除") { value = "" }.buttonStyle(.borderless) }
             else { Button("选定") { value = date.string(min(max(Date(), start), end)) }.buttonStyle(.borderless) }
         }

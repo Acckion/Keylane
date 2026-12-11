@@ -13,6 +13,8 @@ struct ResultFilterOption: Identifiable {
     var customIcon: AnyView? = nil
     var destructive = false
     var keywords: [String] = []
+    /// nil searches id for existing callers; an empty string excludes opaque IDs.
+    var searchID: String? = nil
     var sectionTitle: String? = nil
     var separatesFollowingGroup = false
     static let clipboard: [Self] = [
@@ -143,7 +145,7 @@ struct ResultFilterPanel: View {
 
     static func matches(_ options: [ResultFilterOption], query: String) -> [ResultFilterOption] {
         options.filter {
-            query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)
+            query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || ($0.searchID.map { $0.localizedCaseInsensitiveContains(query) } ?? $0.id.localizedCaseInsensitiveContains(query))
                 || $0.keywords.contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }

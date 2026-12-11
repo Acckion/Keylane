@@ -63,10 +63,11 @@ enum ContactsLauncherModule {
         let form = LauncherPage(
             id: createPage, placeholder: "", badge: ("新建联系人", "person.badge.plus"), contentPlacement: .form,
             content: { AnyView(ContactCreationView(editor: editor, back: back)) }, back: back,
-            submit: submit, returnBindings: .init(primary: .command), primaryTitle: { "保存联系人" },
-            primaryEnabled: { permission.available && editor.canSave },
+            returnBindings: .init(primary: .command),
             updates: Publishers.MergeMany([ViewObservation.changes(editor.$draft), ViewObservation.changes(editor.$saving),
-                                            permission.updates]).eraseToAnyPublisher()
+                                            permission.updates]).eraseToAnyPublisher(),
+            actionSnapshot: { .init(primary: .init(id: "contact-save", title: "保存联系人", icon: "checkmark",
+                                                  enabled: permission.available && editor.canSave, perform: submit)) }
         )
         let settings = LauncherSettingsPage(
             id: settingsID, title: "联系人", symbol: "person.crop.circle", subtitle: "搜索和管理系统通讯录。",

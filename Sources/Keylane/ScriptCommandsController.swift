@@ -38,8 +38,10 @@ final class ScriptCommandsController: ObservableObject {
     @Published private(set) var error = ""
     @Published var arguments = ""
     @Published var argumentValues: [String] = []
+    @Published var runArgumentPickerID: String?
     @Published private(set) var rootArgumentScript: ScriptCommand?
     @Published var rootArgumentValues: [String] = []
+    @Published var rootArgumentPickerID: String?
     @Published private(set) var rootArgumentError = ""
     private(set) var rootArgumentSession: UUID?
     @Published private(set) var liveOutput = ""
@@ -360,6 +362,7 @@ final class ScriptCommandsController: ObservableObject {
     @discardableResult
     func beginRootArguments(_ script: ScriptCommand) -> Bool {
         guard !running, isAvailable(script), let fields = script.metadata?.arguments, !fields.isEmpty else { return false }
+        rootArgumentPickerID = nil
         rootArgumentValues = Array(repeating: "", count: fields.count)
         rootArgumentError = ""
         rootArgumentSession = UUID()
@@ -367,8 +370,23 @@ final class ScriptCommandsController: ObservableObject {
         return true
     }
 
+    @discardableResult
+    func dismissRootArgumentPicker() -> Bool {
+        guard rootArgumentPickerID != nil else { return false }
+        rootArgumentPickerID = nil
+        return true
+    }
+
+    @discardableResult
+    func dismissRunArgumentPicker() -> Bool {
+        guard runArgumentPickerID != nil else { return false }
+        runArgumentPickerID = nil
+        return true
+    }
+
     func cancelRootArguments() {
         guard rootArgumentScript != nil else { return }
+        rootArgumentPickerID = nil
         rootArgumentSession = nil
         rootArgumentScript = nil
         rootArgumentValues = []
@@ -436,6 +454,7 @@ final class ScriptCommandsController: ObservableObject {
 
     func select(_ script: ScriptCommand) {
         guard !running else { return }
+        runArgumentPickerID = nil
         selected = script
         arguments = ""
         argumentValues = Array(repeating: "", count: script.metadata?.arguments.count ?? 0)
@@ -503,6 +522,7 @@ final class ScriptCommandsController: ObservableObject {
 
     func stop() {
         cancelRootArguments()
+        dismissRunArgumentPicker()
         serviceRunning = false
         launcherVisible = false
         stopDiscovery()

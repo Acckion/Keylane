@@ -8,7 +8,9 @@ final class DownloadsController: ObservableObject {
     @Published var query = "" { didSet { reconcileSelection() } }
     @Published private(set) var operationError = ""
     @Published private(set) var scanError = ""
-    var error: String { [operationError, scanError].filter { !$0.isEmpty }.joined(separator: "\n") }
+    @Published private(set) var scanWarning = ""
+    @Published private(set) var scanning = false
+    var error: String { [operationError, scanError, scanWarning].filter { !$0.isEmpty }.joined(separator: "\n") }
     @Published private(set) var folder: ScreenshotScope?
     @Published var autoShelf: Bool { didSet { defaults.set(autoShelf, forKey: "downloads.autoShelf"); tracker.reset(); refresh() } }
     private let defaults: UserDefaults
@@ -72,6 +74,8 @@ final class DownloadsController: ObservableObject {
     }
     private func configure() {
         revision += 1; task?.cancel(); task = nil; needsRefresh = false
+        scanning = false
+        scanError = ""; scanWarning = ""
         retry?.cancel(); retry = nil; watcher.stop(); tracker.reset()
         if let access { access.stopAccessingSecurityScopedResource(); self.access = nil }
         files = []; selectedID = nil
@@ -85,6 +89,7 @@ final class DownloadsController: ObservableObject {
         guard task == nil else { needsRefresh = true; return }
         retry?.cancel(); retry = nil
         let ticket = revision
+        scanning = true
         task = Task { @MainActor [weak self] in
             let outcome = await Task.detached(priority: .utility) { () -> Result<[IncomingFile], Error> in
                 let access = url.startAccessingSecurityScopedResource()
@@ -93,13 +98,15 @@ final class DownloadsController: ObservableObject {
             }.value
             guard let self, !Task.isCancelled, self.revision == ticket, self.enabled else { return }
             self.task = nil
+            self.scanning = false
+            self.scanWarning = ""
             switch outcome {
             case .success(let snapshot):
                 self.scanError = ""
                 // Directories are browsable but their recursive contents may still be downloading.
                 let ready = self.autoShelf ? self.tracker.update(snapshot.filter { !$0.directory }, settle: Self.settleTime) : []
                 if !ready.isEmpty {
-                    if self.addAutomaticallyToShelf?(ready.map(\.url)) != true { self.scanError = "自动加入失败，请先启用暂存架。文件仍保留在下载目录。" }
+                    if self.addAutomaticallyToShelf?(ready.map(\.url)) != true { self.scanWarning = "自动加入失败，请先启用暂存架。文件仍保留在下载目录。" }
                 }
                 self.files = snapshot; self.reconcileSelection()
                 if let delay = self.tracker.nextRescanDelay(settleFor: { _ in Self.settleTime }) {
