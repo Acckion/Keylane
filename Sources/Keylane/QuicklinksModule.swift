@@ -105,32 +105,11 @@ enum QuicklinksModule {
             move: { [weak model] delta in
                 if let model { controller.move(delta, aliases: model.aliases) }
             },
-            submit: { [weak model] in
-                guard let model else { return }
-                if controller.links.isEmpty, controller.storageError == nil { create(); return }
-                if let link = controller.selected(in: controller.rows(aliases: model.aliases)) { open(link, model: model) }
-            },
             actionSelectionID: { [weak model] in
                 model.flatMap { controller.selected(in: controller.rows(aliases: $0.aliases))?.id }
             },
             actionContextTitle: { [weak model] in
                 model.flatMap { controller.selected(in: controller.rows(aliases: $0.aliases))?.title }
-            },
-            primaryTitle: { controller.links.isEmpty ? "创建快捷链接" : "打开链接" },
-            primaryEnabled: { [weak model] in
-                guard let model, controller.storageError == nil else { return false }
-                if controller.links.isEmpty { return !model.disabledCommands.contains(Command.create.rawValue) }
-                guard let link = controller.selected(in: controller.rows(aliases: model.aliases)) else { return false }
-                return !model.disabledCommands.contains(link.id)
-            },
-            actions: { [weak model] in
-                guard let model else { return [] }
-                let selection = controller.selected(in: controller.rows(aliases: model.aliases))
-                return (selection.map { actions(for: $0, model: model, edit: startEdit) } ?? []) + [
-                    .init(id: "quicklink-create", title: "创建快捷链接", icon: "plus", shortcut: .init("n", modifiers: .command),
-                          enabled: controller.storageError == nil && !model.disabledCommands.contains(Command.create.rawValue),
-                          perform: create)
-                ]
             },
             updates: Publishers.MergeMany([
                 ViewObservation.changes(controller.$links), ViewObservation.changes(controller.$selectedID),
@@ -143,7 +122,28 @@ enum QuicklinksModule {
             typeFilter: { [weak model] open in
                 AnyView(QuicklinkTagFilter(controller: controller, open: open, navigation: model?.navigation ?? "arrows"))
             },
-            actionShortcutsEnabled: true
+            actionShortcutsEnabled: true,
+            actionSnapshot: { [weak model] in
+                let selection = model.flatMap { controller.selected(in: controller.rows(aliases: $0.aliases)) }
+                let enabled: Bool
+                if let model, controller.storageError == nil {
+                    enabled = controller.links.isEmpty ? !model.disabledCommands.contains(Command.create.rawValue)
+                        : selection.map { !model.disabledCommands.contains($0.id) } ?? false
+                } else { enabled = false }
+                let primary = LauncherAction(id: "quicklink-primary", title: controller.links.isEmpty ? "创建快捷链接" : "打开链接",
+                                             icon: "link", enabled: enabled) { [weak model] in
+                    guard let model else { return }
+                    if controller.links.isEmpty, controller.storageError == nil { create(); return }
+                    if let link = controller.selected(in: controller.rows(aliases: model.aliases)) { open(link, model: model) }
+                }
+                guard let model else { return .init(primary: primary, showsEmptyMenu: true) }
+                let items = (selection.map { actions(for: $0, model: model, edit: startEdit) } ?? []) + [
+                    .init(id: "quicklink-create", title: "创建快捷链接", icon: "plus", shortcut: .init("n", modifiers: .command),
+                          enabled: controller.storageError == nil && !model.disabledCommands.contains(Command.create.rawValue),
+                          perform: create)
+                ]
+                return .init(primary: primary, items: items, showsEmptyMenu: true)
+            }
         )
 
         let save: () -> Void = { [weak model] in

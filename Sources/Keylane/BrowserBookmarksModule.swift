@@ -17,20 +17,8 @@ enum BrowserBookmarksModule {
         let page = LauncherPage(id: pageID, placeholder: "搜索标题、网址或文件夹…", badge: ("浏览器书签", "bookmark"),
             contentPlacement: .underChrome, content: { AnyView(BrowserBookmarksView(controller: controller)) },
             queryChanged: { controller.query = $0 }, leave: controller.close,
-            move: controller.move, submit: { controller.open() },
+            move: controller.move,
             actionSelectionID: { controller.selected?.id }, actionContextTitle: { controller.selected?.title },
-            primaryTitle: { controller.selected.map { "在 \($0.browser.rawValue) 中打开" } ?? "打开书签" },
-            primaryEnabled: { controller.selected != nil },
-            actions: {
-                var actions: [LauncherAction] = []
-                if let bookmark = controller.selected {
-                    actions.append(.init(id: "bookmark-open", title: "在 \(bookmark.browser.rawValue) 中打开",
-                                         icon: "arrow.up.forward.app", perform: { controller.open(expectedID: bookmark.id) }))
-                    actions.append(.init(id: "bookmark-copy-url", title: "复制网址", icon: "doc.on.doc",
-                                         shortcut: .init("c", modifiers: .command), perform: { controller.copy(expectedID: bookmark.id) }))
-                }
-                return actions + [refresh]
-            },
             updates: ViewObservation.changes(controller.$selection),
             enter: { controller.query = $0; controller.refresh(); return nil }, resume: controller.refresh,
             typeFilterWidth: 120,
@@ -40,7 +28,18 @@ enum BrowserBookmarksModule {
                         .init(id: $0.rawValue, title: $0.rawValue, symbol: "globe")
                     }, open: open, navigation: model?.navigation ?? "arrows", width: 120, searchPlaceholder: "搜索浏览器…",
                     emptyTitle: "没有匹配的浏览器", shortcut: "p"))
-            }, badgeActions: { [refresh] }, actionShortcutsEnabled: true)
+            }, badgeActions: { [refresh] }, actionShortcutsEnabled: true,
+            actionSnapshot: {
+                if let bookmark = controller.selected {
+                    let open = LauncherAction(id: "bookmark-open", title: "在 \(bookmark.browser.rawValue) 中打开",
+                        icon: "arrow.up.forward.app", perform: { controller.open(expectedID: bookmark.id) })
+                    let copy = LauncherAction(id: "bookmark-copy-url", title: "复制网址", icon: "doc.on.doc",
+                        shortcut: .init("c", modifiers: .command), perform: { controller.copy(expectedID: bookmark.id) })
+                    return .init(primary: open, items: [open, copy, refresh], showsEmptyMenu: true)
+                }
+                return .init(primary: .init(id: "bookmark-open", title: "打开书签", icon: "arrow.up.forward.app", enabled: false),
+                             items: [refresh], showsEmptyMenu: true)
+            })
         return .init(id: .init(rawValue: id), title: "浏览器书签", symbol: "bookmark", commands: [command], pages: [page],
                      services: [.init(start: {}, stop: controller.close)])
     }
@@ -117,24 +116,40 @@ private final class BrowserBookmarksController: ObservableObject {
     }
 }
 
-private struct BrowserBookmarksView: View {
-    @ObservedObject var controller: BrowserBookmarksController
+struct BrowserBookmarkPresentation {
+    enum State: Equatable { case loading, failure, empty, results }
+    let state: State
+    let notices: [String]
 
-    private var notices: [String] {
-        BookmarkBrowser.allCases.compactMap { browser in
-            if !controller.browserFilter.isEmpty, controller.browserFilter != browser.rawValue { return nil }
-            switch controller.issues[browser] {
+    init(loading: Bool, resultCount: Int, issues: [BookmarkBrowser: BrowserBookmarkCatalog.Issue], filter: String) {
+        notices = BookmarkBrowser.allCases.compactMap { browser in
+            if !filter.isEmpty, filter != browser.rawValue { return nil }
+            switch issues[browser] {
             case .permission where browser == .safari:
                 return "无法读取 Safari。请在系统设置 → 隐私与安全性 → 完全磁盘访问权限中允许 Keylane，再刷新书签。"
-            case .permission:
-                return "没有权限读取 \(browser.rawValue) 的书签。"
-            case .unreadable:
-                return "\(browser.rawValue) 的部分书签无法读取，可稍后刷新。"
-            case .encrypted:
-                return "\(browser.rawValue) 的一部分书签仅存于浏览器加密库，Keylane 无法读取。"
+            case .permission: return "没有权限读取 \(browser.rawValue) 的书签。"
+            case .unreadable: return "\(browser.rawValue) 的书签无法读取，可稍后刷新。"
+            case .encrypted: return "\(browser.rawValue) 的一部分书签仅存于浏览器加密库，Keylane 无法读取。"
             case nil: return nil
             }
         }
+        if resultCount > 0 { state = .results }
+        else if loading { state = .loading }
+        else if !notices.isEmpty { state = .failure }
+        else { state = .empty }
+    }
+}
+
+private struct BrowserBookmarksView: View {
+    @ObservedObject var controller: BrowserBookmarksController
+
+    private var presentation: BrowserBookmarkPresentation {
+        .init(loading: controller.loading, resultCount: controller.results.count,
+              issues: controller.issues, filter: controller.browserFilter)
+    }
+
+    private var notices: [String] {
+        presentation.notices
     }
 
     var body: some View {
@@ -180,9 +195,10 @@ private struct BrowserBookmarksView: View {
                 }.id(row.id)
             }
         } emptyState: {
-            ResultContentStatus(kind: controller.loading ? .loading : .empty,
-                title: controller.loading ? "正在读取书签…" : "没有匹配的书签",
-                message: notices.isEmpty ? nil : notices.joined(separator: "\n"))
+            ResultContentStatus(kind: presentation.state == .loading ? .loading : presentation.state == .failure ? .failure : .empty,
+                title: presentation.state == .loading ? "正在读取书签…" : presentation.state == .failure ? "无法完整读取书签" : "没有匹配的书签",
+                message: presentation.state == .loading || notices.isEmpty ? nil : notices.joined(separator: "\n"),
+                action: presentation.state == .failure ? .init(title: "刷新书签", perform: controller.refresh) : nil)
         }
     }
 }

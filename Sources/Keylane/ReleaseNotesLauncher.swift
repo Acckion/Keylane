@@ -40,19 +40,30 @@ final class ReleaseNotesLauncher: ObservableObject {
                          queryChanged: {
                              if self.query != $0 { self.query = $0; self.selectedTag = nil }
                          },
-                         move: move, submit: { if let release = self.selected { self.show(release) } },
-                         actionSelectionID: { self.selected?.tag }, primaryTitle: { "查看详情" }, primaryEnabled: { self.selected != nil },
-                         actions: {
-                             guard let release = self.selected else { return [] }
-                             return [.init(id: "show-release-details", title: "查看详情", icon: "doc.text",
-                                           perform: { self.show(release) })] + self.actions(for: release)
-                         }, updates: changes),
+                         move: move, actionSelectionID: { self.selected?.tag }, updates: changes,
+                         actionSnapshot: {
+                             let primary = LauncherAction(id: "release-list-primary", title: "查看详情", icon: "doc.text",
+                                                          enabled: self.selected != nil) {
+                                 if let release = self.selected { self.show(release) }
+                             }
+                             let items = self.selected.map { release in
+                                 [LauncherAction(id: "show-release-details", title: "查看详情", icon: "doc.text",
+                                                 perform: { self.show(release) })] + self.actions(for: release)
+                             } ?? []
+                             return .init(primary: primary, items: items, showsEmptyMenu: true)
+                         }),
             LauncherPage(id: Self.detailID, placeholder: "", badge: ("更新日志", "doc.text"),
                          contentPlacement: .readingDetail, content: { AnyView(self.detailView) },
                          leave: { self.detail = nil }, keepsStateWhenHidden: true, parent: Self.listID,
-                         submit: { if let release = self.detail { self.open(release) } },
-                         returnBindings: .init(primary: .plain), actionSelectionID: { self.detail?.tag }, primaryTitle: { "在浏览器中打开" }, primaryEnabled: { self.detail != nil },
-                         actions: { self.actions(for: self.detail) }, badgeTitle: { self.detail?.tag ?? "更新日志" })
+                         returnBindings: .init(primary: .plain), actionSelectionID: { self.detail?.tag },
+                         badgeTitle: { self.detail?.tag ?? "更新日志" },
+                         actionSnapshot: {
+                             let primary = LauncherAction(id: "release-detail-primary", title: "在浏览器中打开", icon: "globe",
+                                                          enabled: self.detail != nil) {
+                                 if let release = self.detail { self.open(release) }
+                             }
+                             return .init(primary: primary, items: self.actions(for: self.detail), showsEmptyMenu: true)
+                         })
         ]
     }
 

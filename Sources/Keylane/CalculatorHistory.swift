@@ -70,11 +70,15 @@ final class CalculatorHistory: ObservableObject {
     func page(id: PageID) -> LauncherPage {
         LauncherPage(id: id, placeholder: "搜索计算历史…", badge: ("计算器历史", "clock.arrow.circlepath"),
                      contentPlacement: .underChrome, content: { AnyView(CalculatorHistoryView(history: self)) },
-                     queryChanged: filter, move: move, submit: {
-            if let record = self.visible.first(where: { $0.id == self.selection }) { self.copy(record) }
-        }, primaryTitle: { "复制结果" }, primaryEnabled: { self.selection != nil },
+                     queryChanged: filter, move: move,
                      updates: objectWillChange.map { _ in () }.eraseToAnyPublisher(),
-                     enter: { _ in self.load(); self.filter(""); return nil })
+                     enter: { _ in self.load(); self.filter(""); return nil },
+                     actionSnapshot: {
+                         .init(primary: .init(id: "calculator-history-primary", title: "复制结果", icon: "doc.on.doc",
+                                              enabled: self.selection != nil) {
+                             if let record = self.visible.first(where: { $0.id == self.selection }) { self.copy(record) }
+                         }, showsEmptyMenu: true)
+                     })
     }
 
     private struct CalculatorHistoryView: View {

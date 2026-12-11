@@ -75,20 +75,20 @@ enum SnippetsModule {
             content: { AnyView(SnippetsList(controller: snippets, create: create)) },
             queryChanged: { snippets.query = $0 },
             move: snippets.move,
-            submit: { if snippets.entries.isEmpty { create() } else { useSelected() } },
             returnBindings: .init(alternates: [.command: .init(actionID: {
                 snippets.options.primary == .paste ? "snippet-copy" : "snippet-paste"
             })]),
             actionSelectionID: { snippets.selected?.id },
-            primaryTitle: {
-                if snippets.entries.isEmpty { return "创建文字片段" }
-                if snippets.options.primary == .paste, let name = (NSApp.delegate as? Delegate)?.pasteTargetName {
-                    return "粘贴到 \(name)"
-                }
-                return "复制片段"
+            updates: Publishers.MergeMany(ViewObservation.changes(snippets.$selectedID),
+                                          ViewObservation.changes(snippets.$entries),
+                                          ViewObservation.changes(snippets.$query),
+                                          ViewObservation.changes(snippets.$options)).eraseToAnyPublisher(),
+            enter: { _ in snippets.tag = ""; snippets.query = ""; return "" },
+            typeFilterWidth: 124,
+            typeFilter: { open in
+                AnyView(SnippetTagFilter(controller: snippets, open: open))
             },
-            primaryEnabled: { snippets.entries.isEmpty || snippets.selected != nil },
-            actions: { [weak model] in
+            actionSnapshot: { [weak model] in
                 var actions = [LauncherAction(id: "snippet-create", title: "创建片段", icon: "plus",
                                               perform: create)]
                 if let selected = snippets.selected {
@@ -120,16 +120,16 @@ enum SnippetsModule {
                         })
                     }
                 }
-                return actions
-            },
-            updates: Publishers.MergeMany(ViewObservation.changes(snippets.$selectedID),
-                                          ViewObservation.changes(snippets.$entries),
-                                          ViewObservation.changes(snippets.$query),
-                                          ViewObservation.changes(snippets.$options)).eraseToAnyPublisher(),
-            enter: { _ in snippets.tag = ""; snippets.query = ""; return "" },
-            typeFilterWidth: 124,
-            typeFilter: { open in
-                AnyView(SnippetTagFilter(controller: snippets, open: open))
+                let title: String
+                if snippets.entries.isEmpty { title = "创建文字片段" }
+                else if snippets.options.primary == .paste, let name = (NSApp.delegate as? Delegate)?.pasteTargetName {
+                    title = "粘贴到 \(name)"
+                } else { title = "复制片段" }
+                let primary = LauncherAction(id: "snippet-primary", title: title, icon: "doc.on.doc",
+                                             enabled: snippets.entries.isEmpty || snippets.selected != nil) {
+                    if snippets.entries.isEmpty { create() } else { useSelected() }
+                }
+                return .init(primary: primary, items: actions, showsEmptyMenu: true)
             }
         )
         let editor = LauncherPage(

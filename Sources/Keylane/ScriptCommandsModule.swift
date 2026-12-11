@@ -95,16 +95,17 @@ enum ScriptCommandsModule {
                          let count = results(model).count
                          controller.searchSelection = NavigationBounds.move(selectedIndex(model, count: count), by: delta, count: count)
                      },
-                     submit: { [weak model] in
-                         guard let model else { return }
-                         let entries = results(model)
-                         if !entries.isEmpty { model.perform(entries[selectedIndex(model, count: entries.count)]) }
-                     },
-                     primaryTitle: { "打开脚本" },
                      enter: { _ in
                          controller.searchSelection = 0
                          controller.refresh()
                          return ""
+                     },
+                     actionSnapshot: { [weak model] in
+                         .init(primary: .init(id: "script-search-open", title: "打开脚本", icon: "terminal") {
+                             guard let model else { return }
+                             let entries = results(model)
+                             if !entries.isEmpty { model.perform(entries[selectedIndex(model, count: entries.count)]) }
+                         }, showsEmptyMenu: true)
                      })
     }
 
@@ -319,8 +320,11 @@ enum ScriptCommandsModule {
                     return AnyView(Image(systemName: symbol))
                 }))
             },
-            submit: { [weak model] in if let model { editor.save(model: model) } },
-            primaryTitle: { "保存别名" }
+            actionSnapshot: { [weak model] in
+                .init(primary: .init(id: "script-alias-save", title: "保存别名", icon: "checkmark") {
+                    if let model { editor.save(model: model) }
+                })
+            }
         )
         return .init(id: .init(rawValue: "keylane.script-commands"), commands: [
             .init(declaration: .init(id: .init(rawValue: "manage-script-commands"), title: "管理脚本命令",

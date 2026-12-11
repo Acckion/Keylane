@@ -552,12 +552,9 @@ final class ExtensionStoreController: ObservableObject {
             back: { [weak model] in
                 model?.pageID = .root
             },
-            move: { self.move($0) }, submit: { self.submit() },
+            move: { self.move($0) },
             returnBindings: .init(primary: .plain),
             actionSelectionID: { self.selection }, actionContextTitle: { self.selection.map(self.title) },
-            primaryTitle: { self.detail.flatMap { self.primaryAction($0)?.title } ?? "查看详情" },
-            primaryEnabled: { self.detail.map { self.primaryAction($0)?.enabled == true } ?? (self.selection != nil) },
-            actions: { self.actions() },
             updates: objectWillChange.eraseToAnyPublisher(),
             enter: { _ in
                 if self.detail != nil {
@@ -575,17 +572,18 @@ final class ExtensionStoreController: ObservableObject {
                     selection: Binding(get: { self.category }, set: { self.setCategory($0) }),
                     options: Self.categories, open: open, navigation: model?.navigation ?? "arrows",
                     width: width, searchPlaceholder: "搜索分类…", emptyTitle: "没有匹配的分类", maximumVisibleRows: 6))
-            }, actionShortcutsEnabled: true, actionMenuRowLimit: 5
+            }, actionShortcutsEnabled: true, actionMenuRowLimit: 5,
+            actionSnapshot: { self.pageActionSnapshot(detailOnly: false) }
         )
         let overview = LauncherPage(id: Self.detailID, placeholder: "", badge: ("扩展", "puzzlepiece.extension"),
             contentPlacement: .underChrome, content: { AnyView(ExtensionStoreView(store: self, showsDetail: true)) },
             leave: { [weak model] in
                 if model?.pageID != Self.pageID && model?.pageID != Self.detailID { self.closeDetail() }
-            }, keepsStateWhenHidden: true, parent: Self.pageID, submit: { self.submit() }, returnBindings: .init(primary: .plain),
-            actionSelectionID: { self.detail }, actionContextTitle: { self.detail.map(self.title) }, primaryTitle: { self.detail.flatMap { self.primaryAction($0)?.title } ?? "" },
-            primaryEnabled: { self.detail.flatMap { self.primaryAction($0)?.enabled } == true }, actions: { self.actions() },
+            }, keepsStateWhenHidden: true, parent: Self.pageID, returnBindings: .init(primary: .plain),
+            actionSelectionID: { self.detail }, actionContextTitle: { self.detail.map(self.title) },
             updates: objectWillChange.eraseToAnyPublisher(), headerInput: .backOnly,
-            badgeTitle: { self.detail.map(self.title) ?? "扩展" }, badgeArtwork: { self.detailIcon }, actionShortcutsEnabled: true, actionMenuRowLimit: 5)
+            badgeTitle: { self.detail.map(self.title) ?? "扩展" }, badgeArtwork: { self.detailIcon }, actionShortcutsEnabled: true, actionMenuRowLimit: 5,
+            actionSnapshot: { self.pageActionSnapshot(detailOnly: true) })
         return [directory, overview]
     }
 
@@ -786,20 +784,6 @@ final class ExtensionStoreController: ObservableObject {
         closeDetail()
     }
 
-    private func primaryAction(_ slug: String) -> LauncherAction? {
-        return primaryAction(slug, among: installationActions(slug))
-    }
-
-    private func primaryAction(_ slug: String, among actions: [LauncherAction]) -> LauncherAction? {
-        actions.first { $0.id.hasPrefix("store-run-") && $0.enabled } ?? actions.first { $0.id == "store-install" || $0.id == "store-settings" || $0.id == "store-reconcile" }
-            ?? LauncherAction(id: "source", title: "在浏览器中打开", icon: "globe", enabled: sourceURL(slug) != nil) { self.openSource(slug) }
-    }
-
-    private func submit() {
-        if let detail { _ = primaryAction(detail)?.invoke() }
-        else if let selection { showDetails(selection) }
-    }
-
     private func sourceURL(_ slug: String) -> URL? {
         guard let info = metadata[slug], let owner = info.owner ?? info.author,
               !owner.isEmpty, owner.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) ||
@@ -807,32 +791,31 @@ final class ExtensionStoreController: ObservableObject {
         return URL(string: "https://www.raycast.com")!.appendingPathComponent(owner).appendingPathComponent(slug)
     }
 
-    private func openSource(_ slug: String) {
-        if let url = sourceURL(slug) { NSWorkspace.shared.open(url) }
-    }
-
-    private func actions() -> [LauncherAction] {
-        var actions: [LauncherAction] = []
-        if let slug = detail ?? selection {
-            if detail == nil {
-                actions.append(.init(id: "details", title: "查看详情", icon: "sidebar.left", shortcut: .init(.return, modifiers: []),
-                                     perform: { self.showDetails(slug) }))
-            }
-            var operations = installationActions(slug)
-            if detail != nil, let primary = primaryAction(slug, among: operations), let index = operations.firstIndex(where: { $0.id == primary.id }) {
-                var first = operations.remove(at: index)
-                first.shortcut = .init(.return, modifiers: [])
-                if first.id.hasPrefix("store-run-") { first.artwork = detailIcon }
-                operations.insert(first, at: 0)
-            }
-            if detail == nil {
-                let artwork = rowIcons.object(forKey: (revision(slug) + "/" + slug) as NSString)
-                operations = ExtensionStoreMenu.directoryOperations(operations, installed: isInstalled(slug), artwork: artwork)
-            }
-            actions += operations
-            actions += ExtensionStoreMenu.webActions(source: source(slug), storeURL: sourceURL(slug))
+    private func pageActionSnapshot(detailOnly: Bool) -> LauncherPage.ActionSnapshot {
+        let empty = LauncherAction(id: "store-no-selection", title: detailOnly ? "" : "查看详情",
+                                   icon: "sidebar.left", enabled: false)
+        guard let slug = detail ?? selection else { return .init(primary: empty, showsEmptyMenu: true) }
+        let web = ExtensionStoreMenu.webActions(source: source(slug), storeURL: sourceURL(slug))
+        var operations = installationActions(slug)
+        if detail == nil {
+            let action = LauncherAction(id: "details", title: "查看详情", icon: "sidebar.left",
+                                        shortcut: .init(.return, modifiers: []), perform: { self.showDetails(slug) })
+            let artwork = rowIcons.object(forKey: (revision(slug) + "/" + slug) as NSString)
+            operations = ExtensionStoreMenu.directoryOperations(operations, installed: isInstalled(slug), artwork: artwork)
+            return .init(primary: detailOnly ? empty : action, items: [action] + operations + web, showsEmptyMenu: true)
         }
-        return actions
+
+        let primaryIndex =
+            operations.firstIndex { $0.id.hasPrefix("store-run-") && $0.enabled }
+            ?? operations.firstIndex { $0.id == "store-install" || $0.id == "store-settings" || $0.id == "store-reconcile" }
+        if let primaryIndex {
+            var first = operations.remove(at: primaryIndex)
+            first.shortcut = .init(.return, modifiers: [])
+            if first.id.hasPrefix("store-run-") { first.artwork = detailIcon }
+            return .init(primary: first, items: [first] + operations + web, showsEmptyMenu: true)
+        }
+        // Preserve the browser action's menu shortcut and disabled state.
+        return .init(primary: web.first { $0.id == "source" } ?? empty, items: operations + web, showsEmptyMenu: true)
     }
 
     func refreshDirectory() {

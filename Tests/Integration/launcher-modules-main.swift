@@ -1190,12 +1190,30 @@ let snapshotPage = LauncherPage(id: PageID(rawValue: "Snapshot"), placeholder: "
     return .init(primary: primary, items: [.init(id: "save", title: "Stale title", icon: "xmark")])
 })
 precondition(snapshotPage.actionSnapshot?().primary.enabled == false)
-precondition(snapshotPage.resolvedActions.first?.title == "Save")
-precondition(snapshotPage.resolvedActions.first?.invoke() == false && actionRuns == 0)
+precondition(snapshotPage.resolveActionSnapshot()?.menuActions.first?.title == "Save")
+precondition(snapshotPage.resolveActionSnapshot()?.menuActions.first?.invoke() == false && actionRuns == 0)
 actionReady = true
 precondition(snapshotPage.actionSnapshot?().primary.invoke() == true)
-precondition(snapshotPage.resolvedActions.first?.invoke() == true && actionRuns == 2)
+precondition(snapshotPage.resolveActionSnapshot()?.menuActions.first?.invoke() == true && actionRuns == 2)
 print("PASS shared action snapshot, disabled invocation, live state and primary/menu identity")
+
+// An old list may still show its empty action menu, but a submit-only form must not.
+let listPrimary = LauncherAction(id: "list-no-selection", title: "Open", icon: "arrow.right", enabled: false)
+let emptyListActions = LauncherPage.ActionSnapshot(primary: listPrimary, showsEmptyMenu: true)
+let singleSubmit = LauncherPage.ActionSnapshot(primary: listPrimary)
+precondition(emptyListActions.showsMenu && emptyListActions.menuActions.isEmpty)
+precondition(!singleSubmit.showsMenu)
+var alternates = 0
+var alternateList = LauncherPage(id: .init(rawValue: "AlternateList"), placeholder: "",
+    returnBindings: .init(alternates: [.command: .init(actionID: { "secondary" })]))
+alternateList.actionSnapshot = {
+    .init(primary: listPrimary, items: [.init(id: "secondary", title: "Copy", icon: "doc.on.doc",
+        shortcut: .init(.return, modifiers: .command), perform: { alternates += 1 })], showsEmptyMenu: true)
+}
+precondition(alternateList.resolveActionSnapshot()?.primary.invoke() == false)
+precondition(alternateList.action(for: .command)?.invoke() == true && alternates == 1)
+print("PASS list empty menu parity and alternate Return independent of disabled primary")
+
 
 // Every caller obtains a fresh projection. The menu replaces an older item
 // with the same primary identity, while selection-specific actions take precedence.

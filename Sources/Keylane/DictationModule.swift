@@ -82,11 +82,14 @@ enum DictationModule {
                          content: { AnyView(DictationHistoryView(controller: controller)) }, queryChanged: { query in
                              controller.historyQuery = query; controller.selectedID = controller.matches.first?.id
                          }, move: controller.move,
-                         submit: { controller.use(controller.selected, copyOnly: false) },
-                         primaryTitle: { "粘贴听写" }, primaryEnabled: { controller.selected?.text.isEmpty == false && !controller.busy },
-                         actions: {
-                             guard let record = controller.selected else { return [] }
-                             return [
+                         updates: controller.updates, enter: { query in controller.historyQuery = query; controller.loadHistory(); return query },
+                         actionSnapshot: {
+                             let primary = LauncherAction(id: "dictation-primary", title: "粘贴听写", icon: "doc.on.clipboard",
+                                 enabled: controller.selected?.text.isEmpty == false && !controller.busy) {
+                                 controller.use(controller.selected, copyOnly: false)
+                             }
+                             guard let record = controller.selected else { return .init(primary: primary, showsEmptyMenu: true) }
+                             let items: [LauncherAction] = [
                                  .init(id: "dictation-copy", title: "复制听写", icon: "doc.on.doc", shortcut: .init("c", modifiers: .command),
                                        enabled: !record.text.isEmpty) { controller.use(record, copyOnly: true) },
                                  .init(id: "dictation-paste", title: "粘贴听写", icon: "doc.on.clipboard", enabled: !record.text.isEmpty) { controller.use(record, copyOnly: false) },
@@ -96,7 +99,9 @@ enum DictationModule {
                                  .init(id: "dictation-clear", title: "清空所有听写历史…", icon: "trash", group: 2, destructive: true) { controller.requestsClearHistory = true },
                                  .init(id: "dictation-settings", title: "听写设置…", icon: "gearshape", group: 3) { controller.openSettings() }
                              ]
-                         }, updates: controller.updates, enter: { query in controller.historyQuery = query; controller.loadHistory(); return query }),
+
+                             return .init(primary: primary, items: items, showsEmptyMenu: true)
+                         }),
             LauncherPage(id: stylePage, placeholder: "", badge: ("听写样式", "textformat"), contentPlacement: .form,
                          content: { AnyView(DictationStyleEditor(draft: draft)) },
                          returnBindings: .init(primary: .command),

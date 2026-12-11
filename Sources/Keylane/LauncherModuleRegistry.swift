@@ -112,6 +112,9 @@ struct LauncherPage {
         let primary: LauncherAction
         var items: [LauncherAction] = []
         var footerTitle: String?
+        // Legacy list pages kept the Actions affordance while the menu was empty.
+        var showsEmptyMenu = false
+        var showsMenu: Bool { showsEmptyMenu || !menuActions.isEmpty }
         var menuActions: [LauncherAction] {
             items.map { $0.id == primary.id ? primary : $0 }
         }
@@ -175,14 +178,10 @@ struct LauncherPage {
     /// Give an active confirmation or picker first refusal before applying the Escape preference.
     var dismissTransientUI: (() -> Bool)?
     var move: ((Int) -> Void)?
-    var submit: (() -> Void)?
     var returnBindings = ReturnBindings()
     var textInputOwnsPlainReturn: (() -> Bool)?
     var actionSelectionID: (() -> String?)?
     var actionContextTitle: (() -> String?)?
-    var primaryTitle: (() -> String)?
-    var primaryEnabled: (() -> Bool)?
-    var actions: (() -> [LauncherAction])?
     var updates: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher()
     enum HeaderInput {
         case searchField
@@ -238,11 +237,10 @@ struct LauncherPage {
         selectionActions?(selection) ?? actionSnapshot?()
     }
 
-    var resolvedActions: [LauncherAction] { actionSnapshot?().menuActions ?? actions?() ?? [] }
     func action(for key: ReturnKey, selection: Entry? = nil) -> LauncherAction? {
         guard let binding = returnBindings.alternates[key] else { return nil }
         let id = binding.actionID()
-        let items = resolveActionSnapshot(selection: selection)?.menuActions ?? actions?() ?? []
+        let items = resolveActionSnapshot(selection: selection)?.menuActions ?? []
         return items.first { $0.id == id }
     }
 }

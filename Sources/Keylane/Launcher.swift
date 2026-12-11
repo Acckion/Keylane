@@ -1231,7 +1231,7 @@ struct Launcher: View {
     private var shortcutActions: [LauncherAction] {
         let entryActions: [LauncherAction]
         if page?.actionShortcutsEnabled == true {
-            entryActions = pageActionSnapshot?.menuActions ?? page?.resolvedActions ?? []
+            entryActions = pageActionSnapshot?.menuActions ?? []
         } else if page == nil, !appMenu, submenuPath.isEmpty, argumentTarget == nil,
                   let entry = selectedEntry, entry.commandID.rawValue.hasPrefix("app:") {
             entryActions = model.applicationResultActions.shortcutActions(for: entry, model: model)
@@ -1302,7 +1302,7 @@ struct Launcher: View {
             ].filter { model.launcherModules?.isCommandModuleEnabled(CommandID(rawValue: $0.id)) != false }
         }
         if let snapshot = pageActionSnapshot { return snapshot.menuActions }
-        if let page, !showsFileResults { return page.resolvedActions }
+        if page != nil, !showsFileResults { return [] }
         guard let row = selectedEntry else { return [] }
         if row.isFallback {
             return [
@@ -1453,7 +1453,7 @@ struct Launcher: View {
 
     }
     private var hasFooterActions: Bool {
-        if let snapshot = pageActionSnapshot { return !snapshot.menuActions.isEmpty }
+        if let snapshot = pageActionSnapshot { return snapshot.showsMenu }
         return page?.contentPlacement != .form || !rootMenuItems(applicationMenu: false).isEmpty
     }
 
@@ -1509,14 +1509,13 @@ struct Launcher: View {
             guard let row = selectedEntry else { return false }
             return actionable(row)
         }
-        return page?.primaryEnabled?() != false
+        return true
     }
 
     private func primaryTitle(for presentedRow: Entry?) -> String {
         if let target = argumentTarget { return target.singleValueLabel == nil ? "启动新实例" : "运行" }
         if rootScriptArguments != nil { return "运行脚本" }
         if let snapshot = pageActionSnapshot { return snapshot.footerTitle ?? snapshot.primary.title }
-        if let title = page?.primaryTitle?() { return title }
         if let row = presentedRow {
             if row.isFallback { return "运行备选命令" }
             if let title = model.launcherModules?.primaryTitle(for: row) { return title }
@@ -1627,7 +1626,6 @@ struct Launcher: View {
             return
         }
         if let action = snapshot?.primary { action.invoke(); return }
-        if let submit = page?.submit { submit(); return }
         if model.pageID != .root && !showsFileResults { goBack(); return }
         if let row = selectedEntry { performRootEntry(row) }
     }

@@ -21,9 +21,12 @@ enum AppleNotesModule {
             id: searchPage, placeholder: "搜索 Apple 备忘录…", badge: ("Apple 备忘录", symbol),
             contentPlacement: .underChrome, content: { AnyView(AppleNotesList(controller: notes)) },
             queryChanged: notes.search, leave: notes.clearSearch, move: notes.move,
-            submit: notes.openSelected, actionSelectionID: { notes.selectedID }, primaryTitle: { "打开备忘录" },
-            primaryEnabled: { notes.selectedID != nil && !notes.saving },
-            actions: { [weak model] in
+            actionSelectionID: { notes.selectedID },
+            updates: notes.updates,
+            enter: { query in notes.search(query); return "" },
+            loading: notes.$searching.combineLatest(notes.$saving)
+                .map { searching, saving in searching || saving }.removeDuplicates().eraseToAnyPublisher(),
+            actionSnapshot: { [weak model] in
                 var actions: [LauncherAction] = [.init(id: "create-apple-note", title: "新建 Apple 备忘录", icon: "plus") { create(.menu) }]
                 if notes.selectedID != nil {
                     actions.insert(.init(id: "open-apple-note", title: "在独立窗口打开", icon: "macwindow", shortcut: .init(.return, modifiers: []),
@@ -36,12 +39,10 @@ enum AppleNotesModule {
                         _ = model?.runCommand(AppleNotesAIActions.attachID, origin: .menu, aiSource: source)
                     })
                 }
-                return actions
-            },
-            updates: notes.updates,
-            enter: { query in notes.search(query); return "" },
-            loading: notes.$searching.combineLatest(notes.$saving)
-                .map { searching, saving in searching || saving }.removeDuplicates().eraseToAnyPublisher()
+                return .init(primary: .init(id: "apple-note-primary", title: "打开备忘录", icon: "macwindow",
+                                            enabled: notes.selectedID != nil && !notes.saving, perform: notes.openSelected),
+                             items: actions, showsEmptyMenu: true)
+            }
         )
         let editor = LauncherPage(
             id: createPage, placeholder: "", badge: ("新建 Apple 备忘录", symbol),

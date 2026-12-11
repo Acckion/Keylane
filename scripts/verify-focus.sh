@@ -18,9 +18,12 @@ trap task_cleanup EXIT
 # The component fixture uses a prohibited AppKit instance and synthetic data.
 # Require explicit opt-in; never downgrade the signing/permission fixtures.
 task_linker_flags=()
-if [[ "${KEYLANE_FEEDBACK_ONLY:-0}" == 1 && "${KEYLANE_FOCUS_COMPONENTS_ONLY:-0}" != 1 ]]; then
-    echo 'Extension feedback validation runs only in the offscreen component fixture.' >&2
-    exit 2
+if [[ "${KEYLANE_FEEDBACK_ONLY:-0}" == 1 || "${KEYLANE_BOOKMARK_STATUS_ONLY:-0}" == 1 ]]; then
+    [[ "${KEYLANE_FOCUS_COMPONENTS_ONLY:-0}" == 1 &&
+       "${KEYLANE_FEEDBACK_ONLY:-0}:${KEYLANE_BOOKMARK_STATUS_ONLY:-0}" != 1:1 ]] || {
+        echo 'Select one targeted fixture and run it in offscreen component mode.' >&2
+        exit 2
+    }
 fi
 if [[ "${KEYLANE_FOCUS_COMPONENTS_ONLY:-0}" == 1 ]]; then
     [[ "${KEYLANE_FOCUS_UI_ONLY:-0}" == 1 && "${KEYLANE_FOCUS_UI_BACKGROUND:-0}" == 1 &&
@@ -36,7 +39,8 @@ task_binary_directory="$(swift build --scratch-path "$task_build_directory" --sh
 python3 - "$task_directory/fixture.swift" <<'PYTHON'
 import pathlib, sys
 import os
-name = ('extension-feedback-main.swift' if os.environ.get('KEYLANE_FEEDBACK_ONLY') == '1' else
+name = ('browser-bookmark-status-main.swift' if os.environ.get('KEYLANE_BOOKMARK_STATUS_ONLY') == '1' else
+        'extension-feedback-main.swift' if os.environ.get('KEYLANE_FEEDBACK_ONLY') == '1' else
         'focus-picker-main.swift' if os.environ.get('KEYLANE_FOCUS_UI_ONLY') == '1' else
         'focus-safety-main.swift' if os.environ.get('KEYLANE_FOCUS_SAFETY_ONLY') == '1' else 'focus-main.swift')
 fixture = (pathlib.Path('Tests/Integration') / name).read_text()

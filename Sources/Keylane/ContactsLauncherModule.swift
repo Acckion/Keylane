@@ -36,15 +36,7 @@ enum ContactsLauncherModule {
                 AnyView(ContactsPage(controller: controller, permission: permission,
                                      showSettings: { model?.openSettings(page: settingsID) }))
             }, queryChanged: { controller.query = $0 }, leave: controller.stop, move: controller.move,
-            submit: { [weak model] in
-                guard let contact = controller.selected else { return }
-                openContact(contact, controller: controller, model: model)
-            }, actionSelectionID: { controller.selected?.id }, actionContextTitle: { controller.selected?.name }, primaryTitle: { "在通讯录中打开" },
-            primaryEnabled: { controller.selected != nil },
-            actions: { [weak model] in
-                guard let model else { return [] }
-                return contactActions(controller, editor: editor, permission: permission, model: model)
-            },
+            actionSelectionID: { controller.selected?.id }, actionContextTitle: { controller.selected?.name },
             updates: Publishers.MergeMany([ViewObservation.changes(selectedContact), permission.updates,
                                             ViewObservation.changes(editor.$saving)]).eraseToAnyPublisher(),
             enter: { query in
@@ -52,7 +44,15 @@ enum ContactsLauncherModule {
                 if permission.available { controller.start() }
                 return nil
             }, resume: { if permission.available { controller.start() } },
-            actionShortcutsEnabled: true, loading: controller.$loading.eraseToAnyPublisher()
+            actionShortcutsEnabled: true, loading: controller.$loading.eraseToAnyPublisher(),
+            actionSnapshot: { [weak model] in
+                let items = model.map { contactActions(controller, editor: editor, permission: permission, model: $0) } ?? []
+                return .init(primary: .init(id: "contacts-primary", title: "在通讯录中打开", icon: "person.crop.circle",
+                                            enabled: controller.selected != nil) { [weak model] in
+                    guard let contact = controller.selected else { return }
+                    openContact(contact, controller: controller, model: model)
+                }, items: items, showsEmptyMenu: true)
+            }
         )
 
         let back: () -> Void = { [weak model] in model?.pageID = editor.returnPage }
