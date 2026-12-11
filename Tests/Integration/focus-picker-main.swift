@@ -52,10 +52,10 @@ func click(_ point: NSPoint, type: NSEvent.EventType = .leftMouseDown) {
     pump()
 }
 func escape() { key(53, "\u{1b}") }
-func show<V: View>(_ content: V, scale: CGFloat = 1, outerSubmit: (() -> Void)? = nil) {
+func show<V: View>(_ content: V, scale: CGFloat = 1, outerSubmit: (() -> Void)? = nil, footerSubmit: (() -> Void)? = nil) {
     let root = ZStack(alignment: .bottomTrailing) {
         content
-        Button("开始专注") { actions.primary += 1 }.buttonStyle(.plain)
+        Button("开始专注") { if let footerSubmit { footerSubmit() } else { actions.primary += 1 } }.buttonStyle(.plain)
             .frame(width: 140, height: 36).padding(10)
     }.modifier(CreationPickerMenuHost())
         .onSubmit { outerSubmit?() }
@@ -624,6 +624,72 @@ finalArgumentField.selectText(nil)
 pump()
 key(36, "\r")
 expect(dynamicSubmits == 1, "dynamic final text Return submits once")
+// Both production entry adapters, the actual field, and the launcher submit gate.
+// Only the command receiver and clipboard effect are replaced with counters.
+let slugify = MacOSReviewedRaycastCommand.entry(forCommandID: "extension:raycast:unreadablename/slugify/slugify")!
+expect(slugify.mode == .noView && slugify.argumentNames == ["strict"], "uses reviewed store Slugify, not a developer example")
+for entry in ["root search", "store detail Run"] {
+    var calls: [[String: String]] = []
+    var clipboardWrites = 0
+    let receive: ([String]) -> Void = { args in
+        guard let named = slugify.namedArguments(args) else { preconditionFailure("Invalid reviewed arguments") }
+        calls.append(named)
+        clipboardWrites += 1 // Synthetic guest's mock clipboard write; no NSPasteboard.
+    }
+    let form = (entry == "root search"
+        ? LauncherAction.ArgumentForm.reviewedSearch(title: "Slugify", command: slugify, submit: receive)
+        : LauncherAction.ArgumentForm.reviewedStore(title: "Slugify", command: slugify, submit: receive))!
+    final class SlugifyDraft: ObservableObject {
+        @Published var value: String
+        @Published var open = false
+        init(_ value: String) { self.value = value }
+    }
+    struct SlugifyFormFixture: View {
+        @ObservedObject var draft: SlugifyDraft
+        let form: LauncherAction.ArgumentForm
+        var body: some View {
+            LauncherCreationForm(back: {}) {
+                Text(form.title)
+            } fields: {
+                LauncherCommandArgumentChoiceField(target: form, selection: $draft.value, open: $draft.open)
+            }
+        }
+    }
+    let draft = SlugifyDraft(form.initialValue)
+    let submit = { try! form.submitIfReady(text: draft.value, pickerOpen: draft.open) }
+    show(SlugifyFormFixture(draft: draft, form: form), outerSubmit: submit, footerSubmit: submit)
+    func chooseNonStrict() {
+        // Present with keyboard/menu events in a real offscreen host; never open the running app.
+        draft.open = true
+        pump(0.3)
+        expect(boundary() != nil && draft.open, entry + ": command argument menu opens")
+        let search = fields().first { $0.placeholderString == "搜索…" }!
+        let editor = search.currentEditor() as! NSTextView
+        editor.insertText("非严格", replacementRange: editor.selectedRange())
+        pump()
+    }
+    expect(draft.value == "1", entry + ": starts at strict without running")
+    chooseNonStrict()
+    submit()
+    expect(calls.isEmpty && clipboardWrites == 0, entry + ": outer submit is gated while menu is open")
+    escape()
+    expect(!draft.open && boundary() == nil && draft.value == "1" && calls.isEmpty && clipboardWrites == 0,
+           entry + ": Escape closes without changing draft, running, or copying")
+    chooseNonStrict()
+    key(36, "\r")
+    expect(draft.value == "0" && !draft.open && boundary() == nil && calls.isEmpty && clipboardWrites == 0,
+           entry + ": Return selects 0 and dismisses without running or copying")
+    click(.init(x: 680, y: 26))
+    expect(calls == [["strict": "0"]] && clipboardWrites == 1,
+           entry + ": explicit confirmation dispatches exactly one reviewed argument and one mock write")
+}
+
+if ProcessInfo.processInfo.environment["KEYLANE_FOCUS_STOP_AFTER_STORE_ARGUMENTS"] == "1" {
+    window.close(); registry.shutdown(); defaults.removePersistentDomain(forName: suite)
+    try? FileManager.default.removeItem(at: directory)
+    print("PASS reviewed store argument regression completed")
+    return 0
+}
 var accepted = 0
 var cancelled = 0
 func confirmation() -> some View {

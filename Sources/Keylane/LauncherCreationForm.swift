@@ -499,6 +499,21 @@ struct LauncherFormChoicePicker: View {
     }
 }
 
+/// The same field is used by command forms opened from search and the store.
+struct LauncherCommandArgumentChoiceField: View {
+    let target: LauncherAction.ArgumentForm
+    @Binding var selection: String
+    @Binding var open: Bool
+
+    var body: some View {
+        let label = target.singleValueLabel ?? "启动参数"
+        LauncherCreationField(label) {
+            LauncherCreationPicker(label: label, selection: $selection, values: target.choices.map(\.value), open: $open,
+                                   title: { value in target.choices.first { $0.value == value }?.title ?? value })
+        }
+    }
+}
+
 /// Adapter for existing fixed, typed choices.
 struct LauncherCreationPicker<Value: Hashable>: View {
     let label: String

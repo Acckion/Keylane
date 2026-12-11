@@ -504,7 +504,7 @@ struct Launcher: View {
         .onExitCommand { if !SearchField.isComposing { escape() } }
         .onReceive(model.extensionStore.commandForms) { form in
             closeMenus()
-            argumentText = form.choices.first?.value ?? ""
+            argumentText = form.initialValue
             argumentPickerOpen = false
             argumentTarget = .init(title: form.title, singleValueLabel: form.singleValueLabel,
                            allowsEmptyValue: form.allowsEmptyValue, argumentHint: form.argumentHint, choices: form.choices) { values in
@@ -1542,12 +1542,7 @@ struct Launcher: View {
             Text(target.title).foregroundStyle(.secondary)
         } fields: {
             if !target.choices.isEmpty {
-                let label = target.singleValueLabel ?? "启动参数"
-                LauncherCreationField(label) {
-                    LauncherCreationPicker(label: label, selection: $argumentText, values: target.choices.map(\.value),
-                                           open: $argumentPickerOpen,
-                                           title: { value in target.choices.first { $0.value == value }?.title ?? value })
-                }
+                LauncherCommandArgumentChoiceField(target: target, selection: $argumentText, open: $argumentPickerOpen)
             } else {
                 argumentTextField(target)
             }
@@ -1624,13 +1619,7 @@ struct Launcher: View {
             return
         }
         if let target = argumentTarget {
-            guard !argumentPickerOpen else { return }
-            if target.singleValueLabel != nil {
-                let value = argumentText.trimmingCharacters(in: .whitespacesAndNewlines)
-                target.submit(value.isEmpty ? [] : [value])
-                return
-            }
-            do { target.submit(try ArgumentParser.parse(argumentText)) }
+            do { try target.submitIfReady(text: argumentText, pickerOpen: argumentPickerOpen) }
             catch { model.error = "参数引号或转义未完成。" }
             return
         }
@@ -1643,20 +1632,16 @@ struct Launcher: View {
     private func performRootEntry(_ row: Entry) {
         if row.id == CalculatorLauncherModule.resultID.rawValue, row.detail == CalculatorLauncherModule.colorDetail {
             toggleMenu(application: false)
-        } else if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: row.commandID.rawValue), let label = reviewed.argumentLabel {
-            argumentText = reviewed.argumentChoices.first?.value ?? ""
+        } else if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: row.commandID.rawValue),
+                  let form = LauncherAction.ArgumentForm.reviewedSearch(title: row.name, command: reviewed, submit: { arguments in
+                      if model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: arguments) {
+                          dismissArgumentEditor()
+                          focusToken += 1
+                      }
+                  }) {
+            argumentText = form.initialValue
             argumentPickerOpen = false
-            argumentTarget = .init(title: row.name, singleValueLabel: reviewed.argumentNames.count > 1 ? nil
-                                   : label,
-                                   allowsEmptyValue: reviewed.argumentIsOptional,
-                                   argumentHint: reviewed.argumentNames.count > 1
-                                       ? (reviewed.argumentNames.last == "numberOfUUIDsToGenerate" ? label + " 数量（可选，用空格分隔）" : "后缀 UUID（用空格分隔）") : nil,
-                                   choices: reviewed.argumentChoices) { arguments in
-                if model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: arguments) {
-                    dismissArgumentEditor()
-                    focusToken += 1
-                }
-            }
+            argumentTarget = form
         } else {
             model.perform(row)
         }

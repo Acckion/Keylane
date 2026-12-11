@@ -37,6 +37,36 @@ struct LauncherAction: Identifiable {
         var argumentHint: String? = nil
         var choices: [MacOSReviewedRaycastCommand.Entry.ArgumentChoice] = []
         let submit: ([String]) -> Void
+
+        var initialValue: String { choices.first?.value ?? "" }
+
+        static func reviewedSearch(title: String, command: MacOSReviewedRaycastCommand.Entry,
+                                   submit: @escaping ([String]) -> Void) -> Self? {
+            guard let label = command.argumentLabel else { return nil }
+            return .init(title: title, singleValueLabel: command.argumentNames.count > 1 ? nil : label,
+                         allowsEmptyValue: command.argumentIsOptional,
+                         argumentHint: command.argumentNames.count > 1
+                            ? (command.argumentNames.last == "numberOfUUIDsToGenerate" ? label + " 数量（可选，用空格分隔）" : "后缀 UUID（用空格分隔）") : nil,
+                         choices: command.argumentChoices, submit: submit)
+        }
+
+        static func reviewedStore(title: String, command: MacOSReviewedRaycastCommand.Entry,
+                                  submit: @escaping ([String]) -> Void) -> Self? {
+            guard command.argumentCount.lowerBound > 0 || !command.argumentChoices.isEmpty else { return nil }
+            return .init(title: title, singleValueLabel: command.argumentNames.count == 1 ? command.argumentLabel : nil,
+                         argumentHint: command.argumentNames.joined(separator: " "), choices: command.argumentChoices, submit: submit)
+        }
+
+        func submitIfReady(text: String, pickerOpen: Bool) throws {
+            guard !pickerOpen else { return }
+            if singleValueLabel != nil {
+                let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard allowsEmptyValue || !value.isEmpty else { return }
+                submit(value.isEmpty ? [] : [value])
+            } else {
+                submit(try ArgumentParser.parse(text))
+            }
+        }
     }
 
     let id: String
