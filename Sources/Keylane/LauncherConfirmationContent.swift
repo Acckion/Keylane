@@ -13,7 +13,11 @@ struct LauncherConfirmationContent<Icon: View, Details: View>: View {
     @ViewBuilder let icon: () -> Icon
     @ViewBuilder let details: () -> Details
 
-    var body: some View {
+    enum Control { case cancel, accept }
+
+    var body: some View { layout { _ in EmptyView() } }
+
+    func layout<Marker: View>(@ViewBuilder buttonBackground: (Control) -> Marker) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 icon().accessibilityHidden(true)
@@ -25,17 +29,22 @@ struct LauncherConfirmationContent<Icon: View, Details: View>: View {
             details()
             HStack {
                 Button(cancelTitle, action: cancel).buttonStyle(.bordered)
-                if emphasizesAccept && destructive {
-                    Button(acceptTitle, role: .destructive, action: accept)
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                } else if emphasizesAccept {
-                    Button(acceptTitle, action: accept).buttonStyle(.borderedProminent)
-                } else {
-                    Button(acceptTitle, role: destructive ? .destructive : nil, action: accept)
-                        .buttonStyle(.bordered)
-                }
+                    .background { buttonBackground(.cancel) }
+                acceptButton.background { buttonBackground(.accept) }
             }
+        }
+    }
+
+    @ViewBuilder private var acceptButton: some View {
+        if emphasizesAccept && destructive {
+            Button(acceptTitle, role: .destructive, action: accept)
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+        } else if emphasizesAccept {
+            Button(acceptTitle, action: accept).buttonStyle(.borderedProminent)
+        } else {
+            Button(acceptTitle, role: destructive ? .destructive : nil, action: accept)
+                .buttonStyle(.bordered)
         }
     }
 }

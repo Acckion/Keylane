@@ -52,7 +52,7 @@ func click(_ point: NSPoint, type: NSEvent.EventType = .leftMouseDown) {
     pump()
 }
 func escape() { key(53, "\u{1b}") }
-func show<V: View>(_ content: V, scale: CGFloat = 1, outerSubmit: (() -> Void)? = nil, footerSubmit: (() -> Void)? = nil) {
+func show<V: View>(_ content: V, scale: CGFloat = 1, outerSubmit: (() -> Void)? = nil, footerSubmit: (() -> Void)? = nil, usesLauncherHost: Bool = false) {
     let root = ZStack(alignment: .bottomTrailing) {
         content
         Button("开始专注") { if let footerSubmit { footerSubmit() } else { actions.primary += 1 } }.buttonStyle(.plain)
@@ -63,7 +63,7 @@ func show<V: View>(_ content: V, scale: CGFloat = 1, outerSubmit: (() -> Void)? 
         .keylaneTheme(store: theme, backgroundOpacity: 0).environment(\.colorScheme, .dark)
         .scaleEffect(scale).frame(width: 760 * scale, height: 470 * scale)
     window.setContentSize(.init(width: 760 * scale, height: 470 * scale))
-    let host = NSHostingView(rootView: root)
+    let host: NSHostingView<_> = usesLauncherHost ? LauncherHostingView(rootView: root) : NSHostingView(rootView: root)
     host.sizingOptions = []; host.frame = .init(x: 0, y: 0, width: 760 * scale, height: 470 * scale)
     window.makeFirstResponder(nil)
     window.contentView = host
@@ -690,30 +690,87 @@ if ProcessInfo.processInfo.environment["KEYLANE_FOCUS_STOP_AFTER_STORE_ARGUMENTS
     print("PASS reviewed store argument regression completed")
     return 0
 }
-var accepted = 0
-var cancelled = 0
-func confirmation() -> some View {
-    LauncherConfirmationContent(title: "删除测试记录？", message: "仅用于离屏测试。",
-    cancelTitle: "取消", acceptTitle: "删除", destructive: true, emphasizesAccept: true,
-    cancel: { cancelled += 1 }, accept: { accepted += 1 }) {
-    Image(systemName: "exclamationmark.circle")
-} details: {
-    EmptyView()
+// The marker follows the rendered button without taking its mouse events,
+// as in the launcher click fixture.
+final class ConfirmationMarker: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
-.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-.padding(.top, 90).padding(.leading, 200)
+struct ConfirmationProbe: NSViewRepresentable {
+    let id: String
+    func makeNSView(context: Context) -> NSView {
+        let view = ConfirmationMarker()
+        view.identifier = .init(id)
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) {}
 }
-show(confirmation())
+final class ConfirmationCounts { var accepted = 0; var cancelled = 0 }
+struct ConfirmationFixture: View {
+    let counts: ConfirmationCounts
+    var leading: CGFloat = 200
+    @State private var presented = true
+
+    var body: some View {
+        if presented {
+            LauncherConfirmationContent(title: "删除测试记录？", message: "仅用于离屏测试。",
+                cancelTitle: "取消", acceptTitle: "删除", destructive: true, emphasizesAccept: true,
+                cancel: { counts.cancelled += 1; presented = false },
+                accept: { counts.accepted += 1; presented = false }) {
+                Image(systemName: "exclamationmark.circle")
+            } details: {
+                EmptyView()
+            }
+            .layout { control in
+                ConfirmationProbe(id: control == .cancel ? "cancel" : "delete")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.top, 90).padding(.leading, leading)
+        }
+    }
+}
+func confirmationCenter(_ id: String, stage: String) -> NSPoint {
+    let host = window.contentView!
+    let markers = descendants(host).compactMap { $0 as? ConfirmationMarker }
+        .filter { $0.identifier?.rawValue == id }
+    expect(markers.count == 1, stage + ": one current " + id + " marker")
+    let marker = markers[0]
+    let rect = marker.convert(marker.bounds, to: nil)
+    let point = NSPoint(x: rect.midX, y: rect.midY)
+    let local = host.convert(point, from: nil)
+    let hit = host.hitTest(local)
+    print("CONFIRMATION_HIT \(stage) \(id): rect=\(rect), hitHost=\(hit === host), key=\(window.isKeyWindow)")
+    expect(marker.window === window && !rect.isEmpty && host.bounds.contains(local) &&
+           hit != nil && hit !== marker && host.acceptsFirstMouse(for: nil),
+           stage + ": measured " + id + " center belongs to the active content host")
+    return point
+}
+let freshConfirmation = ConfirmationCounts()
+show(ConfirmationFixture(counts: freshConfirmation), usesLauncherHost: true)
 key(36, "\r")
-expect(accepted == 0 && cancelled == 0, "bare Return does not approve or reject the shared confirmation")
+expect(freshConfirmation.accepted == 0 && freshConfirmation.cancelled == 0,
+       "bare Return does not approve or reject the shared confirmation")
 try capture("launcher-confirmation")
-// Fixed fixture origin: each point falls inside one rendered SwiftUI button.
-click(.init(x: 225, y: 313))
-expect(cancelled == 1 && accepted == 0, "confirmation cancel dispatches only its callback")
-// Cancel removes the prompt in production; accept must be tested on a newly shown prompt.
-show(confirmation())
-click(.init(x: 283, y: 313))
-expect(cancelled == 1 && accepted == 1, "destructive confirmation dispatches only after its explicit click (accepted: \(accepted), cancelled: \(cancelled))")
+click(confirmationCenter("delete", stage: "fresh"))
+expect(freshConfirmation.accepted == 1 && freshConfirmation.cancelled == 0,
+       "fresh confirmation accepts exactly once on explicit mouse click")
+
+let reopenedConfirmation = ConfirmationCounts()
+show(ConfirmationFixture(counts: reopenedConfirmation), usesLauncherHost: true)
+let originalDeleteCenter = confirmationCenter("delete", stage: "before cancel")
+click(confirmationCenter("cancel", stage: "before cancel"))
+expect(reopenedConfirmation.cancelled == 1 && reopenedConfirmation.accepted == 0,
+       "confirmation cancel dispatches only its callback")
+expect(!descendants(window.contentView!).contains { $0 is ConfirmationMarker }, "cancel removes the current prompt")
+// Simulate the caller reopening at a different origin. Re-measure the button.
+show(ConfirmationFixture(counts: reopenedConfirmation, leading: 325), usesLauncherHost: true)
+key(36, "\r")
+expect(reopenedConfirmation.cancelled == 1 && reopenedConfirmation.accepted == 0,
+       "bare Return does not approve or reject the reopened confirmation")
+let reopenedDeleteCenter = confirmationCenter("delete", stage: "after reopen")
+expect(abs(reopenedDeleteCenter.x - originalDeleteCenter.x) > 100, "reopened confirmation uses new button geometry")
+click(reopenedDeleteCenter)
+expect(reopenedConfirmation.cancelled == 1 && reopenedConfirmation.accepted == 1 && freshConfirmation.accepted == 1,
+       "reopened confirmation accepts exactly once on explicit mouse click")
 var feedbackPrimary = 0
 var feedbackSecondary = 0
 show(LauncherFeedbackCard(title: "任务已完成", kind: .message(.success), message: "固定样板。",
