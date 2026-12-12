@@ -136,11 +136,11 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         } else {
             virtualScope = nil
         }
-        let directoryAliases: [String]
+        let directoryAliases: [MacOSReviewedFileSelection.DirectoryAlias]
         if ticket.launchContext.mode == .view, ticket.capabilities.contains("files.select") {
             directoryAliases = await MainActor.run {
                 guard presentation.isVisible(), ticket.isCurrent() else { return [] }
-                return presentation.directoryAliases().map(\.name)
+                return presentation.directoryAliases()
             }
             guard directoryAliases.count <= 16 else { throw Failure.rejected }
         } else { directoryAliases = [] }

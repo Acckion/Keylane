@@ -20,6 +20,7 @@ enum ViewSession {
         let virtualSQLite: Bool?
         let databaseAlias: String?
         let directoryAliases: [String]?
+        let selectedLinks: [String: [String: Double]]?
         let viewTimers: Bool?
         let event: Event?
         let data: DataReply?
@@ -158,7 +159,7 @@ enum ViewSession {
             let callback: JSValue
             let event: [String: Any]
             if let session {
-                guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, request.mode == nil, request.invocation == nil, request.arguments == nil, request.identity == nil, request.preferencesJSON == nil, request.virtualSQLite == nil, request.databaseAlias == nil, request.directoryAliases == nil, request.viewTimers == nil, let input = request.event,
+                guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, request.mode == nil, request.invocation == nil, request.arguments == nil, request.identity == nil, request.preferencesJSON == nil, request.virtualSQLite == nil, request.databaseAlias == nil, request.directoryAliases == nil, request.selectedLinks == nil, request.viewTimers == nil, let input = request.event,
                       let receive, (input.kind == .listSelect || ([Event.Kind.action, .timer, .toastAction, .search, .submenuOpen, .listDropdown, .tag, .formEdit, .formBlur, .formFocus, .formSubmit, .pickDate, .menuAction, .menuRightClick].contains(input.kind) == (input.actionID != nil))),
                       ([Event.Kind.search, .listQuery, .listDropdownQuery].contains(input.kind) == (input.query != nil)),
                       ([Event.Kind.formEdit, .formBlur, .formFocus, .formSubmit, .pickDate].contains(input.kind) == (input.values != nil)),
@@ -197,6 +198,23 @@ enum ViewSession {
                     guard request.mode == "view", capabilities.contains("files.select"), directories.count <= 16,
                           directories.allSatisfy({ $0.hasPrefix("/") && $0.utf8.count <= 1025 }) else { return false }
                     context.setObject(directories, forKeyedSubscript: "__keylaneDirectoryAliases" as NSString)
+                }
+                if let links = request.selectedLinks {
+                    guard let directories = request.directoryAliases, capabilities.contains("files.selection.read"),
+                          !links.isEmpty, links.count <= 16 else { return false }
+                    let keys: Set<String> = ["mode", "size", "uid", "gid", "atimeMs", "mtimeMs", "ctimeMs", "birthtimeMs"]
+                    for (name, info) in links {
+                        let parts = name.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+                        guard name.hasPrefix("/"), name.utf8.count <= 1025, parts.count >= 2,
+                              !name.contains("\\"), !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                              parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+                              !["assets", "selection", "support"].contains(parts[0].lowercased()),
+                              directories.contains("/" + parts.dropLast().joined(separator: "/")), !directories.contains(name),
+                              Set(info.keys) == keys, info.values.allSatisfy(\.isFinite),
+                              let mode = info["mode"].flatMap({ mode_t(exactly: $0) }), mode & S_IFMT == S_IFLNK,
+                              let size = info["size"], size >= 0 else { return false }
+                    }
+                    context.setObject(links, forKeyedSubscript: "__keylaneSelectedLinks" as NSString)
                 }
                 if let alias = request.databaseAlias {
                     guard request.virtualSQLite == true, alias.hasPrefix("/"), alias.utf8.count <= 1025,

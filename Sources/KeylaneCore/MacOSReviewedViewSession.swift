@@ -361,6 +361,7 @@ package enum MacOSReviewedViewSession {
         let virtualSQLite: Bool?
         let databaseAlias: String?
         let directoryAliases: [String]?
+        let selectedLinks: [String: [String: Double]]?
         let viewTimers: Bool?
         let event: Event?
         let data: MacOSReviewedDataBroker.Reply?
@@ -431,10 +432,22 @@ package enum MacOSReviewedViewSession {
     static func run(helper: URL, source: String, process: MacOSOwnedHelperProcess, timeout: Duration,
                     ownership: Int32? = nil, capabilities: Set<String> = [], storage: StorageSeed? = nil, assets: [String: Data]? = nil,
                     launch: StoreGuestLaunchContext = .init(), identity: [String: String] = [:], preferencesJSON: String? = nil,
-                    virtualSQLite: Bool = false, databaseAlias: String? = nil, directoryAliases: [String] = [],
+                    virtualSQLite: Bool = false, databaseAlias: String? = nil, directoryAliases: [MacOSReviewedFileSelection.DirectoryAlias] = [],
                     timerTicket: StoreGuestRunTicket? = nil, broker: MacOSReviewedDataBroker? = nil, mailbox: Mailbox, isCurrent: @escaping () -> Bool,
                     canAdvance: @escaping (Int) -> Bool = { _ in true },
                     publish: @escaping (Detail, Int) throws -> Void) throws {
+        let names = directoryAliases.map(\.name)
+        var selectedLinks = [String: [String: Double]]()
+        if directoryAliases.contains(where: \.hasLinks) {
+            guard launch.mode == .view, capabilities.isSuperset(of: ["files.select", "files.selection.read"]),
+                  names.count <= 16, Set(names).count == names.count else { throw Failure.invalidEvent }
+            for alias in directoryAliases where alias.hasLinks {
+                guard isCurrent(), !Task.isCancelled else { throw Failure.retired }
+                guard let snapshot = alias.loadLinks(), selectedLinks.count + snapshot.count <= 16,
+                      names.allSatisfy({ snapshot[$0] == nil }) else { throw Failure.invalidEvent }
+                selectedLinks.merge(snapshot) { old, _ in old }
+            }
+        }
         let viewTimers = timerTicket != nil
         func timerAuthorized() -> Bool { timerTicket?.allowsEffect(MacOSNoViewCapabilities.timers) ?? true }
         guard timerAuthorized() else { throw Failure.retired }
@@ -455,7 +468,8 @@ package enum MacOSReviewedViewSession {
                 identity: source == nil ? nil : identity, preferencesJSON: source == nil ? nil : preferencesJSON,
                 virtualSQLite: source == nil || !virtualSQLite ? nil : true,
                 databaseAlias: source != nil && virtualSQLite ? databaseAlias : nil,
-                directoryAliases: source != nil && !directoryAliases.isEmpty ? directoryAliases : nil,
+                directoryAliases: source != nil && !names.isEmpty ? names : nil,
+                selectedLinks: source != nil && !selectedLinks.isEmpty ? selectedLinks : nil,
                 viewTimers: source == nil || !viewTimers ? nil : true, event: event, data: data))
             bytes.append(10)
             return bytes

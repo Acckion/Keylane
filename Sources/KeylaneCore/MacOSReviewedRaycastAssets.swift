@@ -497,11 +497,19 @@ package enum MacOSReviewedRaycastAssets {
       return false;
     }
 
-    export function statSync(input, options) {
+    export function statSync(input, options) { return inspectPath(input, options, false); }
+    export function lstatSync(input, options) { return inspectPath(input, options, true); }
+
+    function inspectPath(input, options, noFollow) {
       const name = checkedPath(pathString, input, options);
       const target = name === null ? null : scopedPath(name);
       // Trial-only type probe. Never consult database/file grants or read the selected directory.
       if (!target && tinycastFS && name !== null && name.length <= 1026) {
+        // Exact alias only. Never resolve a link or reuse its metadata as a file grant.
+        if (noFollow && !name.endsWith("/")) {
+          const link = keylaneAPI["__keylaneSelectedLinkInfo"]?.(name);
+          if (link) return projectedStats(link, options, "link");
+        }
         const directory = name.endsWith("/") ? name.slice(0, -1) : name;
         const parts = directory.slice(1).split("/");
         if (directory.startsWith("/") && !/[\\\x00-\x1f\x7f-\x9f]/.test(directory) &&
@@ -519,15 +527,17 @@ package enum MacOSReviewedRaycastAssets {
         throw assetError("ENOENT");
       }
       if (info.kind === "file" && trailing) { if (options?.throwIfNoEntry === false) return undefined; const error = new Error("Not a virtual directory"); error.code = "ENOTDIR"; throw error; }
-      if ((info.kind === "file" || info.size !== undefined) && (!Number.isSafeInteger(info.size) || info.size < 0)) throw new Error("Invalid virtual metadata");
-      const record = { __proto__: null, _isDirectory: info.kind === "directory", _isFile: info.kind === "file" };
+      return projectedStats(info, options, info.kind);
+    }
+    function projectedStats(info, options, kind) {
+      if ((kind !== "directory" || info.size !== undefined) && (!Number.isSafeInteger(info.size) || info.size < 0)) throw new Error("Invalid virtual metadata");
+      const record = { __proto__: null, _isDirectory: kind === "directory", _isFile: kind === "file", _isSymbolicLink: kind === "link" };
       if (info.size !== undefined) record.size = options?.bigint === true ? BigInt(info.size) : info.size;
       for (const key of ["mode", "uid", "gid", "atimeMs", "mtimeMs", "ctimeMs", "birthtimeMs"]) {
         if (Object.prototype.hasOwnProperty.call(info, key)) record[key] = info[key];
       }
       return new Stats(record);
     }
-    export function lstatSync(path, options) { return statSync(path, options); }
     export function stat(...args) { callbackResult(statSync, args); }
     export function lstat(...args) { callbackResult(lstatSync, args); }
     export const asyncStat = async (path, options) => statSync(path, options);

@@ -218,7 +218,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       };
     }
     export { Cache, __keylaneReadCacheIndex } from "@keylane/reviewed-view/cache.js";
-    export const { AI, captureException, __keylaneReadSelectedFile, __keylaneHasQueriedDatabase, __keylaneIsSelectedDirectory, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
+    export const { AI, captureException, __keylaneReadSelectedFile, __keylaneHasQueriedDatabase, __keylaneIsSelectedDirectory, __keylaneSelectedLinkInfo, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
       ActionPanelSubmenu, PushAction, confirmAlert, Toast, ToastStyle, showToast, render,
       showHUD, closeMainWindow, clearSearchBar, popToRoot,
       Navigation, useNavigation, useActionPanel, useId } = runtime;
@@ -265,6 +265,9 @@ package enum MacOSReviewedRaycastViewAdapter {
     const timersEnabled = globalThis.__keylaneViewTimers === true;
     delete globalThis.__keylaneViewTimers;
     delete globalThis.__keylaneViewCapabilities;
+    const selectedLinks = new Map(Object.entries(globalThis.__keylaneSelectedLinks ?? {}));
+    delete globalThis.__keylaneSelectedLinks;
+    function __keylaneSelectedLinkInfo(name) { return selectedLinks.get(name); }
     const directoryAliases = new Set(globalThis.__keylaneDirectoryAliases ?? []);
     delete globalThis.__keylaneDirectoryAliases;
     function __keylaneIsSelectedDirectory(name) { return directoryAliases.has(name); }
@@ -1039,7 +1042,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       });
       return settle();
     }
-    module.exports = { AI, captureException, __keylaneReadSelectedFile, __keylaneHasQueriedDatabase, __keylaneIsSelectedDirectory, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
+    module.exports = { AI, captureException, __keylaneReadSelectedFile, __keylaneHasQueriedDatabase, __keylaneIsSelectedDirectory, __keylaneSelectedLinkInfo, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
       FormCheckbox: Form.Checkbox, FormDatePicker: Form.DatePicker, FormDropdown: Form.Dropdown,
       FormDropdownItem: Form.Dropdown.Item, FormDropdownSection: Form.Dropdown.Section,
       FormSeparator: Form.Separator, FormTagPicker: Form.TagPicker, FormTagPickerItem: Form.TagPicker.Item,
