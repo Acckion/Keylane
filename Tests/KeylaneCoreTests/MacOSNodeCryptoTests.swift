@@ -59,6 +59,11 @@ final class MacOSNodeCryptoTests: XCTestCase {
             Object.defineProperty(view, 'byteOffset', { get() { throw Error('shadow'); } });
             globalThis.keylane.secureRandomBase64 = () => 'AQI=';
             if (randomFillSync(view) !== view || storage.join() !== '9,1,2,9') return false;
+            const words = new Uint16Array([9, 0, 0, 9]);
+            globalThis.keylane.secureRandomBase64 = count => count === 4 ? 'AQIDBA==' : null;
+            const middle = words.subarray(1, 3);
+            if (randomFillSync(middle) !== middle || words[0] !== 9 || words[3] !== 9 ||
+                new Uint8Array(words.buffer, 2, 4).join() !== '1,2,3,4') return false;
             if (timingSafeEqual(storage, view) || timingSafeEqual(view, storage)) return false;
             try { timingSafeEqual(view, view); return false; }
             catch (error) { return error.message === 'Secure comparison unavailable'; }

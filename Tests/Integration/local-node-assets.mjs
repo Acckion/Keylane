@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { access } from 'fs/promises';
 import { Buffer } from 'node:buffer';
 import { gunzipSync, gunzip, createGunzip } from 'node:zlib';
-import { timingSafeEqual, createHmac } from 'crypto';
+import { timingSafeEqual, createHmac, randomBytes, randomFillSync } from 'crypto';
 import { parse, resolve, URL } from 'node:url';
 
 export async function check() {
@@ -73,6 +73,27 @@ export async function check() {
   const failure = await new Promise(resolve => gunzip(wrap(Array.from(bytes)), resolve));
   expect(failure?.code === 'Z_DATA_ERROR', 'callback rejects damaged member');
   await rejects(() => gunzipSync(bytes), 'Z_DATA_ERROR');
+
+  for (const n of [0, 1, 49153, 262144]) {
+    const value = randomBytes(n);
+    expect(Buffer.isBuffer(value) && value.length === n, 'random buffer');
+  }
+  const callbacks = [];
+  let randomSynchronous = true;
+  for (const n of [0, 17]) {
+    const returned = randomBytes(n, (error, value) =>
+      callbacks.push([randomSynchronous, error === null, Buffer.isBuffer(value), value.length]));
+    expect(returned === undefined, 'random callback return');
+  }
+  randomSynchronous = false;
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(JSON.stringify(callbacks) === '[[false,true,true,0],[false,true,true,17]]', 'random callback order');
+  const words = new Uint16Array(6).fill(900);
+  const middle = words.subarray(1, 5);
+  expect(randomFillSync(middle) === middle && words[0] === 900 && words[5] === 900, 'random window');
+  await rejects(() => randomBytes(262145), 'RangeError');
+  await rejects(() => randomFillSync(middle, 3, 2), 'RangeError');
 
   expect(timingSafeEqual([1, 2], Uint8Array.of(3, 1, 2).subarray(1)), 'byte window');
   expect(!timingSafeEqual([1], [1, 2]), 'size mismatch');
