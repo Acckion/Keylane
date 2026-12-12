@@ -50,6 +50,44 @@ final class LocalTrialPreferencesTests: XCTestCase {
         }
     }
 
+    func testApplicationHintWireShapeAndGrantBoundary() throws {
+        let direct = #"{"name":"editor","type":"appPicker","default":"/Synthetic/Mock Editor.app"}"#
+        let keyed = #"{"name":"editor","type":"appPicker","default":{"macOS":"/Synthetic/Mock Editor.app"}}"#
+        var records: [String: Any] = [:]
+        for mode in ["view", "no-view"] {
+            let (manifest, entry) = try selected(mode == "view" ? direct : keyed, mode: mode)
+            func payload(_ grants: Set<String>, _ snapshot: RaycastStorePreferenceSnapshot = .init()) throws -> [String: Any] {
+                let context = try MacOSExtensionRunAdmission.launchContext(commandID: entry.commandID,
+                    trusted: .init(extensionID: manifest.name, manifest: manifest,
+                                   requiredCapabilities: grants, localArguments: [entry.commandID: entry]),
+                    snapshot: snapshot)
+                let data = try JSONEncoder().encode(context.macOSPreferences(includeSecrets: false))
+                return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            }
+            for missing in ["preferences.read", "preferences.selection.read"] {
+                XCTAssertNil(try payload(entry.capabilities.subtracting([missing]))["editor"])
+            }
+            let values = try payload(entry.capabilities)
+            let app = try XCTUnwrap(values["editor"] as? [String: Any])
+            XCTAssertEqual(Set(app.keys), ["name", "path", "bundleId"])
+            XCTAssertTrue(app["bundleId"] is NSNull)
+            XCTAssertEqual(app["path"] as? String, "/Synthetic/Mock Editor.app")
+            XCTAssertEqual(app["name"] as? String, "Mock Editor")
+            records[mode] = values
+            let key = RaycastStorePreferenceKey(scope: .extensionWide, name: "editor")
+            let picked = try XCTUnwrap(RaycastApplicationValue(
+                indexedURL: URL(fileURLWithPath: "/Synthetic/Picked.app", isDirectory: false),
+                localizedName: "Local", bundleId: "example.picked"))
+            let saved = try payload(entry.capabilities, .init(values: [key: .application(picked)]))
+            let actual = try XCTUnwrap(saved["editor"] as? [String: String])
+            XCTAssertEqual(actual, ["name": "Picked", "localizedName": "Local",
+                                    "path": "/Synthetic/Picked.app", "bundleId": "example.picked"])
+        }
+        if let path = ProcessInfo.processInfo.environment["PREFERENCE_HINT_OUTPUT"] {
+            try JSONSerialization.data(withJSONObject: records).write(to: URL(fileURLWithPath: path))
+        }
+    }
+
     func testOptionalApplicationHintIsNotAStoredSelection() throws {
         for mode in ["view", "no-view"] {
             let field = #"{"name":"editor","type":"appPicker","default":{"macOS":"/Synthetic/Mock Editor.app"}}"#

@@ -14,7 +14,13 @@ public struct StoreGuestLaunchContext: Sendable {
             case .text(let value): try single.encode(value)
             case .toggle(let value): try single.encode(value)
             case .number(let value): try single.encode(value)
-            case .application(let value): try single.encode(value)
+            case .application(let value):
+                // An unknown identifier is explicit on the preference wire only.
+                var app: [String: String?] = [
+                    "name": value.name, "path": value.path, "bundleId": value.bundleId,
+                ]
+                if let localized = value.localizedName { app["localizedName"] = localized }
+                try single.encode(app)
             }
         }
     }
