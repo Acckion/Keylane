@@ -27,12 +27,16 @@ final class ExtensionStoreController: ObservableObject {
         if detail == slug { detailIcon = image }
     }
     @Published private(set) var query = ""
-    @Published private(set) var category = "all"
+    @Published private(set) var category = "all" {
+        didSet { cancelUpdateCheck() }
+    }
     @Published private(set) var status: String?
     @Published private(set) var refresh = 0
     private var loadedDirectory = false
     private var installer = RaycastStoreInstaller()
-    private(set) var backend: RaycastStoreInstallCoordinator?
+    private(set) var backend: RaycastStoreInstallCoordinator? {
+        didSet { cancelUpdateCheck() }
+    }
     var backendReady: Bool { backend != nil }
     @Published var configuring = false
     @Published var configurationError: String?
@@ -92,11 +96,17 @@ final class ExtensionStoreController: ObservableObject {
         #endif
     }
     var canConfigure: Bool { runtimeConfiguration?.runHelperSHA256 != nil && !configuring && !backendReady }
-    @Published fileprivate private(set) var pendingInstallations: Set<String> = []
-    @Published private(set) var inventoryStatus: String?
+    @Published fileprivate private(set) var pendingInstallations: Set<String> = [] {
+        didSet { cancelUpdateCheck() }
+    }
+    @Published private(set) var inventoryStatus: String? {
+        didSet { cancelUpdateCheck() }
+    }
     @Published private var presentation = RaycastStorePresentationState()
     var readinessMessages: [String: String] { presentation.readinessMessages }
-    @Published fileprivate private(set) var installed: [String: RaycastStoreInstallation] = [:]
+    @Published fileprivate private(set) var installed: [String: RaycastStoreInstallation] = [:] {
+        didSet { cancelUpdateCheck() }
+    }
     private typealias MCPDeclaration = MacOSReviewedDesktopAction.Creation.MCPServerDeclaration
     private struct SavedMCPDeclaration: Codable, Identifiable {
         let id: UUID
@@ -916,7 +926,55 @@ final class ExtensionStoreController: ObservableObject {
         return actions
     }
 
+    @Published fileprivate private(set) var updateMessage: String?
+    @Published fileprivate private(set) var upstreamChanges = Set<String>()
+    @Published fileprivate private(set) var updateCheck: Task<Void, Never>?
+
+    fileprivate var canCheckUpdates: Bool {
+        category == "__installed" && backendReady && inventoryStatus == nil && !configuring
+            && pendingInstallations.isEmpty && updateCheck == nil
+            && installed.keys.contains { $0 != MacOSReviewedDeveloperExamples.slug }
+    }
+
+    fileprivate func cancelUpdateCheck() {
+        guard updateCheck != nil || updateMessage != nil || !upstreamChanges.isEmpty else { return }
+        updateCheck?.cancel()
+        updateCheck = nil
+        updateMessage = nil
+        upstreamChanges = []
+    }
+
+    @MainActor fileprivate func checkUpdates() {
+        guard canCheckUpdates else { return }
+        cancelUpdateCheck()
+        let receipts = installed.values.filter { $0.source.slug != MacOSReviewedDeveloperExamples.slug }
+        // An inventory write cancels this task, even if a later write restores the same IDs.
+        // Keep the discovery index separate from the directory and its installation pins.
+        updateCheck = Task { @MainActor [weak self, catalog] in
+            guard !Task.isCancelled else { return }
+            do {
+                let latest = try await catalog.loadIndex()
+                try Task.checkCancellation()
+                let plan = try await catalog.updatePlan(for: receipts, in: latest)
+                guard let self, !Task.isCancelled else { return }
+                let incomplete = plan.unchecked
+                let count = plan.all.count
+                self.upstreamChanges = Set(plan.all.map { $0.target.slug })
+                if incomplete.isEmpty {
+                    self.updateMessage = count == 0 ? "未发现上游变化。" : "\(count) 个扩展有上游变化。"
+                } else {
+                    self.updateMessage = "\(count) 个扩展有上游变化，\(incomplete.count) 个未能核实。"
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.updateMessage = "无法检查扩展更新，请稍后重试。"
+            }
+            self?.updateCheck = nil
+        }
+    }
+
     func refreshDirectory() {
+        cancelUpdateCheck()
         listingCache.removeAllObjects()
         rowIcons.removeAllObjects()
         loadedDirectory = false
@@ -1137,6 +1195,7 @@ private struct ExtensionStoreView: View {
             else { directory }
         }
         .task(id: store.refresh) { if !showsDetail { await store.restoreInstalled(); await store.loadDirectory() } }
+        .onDisappear { if !showsDetail { store.cancelUpdateCheck() } }
         .extensionRuntimeSetupConfirmation(store: store, isPresented: $confirmsSetup)
     }
 
@@ -1166,9 +1225,20 @@ private struct ExtensionStoreView: View {
                     .font(VisualStyle.sectionText).foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
+                if store.category == "__installed" {
+                    if store.updateCheck != nil {
+                        Button("取消检查", action: store.cancelUpdateCheck).controlSize(.small)
+                    } else {
+                        Button("检查扩展更新") { store.checkUpdates() }
+                            .controlSize(.small).disabled(!store.canCheckUpdates)
+                    }
+                }
                 Button("刷新目录", action: store.refreshDirectory).controlSize(.small)
             }
             .padding(.horizontal, 9).padding(.top, 8).padding(.bottom, 7)
+            if store.category == "__installed", let message = store.updateMessage {
+                Text(message).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9)
+            }
             if let status = store.inventoryStatus {
                 Text(status).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9)
             }
@@ -1192,7 +1262,8 @@ private struct ExtensionStoreView: View {
                 ExtensionStoreIcon(store: store, slug: slug, name: info?.icon, revision: store.revision(slug))
             } content: {
                 StoreDirectoryRow(store: store, slug: slug, title: store.title(slug), info: info,
-                                  installed: store.isInstalled(slug), refresh: store.refresh)
+                                  installed: store.isInstalled(slug), refresh: store.refresh,
+                                  changed: store.category == "__installed" && store.upstreamChanges.contains(slug))
             }
         }
         .task(id: store.revision(slug) + "/\(store.refresh)") { await store.loadDetails(slug) }
@@ -1213,6 +1284,7 @@ private struct StoreDirectoryRow: View {
     let info: RaycastPublicCatalog.Details?
     let installed: Bool
     let refresh: Int
+    let changed: Bool
     @State private var listing: RaycastPublicCatalog.Listing?
 
     var body: some View {
@@ -1224,6 +1296,7 @@ private struct StoreDirectoryRow: View {
                 }
             }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 10) {
+                if changed { Text("上游有变化").font(.caption).foregroundStyle(.tint) }
                 if installed { Image(systemName: "checkmark.circle").foregroundStyle(.mint).accessibilityLabel("已安装") }
                 if listing?.tools?.isEmpty == false || store.hasTools(slug) { Image(systemName: "sparkles.rectangle.stack").help("提供 AI 工具") }
                 if listing?.has_mcp == true { Image(systemName: "cpu").help("提供 MCP 服务") }

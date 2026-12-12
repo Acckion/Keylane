@@ -30,6 +30,86 @@ final class RaycastPublicCatalogTests: XCTestCase {
     }
     override func setUp() { CatalogProtocol.responses = [:] }
 
+    func testUpdatePlanRequiresNewerChangedReviewedSubtreesAndUniqueReceipts() async throws {
+        let service = catalog()
+        let head = try XCTUnwrap(MacOSReviewedRaycastCommand.entry(forSlug: "silent-mention")).revision
+        let folder = String(repeating: "c", count: 40)
+        let names = ["silent-mention", "lorem-ipsum", "uuid-generator"]
+        let comparison = api + "/compare/\(sha)...\(head)?per_page=1"
+        func compare(_ merge: String) {
+            reply(comparison, #"{"status":"ahead","ahead_by":2,"behind_by":0,"base_commit":{"sha":"\#(sha)"},"merge_base_commit":{"sha":"\#(merge)"}}"#)
+        }
+        func directory(_ revision: String, _ parent: String, _ changed: String) {
+            reply(api + "/git/trees/" + revision, #"{"truncated":false,"tree":[{"type":"tree","path":"extensions","sha":"\#(parent)"}]}"#)
+            let rows = names.map { name in
+                let hash = name == "uuid-generator" ? sha : changed
+                return #"{"type":"tree","path":"\#(name)","sha":"\#(hash)"}"#
+            }
+            reply(api + "/git/trees/" + parent, #"{"truncated":false,"tree":[\#(rows.joined(separator: ","))]}"#)
+        }
+        func details(_ slug: String, name: String? = nil, author: String = "fixture", platform: String = "macOS") {
+            reply("https://raw.githubusercontent.com/raycast/extensions/\(head)/extensions/\(slug)/package.json",
+                  #"{"title":"Fixture","name":"\#(name ?? slug)","author":"\#(author)","platforms":["\#(platform)"],"commands":[]}"#)
+        }
+        func receipt(_ slug: String, name: String? = nil, pending: Bool = false) throws -> RaycastStoreInstallation {
+            let raw = #"{"name":"\#(name ?? slug)","author":"fixture","title":"Fixture","commands":[{"name":"hello","title":"Hello","mode":"no-view"}]}"#
+            let manifest = try RaycastExtensionManifest.readStoreManifest(Data(raw.utf8), files: ["src/hello.js"])
+            return .init(id: UUID(), source: try .init(slug: slug, catalog: .init(revision: sha, slugs: [slug])),
+                         generation: 9, manifest: manifest, enabled: false, pendingOperation: pending)
+        }
+        reply(api + "/git/ref/heads/main", #"{"object":{"sha":"\#(head)"}}"#)
+        directory(head, folder, head)
+        directory(sha, tree, sha)
+        compare(sha)
+        details(names[0])
+        details(names[1])
+        let index = try await service.loadIndex()
+        let receipts = try names.map { try receipt($0) }
+        let plan = try await service.updatePlan(for: receipts, in: index)
+        XCTAssertEqual(plan.all.map { $0.target.slug }, ["lorem-ipsum", "silent-mention"])
+        XCTAssertTrue(plan.unchecked.isEmpty)
+        XCTAssertEqual(plan.one(receipts[0].id)?.target.revision, head)
+        XCTAssertEqual(plan.one(receipts[0].id)?.replacing.generation, 9)
+        XCTAssertNil(plan.one(receipts[2].id))
+        let ambiguous = try await service.updatePlan(for: [receipts[0], try receipt(names[0]),
+            try receipt(names[1], pending: true), try receipt("outside")], in: index)
+        XCTAssertTrue(ambiguous.all.isEmpty)
+        XCTAssertEqual(ambiguous.unchecked, [names[0], names[1], "outside"])
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await service.updatePlan(for: receipts, in: index)
+        }
+        do {
+            _ = try await cancelled.value
+            XCTFail("Cancelled check must not return a plan")
+        } catch is CancellationError {}
+        // Package names may differ from their repository directory.
+        let renamed = try receipt(names[0], name: "package-name")
+        let mismatch = try await service.updatePlan(for: [renamed], in: index)
+        XCTAssertEqual(mismatch.unchecked, [names[0]])
+        details(names[0], name: "package-name")
+        let verified = try await service.updatePlan(for: [renamed], in: index)
+        XCTAssertEqual(verified.one(renamed.id)?.target.slug, names[0])
+        details(names[0], author: "other")
+        details(names[1], platform: "Windows")
+        let rejected = try await service.updatePlan(for: receipts, in: index)
+        XCTAssertTrue(rejected.all.isEmpty)
+        XCTAssertEqual(rejected.unchecked, Set(names.prefix(2)))
+        compare(tree)
+        let divergent = try await service.updatePlan(for: receipts, in: index)
+        XCTAssertTrue(divergent.all.isEmpty)
+        XCTAssertEqual(divergent.unchecked, Set(names))
+        reply(comparison, "{}", code: 429)
+        do {
+            _ = try await service.updatePlan(for: receipts, in: index)
+            XCTFail("Rate limiting must stop further lookups")
+        } catch RaycastPublicCatalog.Failure.rateLimited {}
+        do {
+            _ = try await service.updatePlan(for: receipts, in: .init(revision: head, slugs: names))
+            XCTFail("A slug-only index cannot establish tree identity")
+        } catch RaycastPublicCatalog.Failure.malformedIndex {}
+    }
+
     func testEntireDirectoryNotFeaturedSubsetAndPinsImmutableRevision() async throws {
         reply(api + "/git/ref/heads/main", "{\"object\":{\"sha\":\"\(sha)\"}}")
         reply(api + "/git/trees/\(sha)", "{\"truncated\":false,\"tree\":[{\"path\":\"extensions\",\"type\":\"tree\",\"sha\":\"\(tree)\"}]}")
