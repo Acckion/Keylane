@@ -165,15 +165,27 @@ function cryptoInput(value, encoding, limit, hmac = false) {
   for (let i = 0; i < size; ++i) bytes[i] = array[i];
   return bytes;
 }
+function trialHmacEncoding(encoding) {
+  const name = String(encoding || "utf8").toLowerCase();
+  return /^(?:base64(?:url)?|hex|latin1|binary|ascii|utf-?16le|ucs-?2)$/.test(name) ? name : "utf8";
+}
 function makeDigest(algorithm, key) {
+  const trialHmac = tinycastCrypto && key !== undefined;
   const name = String(algorithm).toLowerCase().replace(/-/g, "");
   const chunks = [];
   let size = 0;
   return {
     update(value, encoding) {
+      if (trialHmac && typeof value === "string") encoding = trialHmacEncoding(encoding);
       const bytes = cryptoInput(value, encoding, maxHashBytes - size, key !== undefined);
       if (bytes.byteLength > maxHashBytes - size) throw new RangeError("Digest input exceeds budget");
-      chunks.push(toHex(bytes));
+      // Trial HMAC observes subsequent writes to a raw ArrayBuffer only.
+      // Pin its original window so growth cannot bypass the input budget.
+      if (trialHmac && !ArrayBuffer.isView(value) && value instanceof ArrayBuffer) {
+        if (bytes.byteLength) chunks.push(new Uint8Array(value, 0, bytes.byteLength));
+      } else {
+        chunks.push(toHex(bytes));
+      }
       size += bytes.byteLength;
       return this;
     },
@@ -181,9 +193,13 @@ function makeDigest(algorithm, key) {
       if (!algorithms.includes(name)) throw cryptoFailure(Error, "ENOSYS", "Unsupported digest: " + name);
       const fn = key === undefined ? globalThis.keylane?.digestHex : globalThis.keylane?.hmacHex;
       if (typeof fn !== "function") throw new Error("Digest backend unavailable");
-      const hex = key === undefined ? fn(name, chunks.join("")) : fn(name, chunks.join(""), key);
+      const input = trialHmac
+        ? chunks.map(chunk => typeof chunk === "string" ? chunk : toHex(chunk)).join("")
+        : chunks.join("");
+      const hex = key === undefined ? fn(name, input) : fn(name, input, key);
       if (typeof hex !== "string") throw new Error("Digest failed");
       const bytes = Buffer.from(hex, "hex");
+      if (trialHmac && encoding) encoding = trialHmacEncoding(encoding);
       return encoding ? bytes.toString(encoding) : bytes;
     }
   };
