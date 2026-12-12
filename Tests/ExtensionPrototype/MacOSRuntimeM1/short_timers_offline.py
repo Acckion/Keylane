@@ -62,6 +62,34 @@ class ShortTimersTests(unittest.TestCase):
         self.assertEqual([(e["operation"], e["title"]) for e in effects],
                          [("show", "Tossing coin"), ("update", "Heads")])
 
+    def test_timer_return_values_do_not_trigger_thenable_assimilation(self):
+        status, output, _, error = run(command("""
+            let read = false;
+            await new Promise(resolve => {
+                setImmediate(() => {
+                    setImmediate(resolve);
+                    return {get then() { read = true; }};
+                });
+            });
+            if (read) throw Error("callback return inspected");
+        """))
+        self.assertEqual(status, 0, error)
+        self.assertEqual(json.loads(output)["effects"], [])
+
+    def test_falsy_timer_exceptions_discard_pending_effects(self):
+        for thrown in ("false", "null", "undefined", "0", "NaN", "''"):
+            with self.subTest(thrown=thrown):
+                status, output, _, error = run(command("""
+                    keylane.toast(JSON.stringify({operation:"show", id:1, title:"pending", style:"SUCCESS"}));
+                    await new Promise(resolve => {
+                        setImmediate(() => { throw %s; });
+                        setTimeout(resolve, 10);
+                    });
+                """ % thrown))
+                self.assertEqual(status, 71, error)
+                self.assertEqual(output, b"")
+                self.assertEqual(error, b"")
+
     def test_clear_and_no_work_after_completion(self):
         status, output, _, error = run(command("""
             const future = setTimeout(() => keylane.toast("cancelled"), 0);

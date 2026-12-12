@@ -453,8 +453,16 @@ package enum MacOSReviewedRaycastViewAdapter {
     function reportTimerFailure() {
       report(new Error("View timer callback failed"));
     }
-    function observe(result, onFailure = report) {
-      if (result && typeof result.then === "function") Promise.resolve(result).catch(onFailure);
+    // Timers ignore arbitrary return values. Use the intrinsic Promise brand
+    // check so an unrelated object's "then" getter cannot execute guest code.
+    const subscribeTimer = Function.prototype.call.bind(Promise.prototype.then);
+    function observeTimer(result) {
+      if (result === null || typeof result !== "object") return;
+      try { subscribeTimer(result, undefined, reportTimerFailure); }
+      catch { /* Not a subscribable native promise. */ }
+    }
+    function observe(result) {
+      if (result && typeof result.then === "function") Promise.resolve(result).catch(report);
     }
     function render(node) {
       if (!React.isValidElement(node)) throw new Error("Expected React element");
@@ -986,7 +994,7 @@ package enum MacOSReviewedRaycastViewAdapter {
           if (!timersEnabled || !guestTimers.has(Number(event.actionID))) throw new Error("Invalid timer event");
           const id = Number(event.actionID), item = guestTimers.get(id);
           if (!item.repeat) guestTimers.delete(id);
-          try { observe(item.receiver.callback(...item.receiver.args), reportTimerFailure); }
+          try { observeTimer(item.receiver.callback(...item.receiver.args)); }
           catch { reportTimerFailure(); }
           finally { if (item.repeat && guestTimers.has(id)) { if (timerOps.length >= 64) throw new Error("Timer queue full"); timerOps.push({id, delay:item.ms}); } }
         }
