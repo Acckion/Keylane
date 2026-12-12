@@ -8,6 +8,20 @@ final class MacOSNodeSemanticsTests: XCTestCase {
     }
 
     #if KEYLANE_LOCAL_STORE_TEST
+    func testEnvironmentDisplayIsBoundToTheStagedProfile() throws {
+        for profile in [MacOSNodeSemantics.node, .tinycast] {
+            let files = MacOSReviewedRaycastAPI.files(for: profile)
+                + (try MacOSReviewedRaycastViewAdapter.stagedFiles(retainingLicense: Data(), profile: profile))
+            for suffix in ["@raycast/api/index.js", "@keylane/reviewed-view/index.cjs"] {
+                let file = try XCTUnwrap(files.first { $0.path.hasSuffix(suffix) })
+                let script = String(decoding: file.body, as: UTF8.self)
+                XCTAssertEqual(script.contains(#"raycastVersion: "2.0.3""#), profile == .tinycast)
+                XCTAssertEqual(script.contains(#"textSize: "medium""#), profile == .tinycast)
+                XCTAssertTrue(script.contains("readAsset"))
+            }
+        }
+    }
+
     func testTrialChildProcessRequiresExactAdaptersAndRegistry() throws {
         typealias Build = MacOSExtensionBuild
         let entry = "src/run.js"

@@ -639,7 +639,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       launchContext: context, fallbackText: host.fallbackText });
     const environment = Object.freeze({ ...host.identity, commandName: host.identity?.entryPointName,
       entryPointMode: host.mode ?? "view", commandMode: host.mode ?? "view", entryPointType: "command",
-      theme: host.identity?.appearance, raycastVersion: host.identity?.raycastVersion ?? "0.0.0",
+      theme: host.identity?.appearance, raycastVersion: \#(profile.environmentDisplay(view: true).version),\#(profile.environmentDisplay(view: true).size)
       assetsPath: typeof globalThis.keylane.readAsset === "function" ? "/assets" : undefined,
       supportPath: typeof globalThis.keylane.readSupport === "function" ? "/support" : undefined,
       launchType: launchProps.launchType, launchContext: context, isDevelopment: false,

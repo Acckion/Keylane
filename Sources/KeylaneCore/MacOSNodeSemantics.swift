@@ -12,6 +12,18 @@ enum MacOSNodeSemantics {
     }
     #endif
 
+    // Only the local trial reports the fixed SDK and text size of fc3eb71a.
+    func environmentDisplay(view: Bool) -> (version: String, size: String) {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if self == .tinycast {
+            return (#""2.0.3""#, view ? #" textSize: "medium","# : #""medium""#)
+        }
+        #endif
+        // View inherits textSize from the identity spread.
+        return view ? (#"host.identity?.raycastVersion ?? "0.0.0""#, "")
+                    : (#"invocation.raycastVersion ?? "0.0.0""#, "invocation.textSize")
+    }
+
     // The trial host hides the window regardless of valid navigation options.
     // Keep validation before normalization and the default adapter bytes intact.
     var closeWindowOptionsExpression: String {

@@ -213,12 +213,12 @@ package enum MacOSReviewedRaycastAPI {
       commandMode: "no-view",
       appearance: invocation.appearance,
       theme: invocation.appearance,
-      textSize: invocation.textSize,
+      textSize: \#(profile.environmentDisplay(view: false).size),
       launchType: launchContext.type ?? LaunchType.UserInitiated,
       launchContext: launchContext.context == null ? undefined : JSON.parse(launchContext.context),
       isDevelopment: false,
       // This field describes the running host, independently of the SDK version.
-      raycastVersion: invocation.raycastVersion ?? "0.0.0",
+      raycastVersion: \#(profile.environmentDisplay(view: false).version),
       supportPath: typeof globalThis.keylane.readSupport === "function" ? "/support" : undefined,
       assetsPath: typeof globalThis.keylane.readAsset === "function" ? "/assets" : undefined,
       canAccess(api) {
