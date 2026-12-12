@@ -12,6 +12,15 @@ enum MacOSNodeSemantics {
     }
     #endif
 
+    // The trial host hides the window regardless of valid navigation options.
+    // Keep validation before normalization and the default adapter bytes intact.
+    var closeWindowOptionsExpression: String {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if self == .tinycast { return "(closeOptions(options), closeOptions({ clearRootSearch: false, popToRootType: 'default' }))" }
+        #endif
+        return "closeOptions(options)"
+    }
+
     var assertionFiles: [MacOSExtensionBuild.File] {
         #if KEYLANE_LOCAL_STORE_TEST
         if self == .tinycast {

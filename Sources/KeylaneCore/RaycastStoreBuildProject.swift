@@ -179,7 +179,7 @@ public struct RaycastStoreBuildProject: Sendable {
                 var adapterFiles = MacOSReviewedRaycastAPI.files
                 #if KEYLANE_LOCAL_STORE_TEST
                 if !selection.localEntries.isEmpty {
-                    for module in [MacOSNodeSQLiteExec.file, MacOSNodeSQLiteExec.databaseFile] {
+                    for module in [MacOSNodeSQLiteExec.file(for: semantics), MacOSNodeSQLiteExec.databaseFile] {
                         try append(module.path, body: module.body)
                     }
                     adapterFiles = Self.localAPIAdapters(hasRootUtils: staging.archives.contains {

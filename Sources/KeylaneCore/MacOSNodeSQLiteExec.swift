@@ -4,6 +4,17 @@ import Foundation
 package enum MacOSNodeSQLiteExec {
     package static let root = "node_modules/@keylane/sqlite-select-exec"
     package static let file = MacOSExtensionBuild.File(path: root + "/index.js", body: Data(source.utf8))
+    static func file(for profile: MacOSNodeSemantics) -> MacOSExtensionBuild.File {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if profile == .tinycast {
+            let trial = source.replacingOccurrences(of: "const register = null;",
+                with: "import { register } from '@keylane/node-process/children.js';", options: .anchored)
+            return .init(path: file.path, body: Data(trial.utf8))
+        }
+        #endif
+        return file
+    }
+
     package static let databaseFile = MacOSExtensionBuild.File(path: root + "/sqlite.js", body: Data(databaseSource.utf8))
     private static let databaseSource = #"""
 import { Buffer } from '@keylane/node-buffer/index.js';
@@ -74,6 +85,7 @@ export class DatabaseSync {
 export default Object.freeze({ DatabaseSync });
 """#
     private static let source = #"""
+const register = null;
 import EventEmitter from '@keylane/node-events/index.js';
 import { Readable } from '@keylane/node-stream/index.js';
 import { scalarRows } from './sqlite.js';
@@ -120,7 +132,7 @@ export function execFile(file, args, options, callback) {
 }
 execFile[custom] = run;
 // A virtual child for the same authorized, single-column query as execFile.
-// No stdin, process identifier, shell, environment or process control.
+// The optional registry cancels delivery, never an OS process or an in-flight host query.
 export function spawn(file, args, options) {
   const child = new EventEmitter();
   const stdout = new Readable(), stderr = new Readable();
@@ -130,22 +142,36 @@ export function spawn(file, args, options) {
     stream.once('end', () => stream.destroy());
     stream.once('close', resolve);
   }));
-  function finish(code) {
+  let settled = false;
+  const release = register?.(child, signal => {
+    child.killed = true;
+    finish(null, signal);
+  });
+  function finish(code, signal = null) {
+    if (settled) return;
+    settled = true;
+    release?.();
+    child.signalCode = signal;
     child.exitCode = code;
     for (const stream of [stdout, stderr]) {
       stream.push(null);
       if (stream.readableFlowing === null && !stream.listenerCount('readable')) stream.resume();
     }
     Promise.all(drained).then(() => {
-      if (code === 0) child.emit('exit', code, null);
-      child.emit('close', code, null);
+      if (code === 0 || signal) child.emit('exit', code, signal);
+      child.emit('close', code, signal);
     });
   }
-  run(file, args, options).then(result => {
+  const task = register ? Promise.resolve().then(() => settled ? null : run(file, args, options))
+                        : run(file, args, options);
+  task.then(result => {
+    if (settled) return;
     child.emit('spawn');
+    if (settled) return;
     if (result.stdout) stdout.push(result.stdout);
     finish(0);
   }, error => {
+    if (settled) return;
     finish(1);
     child.emit('error', error);
   });

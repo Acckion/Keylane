@@ -8,13 +8,15 @@ enum MacOSNodeProcess {
     static func files(for semantics: MacOSNodeSemantics) -> [MacOSExtensionBuild.File] {
         #if KEYLANE_LOCAL_STORE_TEST
         if semantics == .tinycast {
-            return makeFiles(uptime: "Date.now() / 1000", events: trialEvents)
+            return makeFiles(uptime: "Date.now() / 1000", events: trialEvents,
+                             controls: "import { kill } from './children.js'; export { kill }; virtualProcess.kill = kill;")
+                + [childRegistry]
         }
         #endif
         return makeFiles(uptime: "clock() / 1e9", events: nodeEvents)
     }
 
-    private static func makeFiles(uptime: String, events: String) -> [MacOSExtensionBuild.File] {
+    private static func makeFiles(uptime: String, events: String, controls: String = "") -> [MacOSExtensionBuild.File] {
         let source = #"""
 const values = Object.create(null);
 export const env = new Proxy(values, {
@@ -108,6 +110,7 @@ Object.defineProperties(virtualProcess, {
   platform: { value: platform, enumerable: true, configurable: true },
   arch: { value: arch, enumerable: true, configurable: true }
 });
+\#(controls)
 export default virtualProcess;
 """#
         return [
@@ -115,6 +118,49 @@ export default virtualProcess;
             .init(path: root + "/globals.js", body: Data(globals.utf8))
         ]
     }
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    // These IDs are invocation-local. Never forward a signal or a PID to macOS.
+    static let childRegistry = MacOSExtensionBuild.File(path: root + "/children.js", body: Data(#"""
+const running = new Map();
+let sequence = 1;
+const signals = new Map([["SIGHUP", 1], ["SIGINT", 2], ["SIGKILL", 9], ["SIGTERM", 15]]);
+function failure(code) {
+  const error = code === 'ERR_UNKNOWN_SIGNAL' ? new TypeError(code) : new Error(code);
+  error.code = code;
+  return error;
+}
+export function kill(pid, signal = "SIGTERM") {
+  const id = Number(pid);
+  const number = typeof signal === "number" ? signal : signals.get(signal);
+  if (number === undefined) throw failure("ERR_UNKNOWN_SIGNAL");
+  if (!Number.isInteger(id) || id > 2147483647 || id < -2147483648 || !Number.isInteger(number))
+    throw failure("EINVAL");
+  if (id <= 1) throw failure("EPERM");
+  const cancel = running.get(id);
+  if (!cancel) throw failure("ESRCH");
+  if (number === 0) return true;
+  for (const [name, value] of signals) {
+    if (value === number) {
+      running.delete(id);
+      cancel(name);
+      return true;
+    }
+  }
+  throw failure("EINVAL");
+}
+export function register(child, cancel) {
+  if (running.size >= 64 || sequence >= 2147483647) throw failure("EAGAIN");
+  const id = ++sequence;
+  running.set(id, cancel);
+  child.pid = id;
+  child.kill = signal => {
+    try { return kill(id, signal); } catch { return false; }
+  };
+  return () => running.delete(id);
+}
+"""#.utf8))
+    #endif
 
     private static let nodeEvents = #"""
 const listenersByEvent = new Map();

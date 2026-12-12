@@ -362,7 +362,12 @@ package enum MacOSReviewedRaycastAssets {
         }
         for (const name of paths) pending.push(prepareDetach(name));
       }
-      const result = mutateSupportDirectory(op, path, recursive, force);
+      let result = mutateSupportDirectory(op, path, recursive, force);
+      // Tinycast accepts empty directories. Only the host may check emptiness and remove atomically.
+      if (tinycastFS && op === "rm" && !recursive && result === "EISDIR") {
+        const retry = mutateSupportDirectory("rmdir", path, false, false);
+        if (retry !== "ENOTEMPTY") result = retry;
+      }
       if (op === "mkdtemp" && typeof result === "string" && result.startsWith(path)) return result;
       if (result != null || op === "mkdtemp") {
         const known = ["EACCES", "ENOENT", "EISDIR", "ENOTDIR", "EEXIST", "ENOTEMPTY", "ENOSPC"];

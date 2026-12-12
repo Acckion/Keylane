@@ -148,7 +148,9 @@ public enum MacOSExtensionBuild {
             }
             if let localSQLiteImports {
                 #if KEYLANE_LOCAL_STORE_TEST
-                guard localSQLiteImports, files.contains(MacOSNodeSQLiteExec.file),
+                let trial = files.contains(MacOSNodeSQLiteExec.file(for: .tinycast))
+                    && MacOSNodeProcess.files(for: .tinycast).allSatisfy { files.contains($0) }
+                guard localSQLiteImports, files.contains(MacOSNodeSQLiteExec.file) || trial,
                       files.contains(MacOSNodeSQLiteExec.databaseFile) else { throw Failure.project }
                 #else
                 throw Failure.project

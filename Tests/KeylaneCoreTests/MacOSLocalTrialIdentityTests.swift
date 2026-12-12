@@ -18,7 +18,12 @@ final class MacOSLocalTrialIdentityTests: XCTestCase {
         let optIn = try Build.Plan.localViews(files: files, entries: entries, views: [], timerViews: [], localSQLiteImports: true)
         XCTAssertNotEqual(try plain.digest, try optIn.digest)
         XCTAssertEqual(try JSONDecoder().decode(Build.Plan.self, from: Build.encode(optIn)).localSQLiteImports, true)
-        for invalid in [base, base + [MacOSNodeSQLiteExec.file], base + [MacOSNodeSQLiteExec.databaseFile,
+        let trial = base + [MacOSNodeSQLiteExec.file(for: .tinycast), MacOSNodeSQLiteExec.databaseFile]
+        let modules = MacOSNodeProcess.files(for: .tinycast)
+        let trialPlan = try Build.Plan(files: trial + modules, entries: entries, viewEntries: nil, localSQLiteImports: true)
+        XCTAssertNotEqual(try trialPlan.digest, try optIn.digest)
+        let incomplete = trial + modules.filter { $0.path != MacOSNodeProcess.childRegistry.path }
+        for invalid in [trial, incomplete, trial + MacOSNodeProcess.files, base, base + [MacOSNodeSQLiteExec.file], base + [MacOSNodeSQLiteExec.databaseFile,
                         Build.File(path: MacOSNodeSQLiteExec.file.path, body: Data("export default 1".utf8))]] {
             XCTAssertThrowsError(try Build.Plan(files: invalid, entries: entries, viewEntries: nil, localSQLiteImports: true))
         }

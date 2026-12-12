@@ -673,7 +673,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       return { clearRootSearch: bool(clearRootSearch), popToRootType };
     }
     async function closeMainWindow(options) {
-      const { clearRootSearch, popToRootType } = closeOptions(options);
+      const { clearRootSearch, popToRootType } = \#(profile.closeWindowOptionsExpression);
       effect("navigation.close", "close", popToRootType === "default" ? clearRootSearch : popToRootType + ":" + clearRootSearch);
     }
     async function clearSearchBar(options) {

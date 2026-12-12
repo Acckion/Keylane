@@ -478,7 +478,7 @@ package enum MacOSReviewedRaycastAPI {
     }
 
     export async function closeMainWindow(options) {
-      const { clearRootSearch, popToRootType } = closeOptions(options);
+      const { clearRootSearch, popToRootType } = \#(profile.closeWindowOptionsExpression);
       // Keep the version-one boolean representation for default behavior.
       const payload = popToRootType === PopToRootType.Default
         ? String(clearRootSearch) : popToRootType + ":" + clearRootSearch;
