@@ -13,6 +13,104 @@ final class MacOSReviewedAssetExistsTests: XCTestCase {
             .joined(separator: "\n")
     }
 
+    func testReadStreamPullsOnlyRequestedRangesAndStopsOnDestroy() throws {
+        func script(_ data: Data) -> String {
+            String(decoding: data, as: UTF8.self).split(separator: "\n")
+                .filter { !$0.hasPrefix("import ") }.joined(separator: "\n")
+                .replacingOccurrences(of: "export ", with: "")
+        }
+        let context = try XCTUnwrap(JSContext())
+        let result = context.evaluateScript("""
+        (() => {
+          const module = {}, Buffer = Uint8Array;
+          const TextEncoder = class { encode(s) { return Array.from(s) } };
+          const EventEmitter = (() => { \(script(MacOSNodeEvents.file.body))
+            return module.exports; })();
+          const Readable = (() => { \(script(MacOSNodeReadableStream.file.body))
+            return Readable; })();
+          let full = 0, mode = 0o400;
+          const calls = [];
+          const whole = () => { full++; return [9]; };
+          const pull = scope => (path, offset, count) => {
+            calls.push([scope, path, offset, count]);
+            return path.endsWith("denied") ? null : [1,2,3,4,5].slice(offset, offset + count);
+          };
+          globalThis.keylane = {
+            readAsset: whole, readSupport: whole, listSupportDirectory: () => ({mode}),
+            readAssetRange: pull("a"), readSupportRange: pull("s")
+          };
+          const load = () => {
+            \(try scriptSource())
+            return createReadStream;
+          };
+          const open = load();
+          const a = open("/assets/a", {start:1,end:3,highWaterMark:2});
+          if (calls.length || a.read().join() !== "2,3" || calls.length !== 1) return false;
+          if (a.read().join() !== "4" || a.read() !== null || a.bytesRead !== 3) return false;
+          const b = open("/support/b", {highWaterMark:1});
+          if (b.read()[0] !== 1) return false;
+          b.destroy();
+          if (b.read() !== null || b.bytesRead !== 1) return false;
+          const eof = open("/assets/a", {start:8,highWaterMark:2});
+          if (eof.read() !== null || eof.destroyed || eof.bytesRead) return false;
+          const refused = path => {
+            const stream = open(path, {highWaterMark:1});
+            stream.on("error", () => {});
+            return stream.read() === null && stream.destroyed;
+          };
+          if (!refused("/support/denied") || !refused("/assets/../a")) return false;
+          const revoked = open("/support/revoke", {highWaterMark:1});
+          revoked.on("error", () => {});
+          if (revoked.read()[0] !== 1) return false;
+          mode = 0;
+          if (revoked.read() !== null || !revoked.destroyed || revoked.bytesRead !== 1) return false;
+          if (!refused("/support/b") || full !== 0) return false;
+          if (JSON.stringify(calls) !== JSON.stringify([
+            ["a","/assets/a",1,2], ["a","/assets/a",3,1], ["s","/support/b",0,1],
+            ["a","/assets/a",8,2], ["s","/support/denied",0,1], ["s","/support/revoke",0,1]
+          ])) return false;
+          delete globalThis.keylane.readAssetRange;
+          return load()("/assets/a").read()[0] === 9 && full === 1;
+        })()
+        """)
+        XCTAssertNil(context.exception, context.exception?.toString() ?? "")
+        XCTAssertEqual(result?.toBool(), true)
+    }
+
+    func testAppendPlusWritesEachChunkWithoutReadingExistingBytes() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+            const calls = [];
+            class Writable {
+              constructor(options) { this.options = options; }
+              once() {}
+            }
+            var TextEncoder = class { encode(s) { return Array.from(s) } };
+            var keylane = {
+              readSupport() { throw Error("unexpected read"); },
+              writeSupport() { throw Error("unexpected overwrite"); },
+              writeSupportRange(path, bytes, offset) {
+                calls.push([path, bytes, offset]);
+                return bytes.length;
+              }
+            };
+            """ + (try scriptSource()))
+        XCTAssertNil(context.exception)
+        let result = context.evaluateScript("""
+            (() => {
+              const stream = createWriteStream("/support/log", {flags:"a+"});
+              const done = error => { if (error) throw error; };
+              for (const bytes of [[1,2],[255]]) stream.options.write(Uint8Array.from(bytes), null, done);
+              stream.options.final(done);
+              return stream.bytesWritten === 3 && JSON.stringify(calls) === JSON.stringify([
+                ["/support/log",[1,2],-1], ["/support/log",[255],-1]
+              ]);
+            })()
+            """)
+        XCTAssertNil(context.exception, context.exception?.toString() ?? "")
+        XCTAssertEqual(result?.toBool(), true)
+    }
+
     func testVirtualDirectoryStatsKeepOwnerAndZeroSize() throws {
         let context = try XCTUnwrap(JSContext())
         context.evaluateScript("""

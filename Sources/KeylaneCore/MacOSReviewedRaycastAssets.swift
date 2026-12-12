@@ -51,6 +51,8 @@ package enum MacOSReviewedRaycastAssets {
     import { Writable } from "@keylane/node-stream/writable.js";
     const readAsset = globalThis.keylane.readAsset;
     const readSupport = globalThis.keylane.readSupport;
+    const readAssetRange = globalThis.keylane.readAssetRange;
+    const readSupportRange = globalThis.keylane.readSupportRange;
     const writeSupport = globalThis.keylane.writeSupport;
     const writeSupportRange = globalThis.keylane.writeSupportRange;
     const renameSupport = globalThis.keylane.renameSupport;
@@ -659,7 +661,7 @@ package enum MacOSReviewedRaycastAssets {
       deferredCall(readSync, [fd, buffer, offset, length, position], callback, true);
     }
 
-    // Stream one already-authorized virtual snapshot with the shared byte queue.
+    // Pull virtual bytes on demand. Only older helpers require a whole-file snapshot.
     // No real descriptor or file handle survives a guest invocation.
     export function createReadStream(input, options) {
       if (typeof options === "string") options = { encoding: options };
@@ -676,22 +678,45 @@ package enum MacOSReviewedRaycastAssets {
       }
       let path;
       try { path = virtualPath(input); } catch (_) { path = null; }
-      let snapshot = null, position = start, byteCount = 0;
+      const support = path !== null && isSupportPath(path);
+      const range = support ? readSupportRange : readAssetRange;
+      let snapshot = null, position = start, byteCount = 0, initialized = false;
+      let stop = end === Infinity ? Infinity : end + 1;
       const stream = new Readable({
         highWaterMark: mark, encoding: options.encoding,
         read() {
-          if (!snapshot) {
+          if (!initialized) {
             if (path === null) throw assetError("EACCES");
-            snapshot = readFileSync(path);
+            if (range === undefined) {
+              snapshot = readFileSync(path);
+            } else if (support && path.endsWith("/cache/entries.json")) {
+              // The virtual cache index belongs to the API, outside support files.
+              const index = keylaneAPI.__keylaneReadCacheIndex(path);
+              if (index !== undefined) snapshot = Buffer.from(index, "utf8");
+            }
+            if (snapshot) stop = Math.min(stop, snapshot.length);
+            initialized = true;
           }
-          const stop = Math.min(snapshot.length, end === Infinity ? Infinity : end + 1);
           const previousLength = this.readableLength;
           // A tiny chunk can contain only a prefix of a UTF-8 character. Keep
           // moving until the shared decoder produces a value or reaches EOF.
           while (!this.destroyed && position < stop && this.readableLength === previousLength) {
-            const next = Math.min(stop, position + mark);
-            const part = snapshot.subarray(position, next);
-            position = next; byteCount += part.length;
+            const count = Math.min(mark, stop - position);
+            let part;
+            if (snapshot) {
+              part = snapshot.subarray(position, position + count);
+            } else {
+              const permissions = support ? metadataAt(path)?.mode : undefined;
+              if (typeof range !== "function" || (permissions !== undefined && !(permissions & 0o400))) {
+                throw assetError("EACCES");
+              }
+              const bytes = range(path, position, count);
+              if (bytes == null) throw assetError("ENOENT");
+              if (bytes.length > count) throw assetError("EACCES");
+              if (!bytes.length) { stop = position; break; }
+              part = Buffer.from(bytes);
+            }
+            position += part.length; byteCount += part.length;
             this.push(part);
           }
           if (!this.destroyed && position >= stop) {
@@ -754,10 +779,10 @@ package enum MacOSReviewedRaycastAssets {
       if (options == null) options = {};
       if (typeof options !== "object") throw new TypeError("Expected stream options");
       const flags = options.flags, defaultEncoding = options.encoding;
-      if (options.fd != null || options.start != null || (flags !== undefined && flags !== "w" && flags !== "a")) throw assetError("EACCES");
+      if (options.fd != null || options.start != null || (flags !== undefined && flags !== "w" && flags !== "a" && flags !== "a+")) throw assetError("EACCES");
       if (defaultEncoding != null && !Buffer.isEncoding(defaultEncoding)) throw new TypeError("Unknown encoding");
       let path; try { path = virtualPath(input); } catch (_) { path = null; }
-      let append = flags === "a", count = 0;
+      let append = flags === "a" || flags === "a+", count = 0;
       const stream = new Writable({
         write(chunk, encoding, done) {
           try {

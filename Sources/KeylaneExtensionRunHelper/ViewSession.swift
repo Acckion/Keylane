@@ -231,16 +231,14 @@ enum ViewSession {
                 if let assets = request.assets {
                     guard capabilities.contains("files.assets.read"), assets.count <= 128,
                           assets.values.reduce(0, { $0 + $1.count }) <= 512 * 1024 else { return false }
-                    let read: @convention(block) (JSValue, Bool) -> NSObject? = { path, text in
-                        guard path.isString, let key = path.toString(), let data = assets[key] else { return nil }
-                        if text { return String(decoding: data, as: UTF8.self) as NSString }
-                        return data.map { NSNumber(value: $0) } as NSArray
+                    bindVirtualReads(to: api, name: "readAsset") { path in
+                        guard path.isString, let key = path.toString() else { return nil }
+                        return assets[key]
                     }
                     let list: @convention(block) (JSValue) -> NSDictionary? = { path in
                         virtualDirectoryEntries(path, root: "/assets", files: assets, limit: 1025)
                     }
                     api.setObject(list, forKeyedSubscript: "listAssetDirectory" as NSString)
-                    api.setObject(read, forKeyedSubscript: "readAsset" as NSString)
                     if capabilities.contains("data.sqlite.read") { RuntimeSQLite.bind(to: api, assets: assets) }
                 }
                 session = request.session

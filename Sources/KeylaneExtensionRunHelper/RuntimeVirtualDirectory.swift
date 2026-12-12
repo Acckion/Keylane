@@ -21,3 +21,26 @@ func virtualDirectoryEntries(_ input: JSValue, root: String, files: [String: Dat
     let entries = names.keys.sorted().map { ["name": $0, "directory": names[$0] == true] as NSDictionary }
     return ["kind": "directory", "entries": entries]
 }
+
+func bindVirtualReads(to api: JSValue, name: String, lookup: @escaping (JSValue) -> Data?) {
+    let read: @convention(block) (JSValue, Bool) -> NSObject? = { path, text in
+        guard let data = lookup(path) else { return nil }
+        if text { return String(decoding: data, as: UTF8.self) as NSString }
+        return data.map { NSNumber(value: $0) } as NSArray
+    }
+    func safeInteger(_ value: JSValue) -> Int? {
+        guard value.isNumber else { return nil }
+        let number = value.toDouble()
+        guard number >= 0, number <= 9_007_199_254_740_991 else { return nil }
+        return Int(exactly: number)
+    }
+    let range: @convention(block) (JSValue, JSValue, JSValue) -> NSArray? = { path, start, length in
+        guard let offset = safeInteger(start), let count = safeInteger(length), count > 0,
+              let data = lookup(path) else { return nil }
+        guard offset < data.count else { return NSArray() }
+        let size = min(count, data.count - offset)
+        return data.dropFirst(offset).prefix(size).map { NSNumber(value: $0) } as NSArray
+    }
+    api.setObject(read, forKeyedSubscript: name as NSString)
+    api.setObject(range, forKeyedSubscript: (name + "Range") as NSString)
+}

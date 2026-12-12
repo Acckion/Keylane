@@ -145,24 +145,17 @@ private func evaluate() throws -> Bool {
         return files
     }
 
-    func readFile(_ data: Data?, text: Bool) -> NSObject? {
-        guard let data else { return nil }
-        if text { return String(decoding: data, as: UTF8.self) as NSString }
-        return data.map { NSNumber(value: $0) } as NSArray
-    }
-
     if let rawAssets = request["packagedAssets"] {
         guard let assets = decodeFiles(rawAssets, root: "/assets", maximumFiles: 128,
                                        maximumBytes: 512 * 1024, maximumPathBytes: 1025) else { return false }
-        let read: @convention(block) (JSValue, Bool) -> NSObject? = { path, text in
+        bindVirtualReads(to: api, name: "readAsset") { path in
             guard path.isString, let key = path.toString(), key.utf8.count <= 1025 else { return nil }
-            return readFile(assets[key], text: text)
+            return assets[key]
         }
         let list: @convention(block) (JSValue) -> NSDictionary? = { path in
             virtualDirectoryEntries(path, root: "/assets", files: assets, limit: 1025)
         }
         api.setObject(list, forKeyedSubscript: "listAssetDirectory" as NSString)
-        api.setObject(read, forKeyedSubscript: "readAsset" as NSString)
         if request["sqlite"] as? Bool == true { RuntimeSQLite.bind(to: api, assets: assets) }
     }
 
@@ -189,10 +182,10 @@ private func evaluate() throws -> Bool {
         }
         api.setObject(setAttributes, forKeyedSubscript: "setSupportAttributes" as NSString)
         var bytes = files.values.reduce(0) { $0 + $1.count }
-        let read: @convention(block) (JSValue, Bool) -> NSObject? = { path, text in
+        bindVirtualReads(to: api, name: "readSupport") { path in
             guard path.isString, let key = path.toString(), !key.hasSuffix("/"), key.utf8.count <= 256 else { return nil }
             guard attributes.traversable(key), attributes.allows(key, 0o400) else { return nil }
-            return readFile(files[key], text: text)
+            return files[key]
         }
         func isWritableSupportKey(_ key: String) -> Bool {
             attributes.traversable(key, changingParent: files[key] == nil) && attributes.allows(key, 0o200) &&
@@ -305,7 +298,6 @@ private func evaluate() throws -> Bool {
             return attributes.listing(key, entry)
         }
         api.setObject(list, forKeyedSubscript: "listSupportDirectory" as NSString)
-        api.setObject(read, forKeyedSubscript: "readSupport" as NSString)
         api.setObject(write, forKeyedSubscript: "writeSupport" as NSString)
         api.setObject(canWrite, forKeyedSubscript: "canWriteSupport" as NSString)
         api.setObject(rename, forKeyedSubscript: "renameSupport" as NSString)
