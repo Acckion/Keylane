@@ -1,8 +1,10 @@
 // Synthetic No-View /support snapshot only. Pass false for the default profile.
 import '@keylane/reviewed-assets/index.js';
+import { URL } from 'node:url';
 import fs from 'node:fs';
 import * as promises from 'node:fs/promises';
 export async function check(trial=true) {
+  if (trial) await checkInvalidURLs();
   let calls=0, expected=0;
   const assert=(ok,label)=>{if(!ok)throw Error(label)};
   const callback=(name,path,options)=>{
@@ -56,4 +58,24 @@ export async function check(trial=true) {
     assert(!fs.existsSync(path),'file remains');
   }
   assert(calls===expected&&calls>0,'callback count');
+}
+
+async function checkInvalidURLs() {
+  const expect=(ok,label)=>{ if(!ok)throw Error(label); };
+  for (const [url,code] of [['vscode-remote://ssh-remote+lab/support/keep','ERR_INVALID_URL_SCHEME'],['file://remote/support/keep','ERR_INVALID_FILE_URL_HOST'],['file:///support%2Fkeep','ERR_INVALID_FILE_URL_PATH']]) {
+    const path=new URL(url);
+    expect(fs.existsSync(path)===false,'exists');
+    for(const name of ['stat','lstat'])expect(fs[name+'Sync'](path,{throwIfNoEntry:false})===undefined,'suppressed');
+    for(const name of ['stat','lstat','access','realpath','readFile','readdir','rm','rmdir']){
+      let sync=true, count=0;
+      const pending=new Promise(resolve=>fs[name](path,e=>{count++;resolve([sync,e]);}));
+      sync=false;
+      const [early,err]=await pending;
+      expect(!early && count===1 && err instanceof TypeError && err.code===code,'callback '+name+' '+err?.code);
+      for(const run of [()=>fs[name+'Sync'](path),()=>fs.promises[name](path)]){
+        let e; try{await run();}catch(error){e=error}
+        expect(e instanceof TypeError && e.code===code,name+' '+e?.code);
+      }
+    }
+  }
 }

@@ -85,6 +85,19 @@ package enum MacOSReviewedRaycastAssets {
 
     const isSupportPath = path => path === "/support" || path.startsWith("/support/");
 
+    // A remote workspace URL is not a missing local file. Preserve only our own
+    // validation errors, without forwarding arbitrary exceptions from path getters.
+    class FileURLFailure extends TypeError {
+      constructor(code) { super("Invalid virtual file URL"); this.code = code; }
+    }
+    function checkedPath(parse, input, options) {
+      try { return parse(input); }
+      catch (error) {
+        if (error instanceof FileURLFailure && options?.throwIfNoEntry !== false) throw error;
+        return null;
+      }
+    }
+
     // Capture URL fields once and share validation across all virtual operations.
     function pathString(input) {
       let path = input;
@@ -99,7 +112,12 @@ package enum MacOSReviewedRaycastAssets {
       if (typeof path !== "string") {
         if (typeof URL !== "function" || !(path instanceof URL)) return null;
         const protocol = path.protocol, hostname = path.hostname, pathname = path.pathname;
-        if (protocol !== "file:" || hostname !== "" || /%2f/i.test(pathname)) return null;
+        if (protocol !== "file:" || hostname !== "" || /%2f/i.test(pathname)) {
+          if (!tinycastFS) return null;
+          if (protocol !== "file:") throw new FileURLFailure("ERR_INVALID_URL_SCHEME");
+          if (hostname !== "") throw new FileURLFailure("ERR_INVALID_FILE_URL_HOST");
+          throw new FileURLFailure("ERR_INVALID_FILE_URL_PATH");
+        }
         path = decodeURIComponent(pathname);
       }
       return path;
@@ -139,7 +157,7 @@ package enum MacOSReviewedRaycastAssets {
     }
 
     // An observed name may be resolved, but carries no read/write permission.
-    function lookupTarget(input) {
+    function lookupTarget(input, suppress = false) {
       try {
         const name = pathString(input);
         if (name === null) return null;
@@ -147,9 +165,12 @@ package enum MacOSReviewedRaycastAssets {
         const directory = name.endsWith("/") ? name.slice(0, -1) : name;
         if (keylaneAPI["__keylaneIsSelectedDirectory"]?.(directory)) return { path: directory, observed: true };
         return existingTarget(name);
-      } catch (_) { return null; }
+      } catch (error) {
+        if (!suppress && error instanceof FileURLFailure) throw error;
+        return null;
+      }
     }
-    export function existsSync(input) { return lookupTarget(input) !== null; }
+    export function existsSync(input) { return lookupTarget(input, true) !== null; }
 
     // Report current support write policy without attempting a write or predicting quota.
     export function accessSync(path, mode = 0) {
@@ -214,7 +235,7 @@ package enum MacOSReviewedRaycastAssets {
       const encoding = typeof options === "string" ? options : options?.encoding;
       if (encoding != null && encoding !== "utf8" && encoding !== "utf-8") throw new TypeError("Only UTF-8 directory names are available");
       if (options?.recursive) throw new TypeError("Recursive listing is unavailable");
-      let target; try { target = scopedPath(input); } catch (_) { target = null; }
+      const target = checkedPath(scopedPath, input);
       if (!target) throw assetError("ENOENT");
       const {path} = target;
       const result = metadataAt(path);
@@ -296,8 +317,7 @@ package enum MacOSReviewedRaycastAssets {
       if (flags !== 0 && flags !== constants.COPYFILE_EXCL) {
         const error = new TypeError("Unsupported virtual copy mode"); error.code = "ERR_INVALID_ARG_VALUE"; throw error;
       }
-      let from, to;
-      try { from = virtualPath(source); to = virtualPath(destination); } catch (_) { from = to = null; }
+      const from = checkedPath(virtualPath, source), to = checkedPath(virtualPath, destination);
       if (!from) throw assetError("EACCES");
       const destinationKind = checkSupportDestination(to);
       const parent = to.slice(0, to.lastIndexOf("/"));
@@ -312,8 +332,7 @@ package enum MacOSReviewedRaycastAssets {
 
     function setAttributes(op, input, first, second) {
       if (typeof setSupportAttributes !== "function") throw assetError("EACCES");
-      let target;
-      try { target = scopedPath(input); } catch (_) { target = null; }
+      const target = checkedPath(scopedPath, input);
       checkSupportEndpoint(target?.path);
       if (target.trailing && metadataAt(target.path)?.kind === "file") throw assetError("ENOTDIR");
       const code = setSupportAttributes(op, target.path, first, second);
@@ -345,8 +364,7 @@ package enum MacOSReviewedRaycastAssets {
 
     function directoryMutation(op, input, recursive = false, force = false) {
       if (typeof mutateSupportDirectory !== "function") throw assetError("EACCES");
-      let target;
-      try { target = scopedPath(input); } catch (_) { target = null; }
+      const target = checkedPath(scopedPath, input);
       if (!target) throw assetError("EACCES");
       const path = target.path + (op === "mkdtemp" && target.trailing ? "/" : "");
       checkSupportEndpoint(path);
@@ -402,8 +420,7 @@ package enum MacOSReviewedRaycastAssets {
     export const asyncRmdir = async (input, options) => rmdirSync(input, options);
 
     function mutationPath(input) {
-      let path;
-      try { path = virtualPath(input); } catch (_) { path = null; }
+      const path = checkedPath(virtualPath, input);
       checkSupportEndpoint(path);
       return path;
     }
@@ -460,7 +477,7 @@ package enum MacOSReviewedRaycastAssets {
       isFIFO() { return false; } isSocket() { return false; }
     }
     export function statSync(input, options) {
-      let target; try { target = scopedPath(input); } catch (_) { target = null; }
+      const target = checkedPath(scopedPath, input, options);
       if (!target) { if (options?.throwIfNoEntry === false) return undefined; throw assetError("ENOENT"); }
       const {path, trailing} = target;
       const info = metadataAt(path);
@@ -500,7 +517,7 @@ package enum MacOSReviewedRaycastAssets {
     export function readFileSync(path, options) {
       const encoding = readEncoding(options);
       if (options?.flag !== undefined && options.flag !== "r") throw assetError("EACCES");
-      try { path = virtualPath(path); } catch (_) { path = null; }
+      path = checkedPath(virtualPath, path);
       if (path === null) throw assetError("EACCES");
       if (path.startsWith("/support/") && path.endsWith("/cache/entries.json")) {
         const index = keylaneAPI.__keylaneReadCacheIndex(path);
@@ -696,8 +713,7 @@ package enum MacOSReviewedRaycastAssets {
         const error = new RangeError("Invalid virtual read range or chunk size");
         error.code = "ERR_OUT_OF_RANGE"; throw error;
       }
-      let path;
-      try { path = virtualPath(input); } catch (_) { path = null; }
+      const path = checkedPath(virtualPath, input);
       const support = path !== null && isSupportPath(path);
       const range = support ? readSupportRange : readAssetRange;
       let snapshot = null, position = start, byteCount = 0, initialized = false;
@@ -768,7 +784,7 @@ package enum MacOSReviewedRaycastAssets {
     }
 
     export function writeFileSync(input, value, options) {
-      let path; try { path = virtualPath(input); } catch (_) { path = null; }
+      const path = checkedPath(virtualPath, input);
       if (!path || !path.startsWith("/support/") || (path.endsWith("/cache/entries.json") && typeof globalThis.keylane.updateCache === "function") || typeof writeSupport !== "function") {
         throw assetError("EACCES");
       }
@@ -778,7 +794,7 @@ package enum MacOSReviewedRaycastAssets {
     }
 
     export function appendFileSync(input, value, options) {
-      let path; try { path = virtualPath(input); } catch (_) { path = null; }
+      const path = checkedPath(virtualPath, input);
       if (!path || !path.startsWith("/support/") || typeof readSupport !== "function" || typeof writeSupport !== "function" ||
           (path.endsWith("/cache/entries.json") && typeof globalThis.keylane.updateCache === "function")) throw assetError("EACCES");
       if (options?.flag !== undefined && options.flag !== "a") throw assetError("EACCES");
@@ -801,7 +817,7 @@ package enum MacOSReviewedRaycastAssets {
       const flags = options.flags, defaultEncoding = options.encoding;
       if (options.fd != null || options.start != null || (flags !== undefined && flags !== "w" && flags !== "a" && flags !== "a+")) throw assetError("EACCES");
       if (defaultEncoding != null && !Buffer.isEncoding(defaultEncoding)) throw new TypeError("Unknown encoding");
-      let path; try { path = virtualPath(input); } catch (_) { path = null; }
+      const path = checkedPath(virtualPath, input);
       let append = flags === "a" || flags === "a+", count = 0;
       const stream = new Writable({
         write(chunk, encoding, done) {
