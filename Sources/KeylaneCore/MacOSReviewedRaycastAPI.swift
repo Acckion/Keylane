@@ -304,15 +304,11 @@ package enum MacOSReviewedRaycastAPI {
     function desktopQuery(kind, capability, target) {
       return desktopRequest("query", capability, target === undefined ? kind : kind + ":" + target);
     }
-    function clipboardContent(content, options) {
-      return typeof content === "string" || typeof content === "number"
-        ? { text: String(content), concealed: options?.concealed }
-        : { text: content?.text, html: content?.html, target: content?.file, concealed: options?.concealed };
-    }
+    \#(MacOSReviewedClipboard.javascript)
     export const Clipboard = Object.freeze({
       async copy(content, options) {
         if (globalThis.keylane.desktopGrants?.includes("clipboard.write")) {
-          desktopOperation("copy", "clipboard.write", clipboardContent(content, options));
+          desktopRequest("operation", "clipboard.write", clipboardPayload("copy", content, options));
         } else {
           const text = typeof content === "string" || typeof content === "number" ? String(content)
             : content && typeof content.text === "string" && content.html == null && content.file == null ? content.text : undefined;
@@ -321,7 +317,7 @@ package enum MacOSReviewedRaycastAPI {
           }
         }
       },
-      async paste(content, options) { desktopOperation("paste", "clipboard.paste", clipboardContent(content, options)); },
+      async paste(content, options) { desktopRequest("operation", "clipboard.paste", clipboardPayload("paste", content, options)); },
       async clear() { desktopOperation("clear", "clipboard.clear"); },
       async read(options) {
         const offset = typeof options === "number" ? options : options?.offset ?? 0;

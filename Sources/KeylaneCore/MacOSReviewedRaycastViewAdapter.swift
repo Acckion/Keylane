@@ -411,8 +411,8 @@ package enum MacOSReviewedRaycastViewAdapter {
     Action.CopyToClipboard = ({ content, title = "Copy to Clipboard", onCopy, ...props }) => {
       const onAction = () => {
         const concealed = props.concealed ?? props.transient;
-        const copied = desktopRead("operation", "clipboard.write",
-          JSON.stringify({ kind: "copy", ...clipboardContent(content, { concealed }), copyAction: true }), true);
+        const copied = (async () => desktopRead("operation", "clipboard.write",
+          clipboardPayload("copy", content, { concealed }, true), true))();
         return copied.then(async ({ receipt }) => {
           try { await onCopy?.(content); }
           finally { if (typeof receipt === "string") copyActionReceipt = receipt; }
@@ -481,11 +481,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       async getWindowsOnActiveDesktop() { return (await desktopRead("query", "desktop.windows.visible.read", "visibleWindows", true)).map(reviewedWindow); },
       async setWindowBounds(options) { await desktopRead("setWindowBounds", windowWrite, JSON.stringify(options), true); },
     });
-    function clipboardContent(content, options) {
-      return typeof content === "string" || typeof content === "number"
-        ? { text: String(content), concealed: options?.concealed }
-        : { text: content?.text, html: content?.html, target: content?.file, concealed: options?.concealed };
-    }
+    \#(MacOSReviewedClipboard.javascript)
     const Clipboard = Object.freeze({
       async read(options) {
         const offset = typeof options === "number" ? options : options?.offset ?? 0;
@@ -494,8 +490,8 @@ package enum MacOSReviewedRaycastViewAdapter {
         return desktopRead("clipboard", "clipboard.read");
       },
       async readText(offset = 0) { return (await Clipboard.read(offset)).text; },
-      async copy(content, options) { await desktopOperation("copy", "clipboard.write", clipboardContent(content, options)); },
-      async paste(content, options) { await desktopOperation("paste", "clipboard.paste", clipboardContent(content, options)); },
+      async copy(content, options) { await desktopRead("operation", "clipboard.write", clipboardPayload("copy", content, options), true); },
+      async paste(content, options) { await desktopRead("operation", "clipboard.paste", clipboardPayload("paste", content, options), true); },
       async clear() { await desktopOperation("clear", "clipboard.clear"); },
     });
     const copyTextToClipboard = Clipboard.copy;
