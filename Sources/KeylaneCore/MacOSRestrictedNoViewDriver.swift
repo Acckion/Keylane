@@ -145,6 +145,10 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         let artwork = MacOSReviewedViewSession.ArtworkAccess(ticket: ticket, network: transport)
         let broker = MacOSReviewedDataBroker(transport: transport,
             allowVirtualSQLiteNames: virtualScope != nil, fileAuthorized: { ticket.allowsEffect("files.selection.read") },
+            socketOpen: { destination, address, protocols, allowed in
+                try await MacOSReviewedSocketTransport.open(destination: destination, address: address,
+                                                            protocols: protocols, authorized: allowed)
+            },
             writeAuthorized: { ticket.allowsEffect(MacOSReviewedHTTP.writeCapability) },
             authenticationAuthorized: { ticket.allowsEffect(MacOSReviewedHTTP.authenticationCapability) }) {
             ticket.allowsEffect(MacOSReviewedHTTP.capability)

@@ -95,6 +95,17 @@ struct MacOSReviewedHTTP: Sendable {
         self.openStream = openStream
     }
 
+    func socketEndpoint(_ raw: String, allowed: @Sendable () -> Bool) async throws -> (Destination, IPv4Address) {
+        guard raw.prefix(6).lowercased() == "wss://", allowed() else { throw Failure.denied }
+        let destination = try Destination("https://" + raw.dropFirst(6), allowing: hosts)
+        try Task.checkCancellation()
+        let addresses = try await resolve(destination.host)
+        try Task.checkCancellation()
+        guard allowed(), addresses.count <= 16, addresses.allSatisfy(Self.isPublic),
+              let address = addresses.first else { throw Failure.denied }
+        return (destination, address)
+    }
+
     private static func validAuthorization(_ value: String) -> Bool {
         let parts = value.split(separator: " ", omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[1].isEmpty else { return false }

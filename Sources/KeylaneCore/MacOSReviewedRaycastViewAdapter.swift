@@ -779,6 +779,14 @@ package enum MacOSReviewedRaycastViewAdapter {
     """# + MacOSReviewedRaycastDataAPI.httpPrimitives + #"""
     """# + MacOSReviewedFetchInstaller.source + #"""
     if ((host.mode === "view" || host.mode === "menu-bar") && typeof globalThis.fetch === "undefined") installReviewedFetch();
+    if (grants.has("data.http.read") && grants.has("data.http.write") && typeof globalThis.WebSocket === "undefined") {
+      const socketRequest = async socket => {
+        const reply = await requestData({ socket }, [], undefined, "socket");
+        return JSON.parse(new TextDecoder().decode(decodeFetchBytes(reply.body)));
+      };
+    """# + MacOSReviewedWebSocket.source + #"""
+      globalThis.WebSocket = GuestWebSocket;
+    }
     function decodeFetchBytes(input) {
       if (typeof input !== "string" || input.length > 4 * 1024 * 1024 || input.length % 4 !== 0 ||
           !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(input)) throw new TypeError("Invalid response body");
