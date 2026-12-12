@@ -4,6 +4,16 @@ import Foundation
 enum MacOSNodeUtil {
     static let file = MacOSExtensionBuild.File(path: "node_modules/@keylane/node-util/index.js", body: Data(source.utf8))
     static let typesFile = MacOSExtensionBuild.File(path: "node_modules/@keylane/node-util/types.cjs", body: Data("module.exports = require('./index.js').types;".utf8))
+    static func files(for semantics: MacOSNodeSemantics) -> [MacOSExtensionBuild.File] {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if semantics == .tinycast {
+            return [.init(path: file.path, body: Data(trialSource.utf8)), typesFile,
+                    .init(path: "node_modules/@keylane/node-util/standard.js", body: file.body)]
+        }
+        #endif
+        return [file, typesFile]
+    }
+
     private static let source = #"""
 const custom = Symbol.for('nodejs.util.promisify.custom');
 function invalid(message) { const error = new TypeError(message); error.code = 'ERR_INVALID_ARG_TYPE'; return error; }
@@ -395,4 +405,77 @@ brandChecks.isModuleNamespaceObject = value =>
 export const types = Object.freeze(brandChecks);
 export default Object.freeze({ promisify, isDeepStrictEqual, callbackify, inherits, aborted, inspect, format, formatWithOptions, stripVTControlCharacters, debuglog, debug, types });
 """#
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    private static let trialSource = #"""
+import base from './standard.js';
+export * from './standard.js';
+
+// This profile uses the serialized representation, including property order
+// and serialization failures. Node's strict assertion entry uses the base comparator.
+export function isDeepStrictEqual(left, right) {
+  const first = JSON.stringify(left);
+  return first === JSON.stringify(right);
+}
+
+export function stripVTControlCharacters(value) {
+  const input = String(value);
+  // Match only at the end of a scanned control prefix. In particular an
+  // unterminated title must not consume the rest of the printable line.
+  const bell = /(?:[a-z0-9]+(?:;[a-z0-9_./#&:=?%@~-]*)*|(?:;[a-z0-9_./#&:=?%@~-]+)*)\x07/iy;
+  const numeric = /(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-PR-TZcf-nq-uy=><~]/y;
+  let result = '', start = 0;
+  for (let pos = 0; pos < input.length; pos++) {
+    if (input.charCodeAt(pos) !== 27 && input.charCodeAt(pos) !== 155) continue;
+    let cursor = pos + 1, alternate = -1;
+    while (cursor < input.length && '[]()#;?'.includes(input[cursor])) {
+      if (input[cursor] === ';') alternate = cursor;
+      cursor++;
+    }
+    bell.lastIndex = numeric.lastIndex = cursor;
+    let end;
+    if (bell.test(input)) end = bell.lastIndex;
+    else if (numeric.test(input)) end = numeric.lastIndex;
+    else if (alternate >= 0) {
+      bell.lastIndex = alternate;
+      if (bell.test(input)) end = bell.lastIndex;
+    }
+    if (end === undefined) continue;
+    result += input.slice(start, pos);
+    start = end;
+    pos = end - 1;
+  }
+  return result + input.slice(start);
+}
+
+const checks = { ...base.types };
+// These four predicates have no native identity provider in the trial guest.
+for (const name of ['isProxy', 'isExternal', 'isCryptoKey', 'isKeyObject']) checks[name] = () => false;
+for (const Type of [Date, RegExp, Map, Set, WeakMap, WeakSet, ArrayBuffer, DataView,
+                    Int8Array, Int16Array, Int32Array, Uint8Array, Uint8ClampedArray,
+                    Uint16Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array]) {
+  checks['is' + Type.name] = value => value instanceof Type;
+}
+const tag = value => Object.prototype.toString.call(value);
+for (const [key, name] of Object.entries({
+  ArgumentsObject: 'Arguments', ModuleNamespaceObject: 'Module', GeneratorObject: 'Generator',
+  AsyncFunction: 'AsyncFunction', GeneratorFunction: 'GeneratorFunction', SharedArrayBuffer: 'SharedArrayBuffer'
+})) {
+  checks['is' + key] = value => tag(value) === '[object ' + name + ']';
+}
+const boxes = ['Number', 'Boolean', 'Symbol', 'String', 'BigInt'];
+for (const name of boxes) {
+  checks['is' + name + 'Object'] = value => value !== null && typeof value === 'object' && tag(value) === '[object ' + name + ']';
+}
+const boxedTags = new Set(boxes.map(name => '[object ' + name + ']'));
+checks.isBoxedPrimitive = value => value !== null && typeof value === 'object' && boxedTags.has(tag(value));
+checks.isNativeError = value => value instanceof Error;
+checks.isPromise = value => Boolean(value) && typeof value.then === 'function';
+checks.isAnyArrayBuffer = value => checks.isArrayBuffer(value) || checks.isSharedArrayBuffer(value);
+checks.isArrayBufferView = value => ArrayBuffer.isView(value);
+checks.isTypedArray = value => checks.isArrayBufferView(value) && !checks.isDataView(value);
+export const types = Object.freeze(checks);
+export default Object.freeze({ ...base, types, isDeepStrictEqual, stripVTControlCharacters });
+"""#
+    #endif
 }

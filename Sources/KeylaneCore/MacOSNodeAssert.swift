@@ -8,8 +8,10 @@ enum MacOSNodeAssert {
     private static let strictSource = #"""
 module.exports = require('./index.js').strict;
 """#
-    private static let source = #"""
-import { isDeepStrictEqual } from '@keylane/node-util/index.js';
+    private static let source = source(util: "index.js")
+    static func source(util: String) -> String {
+        #"""
+import { isDeepStrictEqual } from '@keylane/node-util/\#(util)';
 export class AssertionError extends Error {
   constructor({ actual, expected, operator, message }) {
     super(message === undefined ? (operator === 'fail' ? 'Failed' : 'Assertion failed') : String(message));
@@ -111,4 +113,5 @@ Object.assign(strict, { ok, fail, equal: strictEqual, notEqual: notStrictEqual,
 Object.assign(ok, { ok, equal, strictEqual, notStrictEqual, deepStrictEqual, notDeepStrictEqual, fail, throws, AssertionError, strict });
 export default ok;
 """#
+    }
 }

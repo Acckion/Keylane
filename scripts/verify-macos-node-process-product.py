@@ -9,9 +9,11 @@ with tempfile.TemporaryDirectory(prefix='keylane-url-product-') as td:
  files={str(x.relative_to(args.stage)):x.read_bytes() for x in args.stage.rglob('*') if x.is_file()}
  process_source = (Path(__file__).resolve().parent.parent/'Sources/KeylaneCore/MacOSNodeProcess.swift').read_text()
  os_source = (Path(__file__).resolve().parent.parent/'Sources/KeylaneCore/MacOSNodeOS.swift').read_text()
- for key,name in [('source','index.js'),('globals','globals.js')]:
-  value=process_source.split('private static let '+key+' = #"""\n',1)[1].split('\n"""#',1)[0]
-  assert files['node_modules/@keylane/node-process/'+name]==value.encode()
+ def process_part(name):
+  return process_source.split('let '+name+' = #"""\n',1)[1].split('\n"""#',1)[0]
+ default = process_part('source').replace(r'\#(uptime)', 'clock() / 1e9').replace(r'\#(events)', process_part('nodeEvents'))
+ assert files['node_modules/@keylane/node-process/index.js'] == default.encode()
+ assert files['node_modules/@keylane/node-process/globals.js'] == process_part('globals').encode()
  value=os_source.split('private static let source = #"""\n',1)[1].split('\n"""#',1)[0]
  signal_block=os_source.split("darwinSignalTable:",1)[1].split("private static let jsSignals",1)[0]
  signal_names=re.findall(r'\("(SIG[A-Z0-9]+)",\s*SIG[A-Z0-9]+\)', signal_block)

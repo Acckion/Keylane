@@ -3,7 +3,33 @@ import Foundation
 /// Legacy URL compatibility atop the existing pure WHATWG implementation.
 enum MacOSNodeLegacyURL {
     static let file = MacOSExtensionBuild.File(path: "node_modules/@keylane/node-url/legacy.js", body: Data(source.utf8))
-    private static let source = #"""
+    static func file(for semantics: MacOSNodeSemantics) -> MacOSExtensionBuild.File {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if semantics == .tinycast {
+            return .init(path: file.path, body: Data((trialParser + "\n" + formatter).utf8))
+        }
+        #endif
+        return file
+    }
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    private static let trialParser = #"""
+// Opt-in profile. Keep the host URL parser and its validation rules.
+import core from './core.cjs';
+const { URL, URLSearchParams } = core;
+
+export function parse(input) {
+  const result = new URL(input);
+  // WHATWG search hides the empty '?' delimiter.
+  const beforeHash = result.href.split('#', 1)[0];
+  const index = beforeHash.indexOf('?');
+  result.path = result.pathname + (index < 0 ? '' : beforeHash.slice(index));
+  return result;
+}
+"""#
+    #endif
+    private static let source = parser + "\n" + formatter
+    private static let parser = #"""
 import core from './core.cjs';
 import { parse as parseQuery } from '@keylane/node-querystring/index.js';
 const { URL, URLSearchParams } = core;
@@ -18,6 +44,8 @@ export function parse(input, parseQueryString = false) {
   value.query = parseQueryString ? parseQuery(query ?? '') : query;
   return value;
 }
+"""#
+    private static let formatter = #"""
 export function resolve(base, relative) { return new URL(relative, base).href; }
 export function format(value) {
   if (value === null || typeof value !== 'object' || value instanceof URL) return String(value);

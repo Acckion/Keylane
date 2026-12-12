@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Offline WHATWG URL probe: verified npm tarballs, product esbuild flags, real JSC."""
 import argparse
+import os
+import re
 import base64
 import hashlib
 import json
@@ -31,7 +33,11 @@ bootstrap = textwrap.dedent(helper.split('func installRuntimeTextEncoder(in cont
 with tempfile.TemporaryDirectory(prefix='keylane-whatwg-') as tmp:
  base=Path(tmp); url=base/'node_modules/@keylane/node-url'; url.mkdir(parents=True)
  for key, name in [('api','index.js'), ('core','core.cjs'), ('utf8','utf8.cjs'), ('globals','globals.js')]: (url/name).write_text(swift_raw(web,key))
- (url/'legacy.js').write_text(swift_raw((root/'Sources/KeylaneCore/MacOSNodeLegacyURL.swift').read_text(),'source'))
+ legacy = (root/'Sources/KeylaneCore/MacOSNodeLegacyURL.swift').read_text()
+ (url/'legacy.js').write_text(swift_raw(legacy, 'parser') + '\n' + swift_raw(legacy, 'formatter'))
+ query = base/'node_modules/@keylane/node-querystring'
+ query.mkdir()
+ (query/'index.js').write_text(swift_raw((root/'Sources/KeylaneCore/MacOSNodeQueryString.swift').read_text(), 'source'))
  pathdir=base/'node_modules/@keylane/node-path';pathdir.mkdir();(pathdir/'index.js').write_text(swift_raw(path,'source'))
  for filename,(name,digest) in packages.items():
   data=(args.archives/filename).read_bytes(); assert base64.b64encode(hashlib.sha512(data).digest()).decode()==digest
@@ -42,7 +48,17 @@ with tempfile.TemporaryDirectory(prefix='keylane-whatwg-') as tmp:
     relative=Path(member.name).relative_to('package')
     assert '..' not in relative.parts and not relative.is_absolute()
     target=package/relative;target.parent.mkdir(parents=True, exist_ok=True);target.write_bytes(archive.extractfile(member).read())
- assets = (root/'Sources/KeylaneCore/MacOSReviewedRaycastAssets.swift').read_text().split('private static let source = #"""\n',1)[1].split('\n    """#',1)[0]
+ for module, path in [('Buffer','node-buffer/index.js'), ('StringDecoder','node-string-decoder/index.js'),
+                      ('Events','node-events/index.js'), ('ReadableStream','node-stream/readable.js'),
+                      ('WritableStream','node-stream/writable.js')]:
+  dest = base/'node_modules/@keylane'/path
+  dest.parent.mkdir(parents=True, exist_ok=True)
+  dest.write_text(swift_raw((root/'Sources/KeylaneCore'/('MacOSNode'+module+'.swift')).read_text(), 'source'))
+ asset_source = (root/'Sources/KeylaneCore/MacOSReviewedRaycastAssets.swift').read_text()
+ assets = asset_source.split('private static let source = #"""\n',1)[1].split('\n    """#',1)[0]
+ constants = re.findall(r'\("([A-Z_]+)", ([A-Z_]+)\)', asset_source.split('constantValues:',1)[1].split('private static let jsConstants',1)[0])
+ assert len(constants) == 12
+ assets = assets.replace(r'\#(jsConstants)', ','.join(name+':'+str(getattr(os,key)) for name,key in constants))
  assets = assets.replace('import * as keylaneAPI from "@raycast/api";', 'import * as keylaneAPI from "./mock.js";')
  (base/'assets.js').write_text(assets)
  (base/'mock.js').write_text('export function __keylaneReadCacheIndex(){ return undefined; }')
@@ -50,7 +66,7 @@ with tempfile.TemporaryDirectory(prefix='keylane-whatwg-') as tmp:
 const u = s => new URL(s); const out = [existsSync('/assets/a b'),existsSync(u('file:///assets/a%20b')),existsSync(u('file:///assets/a%2520b')),existsSync(u('file:///assets/%2fprivate')),existsSync(u('file://example.test/assets/a')),existsSync(u('https://example.test/assets/a')),existsSync('/assets/../private'),existsSync('/private/a')]; globalThis.answer=JSON.stringify(out);
 """)
  subprocess.run([compiler,'entry.js','--bundle','--platform=neutral','--format=iife','--main-fields=module,main','--inject:./node_modules/@keylane/node-url/globals.js','--outfile=out.js','--log-level=error'],cwd=base,check=True)
- (base/'bootstrap.js').write_text(bootstrap + "\nglobalThis.keylane={readAsset:p=>p==='/assets/a b'?[]:null};")
+ (base/'bootstrap.js').write_text(bootstrap + "\nglobalThis.keylane={listAssetDirectory:p=>p==='/assets/a b'?{kind:'file'}:null};")
  (base/'run.swift').write_text("""import Foundation
 import JavaScriptCore
 let c=JSContext()!; c.evaluateScript(try String(contentsOfFile:CommandLine.arguments[1],encoding:.utf8));c.evaluateScript(try String(contentsOfFile:CommandLine.arguments[2],encoding:.utf8));if let e=c.exception{fatalError("\\(e)")};print(c.objectForKeyedSubscript("answer")!.toString()!)

@@ -31,7 +31,11 @@ bootstrap = textwrap.dedent(helper.split('func installRuntimeTextEncoder(in cont
 with tempfile.TemporaryDirectory(prefix='keylane-whatwg-') as tmp:
  base=Path(tmp); url=base/'node_modules/@keylane/node-url'; url.mkdir(parents=True)
  for key, name in [('api','index.js'), ('core','core.cjs'), ('utf8','utf8.cjs'), ('globals','globals.js')]: (url/name).write_text(swift_raw(web,key))
- (url/'legacy.js').write_text(swift_raw((root/'Sources/KeylaneCore/MacOSNodeLegacyURL.swift').read_text(),'source'))
+ legacy = (root/'Sources/KeylaneCore/MacOSNodeLegacyURL.swift').read_text()
+ (url/'legacy.js').write_text(swift_raw(legacy, 'parser') + '\n' + swift_raw(legacy, 'formatter'))
+ query = base/'node_modules/@keylane/node-querystring'
+ query.mkdir()
+ (query/'index.js').write_text(swift_raw((root/'Sources/KeylaneCore/MacOSNodeQueryString.swift').read_text(), 'source'))
  pathdir=base/'node_modules/@keylane/node-path';pathdir.mkdir();(pathdir/'index.js').write_text(swift_raw(path,'source'))
  for filename,(name,digest) in packages.items():
   data=(args.archives/filename).read_bytes(); assert base64.b64encode(hashlib.sha512(data).digest()).decode()==digest

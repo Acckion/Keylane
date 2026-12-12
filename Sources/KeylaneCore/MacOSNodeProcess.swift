@@ -3,11 +3,19 @@ import Foundation
 /// Per-context virtual process metadata, with no host environment or process controls.
 enum MacOSNodeProcess {
     static let root = "node_modules/@keylane/node-process"
-    static let files: [MacOSExtensionBuild.File] = [
-        .init(path: root + "/index.js", body: Data(source.utf8)),
-        .init(path: root + "/globals.js", body: Data(globals.utf8))
-    ]
-    private static let source = #"""
+    static let files = files(for: .node)
+
+    static func files(for semantics: MacOSNodeSemantics) -> [MacOSExtensionBuild.File] {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if semantics == .tinycast {
+            return makeFiles(uptime: "Date.now() / 1000", events: trialEvents)
+        }
+        #endif
+        return makeFiles(uptime: "clock() / 1e9", events: nodeEvents)
+    }
+
+    private static func makeFiles(uptime: String, events: String) -> [MacOSExtensionBuild.File] {
+        let source = #"""
 const values = Object.create(null);
 export const env = new Proxy(values, {
   set(target, key, value) {
@@ -40,7 +48,7 @@ export function getgroups() { credentials(); return groupIDs.slice(); }
 const clock = globalThis.__keylaneMonotonicNS;
 delete globalThis.__keylaneMonotonicNS;
 if (typeof clock !== 'function') throw new Error('Monotonic clock unavailable');
-export function uptime() { return clock() / 1e9; }
+export function uptime() { return \#(uptime); }
 // These are guest stream façades, not descriptors 1 and 2 of the helper process.
 function guestWriter(level) {
   return Object.freeze({
@@ -86,6 +94,29 @@ export function hrtime(previous) {
 }
 hrtime.bigint = () => BigInt(Math.floor(clock()));
 // Guest-only bounded event subscriptions; never registers host signal handlers.
+\#(events)
+
+export function nextTick(callback, ...args) { queueMicrotask(() => callback(...args)); }
+// Keep warnings on the current JavaScript console. Never send warning text to a host effect.
+export function emitWarning(value) {
+  const message = String(value);
+  console.warn(message);
+}
+const virtualProcess = { env, cwd, getuid, getgid, geteuid, getegid, getgroups, hrtime, uptime, stdin, stdout, stderr, pid, ppid, execPath,
+  version, versions, argv0, argv, execArgv, title, memoryUsage, nextTick, emitWarning, on, once, addListener, off, removeListener, removeAllListeners, listeners, emit, [Symbol.toStringTag]: 'process' };
+Object.defineProperties(virtualProcess, {
+  platform: { value: platform, enumerable: true, configurable: true },
+  arch: { value: arch, enumerable: true, configurable: true }
+});
+export default virtualProcess;
+"""#
+        return [
+            .init(path: root + "/index.js", body: Data(source.utf8)),
+            .init(path: root + "/globals.js", body: Data(globals.utf8))
+        ]
+    }
+
+    private static let nodeEvents = #"""
 const listenersByEvent = new Map();
 let listenerCount = 0;
 function add(event, listener, oneShot) {
@@ -126,21 +157,70 @@ export function emit(event, ...args) {
   }
   return true;
 }
-
-export function nextTick(callback, ...args) { queueMicrotask(() => callback(...args)); }
-// Keep warnings on the current JavaScript console. Never send warning text to a host effect.
-export function emitWarning(value) {
-  const message = String(value);
-  console.warn(message);
-}
-const virtualProcess = { env, cwd, getuid, getgid, geteuid, getegid, getgroups, hrtime, uptime, stdin, stdout, stderr, pid, ppid, execPath,
-  version, versions, argv0, argv, execArgv, title, memoryUsage, nextTick, emitWarning, on, once, addListener, off, removeListener, removeAllListeners, listeners, emit, [Symbol.toStringTag]: 'process' };
-Object.defineProperties(virtualProcess, {
-  platform: { value: platform, enumerable: true, configurable: true },
-  arch: { value: arch, enumerable: true, configurable: true }
-});
-export default virtualProcess;
 """#
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    // This profile treats once as a persistent subscription. Keep guest limits
+    // even when a listener removes and re-adds itself during live iteration.
+    private static let trialEvents = #"""
+const subscriptions = new Map();
+const dispatching = new WeakSet();
+const limit = 1024;
+let used = 0;
+export function on(event, callback) {
+  const bucket = subscriptions.get(event) ?? new Set();
+  if (!bucket.has(callback)) {
+    if (used >= limit) throw new RangeError('Process listener limit exceeded');
+    bucket.add(callback);
+    subscriptions.set(event, bucket);
+    used++;
+  }
+  return virtualProcess;
+}
+export function once(event, callback) { return on(event, callback); }
+export function addListener(event, callback) { return on(event, callback); }
+export function off(event, callback) {
+  const bucket = subscriptions.get(event);
+  if (bucket?.delete(callback)) {
+    used--;
+    if (!bucket.size && !dispatching.has(bucket)) subscriptions.delete(event);
+  }
+  return virtualProcess;
+}
+export function removeListener(event, callback) { return off(event, callback); }
+export function removeAllListeners(event) {
+  if (!event) {
+    subscriptions.clear();
+    used = 0;
+  } else {
+    used -= subscriptions.get(event)?.size ?? 0;
+    subscriptions.delete(event);
+  }
+  return virtualProcess;
+}
+export function listeners(event) { return [...(subscriptions.get(event) ?? [])]; }
+export function emit(event, ...args) {
+  const bucket = subscriptions.get(event);
+  if (!bucket?.size) return false;
+  const outer = !dispatching.has(bucket);
+  dispatching.add(bucket);
+  try {
+    let remaining = limit;
+    for (const callback of bucket) {
+      if (!remaining--) throw new RangeError('Process listener limit exceeded');
+      try { callback(...args); } catch (error) { queueMicrotask(() => { throw error; }); }
+    }
+  } finally {
+    if (outer) {
+      dispatching.delete(bucket);
+      if (!bucket.size && subscriptions.get(event) === bucket) subscriptions.delete(event);
+    }
+  }
+  return true;
+}
+"""#
+    #endif
+
     private static let globals = #"""
 import virtualProcess from './index.js';
 const prior = Object.getOwnPropertyDescriptor(globalThis, 'process');

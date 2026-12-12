@@ -138,19 +138,18 @@ public struct RaycastStoreBuildProject: Sendable {
                     try append(file.path, body: file.body)
                 }
                 try append(MacOSNodePath.file.path, body: MacOSNodePath.file.body)
-                try append(MacOSNodeUtil.file.path, body: MacOSNodeUtil.file.body)
-                try append(MacOSNodeUtil.typesFile.path, body: MacOSNodeUtil.typesFile.body)
                 #if KEYLANE_LOCAL_STORE_TEST
                 let semantics = MacOSNodeSemantics.select(local: !selection.localEntries.isEmpty,
                                                          environment: ProcessInfo.processInfo.environment)
                 #else
                 let semantics = MacOSNodeSemantics.node
                 #endif
+                for file in MacOSNodeUtil.files(for: semantics) { try append(file.path, body: file.body) }
                 for file in semantics.assertionFiles { try append(file.path, body: file.body) }
                 try append(MacOSNodeStringDecoder.file.path, body: MacOSNodeStringDecoder.file.body)
                 try append(MacOSNodeDiagnostics.file.path, body: MacOSNodeDiagnostics.file.body)
                 try append(MacOSNodeEvents.file.path, body: MacOSNodeEvents.file.body)
-                for file in [MacOSNodeStream.indexFile, MacOSNodeStream.promisesFile, MacOSNodeReadableStream.file, MacOSNodeWritableStream.file] { try append(file.path, body: file.body) }
+                for file in [MacOSNodeStream.indexFile(for: semantics), MacOSNodeStream.promisesFile, MacOSNodeReadableStream.file, MacOSNodeWritableStream.file] { try append(file.path, body: file.body) }
                 try append(MacOSNodeCrypto.file.path, body: MacOSNodeCrypto.file.body)
                 try append(MacOSNodeZlib.file.path, body: MacOSNodeZlib.file.body)
                 try append(MacOSNodeBuffer.file.path, body: MacOSNodeBuffer.file.body)
@@ -163,7 +162,7 @@ public struct RaycastStoreBuildProject: Sendable {
                 try append(MacOSNodeModule.file.path, body: MacOSNodeModule.file.body)
                 try append(MacOSNodeConsole.file.path, body: MacOSNodeConsole.file.body)
                 for file in MacOSAsyncReact.files { try append(file.path, body: file.body) }
-                for file in MacOSNodeProcess.files { try append(file.path, body: file.body) }
+                for file in MacOSNodeProcess.files(for: semantics) { try append(file.path, body: file.body) }
                 let noticeNames = ["whatwg-url/LICENSE.txt", "tr46/LICENSE.md", "punycode/LICENSE-MIT.txt", "webidl-conversions/LICENSE.md"]
                 let notices = try noticeNames.map { name -> Data in
                     let path = MacOSNodeWebURL.root + "/node_modules/" + name
@@ -172,7 +171,10 @@ public struct RaycastStoreBuildProject: Sendable {
                     }
                     return data
                 }
-                for file in try MacOSNodeWebURL.files(retainingLicenses: notices) { try append(file.path, body: file.body) }
+                for file in try MacOSNodeWebURL.files(retainingLicenses: notices) {
+                    let staged = file.path == MacOSNodeLegacyURL.file.path ? MacOSNodeLegacyURL.file(for: semantics) : file
+                    try append(staged.path, body: staged.body)
+                }
                 let punycode = try MacOSNodePunycode.file(retainingLicense: notices[2])
                 try append(punycode.path, body: punycode.body)
                 var adapterFiles = MacOSReviewedRaycastAPI.files

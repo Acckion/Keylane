@@ -5,6 +5,46 @@ enum MacOSNodeStream {
     static let root = "node_modules/@keylane/node-stream"
     static let indexFile = MacOSExtensionBuild.File(path: root + "/index.js", body: Data(indexSource.utf8))
     static let promisesFile = MacOSExtensionBuild.File(path: root + "/promises.js", body: Data(promisesSource.utf8))
+    static func indexFile(for semantics: MacOSNodeSemantics) -> MacOSExtensionBuild.File {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if semantics == .tinycast {
+            return .init(path: indexFile.path, body: Data((indexSource + "\n" + eventCompletion).utf8))
+        }
+        #endif
+        return indexFile
+    }
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    // Only replace the public completion hooks. Pipeline still uses the private
+    // side-aware implementation and its cleanup function.
+    private static let eventCompletion = #"""
+function eventFinished(source, callback) {
+  let pending = true;
+  for (const event of ["error", "close", "finish", "end"]) {
+    source.on(event, value => {
+      if (!pending) return;
+      pending = false;
+      const complete = callback;
+      callback = undefined;
+      complete?.(event === "error" ? value ?? null : null);
+    });
+  }
+}
+
+function eventFinishedPromise(source) {
+  return new Promise((resolve, reject) => {
+    eventFinished(source, reason => {
+      if (reason) reject(reason);
+      else resolve();
+    });
+  });
+}
+
+Stream.finished = eventFinished;
+Stream.promises = Object.freeze({ pipeline: pipelinePromise, finished: eventFinishedPromise });
+"""#
+    #endif
+
     static let indexSource = #"""
 const { Stream: BaseStream, Readable: BaseReadable, initializeReadableReceiver } = require("./readable.js");
 const { Writable: BaseWritable, initializeWritableReceiver, Duplex: BaseDuplex, Transform: BaseTransform, PassThrough: BasePassThrough, initializeTransformReceiver } = require("./writable.js");

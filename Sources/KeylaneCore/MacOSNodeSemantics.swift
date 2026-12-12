@@ -17,7 +17,7 @@ enum MacOSNodeSemantics {
         if self == .tinycast {
             return [.init(path: MacOSNodeAssert.file.path, body: Data(Self.assertions.utf8)),
                     MacOSNodeAssert.strictFile,
-                    .init(path: MacOSNodeAssert.root + "/standard.js", body: MacOSNodeAssert.file.body)]
+                    .init(path: MacOSNodeAssert.root + "/standard.js", body: Data(MacOSNodeAssert.source(util: "standard.js").utf8))]
         }
         #endif
         return [MacOSNodeAssert.file, MacOSNodeAssert.strictFile]

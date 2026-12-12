@@ -18,7 +18,12 @@ final class MacOSNodeSemanticsTests: XCTestCase {
         XCTAssertEqual(profile.assertionFiles.map(\.path), [MacOSNodeAssert.file.path, MacOSNodeAssert.strictFile.path,
                                                         MacOSNodeAssert.root + "/standard.js"])
         XCTAssertEqual(profile.assertionFiles[1], MacOSNodeAssert.strictFile)
-        XCTAssertEqual(profile.assertionFiles[2].body, MacOSNodeAssert.file.body)
+        XCTAssertEqual(profile.assertionFiles[2].body, Data(MacOSNodeAssert.source(util: "standard.js").utf8))
+        XCTAssertEqual(MacOSNodeUtil.files(for: profile).last?.body, MacOSNodeUtil.file.body)
+        XCTAssertEqual(MacOSNodeUtil.files(for: .node), [MacOSNodeUtil.file, MacOSNodeUtil.typesFile])
+        XCTAssertNotEqual(MacOSNodeProcess.files(for: profile), MacOSNodeProcess.files)
+        XCTAssertNotEqual(MacOSNodeStream.indexFile(for: profile), MacOSNodeStream.indexFile)
+        XCTAssertNotEqual(MacOSNodeLegacyURL.file(for: profile), MacOSNodeLegacyURL.file)
         XCTAssertNotEqual(profile.assertionFiles[0].body, MacOSNodeAssert.file.body)
         XCTAssertEqual(profile.queryFile.path, MacOSNodeQueryString.file.path)
         XCTAssertNotEqual(profile.queryFile.body, MacOSNodeQueryString.file.body)
