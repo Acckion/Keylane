@@ -469,6 +469,7 @@ var providerReads = 0
 var resolvedVersion = 0
 var installationGeneration: UInt64 = 1
 var dynamicPermission: PermissionFeature?
+var inlineDelivery: [String] = []
 var executions: [String] = []
 let registrationChanged = PassthroughSubject<Void, Never>()
 let registered = try LauncherModuleRegistry(modules: [
@@ -483,7 +484,9 @@ let registered = try LauncherModuleRegistry(modules: [
             guard id == dynamicCommandID else { return nil }
             let version = resolvedVersion
             return { executions.append("dynamic:\(version)") }
-        }, permission: { _ in dynamicPermission })
+        }, inlineFields: { _ in [InlineArgument("Query")] },
+           resolveInline: { _, _, args in { inlineDelivery = args } },
+           permission: { _ in dynamicPermission })
     ], pages: [.init(id: registeredLauncherPageID, placeholder: "", leave: { pageLeaves += 1 })],
        settings: [registeredPage], registration: .init(isPresent: { isPresent },
                                                         updates: registrationChanged.eraseToAnyPublisher(),
@@ -557,12 +560,18 @@ for origin in origins {
 precondition(registered.candidates(for: registeredSearchInput).map(\.commandID) == [registeredCommandID])
 precondition(requests == 2)
 dynamicPermission = nil
+precondition(!registered.invoke(dynamicCommandID, origin: .search, arguments: [""]) { _ in })
+precondition(!registered.invoke(dynamicCommandID, origin: .shortcut, arguments: ["hidden"]) { _ in })
+precondition(registered.invoke(dynamicCommandID, origin: .search, arguments: ["hello world"]) { _ in })
+precondition(inlineDelivery == ["hello world"])
 precondition(registered.invoke(registeredCommandID, origin: .menu, arguments: ["preserve original text"], navigate: { _ in }))
 precondition(!registered.invoke(registeredCommandID, origin: .menu, arguments: ["too", "many"], navigate: { _ in }))
 isPresent = false
 registrationChanged.send()
 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 queuedDynamic()
+precondition(!registered.invoke(dynamicCommandID, origin: .search, arguments: ["stale"]) { _ in })
+precondition(inlineDelivery == ["hello world"])
 precondition(registrationUpdates == 5 && registered.settingsCatalog.pages.isEmpty)
 precondition(registered.shortcutCommandGroups.isEmpty && executions == ["dynamic:1", "preserve original text"])
 withExtendedLifetime(registrationObservation) {}

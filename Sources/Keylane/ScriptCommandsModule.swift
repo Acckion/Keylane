@@ -48,14 +48,6 @@ enum ScriptCommandsModule {
         NavigationBounds.move(model.scripts.searchSelection, by: 0, count: count)
     }
 
-    static func focusArguments(forAlias alias: String, model: Model) -> Bool {
-        guard model.pageID == .root, !alias.isEmpty, let row = model.commands.first,
-              let saved = model.aliases[row.id],
-              alias.compare(saved, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) == .orderedSame,
-              let script = model.scripts.command(withID: row.id) else { return false }
-        return model.scripts.beginRootArguments(script)
-    }
-
     static func runRootArguments(_ model: Model, in window: NSWindow? = NSApp?.keyWindow) {
         let controller = model.scripts
         guard let script = controller.rootArgumentScript, let metadata = script.metadata,
@@ -340,39 +332,38 @@ enum ScriptCommandsModule {
     }
 }
 
+extension InlineArgument {
+    init(_ argument: ScriptMetadata.Argument) {
+        self.init(argument.placeholder, required: argument.optional != true,
+                  choices: (argument.data ?? []).map { Choice($0.title, $0.value) },
+                  secure: argument.kind == .password)
+    }
+}
+
 struct RootScriptArgumentBar: View {
     let script: ScriptCommand
     @ObservedObject var controller: ScriptCommandsController
+    let focusRequest: Int
+    let returnToQuery: () -> Void
     let submit: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                ScriptArtwork(script: script).frame(width: 20, height: 20).accessibilityHidden(true)
-                Text(script.title)
-                    .font(.system(size: 14, weight: .medium))
-                    .lineLimit(1)
-                    .frame(maxWidth: 180, alignment: .leading)
-                ForEach(Array((script.metadata?.arguments ?? []).enumerated()), id: \.offset) { index, argument in
-                    ScriptArgumentInput(argument: argument, value: ScriptArgumentInput.value($controller.rootArgumentValues, at: index),
-                                        inSearchBar: true, focusOnAppear: index == 0)
-                }
-            }
+            InlineArgumentBar(focusRequest: focusRequest, returnToQuery: returnToQuery,
+                              fields: (script.metadata?.arguments ?? []).map(InlineArgument.init),
+                              values: $controller.rootArgumentValues, submit: submit, cancel: controller.cancelRootArguments)
             if !controller.rootArgumentError.isEmpty {
                 Text(controller.rootArgumentError)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onSubmit { if !SearchField.isComposing { submit() } }
     }
 }
 
 private struct ScriptArgumentInput: View {
     let argument: ScriptMetadata.Argument
     @Binding var value: String
-    var inSearchBar = false
-    var focusOnAppear = false
     @FocusState private var focused: Bool
 
     static func value(_ values: Binding<[String]>, at index: Int) -> Binding<String> {
@@ -381,20 +372,7 @@ private struct ScriptArgumentInput: View {
     }
 
     var body: some View {
-        Group {
-            if inSearchBar {
-                LauncherCreationControl(focused: focused) { field.textFieldStyle(.plain) }
-                    .frame(maxWidth: .infinity)
-            } else {
-                field
-            }
-        }
-        .accessibilityLabel(argument.placeholder)
-        .task {
-            guard focusOnAppear else { return }
-            await Task.yield()
-            if !Task.isCancelled { focused = true }
-        }
+        field.accessibilityLabel(argument.placeholder)
     }
 
     @ViewBuilder private var field: some View {
@@ -414,9 +392,6 @@ private struct ScriptArgumentInput: View {
     }
 
     private var emptyChoice: String {
-        if inSearchBar {
-            return argument.optional == true ? "\(argument.placeholder)（可选）" : argument.placeholder
-        }
         return argument.optional == true ? "无" : "请选择"
     }
 }

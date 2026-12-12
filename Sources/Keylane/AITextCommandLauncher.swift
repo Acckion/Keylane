@@ -31,12 +31,7 @@ enum AITextCommandLauncher {
 
     static func customCommands(model: Model, session: AITextCommandSession,
                                library: CustomAICommandLibrary) -> LauncherModule.Provider {
-        .init(namespace: .prefix("ai-command:"), entries: { _ in
-            library.commands.map {
-                Entry(id: $0.commandID, commandID: .init(rawValue: $0.commandID), name: $0.title,
-                      detail: "AI 命令", symbol: "sparkles", aliases: ["AI Command", "AI 命令"])
-            }
-        }, resolve: { [weak model] id, origin in
+        let resolve = { [weak model] (id: CommandID, origin: LauncherCommandOrigin, values: [String]) -> (() -> Void)? in
             guard let model, let command = library.commandsByID[id.rawValue] else { return nil }
             return { [weak model] in
                 guard let model, let registry = model.launcherModules else { return }
@@ -48,6 +43,10 @@ enum AITextCommandLauncher {
                     model?.launcherModules?.isCommandModuleEnabled(id) == true &&
                         model?.disabledCommands.contains(id.rawValue) == false && library.commandsByID[id.rawValue] == command
                 }
+                if !values.isEmpty {
+                    guard let named = InlineArgument.named(session.arguments, values) else { return }
+                    for (key, value) in named { session.setArgument(key, value: value) }
+                }
                 session.observeAvailability(Publishers.Merge3(
                     model.$disabledCommands.map { !$0.contains(id.rawValue) },
                     library.$commands.map { $0.contains(command) },
@@ -55,7 +54,20 @@ enum AITextCommandLauncher {
                 ).eraseToAnyPublisher())
                 model.openPage(pageID, origin: origin)
             }
-        }, actions: { [weak model] entry in
+        }
+        return .init(namespace: .prefix("ai-command:"), entries: { _ in
+            library.commands.map {
+                Entry(id: $0.commandID, commandID: .init(rawValue: $0.commandID), name: $0.title,
+                      detail: "AI 命令", symbol: "sparkles", aliases: ["AI Command", "AI 命令"])
+            }
+        }, resolve: { [weak model] id, origin in
+            guard model != nil else { return nil }
+            return resolve(id, origin, [])
+        }, inlineFields: { [weak model] id in
+            guard let model, let command = library.commandsByID[id.rawValue],
+                  let plan = try? DynamicTemplate(command.prompt, usage: .aiCommand).plan(context: model.snippets.templateContext()) else { return [] }
+            return plan.arguments.map(InlineArgument.init)
+        }, resolveInline: resolve, actions: { [weak model] entry in
             guard let model else { return nil }
             return [LauncherAction(id: "configure-ai-command", title: "打开 AI 命令设置", icon: "gearshape") {
                 model.openSettings(page: AIModule.textCommandsItem.page)

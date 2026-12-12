@@ -27,6 +27,8 @@ struct SearchField: View {
     var forward: (() -> Void)? = nil
     var navigateWhileTyping = false
     var spaceAtEnd: ((String) -> Bool)? = nil
+    var rightAtEnd: ((String) -> Bool)? = nil
+    var caretAtEndOnFocus = false
     var insertEmoji: ((NSRange) -> Bool)? = nil
     var tab: ((String) -> Bool)? = nil
     var selectionRequest: SearchFieldSelectionRequest? = nil
@@ -45,11 +47,11 @@ struct SearchField: View {
             .accessibilityLabel(placeholder)
             .onSubmit { if !Self.isComposing { submit() } }
             .onKeyPress(keys: [.space]) { press in
-                guard let spaceAtEnd, press.modifiers.isEmpty, !Self.isComposing,
+                guard let enter = spaceAtEnd, press.modifiers.isEmpty, !Self.isComposing,
                       let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
                       editor.string == text, editor.selectedRange() == NSRange(location: text.utf16.count, length: 0)
                 else { return .ignored }
-                return spaceAtEnd(text) ? .handled : .ignored
+                return enter(text) ? .handled : .ignored
             }
             .onKeyPress(phases: .down) { press in
                 guard let insertEmoji, press.characters == ":", !Self.isComposing,
@@ -78,7 +80,7 @@ struct SearchField: View {
             }
             .onExitCommand { if !Self.isComposing { escape() } }
             .onAppear { updateTabMonitor() }
-            .onChange(of: "\(focusToken):\(wantsFocus):\(tab != nil)") { _, _ in
+            .onChange(of: "\(focusToken):\(wantsFocus):\(tab != nil):\(rightAtEnd != nil)") { _, _ in
                 updateTabMonitor()
             }
             .onDisappear {
@@ -90,6 +92,12 @@ struct SearchField: View {
                 guard !Task.isCancelled else { return }
                 let composing = selectionRequest != nil && Self.isComposing
                 focused = wantsFocus
+                if wantsFocus && caretAtEndOnFocus {
+                    await Task.yield()
+                    guard !Task.isCancelled, focused, !Self.isComposing else { return }
+                    selection = TextSelection(insertionPoint: text.endIndex)
+                    return
+                }
                 guard let selectionRequest, appliedSelectionToken != selectionRequest.id else { return }
                 appliedSelectionToken = selectionRequest.id
                 guard wantsFocus else { return }
@@ -106,12 +114,17 @@ struct SearchField: View {
         tabMonitor = nil
         guard tab != nil, wantsFocus else { return }
         tabMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard event.keyCode == 48, focused, wantsFocus, let tab,
+            guard (event.keyCode == 48 || event.keyCode == 124), focused, wantsFocus, let tab,
                   event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
                   let window = NSApp.keyWindow, window.isKeyWindow,
                   event.window == nil || event.window === window,
                   let editor = window.firstResponder as? NSTextView, !editor.hasMarkedText(),
                   editor.string == text else { return event }
+            if event.keyCode == 124 {
+                guard let rightAtEnd, !event.isARepeat,
+                      editor.selectedRange() == NSRange(location: text.utf16.count, length: 0) else { return event }
+                return rightAtEnd(editor.string) ? nil : event
+            }
             if event.isARepeat { return nil }
             return tab(editor.string) ? nil : event
         }

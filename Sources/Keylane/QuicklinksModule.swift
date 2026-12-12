@@ -69,6 +69,10 @@ enum QuicklinksModule {
         }
         let create: () -> Void = { [weak model] in model?.runCommand(Command.create.id, origin: .menu) }
 
+        func fields(_ link: Quicklink) -> [InlineArgument] {
+            (try? link.parsedTemplate(context: controller.templateContext()).parameters.map(InlineArgument.init)) ?? []
+        }
+
         func provider(_ namespace: LauncherCommandNamespace) -> LauncherModule.Provider {
             .init(namespace: namespace, entries: { input in
                 controller.links.compactMap { link in
@@ -83,6 +87,15 @@ enum QuicklinksModule {
                     guard let model else { return }
                     argumentsReturn = model.pageID == listID ? listID : .root
                     if controller.launch(link, presentParameters: { model.openPage(argumentsID, origin: origin) }) {
+                        (NSApp.delegate as? Delegate)?.hideLauncher()
+                    }
+                }
+            }, inlineFields: { id in
+                controller.links.first { $0.id == id.rawValue }.map(fields) ?? []
+            }, resolveInline: { id, _, values in
+                guard let link = controller.links.first(where: { $0.id == id.rawValue }) else { return nil }
+                return {
+                    if controller.launch(link, inline: values, presentParameters: {}) {
                         (NSApp.delegate as? Delegate)?.hideLauncher()
                     }
                 }
@@ -109,6 +122,13 @@ enum QuicklinksModule {
                 guard let model else { return }
                 if controller.links.isEmpty, controller.storageError == nil { create(); return }
                 if let link = controller.selected(in: controller.rows(aliases: model.aliases)) { open(link, model: model) }
+            },
+            inlineTarget: { [weak model] in
+                guard let model, let link = controller.selected(in: controller.rows(aliases: model.aliases)) else { return nil }
+                return InlineTarget(id: link.id, symbol: "link", fields: fields(link))
+            }, inlineSubmit: { [weak model] values in
+                guard let model, let link = controller.selected(in: controller.rows(aliases: model.aliases)) else { return }
+                model.runCommand(.init(rawValue: link.id), origin: .search, usageKey: link.id, arguments: values)
             },
             actionSelectionID: { [weak model] in
                 model.flatMap { controller.selected(in: controller.rows(aliases: $0.aliases))?.id }

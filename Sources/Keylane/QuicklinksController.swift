@@ -163,10 +163,15 @@ final class QuicklinksController: ObservableObject {
     }
 
     @discardableResult
-    func launch(_ link: Quicklink, presentParameters: () -> Void) -> Bool {
+    func launch(_ link: Quicklink, inline: [String]? = nil, presentParameters: () -> Void) -> Bool {
         clearInput()
         do {
             let template = try link.parsedTemplate(context: templateContext())
+            if let inline {
+                guard let named = InlineArgument.named(template.parameters, inline) else { return false }
+                try open(template.url(values: named), applicationID: link.openingApplicationID)
+                return true
+            }
             if template.parameters.isEmpty {
                 try open(template.url(), applicationID: link.openingApplicationID)
                 return true

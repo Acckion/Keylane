@@ -264,11 +264,14 @@ final class SnippetsController: ObservableObject {
         return context
     }
 
-    func use(_ snippet: Snippet, paste: Bool) {
+    func use(_ snippet: Snippet, paste: Bool, inline: [String]? = nil) {
         guard active else { return }
         do {
             let plan = try DynamicTemplate(snippet.text).plan(context: templateContext())
-            if plan.arguments.isEmpty { use(try plan.resolve(), snippet: snippet, paste: paste) }
+            if let inline {
+                guard let named = InlineArgument.named(plan.arguments, inline) else { return }
+                use(try plan.resolve(named), snippet: snippet, paste: paste)
+            } else if plan.arguments.isEmpty { use(try plan.resolve(), snippet: snippet, paste: paste) }
             else { requestInput(snippet, plan: plan, paste: paste) }
         } catch { feedback(error.localizedDescription, style: .failure) }
     }
