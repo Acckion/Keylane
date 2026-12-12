@@ -64,8 +64,16 @@ final class MacOSReviewedSocketTests: XCTestCase {
     }
 
     func testGuestEchoThroughViewSession() throws {
+        try exerciseEcho(bundleKey: "KEYLANE_SOCKET_BUNDLE", timers: false)
+    }
+
+    func testNodeWSEchoThroughViewSession() throws {
+        try exerciseEcho(bundleKey: "KEYLANE_NODE_SOCKET_BUNDLE", timers: true)
+    }
+
+    private func exerciseEcho(bundleKey: String, timers: Bool) throws {
         let env = ProcessInfo.processInfo.environment
-        guard let bundle = env["KEYLANE_SOCKET_BUNDLE"], let helper = env["KEYLANE_SOCKET_HELPER"] else {
+        guard let bundle = env[bundleKey], let helper = env["KEYLANE_SOCKET_HELPER"] else {
             throw XCTSkip("Build the synthetic WebSocket fixture with the reviewed renderer")
         }
         let echo = Echo()
@@ -74,10 +82,23 @@ final class MacOSReviewedSocketTests: XCTestCase {
         let mailbox = MacOSReviewedViewSession.Mailbox()
         var launch = StoreGuestLaunchContext()
         launch.mode = .view
+        var capabilities: Set<String> = ["view.render", "data.http.read", "data.http.write"]
+        var ticket: StoreGuestRunTicket?
+        if timers {
+            capabilities.insert(MacOSNoViewCapabilities.timers)
+            let installation = StoreRuntimeBridge.Installation(id: UUID().uuidString, generation: 1)
+            let provenance = StoreRuntimeBridge.Provenance(installation: installation, entry: "src/test.js",
+                projectDigest: String(repeating: "a", count: 64), runtimeDigest: String(repeating: "b", count: 64))
+            let receipt = StoreRuntimeBridge.Receipt(provenance: provenance, artifactDigest: String(repeating: "c", count: 64))
+            ticket = StoreGuestRunTicket(id: UUID(), profileID: UUID(), installation: installation, receipt: receipt,
+                commandID: "synthetic", capabilities: capabilities, launchContext: launch,
+                macOSLease: .init(initialState: true), liveLease: { true })
+            XCTAssertTrue(ticket?.consumeForStart() == true)
+        }
         try MacOSReviewedViewSession.run(helper: URL(fileURLWithPath: helper),
             source: String(contentsOfFile: bundle, encoding: .utf8), process: MacOSOwnedHelperProcess(),
-            timeout: .seconds(6), capabilities: ["view.render", "data.http.read", "data.http.write"],
-            launch: launch, broker: broker, mailbox: mailbox, isCurrent: { true }, publish: { frame, revision in
+            timeout: .seconds(6), capabilities: capabilities,
+            launch: launch, timerTicket: ticket, broker: broker, mailbox: mailbox, isCurrent: { true }, publish: { frame, revision in
                 try broker.accept(frame.dataRequests ?? [])
                 if frame.markdown != "WAIT" {
                     XCTAssertEqual(frame.markdown, "PASS")

@@ -16,6 +16,14 @@ function init(self, options) {
   const hwm = options.writableHighWaterMark ?? options.highWaterMark ?? (objectMode ? 16 : 16384);
   if (!Number.isInteger(hwm) || hwm < 0 || hwm > (objectMode ? MAX_WRITES : MAX_BYTES)) throw new RangeError('Invalid highWaterMark');
   writeStates.set(self, { objectMode, hwm, queue: [], length: 0, total: 0, writes: 0, corked: 0, active: false, ended: false, finished: false, needDrain: false, finalizing: false, dead: false, endCallbacks: [] });
+  // ws inspects these flags during shutdown. Keep queue contents and limits private.
+  const state = writeStates.get(self);
+  Object.defineProperty(self, '_writableState', { value: Object.freeze({
+    get finished() { return state.finished; },
+    get needDrain() { return state.needDrain; },
+    get errorEmitted() { return state.errorEmitted === true; },
+    get length() { return state.length; }
+  }) });
   if (typeof options.write === 'function') self._write = options.write;
   if (typeof options.final === 'function') self._final = options.final;
   if (typeof options.destroy === 'function') self._destroy = options.destroy;
@@ -96,7 +104,7 @@ export function initializeWritableReceiver(receiver, options) {
 export class Writable extends Stream {
   constructor(options) { super(options); initializeWritableReceiver(this, options); }
   get destroyed() { return writeStates.get(this)?.dead === true; }
-  destroy(error) { if (this.destroyed) return this; stopWrites(this, error); let done = false; const finish = err => { if (done) return; done = true; defer(() => { if (err) this.emit('error', err); this.emit('close'); }); }; try { this._destroy(error || null, finish); } catch (e) { finish(e); } return this; }
+  destroy(error) { if (this.destroyed) return this; stopWrites(this, error); let done = false; const finish = err => { if (done) return; done = true; defer(() => { if (err) { writeStates.get(this).errorEmitted = true; this.emit('error', err); } this.emit('close'); }); }; try { this._destroy(error || null, finish); } catch (e) { finish(e); } return this; }
   _destroy(error, callback) { callback(error); }
 }
 install(Writable.prototype);

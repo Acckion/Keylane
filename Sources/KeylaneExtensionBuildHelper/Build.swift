@@ -285,6 +285,16 @@ private final class Supervisor: @unchecked Sendable {
             }
             if request.plan.files.contains(where: { $0.path == "node_modules/@keylane/node-http-headers/index.js" }) {
                 let root = "node_modules/@keylane/node-http-headers/"
+                // Client libraries import these modules eagerly. Only HTTPS upgrade
+                // can reach the reviewed transport. Direct connect always fails.
+                if timerFiles.contains(root + "raw-denied.cjs") {
+                    for name in ["net", "node:net", "tls", "node:tls"] {
+                        arguments.append("--alias:" + name + "=./" + root + "raw-denied.cjs")
+                    }
+                    if timerFiles.contains("node_modules/@keylane/node-buffer/index.js") {
+                        arguments.append("--inject:./node_modules/@keylane/node-buffer/index.js")
+                    }
+                }
                 for scheme in ["http", "https"] {
                     let entry = root + scheme + ".cjs"
                     let path = timerFiles.contains(entry) ? entry : root + "index.js"

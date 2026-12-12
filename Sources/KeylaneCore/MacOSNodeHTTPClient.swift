@@ -4,6 +4,8 @@ import Foundation
 enum MacOSNodeHTTPClient {
     private static let root = MacOSNodeHTTPHeaders.root
     static let files: [MacOSExtensionBuild.File] = [
+        .init(path: root + "/raw-denied.cjs", body: Data("exports.connect = () => { throw new Error('Raw sockets unavailable'); };".utf8)),
+        .init(path: root + "/channel.cjs", body: Data(MacOSNodeSocketChannel.source.utf8)),
         .init(path: root + "/client.cjs", body: Data(source.utf8)),
         .init(path: root + "/http.cjs", body: Data("module.exports = require('./client.cjs')('http:');".utf8)),
         .init(path: root + "/https.cjs", body: Data("module.exports = require('./client.cjs')('https:');".utf8))
@@ -172,13 +174,56 @@ class ClientRequest extends EventEmitter {
     finally { this.emit('close'); }
     return this;
   }
+  #upgrade() {
+    const headers = this.getHeaders();
+    const key = headers['sec-websocket-key'];
+    const allowed = new Set(['upgrade', 'connection', 'sec-websocket-version', 'sec-websocket-key',
+      'sec-websocket-protocol', 'sec-websocket-extensions']);
+    if (this.method !== 'GET' || this.#size || !this.url.startsWith('https://') ||
+        headers.upgrade.toLowerCase() !== 'websocket' || headers.connection?.toLowerCase() !== 'upgrade' ||
+        headers['sec-websocket-version'] !== '13' || !/^[A-Za-z0-9+/]{22}==$/.test(key) ||
+        Object.keys(headers).some(name => !allowed.has(name)) || !this.listenerCount('upgrade') ||
+        typeof globalThis.WebSocket !== 'function')
+      throw new Error('Unsupported WebSocket upgrade');
+    // Only the guest-facing hop uses the package nonce. The broker verifies the
+    // remote handshake with its own nonce before the open event can fire.
+    const accept = require('crypto').createHash('sha1')
+      .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    const protocols = headers['sec-websocket-protocol']?.split(',').map(p => p.trim()) ?? [];
+    const ws = new globalThis.WebSocket('wss:' + this.url.slice(6), protocols);
+    this.#controller = { abort: () => ws.close() };
+    const fail = () => this.destroy(new Error('WebSocket upgrade failed'));
+    ws.addEventListener('error', fail);
+    ws.addEventListener('close', fail);
+    ws.addEventListener('open', () => {
+      if (this.#closed) return;
+      ws.removeEventListener('error', fail);
+      ws.removeEventListener('close', fail);
+      this.#controller = undefined;
+      this.#clearTimer();
+      this.#signal?.removeEventListener('abort', this.#cancel);
+      const reply = { upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-accept': accept };
+      if (ws.protocol) reply['sec-websocket-protocol'] = ws.protocol;
+      const channel = require('./channel.cjs')(ws);
+      this.socket = channel;
+      try {
+        this.emit('upgrade', { statusCode: 101, headers: reply }, channel, Buffer.alloc(0));
+      } catch (error) {
+        channel.destroy();
+        this.destroy(error);
+        return;
+      }
+      this.destroy();
+    });
+  }
   async #send() {
     if (this.#closed) return;
     if (this.#targetError) throw this.#targetError;
     this.emit('finish');
     if (this.#closed) return;
-    if (this.socketPath != null || this.#headers.has('upgrade') || this.method === 'CONNECT')
+    if (this.socketPath != null || this.method === 'CONNECT')
       throw new Error('HTTP sockets and protocol upgrades unavailable');
+    if (this.#headers.has('upgrade')) return this.#upgrade();
     if (typeof globalThis.fetch !== 'function') throw new Error('Reviewed fetch unavailable');
     this.removeHeader('accept-encoding');
     const headers = this.getHeaders();
