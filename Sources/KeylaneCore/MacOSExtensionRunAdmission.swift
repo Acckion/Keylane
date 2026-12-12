@@ -191,6 +191,11 @@ package final class MacOSExtensionRunAdmission: Sendable {
                 if entry.field.required == true { throw Failure.preferencesRequired }
                 // Runtime fallbacks are ephemeral. Never turn a manifest path into a user selection.
                 switch entry.field.type {
+                case "appPicker":
+                    if trusted.capabilities(for: commandID).isSuperset(of: [MacOSNoViewCapabilities.preferences, MacOSNoViewCapabilities.selectedPreferences]),
+                       let hint = entry.field.optionalApplicationHint {
+                        values[entry.id.name] = .application(hint)
+                    }
                 case "checkbox": values[entry.id.name] = .toggle(false)
                 case "textfield", "dropdown", "file", "directory": values[entry.id.name] = .text("")
                 default: break

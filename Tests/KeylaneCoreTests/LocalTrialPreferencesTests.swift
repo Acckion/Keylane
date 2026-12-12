@@ -50,6 +50,33 @@ final class LocalTrialPreferencesTests: XCTestCase {
         }
     }
 
+    func testOptionalApplicationHintIsNotAStoredSelection() throws {
+        for mode in ["view", "no-view"] {
+            let field = #"{"name":"editor","type":"appPicker","default":{"macOS":"/Synthetic/Mock Editor.app"}}"#
+            let (manifest, entry) = try selected(field, mode: mode)
+            let id = entry.commandID
+            func launch(_ permissions: Set<String>, _ snapshot: RaycastStorePreferenceSnapshot) throws -> StoreGuestLaunchContext {
+                try MacOSExtensionRunAdmission.launchContext(commandID: id,
+                    trusted: .init(extensionID: manifest.name, manifest: manifest,
+                        requiredCapabilities: permissions, localArguments: [id: entry]), snapshot: snapshot)
+            }
+            let empty = RaycastStorePreferenceSnapshot(values: [:])
+            guard case .application(let hint)? = try launch(entry.capabilities, empty).ordinaryPreferences["editor"]
+                else { return XCTFail("Missing application hint") }
+            XCTAssertEqual(hint.path, "/Synthetic/Mock Editor.app")
+            XCTAssertEqual(hint.name, "Mock Editor")
+            XCTAssertNil(hint.bundleId)
+            let schema = try RaycastStorePreferenceSchema(manifest: manifest, commandID: id)
+            XCTAssertNil(schema.value(for: try XCTUnwrap(schema.entries.first), snapshot: empty))
+            let picked = try XCTUnwrap(RaycastApplicationValue(indexedURL: URL(fileURLWithPath: "/Synthetic/Picked.app"),
+                                                              localizedName: nil, bundleId: "example.picked"))
+            let key = RaycastStorePreferenceKey(scope: .extensionWide, name: "editor")
+            guard case .application(let actual)? = try launch(entry.capabilities, .init(values: [key: .application(picked)])).ordinaryPreferences["editor"]
+                else { return XCTFail("Missing typed selection") }
+            XCTAssertEqual(actual, picked)
+        }
+    }
+
     func testTextAndExplicitApplicationSelection() throws {
         let text = #"{"name":"color","type":"textfield","default":""}"#
         let picker = #"{"name":"terminal","type":"appPicker","default":{"macOS":"example.fake","Windows":"Fake"}}"#

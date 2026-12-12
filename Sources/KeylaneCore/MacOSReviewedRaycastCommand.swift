@@ -190,9 +190,9 @@ package enum MacOSReviewedRaycastCommand {
         guard !schema.entries.isEmpty else { return grants }
         let fields = schema.entries.map(\.field)
         guard fields.allSatisfy({ field in
-            guard ["checkbox", "dropdown", "textfield", "appPicker"].contains(field.type),
+            if field.type == "appPicker" { return field.defaultValue == nil || field.optionalApplicationHint != nil }
+            guard ["checkbox", "dropdown", "textfield"].contains(field.type),
                   field.defaultValue.map(field.accepts) ?? true else { return false }
-            if field.type == "appPicker" { return field.defaultValue == nil }
             if field.type == "textfield", case .string(let text)? = field.defaultValue {
                 return text.utf8.count <= 1024
             }
@@ -203,7 +203,7 @@ package enum MacOSReviewedRaycastCommand {
             return true
         }), (try? StoreGuestLaunchContext(arguments: [:], ordinaryPreferences: [:],
                                          preferenceFields: fields).validatedPreferenceFields()) != nil else { return nil }
-        // Only the store's typed selection may supply an application. No file access.
+        // Typed selections and optional manifest hints require the same grant. No file access.
         if fields.contains(where: { $0.type == "appPicker" }) {
             grants.insert(MacOSNoViewCapabilities.selectedPreferences)
         }

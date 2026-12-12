@@ -77,7 +77,18 @@ extension MacOSReviewedRaycastCache {
       if (typeof nativeCacheRead !== "string" || typeof nativeCacheWrite !== "function") {
         throw new Error("Cache is unavailable for this extension invocation");
       }
-      return cacheScope ??= { entries: new Map(JSON.parse(nativeCacheRead)), subscribers: new Map() };
+      if (!cacheScope) {
+        const entries = new Map(JSON.parse(nativeCacheRead));
+        // Older installations allowed an independent namespace named "default".
+        // Never merge a directory that already has such data.
+        const separateDefaults = new Set();
+        for (const encoded of entries.keys()) {
+          const [name, , parent = defaultCacheParent] = JSON.parse(encoded);
+          if (name === "default") separateDefaults.add(parent);
+        }
+        cacheScope = { entries, separateDefaults, subscribers: new Map() };
+      }
+      return cacheScope;
     }
 
     function save(entries) {
@@ -158,16 +169,29 @@ extension MacOSReviewedRaycastCache {
       #parent;
       #subscriptionKey;
 
-      constructor({ namespace = "", capacity = Cache.DEFAULT_CAPACITY, directory } = {}) {
+      constructor({ namespace, capacity, directory } = {}) {
+        namespace ??= "";
+        capacity ??= Cache.DEFAULT_CAPACITY;
         this.#namespace = validateString(namespace, maximumNameBytes, "cache namespace");
         if (!Number.isSafeInteger(capacity) || capacity < 0) throw new RangeError("Invalid cache capacity");
         this.#parent = cacheParent(directory ?? defaultCacheParent);
+        if (this.#namespace === "default" && typeof nativeCacheRead === "string" &&
+            typeof nativeCacheWrite === "function" && !currentScope().separateDefaults.has(this.#parent)) {
+          this.#namespace = "";
+        }
         this.#subscriptionKey = JSON.stringify([this.#parent, this.#namespace]);
         this.#capacity = capacity;
         for (const method of ["has", "get", "set", "remove", "clear", "subscribe"]) {
           this[method] = this[method].bind(this);
         }
       }
+
+      static __keylaneSupportsName(value) {
+        return typeof value === "string" && !unpairedSurrogate.test(value) && byteLength(value) <= maximumNameBytes;
+      }
+
+      get namespace() { return this.#namespace || "default"; }
+      get capacity() { return this.#capacity; }
 
       get storageDirectory() {
         return this.#parent + "/" + cacheName;

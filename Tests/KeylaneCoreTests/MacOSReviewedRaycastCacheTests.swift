@@ -1,8 +1,33 @@
 import Foundation
+import JavaScriptCore
 import XCTest
 @testable import KeylaneCore
 
 final class MacOSReviewedRaycastCacheTests: XCTestCase {
+    func testDefaultNamespaceSharesNewEntriesButPreservesLegacySnapshots() throws {
+        for legacy in [false, true] {
+            let context = try XCTUnwrap(JSContext())
+            context.exceptionHandler = { _, error in XCTFail(error?.toString() ?? "Cache script failed") }
+            let result = context.evaluateScript(#"""
+            const TextEncoder = class { encode(s) { return {length: unescape(encodeURIComponent(s)).length}; } };
+            const legacy = \#(legacy);
+            let writes = 0;
+            const seed = legacy ? [[JSON.stringify(["","k"]), "old"], [JSON.stringify(["default","k"]), "other"]] : [];
+            globalThis.keylane = {cacheSnapshot: JSON.stringify(seed), updateCache: () => { writes++; return true; }};
+            \#(MacOSReviewedRaycastCache.source.replacingOccurrences(of: "export ", with: ""))
+            const plain = new Cache(), named = new Cache({namespace:"default"});
+            const fallback = new Cache({namespace:null, capacity:null});
+            let events = 0;
+            named.subscribe(() => events++);
+            const untouched = writes === 0 && plain.namespace === "default" && fallback.capacity === 10485760;
+            plain.set("k", "new");
+            untouched && fallback.get("k") === "new" && named.get("k") === (legacy ? "other" : "new")
+              && events === (legacy ? 0 : 1);
+            """#)
+            XCTAssertEqual(result?.toBool(), true, "legacy snapshot: \(legacy)")
+        }
+    }
+
     func testCachePersistsAcrossGenerationsForOneInstallation() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
