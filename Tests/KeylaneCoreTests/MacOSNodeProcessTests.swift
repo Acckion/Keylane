@@ -61,7 +61,29 @@ final class MacOSNodeProcessTests: XCTestCase {
         let authorized = try fresh(support: true)
         XCTAssertEqual(authorized.evaluateScript("virtualProcess.cwd()")?.toString(), "/support")
         XCTAssertEqual(authorized.evaluateScript("typeof virtualProcess.env.HOME")?.toString(), "undefined")
+        let checkMetadata = #"""
+            (() => {
+              const p = virtualProcess;
+              if (p.version !== 'v22.0.0' || p.versions.node !== '22.0.0' || p.versions.v8 !== '12.0.0'
+                  || p.versions.tinycast !== '1' || p.title !== 'keylane-extension' || p.argv0 !== 'node'
+                  || JSON.stringify(p.argv) !== '["node","extension"]' || JSON.stringify(p.execArgv) !== '[]') return false;
+              let calls = 0;
+              if (p.stdin.isTTY !== false || 'fd' in p.stdin || 'read' in p.stdin
+                  || p.stdin.on('data', () => calls++) !== undefined
+                  || p.stdin.resume() !== undefined || p.stdin.pause() !== undefined || calls) return false;
+              const first = p.memoryUsage();
+              first.rss = 99;
+              const snapshot = p.memoryUsage();
+              return Object.keys(snapshot).length === 5 &&
+                ['rss', 'heapTotal', 'heapUsed', 'external', 'arrayBuffers'].every(k => snapshot[k] === 0);
+            })()
+            """#
+        XCTAssertEqual(context.evaluateScript(checkMetadata)?.toBool(), true)
+        context.evaluateScript("virtualProcess.argv.push('probe'); virtualProcess.execArgv.push('probe'); virtualProcess.title = 'probe'; virtualProcess.versions.node = 'probe'; virtualProcess.stdin.isTTY = true")
+        XCTAssertNil(context.exception)
         let other = try fresh()
+        XCTAssertEqual(other.evaluateScript(checkMetadata)?.toBool(), true)
+        XCTAssertNil(other.exception)
         XCTAssertEqual(other.evaluateScript("typeof virtualProcess.env.TEST")?.toString(), "undefined")
     }
 }

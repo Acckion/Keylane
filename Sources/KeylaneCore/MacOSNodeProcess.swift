@@ -55,6 +55,23 @@ function guestWriter(level) {
 export const stdout = guestWriter('log');
 export const stderr = guestWriter('error');
 export const pid = 1, ppid = 0, execPath = '';
+// Compatibility constants only. No executable, input pipe or helper statistics.
+// The tinycast key names the virtual process compatibility profile.
+export const versions = { node: '22.0.0', v8: '12.0.0', tinycast: '1' };
+export const version = 'v' + versions.node;
+export const argv0 = 'node';
+export const argv = [argv0, 'extension'];
+export const execArgv = [];
+export const title = 'keylane-extension';
+export const stdin = {
+  isTTY: false,
+  on() {},
+  pause() {},
+  resume() {}
+};
+export function memoryUsage() {
+  return { heapUsed: 0, heapTotal: 0, external: 0, arrayBuffers: 0, rss: 0 };
+}
 
 export function hrtime(previous) {
   const now = clock();
@@ -116,7 +133,8 @@ export function emitWarning(value) {
   const message = String(value);
   console.warn(message);
 }
-const virtualProcess = { env, cwd, getuid, getgid, geteuid, getegid, getgroups, hrtime, uptime, stdout, stderr, pid, ppid, execPath, nextTick, emitWarning, on, once, addListener, off, removeListener, removeAllListeners, listeners, emit, [Symbol.toStringTag]: 'process' };
+const virtualProcess = { env, cwd, getuid, getgid, geteuid, getegid, getgroups, hrtime, uptime, stdin, stdout, stderr, pid, ppid, execPath,
+  version, versions, argv0, argv, execArgv, title, memoryUsage, nextTick, emitWarning, on, once, addListener, off, removeListener, removeAllListeners, listeners, emit, [Symbol.toStringTag]: 'process' };
 Object.defineProperties(virtualProcess, {
   platform: { value: platform, enumerable: true, configurable: true },
   arch: { value: arch, enumerable: true, configurable: true }
