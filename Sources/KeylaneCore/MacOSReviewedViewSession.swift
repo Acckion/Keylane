@@ -88,7 +88,16 @@ package enum MacOSReviewedViewSession {
     @TaskLocal package static var presentation: Presentation?
 
     package struct Detail: Decodable, Equatable, Sendable {
-        struct TimerOp: Decodable, Equatable, Sendable { let id: UInt32; let delay: UInt64?; let cancel: Bool? }
+        struct TimerOp: Decodable, Equatable, Sendable {
+            let id: UInt32
+            let delay: Double?
+            let cancel: Bool?
+
+            var delayNanoseconds: UInt64? {
+                guard let delay, delay.isFinite, (0...60_000).contains(delay) else { return nil }
+                return UInt64((delay * 1_000_000).rounded(.up))
+            }
+        }
         package struct Action: Decodable, Equatable, Sendable {
             package enum Style: String, Decodable, Sendable { case regular, destructive }
             package let id: String
@@ -501,7 +510,9 @@ package enum MacOSReviewedViewSession {
             for op in detail.timerOps ?? [] {
                 guard viewTimers else { throw Failure.invalidReply }
                 if op.cancel == true && op.delay == nil { timers.cancel(id: op.id) }
-                else if op.cancel == nil, let delay = op.delay, delay <= 60000 { try timers.schedule(id: op.id, delayNanoseconds: delay * 1_000_000) }
+                else if op.cancel == nil, let delay = op.delayNanoseconds {
+                    try timers.schedule(id: op.id, delayNanoseconds: delay)
+                }
                 else { throw Failure.invalidReply }
             }
             detail.diagnostics = try exceptionBudget.consume(detail.exceptionCategories, capabilities: capabilities)

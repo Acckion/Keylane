@@ -14,6 +14,17 @@ final class ViewTimerFixtureTests: XCTestCase {
         if claim { XCTAssertTrue(t.consumeForStart()) }; return t
     }
 
+    func testFractionalTimerDelayBounds() throws {
+        typealias Op = MacOSReviewedViewSession.Detail.TimerOp
+        let op = try JSONDecoder().decode(Op.self, from: Data(#"{"id":1,"delay":15.75}"#.utf8))
+        XCTAssertEqual(op.delayNanoseconds, 15_750_000)
+        XCTAssertEqual(Op(id: 1, delay: 10.0000001, cancel: nil).delayNanoseconds, 10_000_001)
+        XCTAssertEqual(Op(id: 1, delay: 60000, cancel: nil).delayNanoseconds, 60_000_000_000)
+        for invalid in [-0.1, 60000.01, Double.infinity, Double.nan] {
+            XCTAssertNil(Op(id: 1, delay: invalid, cancel: nil).delayNanoseconds)
+        }
+    }
+
     func testActualHelperTimerAndDefaultDisabled() throws {
         let env = ProcessInfo.processInfo.environment
         guard let helper = env["TIMER_HELPER"], let on = env["TIMER_BUNDLE"], let off = env["TIMER_OFF_BUNDLE"] else { throw XCTSkip("synthetic timer fixture required") }
@@ -63,6 +74,24 @@ final class ViewTimerFixtureTests: XCTestCase {
             }))
         XCTAssertEqual(frames.withLock { $0 }, ["waiting"])
     }
+    func testRateLimitPreservesRequestedTimerOrder() throws {
+        var now: UInt64 = 0
+        var gate = ViewTimerGate(enabled: true, now: { now })
+        for (id, delay) in [(1, 8.0), (2, 0), (3, 0.75), (4, 0.25), (5, 0)] {
+            let op = MacOSReviewedViewSession.Detail.TimerOp(id: UInt32(id), delay: delay, cancel: nil)
+            try gate.schedule(id: op.id, delayNanoseconds: XCTUnwrap(op.delayNanoseconds))
+        }
+        now = 9_999_999
+        XCTAssertNil(try gate.peekDue(isCurrent: true, canAdvance: true, hostBusy: false))
+        now += 1
+        for id: UInt32 in [2, 5, 4, 3, 1] {
+            let next = try XCTUnwrap(gate.peekDue(isCurrent: true, canAdvance: true, hostBusy: false))
+            XCTAssertEqual(next.id, id)
+            XCTAssertTrue(gate.consume(next))
+        }
+        XCTAssertEqual(gate.pendingCount, 0)
+    }
+
     func testImmediateTimersShareOneCutoffPerPoll() throws {
         var clock: UInt64 = 0
         var gate = ViewTimerGate(enabled: true, now: {

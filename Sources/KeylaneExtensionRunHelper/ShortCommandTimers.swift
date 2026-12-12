@@ -44,8 +44,8 @@ final class ShortCommandTimers {
               const schedule = (callback, delay, args, repeating) => {
                 if (typeof callback !== "function") return 0;
                 const ms = Math.max(0, numeric(delay) || 0);
-                const queue = () => {
-                  const token = enqueue(deliver, ms);
+                const queue = milliseconds => {
+                  const token = enqueue(deliver, milliseconds);
                   if (!token) throw new RangeError("Timer budget exceeded");
                   return token;
                 };
@@ -55,10 +55,10 @@ final class ShortCommandTimers {
                   if (!repeating) delete active[handle];
                   try { apply(receiver.callback, receiver, receiver.args); }
                   finally {
-                    if (repeating && active[handle]) active[handle] = queue();
+                    if (repeating && active[handle]) active[handle] = queue(ms < 1 ? 1 : ms);
                   }
                 };
-                const handle = queue();
+                const handle = queue(ms);
                 active[handle] = handle;
                 return handle;
               };

@@ -355,7 +355,8 @@ package enum MacOSReviewedRaycastViewAdapter {
         if (typeof callback !== "function") return 0;
         const delayMS = delay === undefined ? 0 : Number(delay);
         if (!Number.isFinite(delayMS) || guestTimers.size >= 32 || timerOps.length >= 64 || nextGuestTimer >= 65535) throw new Error("Invalid view timer");
-        const id = ++nextGuestTimer, ms = Math.max(10, Math.trunc(delayMS));
+        // The host rate-limits delivery. Keep the requested delay for ordering.
+        const id = ++nextGuestTimer, ms = Math.max(0, delayMS);
         if (ms > 60000) throw new Error("Invalid view timer delay");
         // Keep guest-visible callback state separate from host scheduling policy.
         const receiver = { callback, args, repeats: repeat };

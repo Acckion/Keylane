@@ -6,6 +6,7 @@ struct ViewTimerGate {
     struct Timer: Equatable {
         let id: UInt32
         let deadline: UInt64
+        let eligibleAt: UInt64
     }
     enum Failure: Error { case disabled, invalid, exhausted }
     private let enabled: Bool
@@ -26,7 +27,7 @@ struct ViewTimerGate {
         guard issued < maxDeliveries else { throw Failure.exhausted }
         let time = now(), bounded = max(delay, minDelay)
         guard time <= UInt64.max - bounded else { throw Failure.invalid }
-        timers[id] = Timer(id: id, deadline: time + bounded)
+        timers[id] = Timer(id: id, deadline: time + delay, eligibleAt: time + bounded)
     }
     mutating func cancel(id: UInt32) { timers.removeValue(forKey: id) }
     mutating func retire() { timers.removeAll(); issued = maxDeliveries }
@@ -34,8 +35,10 @@ struct ViewTimerGate {
         guard isCurrent else { retire(); return nil }
         guard enabled, canAdvance, !hostBusy else { return nil }
         // A scan crossing a deadline must not skip an earlier immediate.
+        // Preserve requested order for short timers even when the safety floor
+        // makes them eligible together. A later immediate can precede a timeout.
         let cutoff = now()
-        guard let candidate = timers.values.filter({ $0.deadline <= cutoff }).min(by: {
+        guard let candidate = timers.values.filter({ $0.eligibleAt <= cutoff }).min(by: {
             ($0.deadline, $0.id) < ($1.deadline, $1.id)
         }) else { return nil }
         guard issued < maxDeliveries else { timers.removeAll(); throw Failure.exhausted }
