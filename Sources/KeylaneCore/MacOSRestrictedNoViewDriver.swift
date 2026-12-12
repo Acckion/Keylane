@@ -177,6 +177,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                 let (outputs, granted) = try MacOSNoViewCapabilities.validate(.init(effects: effects), ticket: ticket)
                                 let storageGrants = writes.requiredCapabilities
                                 var required = granted.union(storageGrants).union([MacOSReviewedViewSession.capability])
+                                if !snapshot.diagnostics.isEmpty { required.insert(MacOSNoViewCapabilities.diagnostics) }
                                 if virtualScope != nil { required.insert(MacOSReviewedViewSession.selectedSQLite) }
                                 Task { @MainActor in
                                     do {
@@ -288,6 +289,12 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                 }
                                                 if revision == 0 { presentation.publishArtwork(artwork) }
                                             }) else { process.cancel(); return }
+                                            if !snapshot.diagnostics.isEmpty {
+                                                snapshot.diagnostics.forEach { $0.log() }
+                                                deliver?(.diagnostics(installationID: ticket.installation.id,
+                                                                      generation: ticket.installation.generation,
+                                                                      samples: snapshot.diagnostics))
+                                            }
                                             MacOSNoViewCapabilities.$navigationCommitted.withValue(true) {
                                                 for effect in outputs {
                                                     if case .desktop = effect { continue }

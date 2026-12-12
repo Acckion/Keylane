@@ -188,7 +188,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     private static let api = #"""
     import runtime from "@keylane/reviewed-view";
     export { Cache, __keylaneReadCacheIndex } from "@keylane/reviewed-view/cache.js";
-    export const { AI, __keylaneReadSelectedFile, __keylaneHasQueriedDatabase, __keylaneIsSelectedDirectory, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
+    export const { AI, captureException, __keylaneReadSelectedFile, __keylaneHasQueriedDatabase, __keylaneIsSelectedDirectory, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
       ActionPanelSubmenu, PushAction, confirmAlert, Toast, ToastStyle, showToast, render,
       showHUD, closeMainWindow, clearSearchBar, popToRoot,
       Navigation, useNavigation, useActionPanel, useId } = runtime;
@@ -217,6 +217,19 @@ package enum MacOSReviewedRaycastViewAdapter {
     private static let source = #"""
     // App-owned Raycast view projection. No filesystem, network, or native-effect bridge.
     const grants = new Set(globalThis.__keylaneViewCapabilities ?? []);
+    const diagnosticsAllowed = grants.has("diagnostics.capture");
+    let exceptionCategories = [], exceptionCount = 0;
+    function captureException(exception) {
+      if (!diagnosticsAllowed || exceptionCount >= 16) return;
+      exceptionCount++;
+      exceptionCategories.push(typeof exception);
+    }
+    function takeExceptionCategories() {
+      if (!exceptionCategories.length) return undefined;
+      const result = exceptionCategories;
+      exceptionCategories = [];
+      return result;
+    }
     const virtualSQLiteEnabled = globalThis.__keylaneVirtualSQLite === true;
     const timersEnabled = globalThis.__keylaneViewTimers === true;
     delete globalThis.__keylaneViewTimers;
@@ -598,6 +611,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       supportPath: typeof globalThis.keylane.readSupport === "function" ? "/support" : undefined,
       launchType: launchProps.launchType, launchContext: context, isDevelopment: false,
       canAccess(api) {
+        if (api === captureException) return diagnosticsAllowed;
         if (api === AI) return grants.has("ai.ask");
         if (api === WindowManagement) return grants.has("desktop.windows.active.read") && grants.has("desktop.windows.visible.read");
         if (api === WindowManagement.setWindowBounds) return grants.has(windowWrite);
@@ -892,6 +906,7 @@ package enum MacOSReviewedRaycastViewAdapter {
           const receipt = copyActionReceipt;
           copyActionReceipt = undefined;
           return { ...value, copyActionReceipt: receipt,
+            exceptionCategories: takeExceptionCategories(),
             effects: effects.length ? effects.splice(0) : undefined,
             dataRequests: dataRequests.length ? dataRequests.splice(0) : undefined,
             timerOps: timerOps.length ? timerOps.splice(0) : undefined };
@@ -952,7 +967,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       });
       return settle();
     }
-    module.exports = { AI, __keylaneReadSelectedFile, __keylaneHasQueriedDatabase, __keylaneIsSelectedDirectory, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
+    module.exports = { AI, captureException, __keylaneReadSelectedFile, __keylaneHasQueriedDatabase, __keylaneIsSelectedDirectory, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
       FormCheckbox: Form.Checkbox, FormDatePicker: Form.DatePicker, FormDropdown: Form.Dropdown,
       FormDropdownItem: Form.Dropdown.Item, FormDropdownSection: Form.Dropdown.Section,
       FormSeparator: Form.Separator, FormTagPicker: Form.TagPicker, FormTagPickerItem: Form.TagPicker.Item,

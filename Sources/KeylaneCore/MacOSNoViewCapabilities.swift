@@ -97,7 +97,7 @@ package enum MacOSNoViewCapabilities {
         }
     }
 
-    package struct Diagnostic: Codable, Sendable {
+    package struct Diagnostic: Codable, Equatable, Sendable {
         package enum Category: String, Codable, Sendable {
             case undefined, boolean, number, string, bigint, symbol, object, function
         }

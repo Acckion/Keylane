@@ -7,7 +7,7 @@ package enum MacOSReviewedViewSession {
     package static let capability = "view.render"
     package static let selectedSQLite = "data.sqlite.selection.read"
     static let supported = MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union(MacOSReviewedDesktopAction.capabilities).union(MacOSReviewedDesktopAction.queryCapabilities).union(MacOSReviewedDesktopAction.Creation.capabilities).union([
-        capability, MacOSNoViewCapabilities.timers, MacOSNoViewCapabilities.osMetrics,
+        capability, MacOSNoViewCapabilities.timers, MacOSNoViewCapabilities.diagnostics, MacOSNoViewCapabilities.osMetrics,
         MacOSNoViewCapabilities.osProfile, MacOSNoViewCapabilities.osCPU, MacOSNoViewCapabilities.osInterfaces, MacOSNoViewCapabilities.processIdentity, "files.select", MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.preferences, MacOSNoViewCapabilities.openPreferences, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
         MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite, selectedSQLite, MacOSReviewedHTTP.capability, MacOSReviewedHTTP.writeCapability,
         MacOSReviewedHTTP.authenticationCapability, MacOSReviewedAIAsk.capability
@@ -188,6 +188,8 @@ package enum MacOSReviewedViewSession {
         package let menu: Menu?
         package let pageID: Int?
         package let actions: [Action]
+        var diagnostics: [MacOSNoViewCapabilities.Diagnostic] = []
+        var exceptionCategories: [MacOSNoViewCapabilities.Diagnostic.Category]? = nil
         let effects: [MacOSNoViewCapabilities.Effect]?
         let dataRequests: [MacOSReviewedDataBroker.Command]?
         let timerOps: [TimerOp]?
@@ -197,7 +199,20 @@ package enum MacOSReviewedViewSession {
         var storageWrites = StorageWrites(cache: nil, localStorage: nil)
 
         private enum CodingKeys: String, CodingKey {
-            case confirmation, toast, copyActionReceipt, depth, navigationTitle, isLoading, markdown, actions, effects, dataRequests, metadata, list, form, menu, pageID, timerOps
+            case confirmation, toast, copyActionReceipt, depth, navigationTitle, isLoading, markdown, actions, effects, exceptionCategories, dataRequests, metadata, list, form, menu, pageID, timerOps
+        }
+    }
+
+    struct ExceptionBudget {
+        private var remaining = 16
+
+        mutating func consume(_ categories: [MacOSNoViewCapabilities.Diagnostic.Category]?,
+                              capabilities: Set<String>) throws -> [MacOSNoViewCapabilities.Diagnostic] {
+            guard let categories else { return [] }
+            guard capabilities.contains(MacOSNoViewCapabilities.diagnostics),
+                  categories.count <= remaining else { throw Failure.invalidReply }
+            remaining -= categories.count
+            return categories.map { .init(exceptionCategory: $0, peakResidentBytes: nil, residentBytes: nil) }
         }
     }
 
@@ -440,6 +455,7 @@ package enum MacOSReviewedViewSession {
         guard isCurrent(), timerAuthorized() else { throw Failure.retired }
         guard !viewTimers || launch.mode == .view else { throw Failure.invalidEvent }
         defer { mailbox.close() }
+        var exceptionBudget = ExceptionBudget()
         var sequence = 0
         var currentDetail: Detail?
         var allowsDesktopAction = false
@@ -488,6 +504,8 @@ package enum MacOSReviewedViewSession {
                 else if op.cancel == nil, let delay = op.delay, delay <= 60000 { try timers.schedule(id: op.id, delayNanoseconds: delay * 1_000_000) }
                 else { throw Failure.invalidReply }
             }
+            detail.diagnostics = try exceptionBudget.consume(detail.exceptionCategories, capabilities: capabilities)
+            detail.exceptionCategories = nil
             currentDetail = detail
             mailbox.open(revision: sequence, reusableMenu: launch.mode == .menuBar &&
                 (launch.invocation.type == .userInitiated || capabilities.isSubset(of: [capability, MacOSNoViewCapabilities.preferences])))
