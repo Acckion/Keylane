@@ -91,10 +91,13 @@ package enum MacOSReviewedCommandLifecycle {
     }
 
     static let javascript = #"""
-    function reviewedLifecycle(emit) {
+    function reviewedLifecycle(emit, identity) {
       return {
-        async launchCommand({ name, type, context, arguments: args, fallbackText, ownerOrAuthorName, extensionName }) {
-          if (ownerOrAuthorName !== undefined || extensionName !== undefined) throw new Error("Cross-extension launches are unavailable");
+        async launchCommand({ name, type = "userInitiated", context, arguments: args, fallbackText, ownerOrAuthorName, extensionName }) {
+          if ((ownerOrAuthorName !== undefined && ownerOrAuthorName !== identity?.ownerOrAuthorName) ||
+              (extensionName !== undefined && extensionName !== identity?.extensionName)) {
+            throw new Error("Cross-extension launches are unavailable");
+          }
           emit("launchCommand", JSON.stringify({ command: name, type, context: context == null ? undefined : JSON.stringify(context), arguments: args, fallbackText }));
         },
         async updateCommandMetadata({ subtitle }) {

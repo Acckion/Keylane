@@ -66,6 +66,41 @@ final class MacOSReviewedHTTPBodyStreamTests: XCTestCase {
         XCTAssertEqual(reads, 1)
     }
 
+    func testBufferedStreamRepliesRecheckAuthorizationAtDelivery() async throws {
+        let gate = OSAllocatedUnfairLock(initialState: true)
+        let source = Parts([Data("HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nfixture".utf8)])
+        let address = try XCTUnwrap(IPv4Address("93.184.216.34"))
+        let network = MacOSReviewedHTTP(hosts: ["fixture.example"], resolve: { _ in [address] },
+            openStream: { _, _, _ in .init(read: { await source.next() }, close: {}) })
+        let broker = MacOSReviewedDataBroker(transport: network, authorized: { gate.withLock { $0 } })
+        defer { broker.stop() }
+
+        func take() async throws -> MacOSReviewedDataBroker.Reply {
+            for _ in 0..<50 {
+                if let result = broker.take() { return result }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return try XCTUnwrap(nil as MacOSReviewedDataBroker.Reply?)
+        }
+        func accept(_ json: String) throws {
+            let commands = try JSONDecoder().decode([MacOSReviewedDataBroker.Command].self, from: Data(json.utf8))
+            try broker.validate(commands)
+            try broker.accept(commands)
+        }
+
+        try accept(#"[{"kind":"streamOpen","id":1,"url":"https://fixture.example/array","method":"GET","headers":{}}]"#)
+        let opened = try await take()
+        XCTAssertEqual(opened.checkedForDelivery().url, "stream:1")
+        try accept(#"[{"kind":"streamRead","id":2,"stream":1}]"#)
+        let chunk = try await take()
+        XCTAssertEqual(chunk.checkedForDelivery().body, Data("fixture".utf8))
+
+        gate.withLock { $0 = false }
+        XCTAssertNil(opened.checkedForDelivery().url)
+        XCTAssertNil(chunk.checkedForDelivery().body)
+        XCTAssertEqual(chunk.checkedForDelivery().error, "unavailable")
+    }
+
     func testDeclaredOversizeRejectedBeforeReadingBody() async throws {
         let limit = MacOSReviewedHTTPBodyStream.responseLimit
         let source = Parts([Data("HTTP/1.1 200 OK\r\nContent-Length: \(limit + 1)\r\n\r\n".utf8), Data([1])])

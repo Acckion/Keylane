@@ -17,7 +17,7 @@ final class MacOSReviewedRaycastCacheTests: XCTestCase {
         XCTAssertEqual(Data(try reopened.read(for: first).utf8), snapshot)
         XCTAssertEqual(Data(try reopened.read(for: ticket(installation, generation: 2)).utf8), snapshot)
         XCTAssertEqual(try reopened.read(for: ticket(UUID().uuidString, generation: 1)), "[]")
-        reopened.remove(installationID: try XCTUnwrap(UUID(uuidString: installation)))
+        try reopened.remove(installationID: try XCTUnwrap(UUID(uuidString: installation)))
         XCTAssertEqual(try reopened.read(for: first), "[]")
     }
 

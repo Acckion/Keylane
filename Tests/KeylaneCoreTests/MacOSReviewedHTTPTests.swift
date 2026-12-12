@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import XCTest
+import os
 @testable import KeylaneCore
 
 final class MacOSReviewedHTTPTests: XCTestCase {
@@ -257,6 +258,32 @@ final class MacOSReviewedHTTPTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTFail("No authorization result")
+    }
+
+    func testBufferedHTTPReplyRechecksAuthorizationAtDelivery() async throws {
+        let isCurrent = OSAllocatedUnfairLock(initialState: true)
+        let fixtureIP = try XCTUnwrap(IPv4Address("93.184.216.34"))
+        let mock = MacOSReviewedHTTP(hosts: ["example.com"], resolve: { _ in [fixtureIP] }, exchange: { _, _, _ in
+            Data("HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nfixture".utf8)
+        })
+        let broker = MacOSReviewedDataBroker(transport: mock, authorized: { isCurrent.withLock { $0 } })
+        defer { broker.stop() }
+
+        let command = Data(#"[{"kind":"fetch","id":1,"url":"https://example.com/","method":"GET","headers":{}}]"#.utf8)
+        try broker.accept(JSONDecoder().decode([MacOSReviewedDataBroker.Command].self, from: command))
+        var buffered: MacOSReviewedDataBroker.Reply?
+        for _ in 0..<50 {
+            if let reply = broker.take() { buffered = reply; break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let reply = try XCTUnwrap(buffered)
+        XCTAssertEqual(reply.checkedForDelivery().body, Data("fixture".utf8))
+        isCurrent.withLock { $0 = false }
+        let retired = reply.checkedForDelivery()
+        XCTAssertNil(retired.body)
+        XCTAssertNil(retired.status)
+        XCTAssertNil(retired.url)
+        XCTAssertEqual(retired.error, "unavailable")
     }
 
     func testOptionalRealPublicHTTPS() async throws {

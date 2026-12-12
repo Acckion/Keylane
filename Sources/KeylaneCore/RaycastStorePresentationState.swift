@@ -30,11 +30,20 @@ public struct RaycastStorePresentationState: Sendable {
         case unsupportedPlatform
         case browseOnly
         case reviewed(commands: Int, tools: Int)
+        case testAttempt
+
+        package var permitsAttempt: Bool {
+            switch self {
+            case .reviewed, .testAttempt: return true
+            case .unsupportedPlatform, .browseOnly: return false
+            }
+        }
     }
 
     /// A catalog listing does not establish capability support or successful
-    /// installation. Only exact reviewed candidates can reach Store install.
-    package static func catalogAdmission(source: RaycastStoreSource, supportsMacOS: Bool?) -> CatalogAdmission {
+    /// installation. Local attempts keep all installer and runtime checks.
+    package static func catalogAdmission(source: RaycastStoreSource, supportsMacOS: Bool?,
+                                         catalog: RaycastPublicCatalog.Index? = nil) -> CatalogAdmission {
         if supportsMacOS == false { return .unsupportedPlatform }
         guard source.slug != MacOSReviewedDeveloperExamples.slug else { return .browseOnly }
         let modules = MacOSReviewedRaycastCommand.commands(for: source).filter {
@@ -44,13 +53,27 @@ public struct RaycastStorePresentationState: Sendable {
             }
         }
         let toolCount = MacOSReviewedStoreTool.production.first { $0.source == source }?.entries.count ?? 0
-        return modules.isEmpty && toolCount == 0 ? .browseOnly : .reviewed(commands: modules.count, tools: toolCount)
+        if !modules.isEmpty || toolCount > 0 { return .reviewed(commands: modules.count, tools: toolCount) }
+        #if KEYLANE_LOCAL_STORE_TEST
+        if let catalog, catalog.slugs.contains(source.slug),
+           (source.slug == MacOSLocalTrialSource.vscode.slug
+                ? source == MacOSLocalTrialSource.vscode : catalog.revision == source.revision) {
+            return .testAttempt
+        }
+        #endif
+        return .browseOnly
     }
 
     public static func source(slug: String, installed: RaycastStoreSource?,
                               detail: RaycastStoreSource?, catalog: RaycastPublicCatalog.Index?) -> RaycastStoreSource? {
         // Installed provenance must never silently advance with the public catalog.
         if let installed, installed.slug == slug { return installed }
+        #if KEYLANE_LOCAL_STORE_TEST
+        // The alias is reviewed only at this revision. Never move an installed receipt.
+        if slug == MacOSLocalTrialSource.vscode.slug {
+            return catalog?.slugs.contains(slug) == true ? MacOSLocalTrialSource.vscode : nil
+        }
+        #endif
         if let detail, detail.slug == slug { return detail }
         guard let catalog else { return nil }
         return try? RaycastStoreSource(slug: slug, catalog: catalog)

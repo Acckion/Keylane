@@ -1,0 +1,36 @@
+import Foundation
+
+/// Bounded view and no-view timers; host authorization and lifecycle remain mandatory.
+enum MacOSNodeTimers {
+    static let root = MacOSExtensionBuild.timerAdapterRoot
+    static let files: [MacOSExtensionBuild.File] = [
+        .init(path: root + "/index.js", body: Data(timers.utf8)),
+        .init(path: root + "/promises.js", body: Data(promises.utf8))
+    ]
+    static func stagedFiles(for commands: [MacOSReviewedRaycastCommand.Entry]) -> [MacOSExtensionBuild.File] {
+        commands.contains { ($0.mode == .noView || $0.mode == .view) && $0.capabilities.contains(MacOSNoViewCapabilities.timers) } ? files : []
+    }
+
+    private static let timers = #"""
+
+// The authorized runtime owns both the handle namespace and cancellation.
+// View bootstrap installs its globals after modules have been evaluated.
+function invoke(name, args) {
+  const fn = globalThis[name];
+  if (typeof fn !== 'function') throw new Error('Timers unavailable in this invocation');
+  return fn(...args);
+}
+export const setTimeout = (...args) => invoke('setTimeout', args);
+export const setInterval = (...args) => invoke('setInterval', args);
+export const setImmediate = (...args) => invoke('setImmediate', args);
+export const clearTimeout = id => invoke('clearTimeout', [id]);
+export const clearInterval = clearTimeout;
+export const clearImmediate = clearTimeout;
+export default { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate };
+"""#
+    private static let promises = #"""
+import { setTimeout as schedule } from './index.js';
+export const setTimeout = (ms, value) => new Promise(resolve => schedule(() => resolve(value), ms));
+export default { setTimeout };
+"""#
+}

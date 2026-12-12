@@ -66,6 +66,30 @@ final class RaycastPublicCatalogTests: XCTestCase {
         catch {}
     }
 
+    func testListingRequiresExactRequestedOwnerAndName() async throws {
+        let url = "https://backend.raycast.com/api/v1/extensions/fixture-owner/fixture-name"
+        let service = catalog()
+        reply(url, #"{"name":"fixture-name","author":{"name":"Fixture","handle":"fixture-owner"}}"#)
+        let accepted = try await service.listing(slug: "fixture-name", author: "fixture-owner")
+        XCTAssertEqual(accepted.author.handle, "fixture-owner")
+        let selected = try XCTUnwrap(RaycastPublicCatalog.ListingIdentity(owner: "fixture-owner", name: "fixture-name"))
+        let byTuple = try await service.listing(identity: selected)
+        XCTAssertEqual(byTuple.name, selected.name)
+        let differentOwner = try XCTUnwrap(RaycastPublicCatalog.ListingIdentity(owner: "other-owner", name: "fixture-name"))
+        let differentName = try XCTUnwrap(RaycastPublicCatalog.ListingIdentity(owner: "fixture-owner", name: "other-name"))
+        XCTAssertNotEqual(selected.cacheKey, differentOwner.cacheKey)
+        XCTAssertNotEqual(selected.cacheKey, differentName.cacheKey)
+        for payload in [
+            #"{"name":"fixture-name","author":{"name":"Fixture","handle":"other-owner"}}"#,
+            #"{"name":"other-name","author":{"name":"Fixture","handle":"fixture-owner"}}"#,
+            #"{"name":"fixture-name","author":{"name":"Fixture","handle":"Fixture-Owner"}}"#
+        ] {
+            reply(url, payload)
+            do { _ = try await service.listing(slug: "fixture-name", author: "fixture-owner"); XCTFail("accepted mismatched identity") }
+            catch RaycastPublicCatalog.Failure.unexpectedResponse {} catch { XCTFail("\(error)") }
+        }
+    }
+
     func testReportsRateLimit() async {
         reply(api + "/git/ref/heads/main", "{}", code: 429)
         do { _ = try await catalog().loadIndex(); XCTFail("Accepted rate limit") }

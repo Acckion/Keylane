@@ -1,10 +1,35 @@
 import Foundation
+import JavaScriptCore
 import XCTest
 import os
 @testable import KeylaneCore
 
 final class MacOSReviewedCommandLifecycleTests: XCTestCase {
     typealias Lifecycle = MacOSReviewedCommandLifecycle
+
+    func testGuestLifecycleUsesCurrentOwnerAndDefaultLaunchType() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        \(Lifecycle.javascript)
+        const effects = [], rejected = [];
+        const api = reviewedLifecycle((kind, data) => effects.push([kind, JSON.parse(data)]),
+                                      { ownerOrAuthorName: "owner", extensionName: "demo" });
+        api.launchCommand({ name: "next", extensionName: "demo", ownerOrAuthorName: "owner", arguments: { q: "0" } });
+        api.launchCommand({ name: "other", type: "background" });
+        api.launchCommand({ name: "next", extensionName: "different" }).catch(() => rejected.push("extension"));
+        api.launchCommand({ name: "next", ownerOrAuthorName: "different" }).catch(() => rejected.push("owner"));
+        api.updateCommandMetadata({});
+        api.updateCommandMetadata({ subtitle: null });
+        """)
+        XCTAssertNil(context.exception)
+        XCTAssertEqual(context.evaluateScript("effects.length")?.toInt32(), 3)
+        XCTAssertEqual(context.evaluateScript("effects[0][1].type")?.toString(), "userInitiated")
+        XCTAssertEqual(context.evaluateScript("effects[0][1].arguments.q")?.toString(), "0")
+        XCTAssertEqual(context.evaluateScript("effects[1][1].type")?.toString(), "background")
+        XCTAssertEqual(context.evaluateScript("JSON.stringify(effects[2])")?.toString(),
+                       #"["commandMetadata",{"subtitle":null}]"#)
+        XCTAssertEqual(context.evaluateScript("rejected.sort().join(',')")?.toString(), "extension,owner")
+    }
 
     func testLinksBoundToOwnedSchemeAndExactPath() throws {
         let raw = "keylane://extensions/owner/extension/run?context=%7B%22test%22%3A1%7D&fallbackText=%E4%B8%AD%E6%96%87"

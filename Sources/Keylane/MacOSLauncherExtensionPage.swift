@@ -11,6 +11,16 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private typealias Snapshot = MacOSReviewedViewSession.Detail
     private typealias Event = MacOSReviewedViewSession.Event
 
+    /// Inline list details omit separator rows; standalone details keep them.
+    static func listDetailMetadata(_ rows: [MacOSReviewedViewSession.Metadata]) -> [MacOSReviewedViewSession.Metadata] {
+        rows.filter { $0.kind != .separator }
+    }
+
+    static func accessoryTint(_ item: MacOSReviewedViewSession.ListSnapshot.Row.Accessory, dark: Bool) -> String? {
+        dark ? item.darkColor ?? item.color : item.color ?? item.darkColor
+    }
+
+    private var copyActionFeedback: LauncherCopyFeedback.Receipt?
     @Published private var frame: Frame?
     @Published private var failed = false
     @Published private var rememberConfirmation = false
@@ -33,9 +43,11 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private var formEditTask: Task<Void, Never>?
     @Published private var list: ListState?
     private var savedLists: [Int: ListState] = [:]
+    private var listPointerActivation = ExtensionListPointerActivation()
     private var artwork: MacOSReviewedViewSession.ArtworkAccess?
     private let images = ExtensionPageImageCache()
     private var listQueryTask: Task<Void, Never>?
+    private var dropdownQueryTask: Task<Void, Never>?
 
     private struct ListState {
         var id: Int
@@ -47,7 +59,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         var currentDropdown: String?
         var queuedQuery: String?
         var queuedDropdown: String?
-        var queuedDropdownQuery: String?
+        var dropdownQueries = DropdownSearchQueue()
         var queuedMore = false
         var selectionPending = false
         var lastPaginationEnd: String?
@@ -70,7 +82,15 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private var aiRequest: AIReviewedExtensionRequest?
     private weak var delegate: Delegate?
     private var visit: UUID?
-    private var pendingSearch: (id: String, query: String)?
+    private struct SubmenuRequest: Equatable {
+        let actionID: String
+        let visit: UUID
+        let pageID: Int?
+        let selectedID: String?
+    }
+    private var pendingSubmenuOpens: [SubmenuRequest] = []
+    private var pendingSearch: [(origin: SubmenuRequest, query: String)] = []
+    private var throttledSearchOrigin: SubmenuRequest?
     private var searchTask: Task<Void, Never>?
     private var invocation = MacOSReviewedCommandLifecycle.Input()
     private var arguments: [String: String] = [:]
@@ -111,6 +131,14 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
         result.typeFilterVisible = { self.aiApproval.pending == nil && self.frame?.detail.confirmation == nil && self.frame?.detail.list?.dropdown?.options.isEmpty == false }
         result.typeFilter = { AnyView(self.dropdown(open: $0)) }
+        result.headerAccessory = {
+            guard self.aiApproval.pending == nil, let frame = self.frame, frame.detail.confirmation == nil,
+                  let link = frame.detail.form?.linkAccessory,
+                  MacOSReviewedViewSession.ArtworkAccess.webLink(link.target) != nil else { return nil }
+            return AnyView(ExtensionFormLinkAccessory(link: link) {
+                _ = self.openLink(link.target, frame: frame)
+            })
+        }
         result.move = { self.move($0) }
         result.moveHorizontal = { self.move($0, vertical: false) }
         result.navigateWhileTyping = true
@@ -122,14 +150,20 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             self.aiRequest = nil
             self.searchTask?.cancel()
             self.searchTask = nil
-            self.pendingSearch = nil
+            self.pendingSearch.removeAll()
+            self.throttledSearchOrigin = nil
+            self.pendingSubmenuOpens.removeAll()
             self.listQueryTask?.cancel()
             self.listQueryTask = nil
+            self.dropdownQueryTask?.cancel()
+            self.dropdownQueryTask = nil
             self.list = nil
+            self.listPointerActivation.cancel()
             self.savedLists.removeAll()
             self.artwork = nil
             self.images.reset()
             self.clearForm()
+            self.copyActionFeedback = nil
             self.visit = nil
             self.arguments = [:]
             self.reviewedWindows.retire()
@@ -146,6 +180,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         result.primaryEnabled = { self.aiApproval.pending == nil && (self.frame?.detail.confirmation != nil || self.primary != nil) }
         result.submit = {
             guard self.aiApproval.pending == nil else { return }
+            self.listPointerActivation.cancel()
             if let frame = self.frame, frame.detail.confirmation != nil { self.answerConfirmation(true, frame: frame) }
             else { self.primary?.invoke() }
         }
@@ -161,7 +196,9 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private func start(_ owner: LauncherPageSession) {
         failed = false
         frame = nil
+        listPointerActivation.cancel()
         let id = UUID()
+        copyActionFeedback = nil
         visit = id
         reviewedWindows = .init()
         windowQueryTarget = delegate?.previousApplication
@@ -171,6 +208,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, isActive: { [weak self] in
             guard let self, let delegate = self.delegate else { return false }
             return self.visit == id && delegate.model.pageID == self.id && delegate.window?.isVisible == true
+        }, clearSearch: { [weak self] revision, forceScroll in
+            self?.clearListSearch(visit: id, revision: revision, forceScrollToTop: forceScroll)
         }, artwork: { [weak self] artwork in self?.artwork = artwork },
            prepareSQLite: { [weak self] token in self?.fileSelection.prepareSQLite(token: token) },
            isSQLiteSelectionCurrent: { [weak self] token in
@@ -190,7 +229,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             guard let self else { return }
             let frame = Frame(detail: detail, revision: revision, id: id, mailbox: mailbox)
             self.receive(frame)
-            if let pending = self.pendingSearch, self.searchTask == nil { self.flushSearch(pending) }
+            self.flushSubmenuOpen()
+            self.flushSearch()
         }
         let input = invocation
         let arguments = self.arguments
@@ -217,6 +257,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private func back() {
+        listPointerActivation.cancel()
         if aiApproval.pending != nil { aiApproval.cancel(); return }
         if picking != nil { picking = nil; return }
         if let frame {
@@ -256,43 +297,116 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private var actions: [LauncherAction] {
         guard aiApproval.pending == nil, let frame, frame.detail.confirmation == nil else { return [] }
         if let snapshot = frame.detail.list {
-            guard let list, snapshot.selectedID == list.selected, !list.selectionPending, list.queuedQuery == nil,
-                  list.queuedDropdown == nil else { return [] }
+            guard let list, Self.listActionsReady(snapshotSelection: snapshot.selectedID, selected: list.selected,
+                selectionPending: list.selectionPending, queuedQuery: list.queuedQuery, queuedDropdown: list.queuedDropdown) else { return [] }
         }
         return frame.detail.actions.map { action($0, frame: frame) }
     }
 
-    private func search(id: String, query: String, visit idAtRender: UUID) {
-        guard visit == idAtRender, query.utf8.count <= 256 else { return }
-        pendingSearch = (id, query)
-        searchTask?.cancel()
-        searchTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
-            guard let self, self.visit == idAtRender else { return }
-            self.searchTask = nil
-            if let pending = self.pendingSearch { self.flushSearch(pending) }
+    private func search(_ request: SubmenuRequest, query: String, throttle: Bool) {
+        guard let frame, submenuContextMatches(request, frame: frame), query.utf8.count <= 256,
+              Event.search(request.actionID, query: query).allowed(in: frame.detail) else { return }
+        if throttle {
+            searchTask?.cancel()
+            pendingSearch.removeAll { $0.origin == request }
+            throttledSearchOrigin = request
+            searchTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+                guard let self, self.throttledSearchOrigin == request else { return }
+                self.searchTask = nil
+                self.throttledSearchOrigin = nil
+                self.enqueueSearch(request, query: query)
+            }
+        } else {
+            enqueueSearch(request, query: query)
         }
     }
 
-    private func flushSearch(_ pending: (id: String, query: String)) {
-        guard let frame, frame.detail.confirmation == nil else { pendingSearch = nil; return }
-        func contains(_ action: Snapshot.Action) -> Bool {
-            (action.id == pending.id && action.searchable == true) || action.children?.contains(where: contains) == true
+    private func enqueueSearch(_ request: SubmenuRequest, query: String) {
+        guard let frame, submenuContextMatches(request, frame: frame) else { return }
+        if pendingSearch.count >= 64 { pendingSearch.removeLast() }
+        pendingSearch.append((request, query))
+        flushSearch()
+    }
+
+    private func cancelSearch(_ request: SubmenuRequest) {
+        if throttledSearchOrigin == request {
+            searchTask?.cancel()
+            searchTask = nil
+            throttledSearchOrigin = nil
         }
-        guard frame.detail.actions.contains(where: contains) else { pendingSearch = nil; return }
-        if frame.mailbox.submit(.action(.search(pending.id, query: pending.query)), revision: frame.revision) {
-            pendingSearch = nil
+        pendingSearch.removeAll { $0.origin == request }
+    }
+
+    private func submenuContextMatches(_ request: SubmenuRequest, frame: Frame) -> Bool {
+        request.visit == visit && request.pageID == frame.detail.pageID
+            && request.selectedID == frame.detail.list?.selectedID
+    }
+
+    private func flushSearch() {
+        guard let frame, aiApproval.pending == nil, frame.detail.confirmation == nil else {
+            pendingSearch.removeAll()
+            return
         }
+        guard pendingSubmenuOpens.isEmpty, actionsReady(frame) else { return }
+        while let pending = pendingSearch.first {
+            let event = Event.search(pending.origin.actionID, query: pending.query)
+            guard submenuContextMatches(pending.origin, frame: frame), event.allowed(in: frame.detail) else {
+                pendingSearch.removeFirst()
+                continue
+            }
+            if frame.mailbox.submit(.action(event), revision: frame.revision) { pendingSearch.removeFirst() }
+            return
+        }
+    }
+
+    private func openSubmenu(_ request: SubmenuRequest) {
+        guard let frame, visit == request.visit, frame.detail.pageID == request.pageID,
+              frame.detail.list?.selectedID == request.selectedID,
+              actionsReady(frame), Event.submenuOpen(request.actionID).allowed(in: frame.detail),
+              pendingSubmenuOpens.count < 3, !pendingSubmenuOpens.contains(request) else { return }
+        pendingSubmenuOpens.append(request)
+        flushSubmenuOpen()
+    }
+
+    private func flushSubmenuOpen() {
+        guard let frame, aiApproval.pending == nil else { pendingSubmenuOpens.removeAll(); return }
+        pendingSubmenuOpens.removeAll { request in
+            !submenuContextMatches(request, frame: frame)
+                || !Event.submenuOpen(request.actionID).allowed(in: frame.detail)
+        }
+        guard actionsReady(frame), let request = pendingSubmenuOpens.first else { return }
+        if frame.mailbox.submit(.action(.submenuOpen(request.actionID)), revision: frame.revision) {
+            pendingSubmenuOpens.removeFirst()
+        }
+    }
+
+    static func actionArtwork(_ icon: MacOSReviewedViewSession.Artwork?,
+                              access: MacOSReviewedViewSession.ArtworkAccess?, cache: ExtensionPageImageCache,
+                              fallback: String) -> AnyView? {
+        icon.map { AnyView(ExtensionPageIcon(artwork: $0, access: access, cache: cache, fallback: fallback, size: 18)) }
     }
 
     private func action(_ descriptor: Snapshot.Action, frame: Frame) -> LauncherAction {
+        let request = SubmenuRequest(actionID: descriptor.id, visit: frame.id, pageID: frame.detail.pageID,
+                                         selectedID: frame.detail.list?.selectedID)
         let submenu = descriptor.children.map { children in
             LauncherAction.Submenu(title: descriptor.title, items: children.map { action($0, frame: frame) },
-                search: descriptor.searchable == true ? { self.search(id: descriptor.id, query: $0, visit: frame.id) } : nil)
+                search: descriptor.searchable == true ? { [weak self] in self?.search(request, query: $0, throttle: descriptor.throttle == true) } : nil,
+                filtersLocally: descriptor.filtering,
+                cancelSearch: descriptor.searchable == true ? { [weak self] in self?.cancelSearch(request) } : nil,
+                open: descriptor.opensSubmenu == true ? { [weak self] in self?.openSubmenu(request) } : nil,
+                close: { [weak self] in
+                    self?.pendingSubmenuOpens.removeAll { $0 == request }
+                    self?.cancelSearch(request)
+                },
+                isLoading: descriptor.isLoading == true)
         }
+        let fallback = submenu == nil ? "arrow.turn.down.left" : "list.bullet"
         return LauncherAction(id: "extension-action:" + descriptor.id + (submenu == nil ? ":r\(frame.revision)" : ""), title: descriptor.title,
-            icon: submenu == nil ? "arrow.turn.down.left" : "list.bullet",
-            shortcut: descriptor.shortcut.flatMap(Self.keyboardShortcut), submenu: submenu, group: descriptor.group ?? 0,
+            icon: fallback, shortcut: descriptor.shortcut.flatMap(Self.keyboardShortcut),
+            artworkView: Self.actionArtwork(descriptor.icon, access: artwork, cache: images, fallback: fallback),
+            submenu: submenu, group: descriptor.group ?? 0, sectionTitle: descriptor.sectionTitle,
             destructive: descriptor.style == .destructive, perform: {
                 guard self.frame?.revision == frame.revision, self.actionsReady(frame) else { return }
                 if descriptor.submitsForm == true {
@@ -320,12 +434,17 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private func actionsReady(_ frame: Frame) -> Bool {
         guard let snapshot = frame.detail.list else { return true }
         guard let list else { return false }
-        return snapshot.selectedID == list.selected && !list.selectionPending && list.queuedQuery == nil && list.queuedDropdown == nil
+        return Self.listActionsReady(snapshotSelection: snapshot.selectedID, selected: list.selected,
+                                     selectionPending: list.selectionPending, queuedQuery: list.queuedQuery, queuedDropdown: list.queuedDropdown)
     }
 
     private func receive(_ newFrame: Frame) {
+        guard visit == newFrame.id else { return }
         let current = frame
         let pageID = newFrame.detail.pageID
+        if pageID != current?.detail.pageID || newFrame.detail.confirmation != nil || newFrame.detail.list == nil {
+            listPointerActivation.cancel()
+        }
         if pageID != current?.detail.pageID {
             retireReviewedBrowser()
             reviewedWindows.retire()
@@ -333,10 +452,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             clearForm()
             listQueryTask?.cancel()
             listQueryTask = nil
+            dropdownQueryTask?.cancel()
+            dropdownQueryTask = nil
             if var previous = list {
                 previous.queuedQuery = nil
                 previous.queuedDropdown = nil
-                previous.queuedDropdownQuery = nil
+                previous.dropdownQueries.clear()
                 previous.queuedMore = false
                 previous.paginationStartCount = nil
                 previous.selectionPending = false
@@ -349,6 +470,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
         if current?.detail.confirmation != newFrame.detail.confirmation { rememberConfirmation = false }
         frame = newFrame
+        finishCopyAction(in: newFrame)
         if let confirmation = newFrame.detail.confirmation, let key = confirmationKey(confirmation),
            let choice = UserDefaults.standard.dictionary(forKey: confirmationPreference)?[key] as? Bool,
            newFrame.mailbox.submit(.action(.rememberedChoice(choice)), revision: newFrame.revision) { return }
@@ -389,7 +511,10 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         var next = (list?.id == pageID ? list : savedLists.removeValue(forKey: pageID)) ?? ListState(id: pageID)
         if next.controlledQuery != snapshot.searchText {
             next.controlledQuery = snapshot.searchText
-            if let requested = snapshot.searchText, next.queuedQuery == nil { next.query = requested }
+            if let requested = snapshot.searchText, next.queuedQuery == nil, next.query != requested {
+                listPointerActivation.cancel()
+                next.query = requested
+            }
         }
         if current?.detail.list?.sections != snapshot.sections || current?.detail.list?.filtering != snapshot.filtering ||
             current?.detail.pageID != pageID || next.query != list?.query {
@@ -397,9 +522,17 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
         let requested = current?.detail.pageID == pageID && current?.detail.list?.requestedSelection != snapshot.requestedSelection
             ? snapshot.requestedSelection : nil
-        if let requested, next.rowIDs.contains(requested) { next.selected = requested }
+        if let requested, next.rowIDs.contains(requested), next.selected != requested {
+            listPointerActivation.cancel()
+            next.selected = requested
+        }
         if !next.selectionPending || !next.rowIDs.contains(next.selected ?? "") {
             next.selected = snapshot.selectedID.flatMap { next.rowIDs.contains($0) ? $0 : nil } ?? next.rowIDs.first
+        }
+        if snapshot.dropdown?.observesQuery != true {
+            dropdownQueryTask?.cancel()
+            dropdownQueryTask = nil
+            next.dropdownQueries.clear()
         }
         if next.currentDropdown == nil || next.queuedDropdown == nil { next.currentDropdown = snapshot.dropdown?.value }
         if !snapshot.hasMore || next.paginationStartCount != next.rowIDs.count { next.paginationStartCount = nil }
@@ -412,15 +545,38 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         state.rowIDs = state.sections.flatMap { $0.rows.map(\.id) }
     }
 
+    static func projectListQuery(_ snapshot: MacOSReviewedViewSession.ListSnapshot, query: String, selected: String?) -> (sections: [MacOSReviewedViewSession.ListSnapshot.Section], rowIDs: [String], selected: String?) {
+        let sections = snapshot.matchingSections(query)
+        let rowIDs = sections.flatMap { $0.rows.map(\.id) }
+        return (sections, rowIDs, selected.flatMap { rowIDs.contains($0) ? $0 : nil } ?? rowIDs.first)
+    }
+
+    static func listActionsReady(snapshotSelection: String?, selected: String?, selectionPending: Bool, queuedQuery: String?, queuedDropdown: String?) -> Bool {
+        snapshotSelection == selected && !selectionPending && queuedQuery == nil && queuedDropdown == nil
+    }
+
+    private func clearListSearch(visit id: UUID, revision: Int, forceScrollToTop: Bool) {
+        guard MacOSNoViewCapabilities.navigationCommitted, visit == id,
+              let frame, frame.id == id, frame.revision == revision,
+              frame.detail.list != nil, frame.detail.confirmation == nil,
+              aiApproval.pending == nil, picking == nil, let delegate,
+              delegate.model.pageID == self.id, delegate.window?.isVisible == true else { return }
+        changeQuery("")
+        if forceScrollToTop { delegate.model.launcherScrollTopRequest &+= 1 }
+    }
+
     private func changeQuery(_ query: String) {
         guard let frame, let snapshot = frame.detail.list, var next = list, query != next.query,
               query.utf8.count <= 256 else { return }
+        listPointerActivation.cancel()
         next.query = query
         next.lastPaginationEnd = nil
         next.paginationStartCount = nil
         next.queuedMore = false
-        filter(snapshot, state: &next)
-        if !next.rowIDs.contains(next.selected ?? "") { next.selected = next.rowIDs.first }
+        let projected = Self.projectListQuery(snapshot, query: query, selected: next.selected)
+        next.sections = projected.sections
+        next.rowIDs = projected.rowIDs
+        next.selected = projected.selected
         next.selectionPending = next.selected != snapshot.selectedID
         if snapshot.observesQuery {
             next.queuedQuery = query
@@ -440,6 +596,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private func select(_ id: String) {
+        listPointerActivation.cancel()
         guard var next = list, next.rowIDs.contains(id), next.selected != id else { return }
         next.selected = id
         next.selectionPending = true
@@ -447,13 +604,33 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         flushList()
     }
 
-    private let gridInsets: [String: CGFloat] = ["zero": 0, "sm": 4, "md": 8, "lg": 16]
+    private func activateExtensionRow(_ rowID: String, from source: Frame?) {
+        guard let source, let frame, let snapshot = frame.detail.list, var next = list,
+              visit == source.id, frame.id == source.id, frame.revision == source.revision,
+              frame.detail.pageID == source.detail.pageID, frame.detail.confirmation == nil,
+              aiApproval.pending == nil, picking == nil, delegate?.model.pageID == id,
+              delegate?.window?.isVisible == true, next.rowIDs.contains(rowID) else { return }
+        listPointerActivation.request(rowID: rowID, at: frame.revision)
+        if next.selected != rowID {
+            next.selected = rowID
+            next.selectionPending = snapshot.selectedID != rowID
+            list = next
+        }
+        flushList()
+    }
+
+    private static let gridInsets: [String: CGFloat] = ["zero": 0, "sm": 4, "md": 8, "lg": 16]
+
+    static func projectGridSections(_ sections: [MacOSReviewedViewSession.ListSnapshot.Section]) -> [ResultGridSection<MacOSReviewedViewSession.ListSnapshot.Row>] {
+        return sections.enumerated().map { index, section in
+            .init(id: String(index), title: section.title ?? "", items: section.rows, columns: section.grid?.columns,
+                  inset: section.grid.flatMap { gridInsets[$0.inset] }, aspectRatio: section.grid.map { CGFloat($0.aspectRatio) },
+                  subtitle: section.subtitle)
+        }
+    }
 
     private func gridSections(_ list: ListState) -> [ResultGridSection<List.Row>] {
-        list.sections.enumerated().map { index, section in
-            .init(id: String(index), title: section.title ?? "", items: section.rows, columns: section.grid?.columns,
-                  inset: section.grid.flatMap { gridInsets[$0.inset] }, aspectRatio: section.grid.map { CGFloat($0.aspectRatio) })
-        }
+        Self.projectGridSections(list.sections)
     }
 
     private func gridSelection(_ list: ListState, sections: [ResultGridSection<List.Row>]) -> ResultGridSelection<String>? {
@@ -462,6 +639,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private func move(_ delta: Int, vertical: Bool = true) {
+        listPointerActivation.cancel()
         guard frame?.detail.confirmation == nil, let list,
               let id = list.selected, let i = list.rowIDs.firstIndex(of: id) else { return }
         if let grid = frame?.detail.list?.grid {
@@ -489,10 +667,16 @@ final class MacOSLauncherExtensionPage: ObservableObject {
 
     private func flushList() {
         guard let frame, frame.detail.confirmation == nil, let snapshot = frame.detail.list, var next = list else { return }
+        if aiApproval.pending != nil || picking != nil { listPointerActivation.cancel() }
         let event: Event
+        var sendsSelection = false
         if let option = next.queuedDropdown {
             guard snapshot.dropdown?.options.contains(where: { $0.value == option }) == true else {
-                next.queuedDropdown = nil; list = next; return
+                next.queuedDropdown = nil
+                next.currentDropdown = snapshot.dropdown?.value
+                list = next
+                flushList()
+                return
             }
             event = .listDropdown(option)
             next.queuedDropdown = nil
@@ -500,38 +684,59 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             guard listQueryTask == nil else { return }
             event = .listQuery(query)
             next.queuedQuery = nil
-        } else if let query = next.queuedDropdownQuery, snapshot.dropdown?.observesQuery == true {
+        } else if let query = next.dropdownQueries.firstReady, snapshot.dropdown?.observesQuery == true {
             event = .listDropdownQuery(query)
-            next.queuedDropdownQuery = nil
+            next.dropdownQueries.removeFirst()
         } else if next.selected != snapshot.selectedID {
             event = .listSelect(next.selected)
+            sendsSelection = true
             // Keep the optimistic selection until the guest acknowledges it.
             next.selectionPending = true
-        } else if next.queuedMore, snapshot.hasMore, frame.detail.isLoading != true,
-                  let last = next.rowIDs.last, next.lastPaginationEnd != last {
+        } else {
+            if next.selectionPending { next.selectionPending = false; list = next }
+            let canActivate = aiApproval.pending == nil && picking == nil && visit == frame.id
+                && delegate?.model.pageID == id && delegate?.window?.isVisible == true
+            if listPointerActivation.actionRow(acknowledgedRow: snapshot.selectedID, revision: frame.revision,
+                                               ready: canActivate) != nil {
+                primary?.invoke()
+                return
+            }
+            guard next.queuedMore, snapshot.hasMore, frame.detail.isLoading != true,
+                  let last = next.rowIDs.last, next.lastPaginationEnd != last else { return }
             event = .listMore
             next.lastPaginationEnd = last
             next.paginationStartCount = next.rowIDs.count
             next.queuedMore = false
-        } else {
-            if next.selectionPending { next.selectionPending = false; list = next }
-            return
         }
-        if frame.mailbox.submit(.action(event), revision: frame.revision) { list = next }
+        if frame.mailbox.submit(.action(event), revision: frame.revision) {
+            if sendsSelection { listPointerActivation.didSubmitSelection(rowID: next.selected, at: frame.revision) }
+            list = next
+        } else if sendsSelection {
+            // A busy mailbox cannot acknowledge this pointer gesture.
+            listPointerActivation.cancel()
+        }
     }
 
     @ViewBuilder private func dropdown(open: Binding<Bool>) -> some View {
-        if let dropdown = frame?.detail.list?.dropdown {
+        if let source = frame, let dropdown = source.detail.list?.dropdown {
             let options = dropdown.sections.flatMap { section in
                 section.options.map { option in
                     ResultFilterOption(id: option.value, title: option.title,
                         symbol: ExtensionPageIcon.symbol(option.icon?.source) ?? "line.3.horizontal.decrease",
-                        keywords: section.title.map { [$0] } ?? [],
+                        keywords: (option.keywords ?? []) + (section.title.map { [$0] } ?? []),
                         sectionTitle: section.title)
                 }
             }
             ResultTypeFilter(selection: Binding(get: { self.list?.currentDropdown ?? "" }, set: { value in
-                guard var next = self.list, value != next.currentDropdown else { return }
+                guard self.visit == source.id, let live = self.frame,
+                      live.id == source.id, live.detail.pageID == source.detail.pageID,
+                      live.detail.confirmation == nil, self.aiApproval.pending == nil,
+                      Event.listDropdown(value).allowed(in: live.detail),
+                      var next = self.list, value != next.currentDropdown else { return }
+                self.listPointerActivation.cancel()
+                self.dropdownQueryTask?.cancel()
+                self.dropdownQueryTask = nil
+                next.dropdownQueries.clear()
                 next.queuedDropdown = value
                 next.currentDropdown = value
                 next.lastPaginationEnd = nil
@@ -540,23 +745,50 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 self.list = next
                 self.flushList()
             }), options: options, open: open, navigation: delegate?.model.navigation ?? "arrows",
-            searchPlaceholder: dropdown.placeholder ?? "搜索选项…", shortcut: "p",
+            unmatchedTitle: dropdown.unmatchedTitle, searchPlaceholder: dropdown.placeholder ?? "搜索选项…", shortcut: "p",
             filtersLocally: dropdown.filtering != false, showsProgress: dropdown.isLoading == true,
             onQueryChanged: { query in
-                guard dropdown.observesQuery == true, query.utf8.count <= 256, var next = self.list else { return }
-                next.queuedDropdownQuery = query
+                guard open.wrappedValue, query.utf8.count <= 256, self.visit == source.id,
+                      let frame = self.frame, frame.detail.pageID == source.detail.pageID,
+                      let currentDropdown = frame.detail.list?.dropdown, currentDropdown.observesQuery == true,
+                      frame.detail.confirmation == nil, self.aiApproval.pending == nil,
+                      var next = self.list else { return }
+                let throttled = currentDropdown.throttle == true
+                _ = next.dropdownQueries.enqueue(query, throttled: throttled)
+                self.dropdownQueryTask?.cancel()
+                self.dropdownQueryTask = nil
+                if throttled {
+                    self.dropdownQueryTask = Task { @MainActor [weak self] in
+                        do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+                        guard let self, self.visit == frame.id, self.frame?.detail.pageID == frame.detail.pageID,
+                              var pending = self.list else { return }
+                        self.dropdownQueryTask = nil
+                        pending.dropdownQueries.release()
+                        self.list = pending
+                        self.flushList()
+                    }
+                }
                 self.list = next
                 self.flushList()
+            }, onOpenChanged: { isOpen in
+                guard !isOpen, !open.wrappedValue, self.visit == source.id,
+                      self.frame?.detail.pageID == source.detail.pageID, var next = self.list else { return }
+                self.dropdownQueryTask?.cancel()
+                self.dropdownQueryTask = nil
+                next.dropdownQueries.clear()
+                self.list = next
             })
             .help(dropdown.tooltip ?? "筛选")
         }
     }
 
     private func openLink(_ target: String, frame: Frame) -> Bool {
-        guard visit == frame.id, self.frame?.revision == frame.revision, self.frame?.detail.confirmation == nil,
-              actionsReady(frame), delegate?.window?.isVisible == true, let url = artwork?.link(target) else { return false }
-        NSWorkspace.shared.open(url)
-        return true
+        guard visit == frame.id, let current = self.frame, current.id == frame.id,
+              current.revision == frame.revision, current.detail.pageID == frame.detail.pageID,
+              current.detail.confirmation == nil, aiApproval.pending == nil, picking == nil,
+              let delegate, delegate.model.pageID == id, delegate.window?.isVisible == true,
+              actionsReady(current), let url = artwork?.link(target) else { return false }
+        return NSWorkspace.shared.open(url)
     }
 
     private func clearForm() {
@@ -706,11 +938,32 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                     active() && self.resolveDesktopFile(token) == url
                 }
             }
-            return await delegate.extensionDesktopOperation(operation, url: url, target: delegate.previousApplication, current: active)
+            if operation.copyAction == true { copyActionFeedback = nil }
+            let answer = await delegate.extensionDesktopOperation(operation, url: url, target: delegate.previousApplication, current: active)
+            guard operation.copyAction == true else { return answer }
+            guard answer != nil, active() else { return nil }
+            let receipt = UUID()
+            copyActionFeedback = .init(id: receipt, visit: visit, page: pageID, current: current)
+            struct Receipt: Encodable { let receipt: UUID }
+            return try? JSONEncoder().encode(Receipt(receipt: receipt))
         case .clipboardHistory, .trash:
             return await delegate.extensionDesktopConsent(action, title: command.title, resolveFile: resolveDesktopFile,
                 issueHistoryFile: { Delegate.issueExtensionHistoryFile($0, selection: &self.externalSelection) },
                 confirm: { await self.confirmDesktop($0, in: window) }, current: active)
+        }
+    }
+
+    private func finishCopyAction(in frame: Frame) {
+        guard let pending = LauncherCopyFeedback.take(&copyActionFeedback, id: frame.detail.copyActionReceipt,
+                                                     visit: frame.id) else { return }
+        Task { @MainActor [weak self] in
+            guard let self, let delegate = self.delegate, delegate.model.pageID == self.id,
+                  let latest = self.frame,
+                  pending.canPresent(visit: self.visit, page: latest.detail.pageID, revision: frame.revision,
+                                     activeRevision: latest.revision, visible: delegate.window?.isVisible == true,
+                                     unobstructed: latest.detail.confirmation == nil && self.aiApproval.pending == nil)
+            else { return }
+            delegate.completeLauncherCopy(written: true, message: "已复制到剪贴板", reason: "extensionCopyAction")
         }
     }
 
@@ -766,8 +1019,10 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
     }
 
-    private func chooseFiles(_ fieldID: String) {
-        guard chooser == nil, let current = frame, current.detail.confirmation == nil,
+    private func chooseFiles(_ fieldID: String, from source: Frame) {
+        guard chooser == nil, let current = frame, visit == source.id, current.id == source.id,
+              current.revision == source.revision, delegate?.model.pageID == id,
+              aiApproval.pending == nil, picking == nil, current.detail.confirmation == nil,
               let options = current.detail.form?.fields.first(where: { $0.id == fieldID })?.filePicker,
               let window = delegate?.window, window.isVisible else { return }
         let panel = NSOpenPanel()
@@ -779,19 +1034,23 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             Task { @MainActor in
                 guard let self, self.chooser?.panel === panel else { return }
                 self.chooser = nil
-                guard response == .OK, self.visit == current.id, self.frame?.detail.pageID == current.detail.pageID,
+                guard response == .OK, !panel.urls.isEmpty, self.delegate?.window === window,
+                      self.visit == current.id, self.frame?.detail.pageID == current.detail.pageID,
                       self.frame?.detail.form?.fields.first(where: { $0.id == fieldID })?.filePicker == options else { return }
-                self.setFiles(fieldID, urls: panel.urls)
+                self.setFiles(fieldID, urls: panel.urls, from: current)
             }
         }
     }
 
-    private func setFiles(_ fieldID: String, urls: [URL]) {
-        guard let frame, frame.detail.confirmation == nil,
+    private func setFiles(_ fieldID: String, urls: [URL], from source: Frame) {
+        guard let frame, visit == source.id, frame.id == source.id,
+              frame.detail.pageID == source.detail.pageID, delegate?.model.pageID == id,
+              aiApproval.pending == nil, picking == nil, frame.detail.confirmation == nil,
               delegate?.window?.isVisible == true,
               let options = frame.detail.form?.fields.first(where: { $0.id == fieldID })?.filePicker,
-              urls.count <= (options.multiple ? 16 : 1),
-              let refs = fileSelection.replace(field: fieldID, picks: urls) else { return }
+              !urls.isEmpty || frame.revision == source.revision,
+              fieldEvents.count < 96 || fieldEvents.last(where: { $0.id == fieldID })?.kind == .edit,
+              let refs = fileSelection.applyPickerResult(urls, field: fieldID, options: options) else { return }
         selectedFiles[fieldID] = refs.isEmpty ? nil : refs.map(\.displayName)
         editForm(fieldID, value: .tags(refs.map(\.token)))
     }
@@ -811,6 +1070,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             if kind == .edit, value.text.utf8.count <= 1024 { draft[id] = value }
             return
         }
+        // SwiftUI can write back unchanged text during focus transitions.
+        if kind == .edit, field.kind == .text, let prior = draft[id], prior.text.utf8.elementsEqual(value.text.utf8) { return }
         let event = fieldEvent(id, value: value, kind: kind)
         guard event.allowed(in: frame.detail) else { return }
         if kind == .edit {
@@ -862,6 +1123,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private struct Content: View {
+        @Environment(\.colorScheme) private var colorScheme
         @ObservedObject var state: MacOSLauncherExtensionPage
         @ObservedObject var approval: AIToolApprovalBroker
 
@@ -893,8 +1155,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                         MacOSLauncherExtensionForm(form: form, values: state.draft,
                             change: { state.editForm($0, value: $1) },
                             focusChanged: { state.formFocusChanged(from: $0, to: $1, frame: frame) },
-                            open: { _ = state.openLink($0, frame: frame) }, submit: { state.primary?.invoke() }, selectFiles: { state.chooseFiles($0) },
-                            clearFiles: { state.setFiles($0, urls: []) }, selectedFiles: state.selectedFiles)
+                            open: { _ = state.openLink($0, frame: frame) }, submit: { state.primary?.invoke() }, selectFiles: { state.chooseFiles($0, from: frame) },
+                            clearFiles: { state.setFiles($0, urls: [], from: frame) }, selectedFiles: state.selectedFiles)
                         .id(frame.detail.pageID)
                     } else if let snapshot = frame.detail.list, let list = state.list {
                         listContent(snapshot, list: list, frame: frame).id(list.id)
@@ -938,7 +1200,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                         rows(snapshot, list: list)
                     }, detail: {
                         if let detail = snapshot.detail, state.actionsReady(frame) {
-                            document(markdown: detail.markdown, metadata: detail.metadata,
+                            document(markdown: detail.markdown, metadata: MacOSLauncherExtensionPage.listDetailMetadata(detail.metadata),
                                      loading: detail.isLoading == true, frame: frame)
                                 .id(list.selected)
                         }
@@ -956,21 +1218,23 @@ final class MacOSLauncherExtensionPage: ObservableObject {
 
         private func gridContent(_ grid: List.Grid, snapshot: List, list: ListState) -> some View {
             let sections = state.gridSections(list)
+            let source = state.frame
             let fits = Dictionary(uniqueKeysWithValues: list.sections.flatMap { section in
                 section.rows.map { ($0.id, section.grid?.fit ?? grid.fit) }
             })
             return ResultGrid(sections: sections,
                 selection: Binding(get: { state.gridSelection(list, sections: sections) },
                                    set: { if let id = $0?.itemID { state.select(id) } }),
-                columnCount: grid.columns, showsCounts: false, contentInset: state.gridInsets[grid.inset] ?? 8,
+                columnCount: grid.columns, showsCounts: false, contentInset: MacOSLauncherExtensionPage.gridInsets[grid.inset] ?? 8,
                 tileAspectRatio: grid.aspectRatio, reachedEnd: { state.loadMore(endingAt: $0.id) },
-                caption: { $0.title }, itemTitle: { $0.subtitle ?? $0.title }) { row in
-                    if let glyph = row.glyph { Text(glyph).font(.system(size: 36)) }
-                    else if let color = ExtensionPageIcon.color(row.color) { Rectangle().fill(color) }
-                    else {
-                        ExtensionPageIcon(artwork: row.icon, access: state.artwork, cache: state.images, size: .infinity,
-                                          fill: fits[row.id] == "fill")
-                    }
+                caption: { $0.gridTitle }, captionSubtitle: { $0.subtitle },
+                itemTitle: { row in
+                    let label = [row.gridTitle, row.subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+                    return label.isEmpty ? row.title : label
+                },
+                itemTooltip: { $0.gridTooltip }, onPointerClick: { state.activateExtensionRow($0.id, from: source) }) { row in
+                    ExtensionGridItemMedia(row: row, access: state.artwork, cache: state.images,
+                                           fills: fits[row.id] == "fill")
                 } emptyState: {
                     if state.frame?.detail.isLoading == true { ProgressView().controlSize(.small).padding(30) }
                     else {
@@ -1010,8 +1274,9 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
 
         private func rowViews(_ rows: [List.Row], list: ListState) -> some View {
-            ForEach(rows) { row in
-                ResultListButton(id: row.id, action: { state.select(row.id) }) {
+            let source = state.frame
+            return ForEach(rows) { row in
+                ResultListButton(id: row.id, action: { state.activateExtensionRow(row.id, from: source) }) {
                     ResultListRow(selected: row.id == list.selected, icon: {
                         art(row.icon, fallback: "doc.text")
                     }, content: {
@@ -1020,13 +1285,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                             if let subtitle = row.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                             Spacer(minLength: 2)
                             ForEach(Array((row.accessories ?? []).enumerated()), id: \.offset) { _, item in
-                                HStack(spacing: 3) {
-                                    if let icon = item.icon { art(icon, size: 14) }
-                                    if let text = item.text {
-                                        Text(text).font(.caption).lineLimit(1)
-                                            .foregroundStyle(ExtensionPageIcon.color(item.color) ?? .secondary)
-                                    }
-                                }.help(item.tooltip ?? item.text ?? "")
+                                ExtensionListAccessoryView(item: item, access: state.artwork, cache: state.images)
                             }
                         }
                     })
@@ -1053,7 +1312,14 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             }
             return Group {
                 if metadata.isEmpty { body }
-                else if markdown.isEmpty { reading { metadataRows(metadata, frame: frame) } }
+                else if markdown.isEmpty {
+                    reading {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if loading { ProgressView().controlSize(.small) }
+                            metadataRows(metadata, frame: frame)
+                        }
+                    }
+                }
                 else {
                     ResultDetailLayout(hasResults: true, results: { body }, detail: {
                         reading { metadataRows(metadata, frame: frame) }
@@ -1073,40 +1339,21 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                             case .label:
                                 HStack(spacing: 4) {
                                     if let icon = row.icon { art(icon, size: 16) }
-                                    if let text = row.text { Text(text).textSelection(.enabled) }
+                                    ExtensionMetadataLabelValue(row: row)
                                 }
                             case .link:
-                                if let target = row.target {
-                                    if MacOSReviewedViewSession.ArtworkAccess.webLink(target) != nil {
-                                        Button(row.text ?? target) { _ = state.openLink(target, frame: frame) }
-                                            .buttonStyle(.link).help(target)
-                                    } else { Text(row.text ?? target).foregroundStyle(.secondary) }
+                                ExtensionMetadataLinkValue(row: row) { target in
+                                    _ = state.openLink(target, frame: frame)
                                 }
                             case .tags:
-                                ViewThatFits(in: .horizontal) {
-                                    HStack { tags(row.tags ?? [], frame: frame) }
-                                    VStack(alignment: .leading) { tags(row.tags ?? [], frame: frame) }
+                                ExtensionMetadataTagFlow(tags: row.tags ?? [], access: state.artwork, cache: state.images) { id in
+                                    if state.actionsReady(frame) { state.send(.tag(id), frame: frame) }
                                 }
                             case .separator: EmptyView()
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-            }
-        }
-
-        private func tags(_ tags: [MacOSReviewedViewSession.Metadata.Tag], frame: Frame) -> some View {
-            ForEach(Array(tags.enumerated()), id: \.offset) { _, tag in
-                let color = ExtensionPageIcon.color(tag.color) ?? .secondary
-                let label = HStack(spacing: 3) {
-                    if let icon = tag.icon { art(icon, size: 14) }
-                    Text(tag.text).font(.caption)
-                }.padding(.horizontal, 6).padding(.vertical, 3)
-                    .foregroundStyle(color).background(color.opacity(0.12), in: Capsule())
-                if let id = tag.actionID {
-                    Button { if state.actionsReady(frame) { state.send(.tag(id), frame: frame) } } label: { label }
-                        .buttonStyle(.plain)
-                } else { label }
             }
         }
 
@@ -1122,12 +1369,99 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 HStack {
                     if let primary = toast.primary {
                         Button(primary.title) { state.send(.toastAction(primary.id), frame: frame) }
+                            .keyboardShortcut(primary.shortcut.flatMap(MacOSLauncherExtensionPage.keyboardShortcut))
                     }
                     if let secondary = toast.secondary {
                         Button(secondary.title) { state.send(.toastAction(secondary.id), frame: frame) }
+                            .keyboardShortcut(secondary.shortcut.flatMap(MacOSLauncherExtensionPage.keyboardShortcut))
                     }
                 }
             }.padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}
+
+/// Rendering is passive; the owning page rechecks its session and URL before opening.
+struct ExtensionFormLinkAccessory: View {
+    let link: MacOSReviewedViewSession.FormSnapshot.LinkAccessory
+    let activate: () -> Void
+    var body: some View {
+        Button(action: activate) {
+            Label(link.text ?? link.target, systemImage: "link").lineLimit(1)
+                .padding(.horizontal, 6)
+                .frame(minWidth: 32, minHeight: 28)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).frame(maxWidth: 180, alignment: .trailing).help(link.target)
+    }
+}
+
+struct ExtensionListAccessoryView: View {
+    let item: MacOSReviewedViewSession.ListSnapshot.Row.Accessory
+    let access: MacOSReviewedViewSession.ArtworkAccess?
+    let cache: ExtensionPageImageCache
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(spacing: 3) {
+            if let icon = item.icon { ExtensionPageIcon(artwork: icon, access: access, cache: cache, size: 14) }
+            if let tag = item.tag ?? item.tagDate?.formatted(date: .abbreviated, time: .omitted) {
+                let tint = colorScheme == .dark ? item.tagDarkColor ?? item.tagColor : item.tagColor ?? item.tagDarkColor
+                ExtensionTagPill(color: ExtensionPageIcon.color(tint) ?? .secondary, verticalInset: 1) {
+                    Text(tag).lineLimit(1)
+                }
+            }
+            if let text = item.text {
+                let tint = MacOSLauncherExtensionPage.accessoryTint(item, dark: colorScheme == .dark)
+                Text(text).font(.caption).lineLimit(1)
+                    .foregroundStyle(ExtensionPageIcon.color(tint) ?? .secondary)
+            }
+            if let date = item.date {
+                Text(date, format: .relative(presentation: .numeric))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }.help(item.tooltip ?? item.text ?? item.tag ?? "")
+    }
+}
+
+/// Shared passive badge used by extension list accessories and metadata.
+struct ExtensionTagPill<Label: View>: View {
+    let color: Color
+    var verticalInset: CGFloat = 3
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        label()
+            .font(.caption)
+            .padding(.horizontal, 6)
+            .padding(.vertical, verticalInset)
+            .foregroundStyle(color)
+            .background(color.opacity(0.12), in: Capsule())
+    }
+}
+
+/// Shared rendering for extension metadata tags. The caller owns action admission.
+struct ExtensionMetadataTagFlow: View {
+    let tags: [MacOSReviewedViewSession.Metadata.Tag]
+    let access: MacOSReviewedViewSession.ArtworkAccess?
+    let cache: ExtensionPageImageCache
+    let action: (String) -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        FocusFlowLayout {
+            ForEach(Array(tags.enumerated()), id: \.offset) { _, tag in
+                let tint = colorScheme == .dark ? tag.darkColor ?? tag.color : tag.color ?? tag.darkColor
+                let color = ExtensionPageIcon.color(tint) ?? .secondary
+                let label = ExtensionTagPill(color: color) {
+                    HStack(spacing: 3) {
+                        if let icon = tag.icon { ExtensionPageIcon(artwork: icon, access: access, cache: cache, size: 14) }
+                        Text(tag.text)
+                    }
+                }
+                if let id = tag.actionID {
+                    Button { action(id) } label: { label }.buttonStyle(.plain)
+                } else { label }
+            }
         }
     }
 }

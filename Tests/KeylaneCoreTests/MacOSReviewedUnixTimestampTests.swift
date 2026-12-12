@@ -47,11 +47,31 @@ final class MacOSReviewedUnixTimestampTests: XCTestCase {
         XCTAssertEqual(selection.runtimeAPIVersion, Review.sdk)
         XCTAssertTrue(selection.packages.isEmpty)
         let renderer = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source, target: .macOSArm64, selection: selection)
-        XCTAssertEqual(renderer.archives.map(\.name), ["react", "react-reconciler", "scheduler"])
-        let archives = try Dictionary(uniqueKeysWithValues: renderer.archives.map {
-            ($0.path, try Data(contentsOf: URL(fileURLWithPath: react).appendingPathComponent($0.name + ".tgz")))
+        XCTAssertEqual(renderer.archives.map(\.name), ["react", "react-reconciler", "scheduler", "whatwg-url", "tr46", "punycode", "webidl-conversions"])
+        let archives = try Dictionary(uniqueKeysWithValues: renderer.archives.map { entry in
+            let file = MacOSNodeWebURL.dependencies.contains(where: { node in node.path == entry.path }) ? try MacOSNodeWebURLArchiveTests.archiveURL(for: entry) : URL(fileURLWithPath: react).appendingPathComponent(entry.name + ".tgz")
+            return (entry.path, try Data(contentsOf: file))
         })
         let project = try RaycastStoreBuildProject(source: package, supportedRuntimeAPIVersions: versions, tarballs: archives, target: .macOSArm64)
+        XCTAssertTrue(project.files.contains { $0.path == MacOSNodeUtil.file.path && $0.body == MacOSNodeUtil.file.body })
+        XCTAssertTrue(project.files.contains { $0.path == MacOSNodeAssert.file.path && $0.body == MacOSNodeAssert.file.body })
+        XCTAssertTrue(project.files.contains { $0.path == MacOSNodeZlib.file.path && $0.body == MacOSNodeZlib.file.body })
+        XCTAssertFalse(project.files.contains { $0.path.hasPrefix("node_modules/@keylane/node-bounded-transform/") })
+        for file in [MacOSNodeStream.indexFile, MacOSNodeStream.promisesFile, MacOSNodeReadableStream.file, MacOSNodeWritableStream.file, MacOSNodeHTTPHeaders.file] + MacOSNodeHTTPClient.files + MacOSAsyncReact.files {
+            XCTAssertTrue(project.files.contains { $0.path == file.path && $0.body == file.body })
+            XCTAssertTrue(MacOSReviewedRaycastViewAdapter.isReservedNodeAdapterPath(file.path))
+        }
+        XCTAssertTrue(project.files.contains { $0.path == MacOSNodeStringDecoder.file.path && $0.body == MacOSNodeStringDecoder.file.body })
+        XCTAssertTrue(project.files.contains { $0.path == MacOSNodeQueryString.file.path && $0.body == MacOSNodeQueryString.file.body })
+        XCTAssertTrue(project.files.contains { $0.path == MacOSNodeLegacyURL.file.path && $0.body == MacOSNodeLegacyURL.file.body })
+        let punycodeNotice = try XCTUnwrap(project.files.first { $0.path == MacOSNodeWebURL.root + "/node_modules/punycode/LICENSE-MIT.txt" })
+        let punycode = try MacOSNodePunycode.file(retainingLicense: punycodeNotice.body)
+        XCTAssertTrue(project.files.contains { $0.path == punycode.path && $0.body == punycode.body })
+        XCTAssertTrue(MacOSNodeProcess.files.allSatisfy { target in project.files.contains { $0.path == target.path && $0.body == target.body } })
+        XCTAssertTrue(project.files.contains { $0.path == MacOSNodeOS.file.path && $0.body == MacOSNodeOS.file.body })
+        XCTAssertTrue(project.files.contains { $0.path == MacOSNodeAsyncHooks.file.path && $0.body == MacOSNodeAsyncHooks.file.body })
+        XCTAssertTrue(MacOSReviewedRaycastViewAdapter.isReservedNodeAdapterPath(MacOSNodeAsyncHooks.file.path.uppercased()))
+        XCTAssertFalse(MacOSReviewedRaycastViewAdapter.isReservedNodeAdapterPath(MacOSNodeAsyncHooks.root + "-other/index.js"))
         let grants = Dictionary(uniqueKeysWithValues: Review.entries.map { ($0.commandID, $0.capabilities) })
         let manifest = try MacOSReviewedRaycastCommand.manifest(data: XCTUnwrap(sourceFiles["package.json"]), files: Set(project.files.map(\.path)),
             source: source, apiVersion: project.runtimeAPIVersion)
@@ -62,6 +82,7 @@ final class MacOSReviewedUnixTimestampTests: XCTestCase {
             }
         }
         let plan = try MacOSReviewedRaycastViewAdapter.installationPlan(project: project, manifest: manifest, commandGrants: grants)
+        XCTAssertFalse(plan.files.contains { $0.path.hasPrefix(MacOSNodeTimers.root + "/") })
         XCTAssertEqual(plan.viewEntries, ["src/date-to-timestamp.tsx", "src/timestamp-to-date.tsx"])
         XCTAssertEqual(Set(plan.entries), Set(["src/current-timestamp.tsx", "src/date-to-timestamp.tsx", "src/timestamp-to-date.tsx"]))
         let currentPath = "src/current-timestamp.tsx"

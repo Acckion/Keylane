@@ -4,9 +4,13 @@ import Foundation
 /// Inert, versioned build data. Source acquisition/SRI belongs to the Store
 /// source verifier; a build digest is never an installation or execution grant.
 public enum MacOSExtensionBuild {
+    package static let timerAdapterRoot = "node_modules/@keylane/node-timers"
     package static let reactViewRuntimeModule = "node_modules/@keylane/reviewed-view/index.cjs"
     package static let viewAPIAdapterPath = "node_modules/@keylane/view-api/index.js"
     package static let viewUtilsAdapterPath = "node_modules/@keylane/view-utils/index.js"
+    #if KEYLANE_LOCAL_STORE_TEST
+    package static let noViewUtilsAdapterPath = "node_modules/@keylane/no-view-utils/index.js"
+    #endif
     public enum Failure: Error, Equatable {
         case recipe, path, collision, limit, project, lifecycle, nativeContent
         case busy, stale, response, integrity, toolchainChanged
@@ -43,16 +47,51 @@ public enum MacOSExtensionBuild {
         public init(path: String, body: Data) { self.path = path; self.body = body }
     }
 
+    static func viewWrapper(command module: String) -> Data {
+        Data("""
+        import * as command from "./\(module)";
+        import runtime from "@keylane/reviewed-view";
+        export default () => runtime.start(command.default);
+        export const onEvent = runtime.onEvent;
+        """.utf8)
+    }
+
     public struct Plan: Codable, Sendable {
         public let files: [File]
         public let entries: [String]
         package let viewEntries: [String]?
+        package let timerViewEntries: [String]?
+        private let localViewWrappers: Bool?
+        package let localSQLiteImports: Bool?
+
+        #if KEYLANE_LOCAL_STORE_TEST
+        // Command modules can import other commands. Keep their paths and named exports intact.
+        private static func wrapperFile(_ entry: String) -> File {
+            let path = entry as NSString
+            let name = path.lastPathComponent
+            return File(path: path.deletingLastPathComponent + "/__keylane-start-" + name,
+                        body: viewWrapper(command: name))
+        }
+
+        static func localViews(files: [File], entries: [String], views: Set<String>, timerViews: Set<String>,
+                               localSQLiteImports: Bool? = nil) throws -> Plan {
+            try Plan(files: files + views.map(wrapperFile), entries: entries, viewEntries: views.isEmpty ? nil : Array(views),
+                     timerViewEntries: timerViews.isEmpty ? nil : Array(timerViews), localViewWrappers: views.isEmpty ? nil : true,
+                     localSQLiteImports: localSQLiteImports)
+        }
+
+        package func compilerEntry(_ entry: String) -> String {
+            guard localViewWrappers == true, viewEntries?.contains(entry) == true else { return entry }
+            return Self.wrapperFile(entry).path
+        }
+        #endif
 
         public init(files: [File], entries: [String]) throws {
             try self.init(files: files, entries: entries, viewEntries: nil)
         }
 
-        init(files: [File], entries: [String], viewEntries: [String]?) throws {
+        init(files: [File], entries: [String], viewEntries: [String]?, timerViewEntries: [String]? = nil,
+             localViewWrappers: Bool? = nil, localSQLiteImports: Bool? = nil) throws {
             guard (1...4096).contains(files.count), (1...256).contains(entries.count) else { throw Failure.limit }
             var seen = Set<String>(), directories: [String: String] = [:], total = 0
             for file in files {
@@ -88,6 +127,36 @@ public enum MacOSExtensionBuild {
                       Set(viewEntries).isSubset(of: Set(entries)),
                       exact.isSuperset(of: [viewAPIAdapterPath, viewUtilsAdapterPath, reactViewRuntimeModule]) else { throw Failure.project }
             }
+            if let timerViewEntries {
+                guard !timerViewEntries.isEmpty, Set(timerViewEntries).count == timerViewEntries.count,
+                      Set(timerViewEntries).isSubset(of: Set(viewEntries ?? [])),
+                      exact.isSuperset(of: [timerAdapterRoot + "/index.js", timerAdapterRoot + "/promises.js"]) else { throw Failure.project }
+            }
+            if let localViewWrappers {
+                #if KEYLANE_LOCAL_STORE_TEST
+                guard localViewWrappers, let viewEntries else { throw Failure.project }
+                for entry in viewEntries {
+                    let expected = Self.wrapperFile(entry)
+                    guard !entries.contains(expected.path),
+                          files.first(where: { $0.path == expected.path })?.body == expected.body else {
+                        throw Failure.project
+                    }
+                }
+                #else
+                throw Failure.project
+                #endif
+            }
+            if let localSQLiteImports {
+                #if KEYLANE_LOCAL_STORE_TEST
+                guard localSQLiteImports, files.contains(MacOSNodeSQLiteExec.file),
+                      files.contains(MacOSNodeSQLiteExec.databaseFile) else { throw Failure.project }
+                #else
+                throw Failure.project
+                #endif
+            }
+            self.localSQLiteImports = localSQLiteImports
+            self.localViewWrappers = localViewWrappers
+            self.timerViewEntries = timerViewEntries?.sorted()
             self.files = files.sorted { $0.path < $1.path }; self.entries = entries.sorted()
             self.viewEntries = viewEntries?.sorted()
         }
@@ -95,7 +164,10 @@ public enum MacOSExtensionBuild {
         public init(from decoder: Decoder) throws {
             let value = try decoder.container(keyedBy: CodingKeys.self)
             try self.init(files: value.decode([File].self, forKey: .files), entries: value.decode([String].self, forKey: .entries),
-                          viewEntries: value.decodeIfPresent([String].self, forKey: .viewEntries))
+                          viewEntries: value.decodeIfPresent([String].self, forKey: .viewEntries),
+                          timerViewEntries: value.decodeIfPresent([String].self, forKey: .timerViewEntries),
+                          localViewWrappers: value.decodeIfPresent(Bool.self, forKey: .localViewWrappers),
+                          localSQLiteImports: value.decodeIfPresent(Bool.self, forKey: .localSQLiteImports))
         }
 
         public var digest: String { get throws { hash(try MacOSExtensionBuild.encode(self)) } }

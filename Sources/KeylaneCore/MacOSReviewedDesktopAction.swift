@@ -8,6 +8,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
     package let application: String?
     package let html: String?
     package let concealed: Bool?
+    package let copyAction: Bool?
 
     var capability: String {
         switch kind {
@@ -224,6 +225,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
             MacOSReviewedBrowserSession.tabsCapability, MacOSReviewedBrowserSession.contentCapability]
 
     var valid: Bool {
+        guard copyAction == nil || (copyAction == true && kind == .copy) else { return false }
         if let application {
             guard kind == .open, !application.isEmpty, application.utf8.count <= 256,
                   application.utf8.allSatisfy({ (45...46).contains($0) || (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) })

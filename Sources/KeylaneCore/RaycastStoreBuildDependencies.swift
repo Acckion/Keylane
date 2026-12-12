@@ -18,6 +18,9 @@ public struct RaycastStoreBuildDependencies: Sendable {
 
     public let packages: [RaycastStoreDependencyPlan.Node]
     public let runtimeAPIVersion: String?
+    #if KEYLANE_LOCAL_STORE_TEST
+    private(set) var localEntries: [MacOSReviewedRaycastCommand.Entry] = []
+    #endif
 
     /// The versions must come from the signed runtime capability record, not
     /// extension metadata. Only @raycast/api may be supplied by that runtime.
@@ -45,6 +48,18 @@ public struct RaycastStoreBuildDependencies: Sendable {
                 supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target,
                 reviewedRootOmissions: omittedRoots, browserBeautifierSource: jsonProjection ? source.source : nil
             )
+            #if KEYLANE_LOCAL_STORE_TEST
+            // Only derive adapter requirements after source blob and lock checks.
+            if target == .macOSArm64, let version = runtimeAPIVersion,
+               !MacOSReviewedRaycastCommand.supports(source.source),
+               MacOSReviewedStoreTool.reviewedSDK(for: source.source) == nil,
+               let data = source.files["package.json"] {
+                let manifest = try MacOSReviewedRaycastCommand.manifest(data: data, files: Set(source.files.keys),
+                    source: source.source, apiVersion: version)
+                localEntries = try MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: version,
+                                                                           manifest: manifest, manifestBytes: data)
+            }
+            #endif
         } else {
             packages = []
             runtimeAPIVersion = nil

@@ -9,6 +9,11 @@ package enum MacOSReviewedMenuActivation {
         preferences.set(true, forKey: key(commandID))
     }
 
+    package static func forget(_ commandID: String, preferences: UserDefaults) {
+        preferences.removeObject(forKey: key(commandID))
+        preferences.removeObject(forKey: "menuBar.visible.store-menu:" + commandID)
+    }
+
     package static func shouldRestore(_ commandID: String, installationEnabled: Bool, preferences: UserDefaults) -> Bool {
         installationEnabled && preferences.bool(forKey: key(commandID))
     }

@@ -35,6 +35,19 @@ struct ResultFilterOption: Identifiable {
     ]
 }
 
+/// A filtered page can remove its menu while the menu owns the search focus.
+struct LauncherFilterAvailability: ViewModifier {
+    let available: Bool
+    let open: Bool
+    let dismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: available) { _, available in
+            if !available, open { dismiss() }
+        }
+    }
+}
+
 /// Shared searchable type selector for secondary screens.
 struct ResultTypeFilter: View {
     @Binding var selection: String
@@ -42,6 +55,7 @@ struct ResultTypeFilter: View {
     @Binding var open: Bool
     var navigation = "arrows"
     var width: CGFloat = 138
+    var unmatchedTitle: String? = nil
     var searchPlaceholder = "搜索类型…"
     var emptyTitle = "没有匹配类型"
     var maximumVisibleRows = 8
@@ -49,8 +63,9 @@ struct ResultTypeFilter: View {
     var filtersLocally = true
     var showsProgress = false
     var onQueryChanged: ((String) -> Void)? = nil
+    var onOpenChanged: ((Bool) -> Void)? = nil
     @State private var query = ""
-    private var current: ResultFilterOption { options.first { $0.id == selection } ?? ResultFilterOption(id: "all", title: "全部类型", symbol: "list.bullet") }
+    private var current: ResultFilterOption { options.first { $0.id == selection } ?? ResultFilterOption(id: "all", title: unmatchedTitle ?? "全部类型", symbol: "list.bullet") }
     private var matches: [ResultFilterOption] { filtersLocally ? ResultFilterPanel.matches(options, query: query) : options }
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -69,6 +84,7 @@ struct ResultTypeFilter: View {
                height: open ? 62 + ResultFilterPanel.rowsHeight(matches, limit: maximumVisibleRows) : VisualStyle.launcherControlDiameter,
                alignment: .topTrailing)
         .onChange(of: query) { _, query in onQueryChanged?(query) }
+        .onChange(of: open) { _, value in onOpenChanged?(value) }
         .modifier(LauncherMenuSurface(open: open))
         .background {
             if let shortcut {
@@ -249,6 +265,7 @@ struct LauncherMenuRow<Trailing: View>: View {
     var destructive = false
     var compact = false
     var artwork: NSImage? = nil
+    var artworkView: AnyView? = nil
     var iconPath: String? = nil
     let activate: () -> Void
     let highlight: () -> Void
@@ -257,9 +274,10 @@ struct LauncherMenuRow<Trailing: View>: View {
     var body: some View {
         Button(action: activate) {
             HStack(spacing: style == .action ? VisualStyle.actionSpacing : 11) {
-                if artwork != nil || iconPath != nil || !symbol.isEmpty {
+                if artworkView != nil || artwork != nil || iconPath != nil || !symbol.isEmpty {
                     Group {
-                        if let iconPath { WorkspaceItemIcon(path: iconPath).frame(width: 18, height: 18) }
+                        if let artworkView { artworkView }
+                        else if let iconPath { WorkspaceItemIcon(path: iconPath).frame(width: 18, height: 18) }
                         else if let artwork { Image(nsImage: artwork).resizable().scaledToFit().frame(width: 18, height: 18) }
                         else { Image(systemName: symbol).font(compact ? .system(size: 12) : VisualStyle.actionSymbol).symbolRenderingMode(.monochrome) }
                     }

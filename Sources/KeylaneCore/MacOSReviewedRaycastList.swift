@@ -6,10 +6,13 @@ extension MacOSReviewedViewSession {
         package let source: String
         package let darkSource: String?
         package let fallback: String?
+        package let tintColor: String?
+        package let darkTintColor: String?
         package let mask: String?
         var valid: Bool {
             !source.isEmpty && source.utf8.count <= 2048 && (fallback?.utf8.count ?? 0) <= 256
                 && bounded(darkSource, 2048, required: darkSource != nil)
+                && bounded(tintColor, 64) && bounded(darkTintColor, 64)
                 && (mask == nil || mask == "circle" || mask == "roundedRectangle")
         }
     }
@@ -19,22 +22,35 @@ extension MacOSReviewedViewSession {
         package struct Tag: Decodable, Equatable, Sendable {
             package let text: String
             package let color: String?
+            package let darkColor: String?
             package let icon: Artwork?
             package let actionID: String?
             var valid: Bool {
-                bounded(text, 256, required: true) && bounded(color, 32) && icon?.valid != false
+                bounded(text, 256, required: icon == nil) && bounded(color, 32) && bounded(darkColor, 32) && icon?.valid != false
                     && bounded(actionID, 96, required: actionID != nil)
             }
         }
         package let kind: Kind
         package let title: String?
         package let text: String?
+        package let dateMilliseconds: Double?
+        package let color: String?
+        package let darkColor: String?
+        package var labelDate: Date? {
+            guard kind == .label, let dateMilliseconds, abs(dateMilliseconds) <= 8.64e15 else { return nil }
+            return Date(timeIntervalSince1970: dateMilliseconds / 1_000)
+        }
         package let target: String?
         package let icon: Artwork?
         package let tags: [Tag]?
         var valid: Bool {
             guard bounded(title, 256, required: kind != .separator), bounded(text, 2048),
                   bounded(target, 2048), icon?.valid != false else { return false }
+            if kind != .label, dateMilliseconds != nil || color != nil || darkColor != nil { return false }
+            if dateMilliseconds != nil, labelDate == nil || text == nil { return false }
+            if color != nil || darkColor != nil {
+                guard text != nil, dateMilliseconds == nil, bounded(color, 32), bounded(darkColor, 32) else { return false }
+            }
             switch kind {
             case .separator: return title == nil && text == nil && icon == nil && target == nil && tags == nil
             case .label: return target == nil && tags == nil
@@ -60,16 +76,38 @@ extension MacOSReviewedViewSession {
         package struct Row: Decodable, Equatable, Identifiable, Sendable {
             package struct Accessory: Decodable, Equatable, Sendable {
                 package let text: String?
+                package let tag: String?
+                private let dateMilliseconds: Double?
+                private let tagDateMilliseconds: Double?
                 package let color: String?
+                package let darkColor: String?
+                package let tagColor: String?
+                package let tagDarkColor: String?
                 package let tooltip: String?
                 package let icon: Artwork?
+
+                package var date: Date? { Self.date(from: dateMilliseconds) }
+                package var tagDate: Date? { Self.date(from: tagDateMilliseconds) }
+
+                private static func date(from milliseconds: Double?) -> Date? {
+                    guard let milliseconds, abs(milliseconds) <= 8.64e15 else { return nil }
+                    return Date(timeIntervalSince1970: milliseconds / 1_000)
+                }
+
                 var valid: Bool {
-                    bounded(text, 256) && bounded(color, 32) && bounded(tooltip, 256) && icon?.valid != false
+                    bounded(text, 256) && bounded(tag, 256) && bounded(color, 32) && bounded(darkColor, 32)
+                        && bounded(tagColor, 32) && bounded(tagDarkColor, 32)
+                        && (dateMilliseconds == nil || date != nil)
+                        && (tagDateMilliseconds == nil || (tagDate != nil && tag == nil))
+                        && bounded(tooltip, 256) && icon?.valid != false
                 }
             }
             package let id: String
             package let glyph: String?
             package let color: String?
+            package let darkColor: String?
+            package let gridTitle: String?
+            package let gridTooltip: String?
             package let title: String
             package let subtitle: String?
             package let keywords: [String]?
@@ -77,7 +115,8 @@ extension MacOSReviewedViewSession {
             package let accessories: [Accessory]?
             var valid: Bool {
                 bounded(id, 96, required: true) && bounded(title, 512, required: true)
-                    && bounded(subtitle, 512) && bounded(glyph, 128) && bounded(color, 32) && icon?.valid != false
+                    && bounded(subtitle, 512) && bounded(glyph, 128) && bounded(color, 64) && bounded(darkColor, 64)
+                    && bounded(gridTitle, 512) && bounded(gridTooltip, 256) && icon?.valid != false
                     && (keywords.map { $0.count <= 12 && $0.allSatisfy { bounded($0, 128) } } ?? true)
                     && (accessories.map { $0.count <= 4 && $0.allSatisfy(\.valid) } ?? true)
             }
@@ -93,9 +132,11 @@ extension MacOSReviewedViewSession {
             package struct Option: Decodable, Equatable, Sendable {
                 package let value: String
                 package let title: String
+                package let keywords: [String]?
                 package let icon: Artwork?
                 var valid: Bool {
                     bounded(value, 96, required: true) && bounded(title, 256, required: true) && icon?.valid != false
+                        && (keywords.map { $0.count <= 12 && $0.allSatisfy { bounded($0, 128) } } ?? true)
                 }
             }
             package struct Section: Decodable, Equatable, Sendable {
@@ -105,17 +146,20 @@ extension MacOSReviewedViewSession {
             }
             package let sections: [Section]
             package let value: String?
+            package let unmatchedTitle: String?
             package let tooltip: String?
             package let placeholder: String?
             package let observesQuery: Bool?
             package let filtering: Bool?
             package let isLoading: Bool?
+            package let throttle: Bool?
             package var options: [Option] { sections.flatMap(\.options) }
             var valid: Bool {
                 let values = options.map(\.value)
                 return sections.count <= 16 && values.count <= 100 && Set(values).count == values.count
                     && sections.allSatisfy(\.valid) && bounded(tooltip, 256) && bounded(placeholder, 256)
                     && (value.map(values.contains) ?? true)
+                    && bounded(unmatchedTitle, 96) && (unmatchedTitle == nil || value == nil)
             }
         }
         package struct Empty: Decodable, Equatable, Sendable {
@@ -130,6 +174,35 @@ extension MacOSReviewedViewSession {
             package let inset: String
             package let fit: String
             package let aspectRatio: Double
+
+            private enum CodingKeys: String, CodingKey { case columns, inset, fit, aspectRatio }
+
+            package init(from decoder: any Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                columns = try fields.decode(Int.self, forKey: .columns)
+                inset = try fields.decode(String.self, forKey: .inset)
+                fit = try fields.decode(String.self, forKey: .fit)
+                if let ratio = try? fields.decode(Double.self, forKey: .aspectRatio) {
+                    aspectRatio = ratio
+                } else {
+                    // Signed bundles already in use can forward the SDK's raw
+                    // string enum. Normalize at the host boundary so they don't
+                    // need a new build or authorization to render.
+                    let literal = try fields.decode(String.self, forKey: .aspectRatio)
+                    switch literal {
+                    case "1": aspectRatio = 1
+                    case "3/2": aspectRatio = 3.0 / 2
+                    case "2/3": aspectRatio = 2.0 / 3
+                    case "4/3": aspectRatio = 4.0 / 3
+                    case "3/4": aspectRatio = 3.0 / 4
+                    case "16/9": aspectRatio = 16.0 / 9
+                    case "9/16": aspectRatio = 9.0 / 16
+                    default: throw DecodingError.dataCorruptedError(forKey: .aspectRatio, in: fields,
+                        debugDescription: "Unsupported grid aspect ratio")
+                    }
+                }
+            }
+
             var valid: Bool {
                 (1...16).contains(columns) && ["zero", "sm", "md", "lg"].contains(inset)
                     && ["contain", "fill"].contains(fit) && (0.25...4).contains(aspectRatio)
@@ -232,13 +305,15 @@ extension MacOSReviewedViewSession {
 
 extension MacOSReviewedViewSession.ListSnapshot {
     package func matchingSections(_ query: String) -> [Section] {
-        guard filtering else { return sections }
+        let nonempty = sections.filter { !$0.rows.isEmpty }
+        guard filtering else { return nonempty }
         let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
         let tokens = query.folding(options: options, locale: nil).split(whereSeparator: \.isWhitespace)
-        guard !tokens.isEmpty else { return sections }
-        return sections.compactMap { section in
+        guard !tokens.isEmpty else { return nonempty }
+        return nonempty.compactMap { section in
             let rows = section.rows.filter { row in
-                let searchable = ([row.title] + (row.keywords ?? [])).map { $0.folding(options: options, locale: nil) }
+                let searchable = ([grid == nil ? row.title : row.gridTitle, row.subtitle].compactMap { $0 } + (row.keywords ?? []))
+                    .map { $0.folding(options: options, locale: nil) }
                 return tokens.allSatisfy { token in
                     searchable.contains { text in
                         if text.contains(token) { return true }

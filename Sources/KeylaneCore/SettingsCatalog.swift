@@ -29,6 +29,7 @@ public struct SettingsItem: Identifiable, Equatable {
     public static let rootSearchSensitivity = SettingsItem(id: "root-search-sensitivity", page: "launcher", title: "主搜索灵敏度", keywords: "启动器 模糊 匹配 排序 search sensitivity")
     public static let launcherSearchHistory = SettingsItem(id: "launcher-search-history", page: "launcher", title: "搜索历史", keywords: "启动器 近期查询 清除 重置 search history")
     public static let rootFileContentSearch = SettingsItem(id: "root-file-content", page: "launcher", title: "在主搜索中匹配文件内容", keywords: "启动器 正文 PDF file content")
+    public static let rootExtensionSearch = SettingsItem(id: "root-extensions", page: "launcher", title: "在主搜索中显示扩展命令", keywords: "启动器 隐藏 扩展 Raycast extensions")
     public static let rootContactsSearch = SettingsItem(id: "root-contacts", page: "launcher", title: "在主搜索中显示联系人", keywords: "启动器 通讯录 contacts")
     public static let launcherFallbackCommands = SettingsItem(id: "launcher-fallbacks", page: "launcher", title: "备选命令", keywords: "启动器 回退 后备 搜索 fallback commands")
     public static let keyboard = SettingsItem(id: "keyboard-launcher-hotkey", page: "keyboard", title: "Keylane 热键", keywords: "唤起 导航 修饰键 hyperkey hotkey keyboard")
@@ -101,6 +102,7 @@ public struct SettingsItem: Identifiable, Equatable {
         rootSearchSensitivity,
         launcherSearchHistory,
         rootFileContentSearch,
+        rootExtensionSearch,
         rootContactsSearch,
         launcherFallbackCommands,
         keyboard,

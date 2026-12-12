@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import JavaScriptCore
 import Security
+import KeylaneBootstrapWire
 
 private let maximumSourceBytes = 4 * 1024 * 1024
 
@@ -23,10 +24,16 @@ private func evaluate() throws -> Bool {
     if CommandLine.arguments.dropFirst() == ["--reviewed-ai-tool"] {
         return try ReviewedAITool.run()
     }
+    #if DEBUG
+    let syntheticDuplexMode = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-synthetic-duplex"]
+    #else
+    let syntheticDuplexMode = false
+    #endif
+    let bootstrapMode = syntheticDuplexMode || CommandLine.arguments.dropFirst() == ["--reviewed-no-view-bootstrap"]
     let desktopMode = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-desktop"]
     let liveToastMode = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-feedback"]
     let framed = desktopMode || liveToastMode
-    guard CommandLine.arguments.count == 1 || framed else { return false }
+    guard CommandLine.arguments.count == 1 || framed || bootstrapMode else { return false }
     if framed {
         var cpuLimit = rlimit(rlim_cur: 5, rlim_max: 5)
         guard setrlimit(RLIMIT_CPU, &cpuLimit) == 0 else { return false }
@@ -51,7 +58,25 @@ private func evaluate() throws -> Bool {
         if framed { throw CocoaError(.fileReadCorruptFile) }
         return bytes
     }
-    let input = try readInput(limit: 8 * 1024 * 1024 + (framed ? 1 : 0), framed: framed)
+    func readBootstrap() throws -> Data {
+        var decoder = BootstrapFrames.Receiver(), frame = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(STDIN_FILENO, $0.baseAddress, $0.count) }
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { throw CocoaError(.fileReadCorruptFile) }
+            for i in 0..<count {
+                frame.append(buffer[i]); guard frame.count <= 512 else { throw CocoaError(.fileReadTooLarge) }
+                if buffer[i] == 10 {
+                    if let result = try decoder.accept(frame) {
+                        guard i == count - 1 else { throw CocoaError(.fileReadCorruptFile) }
+                        return result
+                    }
+                    frame.removeAll(keepingCapacity: true)
+                }
+            }
+        }
+    }
+    let input = try bootstrapMode ? readBootstrap() : readInput(limit: 8 * 1024 * 1024 + (framed ? 1 : 0), framed: framed)
     guard let request = try JSONSerialization.jsonObject(with: input) as? [String: Any],
           let script = request["source"] as? String, !script.isEmpty, script.utf8.count <= maximumSourceBytes,
           let preferences = request["preferences"] as? [String: Any],
@@ -111,11 +136,12 @@ private func evaluate() throws -> Bool {
         guard let encoded = value as? [String: String], encoded.count <= maximumFiles else { return nil }
         var files: [String: Data] = [:], byteCount = 0
         for (path, value) in encoded {
-            guard checkedPath(path, root: root, maximumBytes: maximumPathBytes),
+            guard root == "/support" || checkedPath(path, root: root, maximumBytes: maximumPathBytes),
                   let data = Data(base64Encoded: value), data.count <= maximumBytes - byteCount else { return nil }
             files[path] = data
             byteCount += data.count
         }
+        if root == "/support" && !SupportFileMap.isValid(files) { return nil }
         return files
     }
 
@@ -132,40 +158,158 @@ private func evaluate() throws -> Bool {
             guard path.isString, let key = path.toString(), key.utf8.count <= 1025 else { return nil }
             return readFile(assets[key], text: text)
         }
+        let list: @convention(block) (JSValue) -> NSDictionary? = { path in
+            virtualDirectoryEntries(path, root: "/assets", files: assets, limit: 1025)
+        }
+        api.setObject(list, forKeyedSubscript: "listAssetDirectory" as NSString)
         api.setObject(read, forKeyedSubscript: "readAsset" as NSString)
         if request["sqlite"] as? Bool == true { RuntimeSQLite.bind(to: api, assets: assets) }
     }
 
     let cacheEnabled = request["cacheSnapshot"] != nil
     var supportUpdate: [String: Data]?
+    var attributes = RuntimeSupportAttributes()
+    if let metadata = request["supportMetadata"] {
+        guard request["supportFiles"] != nil, metadata is [String: Any],
+              let raw = try? JSONSerialization.data(withJSONObject: metadata),
+              let decoded = try? JSONDecoder().decode([String: SupportFileAttributes].self, from: raw) else { return false }
+        attributes.values = decoded
+    }
     if let input = request["supportFiles"] {
         guard var files = decodeFiles(input, root: "/support", maximumFiles: 32,
                                       maximumBytes: 32 * 1024, maximumPathBytes: 256) else { return false }
+        guard SupportFileMap.isValid(files, metadata: attributes.values) else { return false }
+        let setAttributes: @convention(block) (JSValue, JSValue, JSValue, JSValue) -> NSString? = { operation, input, first, second in
+            guard operation.isString, let op = operation.toString(), input.isString, let path = input.toString(),
+                  first.isNumber, second.isNumber else { return "EINVAL" }
+            if let error = attributes.change(op, path: path, first: first.toDouble(), second: second.toDouble(),
+                                             files: files, cacheEnabled: cacheEnabled) { return error as NSString }
+            supportUpdate = files
+            return nil
+        }
+        api.setObject(setAttributes, forKeyedSubscript: "setSupportAttributes" as NSString)
         var bytes = files.values.reduce(0) { $0 + $1.count }
         let read: @convention(block) (JSValue, Bool) -> NSObject? = { path, text in
-            guard path.isString, let key = path.toString(), key.utf8.count <= 256 else { return nil }
+            guard path.isString, let key = path.toString(), !key.hasSuffix("/"), key.utf8.count <= 256 else { return nil }
+            guard attributes.traversable(key), attributes.allows(key, 0o400) else { return nil }
             return readFile(files[key], text: text)
         }
-        let write: @convention(block) (JSValue, JSValue) -> Bool = { path, value in
-            guard path.isString, let key = path.toString(), checkedPath(key, root: "/support", maximumBytes: 256),
-                  !cacheEnabled || !key.hasSuffix("/cache/entries.json"),
+        func isWritableSupportKey(_ key: String) -> Bool {
+            attributes.traversable(key, changingParent: files[key] == nil) && attributes.allows(key, 0o200) &&
+                checkedPath(key, root: "/support", maximumBytes: 256) &&
+                (!cacheEnabled || !key.hasSuffix("/cache/entries.json"))
+        }
+        let canWrite: @convention(block) (JSValue) -> Bool = { path in
+            guard path.isString, let key = path.toString() else { return false }
+            return isWritableSupportKey(key) && files[key] != nil
+        }
+        func storeBytes(_ path: JSValue, _ value: JSValue, position: Int?) -> Int {
+            guard path.isString, let key = path.toString(), isWritableSupportKey(key),
                   value.isArray, let length = value.forProperty("length")?.toUInt32(),
-                  files[key] != nil || files.count < 32 else { return false }
-            let otherBytes = bytes - (files[key]?.count ?? 0)
-            guard Int(length) <= 32 * 1024 - otherBytes else { return false }
+                  files[key] != nil || files.count < 32 else { return -1 }
+            guard length <= 32 * 1024 else { return -1 }
             var data = Data(capacity: Int(length))
             for index in 0..<Int(length) {
                 guard let item = value.atIndex(index), item.isNumber,
-                      let byte = UInt8(exactly: item.toDouble()) else { return false }
+                      let byte = UInt8(exactly: item.toDouble()) else { return -1 }
                 data.append(byte)
             }
+            // Array getters can re-enter the bridge. Check the current map after reading all bytes.
+            let otherBytes = bytes - (files[key]?.count ?? 0)
+            guard isWritableSupportKey(key), RuntimeSupportMutation.writableFile(key, files: files, cacheEnabled: cacheEnabled),
+                  data.count <= 32 * 1024 - otherBytes else { return -1 }
+            var end = data.count
+            if let position {
+                var previous = files[key] ?? Data()
+                let start = position == -1 ? previous.count : position
+                guard start >= 0 && start <= 32 * 1024 - otherBytes - data.count else { return -1 }
+                end = start + data.count
+                if end > previous.count { previous.count = end }
+                previous.replaceSubrange(start..<end, with: data)
+                data = previous
+            }
             files[key] = data
+            attributes.wrote(key)
             bytes = otherBytes + data.count
             supportUpdate = files
-            return true
+            return end
         }
+        let write: @convention(block) (JSValue, JSValue) -> Bool = { path, value in
+            storeBytes(path, value, position: nil) >= 0
+        }
+        // Append and positional writes must not expose old bytes to a write-only guest.
+        let rangeWrite: @convention(block) (JSValue, JSValue, JSValue) -> Int = { path, value, offset in
+            guard offset.isNumber, let start = Int(exactly: offset.toDouble()), start >= -1 else { return -1 }
+            return storeBytes(path, value, position: start)
+        }
+        api.setObject(rangeWrite, forKeyedSubscript: "writeSupportRange" as NSString)
+        let rename: @convention(block) (JSValue, JSValue) -> NSString? = { from, to in
+            guard from.isString, to.isString, let source = from.toString(), let target = to.toString() else { return "EACCES" }
+            guard attributes.traversable(source, changingParent: true),
+                  attributes.traversable(target, changingParent: true) else { return "EACCES" }
+            if let error = RuntimeSupportMutation.rename(source, target, files: &files, cacheEnabled: cacheEnabled) { return error as NSString }
+            if source == target { return nil }
+            attributes.values[target] = attributes.values.removeValue(forKey: source)
+            attributes.values[target]?.ctimeMs = Date().timeIntervalSince1970 * 1000
+            attributes.prune(files)
+            bytes = files.values.reduce(0) { $0 + $1.count }
+            supportUpdate = files
+            return nil
+        }
+        let unlink: @convention(block) (JSValue) -> NSString? = { path in
+            guard path.isString, let key = path.toString() else { return "EACCES" }
+            guard attributes.traversable(key, changingParent: true) else { return "EACCES" }
+            if let error = RuntimeSupportMutation.unlink(key, files: &files, cacheEnabled: cacheEnabled) { return error as NSString }
+            attributes.prune(files)
+            bytes = files.values.reduce(0) { $0 + $1.count }
+            supportUpdate = files
+            return nil
+        }
+        let directory: @convention(block) (JSValue, JSValue, JSValue, JSValue) -> NSString? = { operation, input, recursive, force in
+            guard operation.isString, let op = operation.toString(), input.isString, let path = input.toString(),
+                  path.utf8.count <= 256, recursive.isBoolean, force.isBoolean else { return "EACCES" }
+            let temporary = op == "mkdtemp"
+            for _ in 0..<(temporary ? 8 : 1) {
+                let target = temporary ? path + String(UUID().uuidString.prefix(6)) : path
+                guard RuntimeSupportMutation.allowed(target, cacheEnabled: cacheEnabled) else { return "EACCES" }
+                if RuntimeSupportMutation.hasFileAncestor(target, files) { return "ENOTDIR" }
+                guard attributes.traversable(target, changingParent: true) else { return "EACCES" }
+                var next = files
+                if let error = RuntimeSupportMutation.directory(op, target, recursive: recursive.toBool(),
+                    force: force.toBool(), files: &next, cacheEnabled: cacheEnabled) {
+                    if temporary && error == "EEXIST" { continue }
+                    return error as NSString
+                }
+                if next != files {
+                    guard SupportFileMap.isValid(next) else { return "EACCES" }
+                    for changed in Set(files.keys).symmetricDifference(next.keys) {
+                        let name = changed.hasSuffix("/") ? String(changed.dropLast()) : changed
+                        guard attributes.traversable(name, changingParent: true) else { return "EACCES" }
+                    }
+                    attributes.prune(next)
+                    for added in next.keys where files[added] == nil {
+                        attributes.wrote(String(added.dropLast()), directory: true)
+                    }
+                    files = next
+                    bytes = next.values.reduce(0) { $0 + $1.count }
+                    supportUpdate = next
+                }
+                return temporary ? target as NSString : nil
+            }
+            return "EEXIST"
+        }
+        api.setObject(directory, forKeyedSubscript: "mutateSupportDirectory" as NSString)
+        let list: @convention(block) (JSValue) -> NSDictionary? = { path in
+            guard let entry = virtualDirectoryEntries(path, root: "/support", files: files, limit: 256),
+                  let key = path.toString(), attributes.traversable(key) else { return nil }
+            return attributes.listing(key, entry)
+        }
+        api.setObject(list, forKeyedSubscript: "listSupportDirectory" as NSString)
         api.setObject(read, forKeyedSubscript: "readSupport" as NSString)
         api.setObject(write, forKeyedSubscript: "writeSupport" as NSString)
+        api.setObject(canWrite, forKeyedSubscript: "canWriteSupport" as NSString)
+        api.setObject(rename, forKeyedSubscript: "renameSupport" as NSString)
+        api.setObject(unlink, forKeyedSubscript: "unlinkSupport" as NSString)
     }
 
     var cacheUpdate: Data?
@@ -283,23 +427,39 @@ private func evaluate() throws -> Bool {
             api.setObject(memory, forKeyedSubscript: "captureMemoryUsage" as NSString)
         }
     }
-    let randomID: @convention(block) (JSValue) -> String? = { length in
-        guard length.isNumber, let size = Int(exactly: length.toDouble()),
-              (0...65536).contains(size) else { return nil }
-        guard size > 0 else { return "" }
-        var bytes = Data(count: (size * 3 + 3) / 4)
-        let status = bytes.withUnsafeMutableBytes { buffer in
-            SecRandomCopyBytes(kSecRandomDefault, buffer.count, buffer.baseAddress!)
-        }
-        guard status == errSecSuccess else { return nil }
-        let encoded = bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-        return String(encoded.prefix(size))
+    if let identity = request["processIdentity"] {
+        guard CFGetTypeID(identity as CFTypeRef) == CFBooleanGetTypeID(), let allowed = identity as? Bool else { return false }
+        installRuntimeProcessIdentity(in: api, allowed: allowed)
     }
-    api.setObject(randomID, forKeyedSubscript: "randomID" as NSString)
+    func osFlag(_ key: String) -> Bool? {
+        guard let raw = request[key] else { return false }
+        guard CFGetTypeID(raw as CFTypeRef) == CFBooleanGetTypeID() else { return nil }
+        return raw as? Bool
+    }
+    guard let profile = osFlag("osProfile"), let cpu = osFlag("osCPU"),
+          let interfaces = osFlag("osInterfaces") else { return false }
+    installRuntimeOSProfile(in: api, profile: profile, cpu: cpu, interfaces: interfaces)
+    if let metrics = request["osMetrics"] {
+        guard CFGetTypeID(metrics as CFTypeRef) == CFBooleanGetTypeID(), let allowed = metrics as? Bool else { return false }
+        installRuntimeOSMetrics(in: api, allowed: allowed)
+    }
+    installRuntimeRandomID(in: api)
+    installRuntimeSecureRandom(in: api)
+    installRuntimeUUID(in: api)
+    installRuntimeHash(in: api)
+    installRuntimeTimingSafeEqual(in: api)
+    installRuntimeZlib(in: api)
+    var syntheticPump: RuntimeSyntheticDuplex?
+    if syntheticDuplexMode {
+        guard let token = request["duplexSession"] as? String,
+              let session = UUID(uuidString: token), let pump = RuntimeSyntheticDuplex(session:session),
+              pump.install(in:context,api:api) else { return false }
+        syntheticPump = pump
+    }
     context.setObject(api, forKeyedSubscript: "keylane" as NSString)
     context.evaluateScript("Object.freeze(globalThis.keylane)")
-    installRuntimeTextEncoder(in: context)
+    installRuntimeWebPlatform(in: context) { failed = true }
+    installRuntimeMonotonicClock(in: context)
     let timers = request["shortTimers"] as? Bool == true ? ShortCommandTimers() : nil
     if let timers { timers.install(in: context) }
     // Capture the Promise and property primitives before running guest code.
@@ -325,6 +485,7 @@ private func evaluate() throws -> Bool {
         })()
         """)
     context.evaluateScript(script)
+    context.evaluateScript("delete globalThis.__keylaneMonotonicNS")
     guard !failed, let invokeCommand,
           let namespace = context.objectForKeyedSubscript("__keylaneCommandExports") else { return false }
     var completed: Bool?
@@ -332,9 +493,18 @@ private func evaluate() throws -> Bool {
     guard let callback = JSValue(object: finish, in: context) else { return false }
     invokeCommand.call(withArguments: [namespace, argumentObject, invocationObject, !arguments.isEmpty, callback])
     while !failed && completed == nil {
-        guard timers?.fireNext() == true else { return false }
+        if let syntheticPump {
+            _ = timers?.fireReady()
+            if completed == nil && !failed { guard syntheticPump.step(keepGoing: { !failed && completed == nil }) else { return false } }
+        }
+        else { guard timers?.fireNext() == true else { return false } }
     }
     guard !failed, completed == true else { return false }
+    if let syntheticPump {
+        guard syntheticPump.finish() else { return false }
+        while syntheticPump.hasOutput { guard syntheticPump.step(keepGoing: { false }) else { return false } }
+        return true
+    }
     var response: [String: Any] = ["effects": effects]
     if !diagnosticSamples.isEmpty { response["diagnostics"] = diagnosticSamples }
     if let cacheUpdate {
@@ -346,11 +516,13 @@ private func evaluate() throws -> Bool {
     if let supportUpdate {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard SupportFileMap.isValid(supportUpdate, metadata: attributes.values) else { return false }
         response["supportFiles"] = try encoder.encode(supportUpdate).base64EncodedString()
+        response["supportMetadata"] = try JSONSerialization.jsonObject(with: encoder.encode(attributes.values))
     }
     let output = try JSONSerialization.data(withJSONObject: response, options: [.withoutEscapingSlashes])
     guard output.count <= 192 * 1024 else { return false }
-    if framed {
+    if framed || bootstrapMode {
         let frame = try JSONSerialization.data(withJSONObject: ["result": response], options: [.withoutEscapingSlashes])
         try FileHandle.standardOutput.write(contentsOf: frame + Data([10]))
     } else {

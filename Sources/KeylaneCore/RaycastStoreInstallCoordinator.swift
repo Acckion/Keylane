@@ -77,7 +77,9 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
             }
             let allowsToolOnly = (service as? MacOSStoreBuildInstallationService)?.allowsToolOnlySource(source) == true
             let package = try await catalog.prepareSource(source, allowsToolOnly: allowsToolOnly)
-            return try await catalog.prepareBuildProject(package, supportedRuntimeAPIVersions: versions, target: service.buildTarget)
+            let policy = (service as? any MacOSRendererInstallPolicyProviding)?.rendererInstallPolicy ?? .legacy
+            return try await catalog.prepareBuildProject(package, supportedRuntimeAPIVersions: versions, target: service.buildTarget,
+                                                         rendererProfile: policy.profile(for: source))
         }
     }
 
@@ -115,6 +117,13 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         guard building.insert(key).inserted else { throw RaycastStoreInstaller.Failure.busy }
         defer { building.remove(key) }
         let before = try await registry.installations().first { $0.source.slug == source.slug }
+        let policy = (service as? any MacOSRendererInstallPolicyProviding)?.rendererInstallPolicy ?? .legacy
+        // No automatic profile migration or resumption of an old prepared receipt.
+        if policy.identity(for: source) != nil {
+            guard before == nil, expected == nil, try await registry.initialStage(for: source.slug) == nil else {
+                throw RaycastStoreInstaller.Failure.invalidArtifact
+            }
+        }
         if let expected {
             guard expected.source.slug == source.slug, Self.sameInstallation(before, expected) else { throw RaycastStoreDiskRegistry.Failure.stale }
         } else if before != nil { throw RaycastStoreInstaller.Failure.existingDifferentRevision }
@@ -146,6 +155,8 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
             return try await registry.replaceUpdateCandidate(previousCandidate, replacing: expected,
                 bytes: built.bytes, expectedDigest: built.digest, source: source, grantedCapabilities: built.capabilities)
         }
+        // Staging may replace an earlier receipt. Do not abandon a durable write.
+        try StoreInstallPreparation.current?.beginPublication()
         if let previousStage {
             return try await registry.replaceInitialStage(previousStage, bytes: built.bytes, expectedDigest: built.digest,
                 source: source, grantedCapabilities: built.capabilities, installationID: id)

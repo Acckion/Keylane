@@ -52,12 +52,14 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
     private let writeAuthorized: @Sendable () -> Bool
     private let fileAuthorized: @Sendable () -> Bool
     private let transport: MacOSReviewedHTTP?
+    private let allowVirtualSQLiteNames: Bool
 
-    init(transport: MacOSReviewedHTTP?, fileAuthorized: @escaping @Sendable () -> Bool = { false },
+    init(transport: MacOSReviewedHTTP?, allowVirtualSQLiteNames: Bool = false, fileAuthorized: @escaping @Sendable () -> Bool = { false },
          writeAuthorized: @escaping @Sendable () -> Bool = { false },
          authenticationAuthorized: @escaping @Sendable () -> Bool = { false },
          authorized: @escaping @Sendable () -> Bool) {
         self.transport = transport
+        self.allowVirtualSQLiteNames = allowVirtualSQLiteNames
         self.authorized = authorized
         self.fileAuthorized = fileAuthorized
         self.writeAuthorized = writeAuthorized
@@ -96,7 +98,8 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     occupied.remove(command.id)
                 case .sqlite:
                     guard command.id > issued, occupied.count < 8, command.method == nil, command.headers == nil,
-                          let token = command.url, MacOSReviewedFileSelection.isToken(token),
+                          let token = command.url, (MacOSReviewedFileSelection.isToken(token) ||
+                              (allowVirtualSQLiteNames && MacOSReviewedSQLiteReferenceController.validVirtualName(token))),
                           let statement = command.statement, (1...4096).contains(statement.utf8.count), !statement.utf8.contains(0)
                     else { throw MacOSReviewedViewSession.Failure.invalidReply }
                     occupied.insert(command.id)
@@ -210,7 +213,8 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                             let bytes = try await stream.next()
                             if bytes == nil { self?.closeStream(handle) }
                             self?.complete(.init(id: command.id, status: bytes == nil ? 204 : 200,
-                                headers: [:], body: bytes ?? Data(), url: "stream"))
+                                headers: [:], body: bytes ?? Data(), url: "stream",
+                                publication: { stream.isAuthorizedForDelivery() }))
                         } catch {
                             self?.closeStream(handle)
                             if !(error is CancellationError) {
@@ -253,7 +257,10 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                             let value = try await transport.fetch(request, allowAuthentication: request.authenticated, authorized: permitted)
                             try Task.checkCancellation()
                             guard permitted() else { throw MacOSReviewedHTTP.Failure.denied }
-                            result = .init(id: command.id, status: value.status, headers: value.headers, body: value.body, url: value.url)
+                            // A reply can wait in the mailbox after I/O has completed.
+                            // Recheck the same method/auth grant just before serialization.
+                            result = .init(id: command.id, status: value.status, headers: value.headers,
+                                           body: value.body, url: value.url, publication: permitted)
                         } catch is CancellationError { return }
                         catch {
                             result = .init(id: command.id, error: (error as? MacOSReviewedHTTP.Failure)?.rawValue ?? "unavailable")
@@ -277,7 +284,8 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                 return
             }
             streams[id] = stream
-            completed.append(.init(id: id, status: 200, headers: [:], body: Data(), url: "stream:\(id)"))
+            completed.append(.init(id: id, status: 200, headers: [:], body: Data(), url: "stream:\(id)",
+                                   publication: { stream.isAuthorizedForDelivery() }))
         }
     }
 

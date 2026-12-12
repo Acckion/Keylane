@@ -193,7 +193,11 @@ package enum MacOSReviewedRaycastAPI {
     \#(MacOSReviewedCommandLifecycle.javascript)
     export const { launchCommand, updateCommandMetadata } = reviewedLifecycle((kind, data) => {
       if (!globalThis.keylane[kind]?.(data)) throw new Error("Unavailable command capability");
-    });
+    }, invocation);
+    // A no-view command has no React tree or page stack.
+    export function useNavigation() { return { push() {}, pop() {} }; }
+    export const Navigation = Object.freeze({ useNavigation });
+
     export const environment = Object.freeze({
       ownerOrAuthorName: invocation.ownerOrAuthorName,
       extensionName: invocation.extensionName,
@@ -309,8 +313,12 @@ package enum MacOSReviewedRaycastAPI {
       async copy(content, options) {
         if (globalThis.keylane.desktopGrants?.includes("clipboard.write")) {
           desktopOperation("copy", "clipboard.write", clipboardContent(content, options));
-        } else if (typeof content !== "string" || options !== undefined || !globalThis.keylane.copy?.(content)) {
-          throw new Error("Clipboard copy is unavailable");
+        } else {
+          const text = typeof content === "string" || typeof content === "number" ? String(content)
+            : content && typeof content.text === "string" && content.html == null && content.file == null ? content.text : undefined;
+          if (text === undefined || options !== undefined || !globalThis.keylane.copy?.(text)) {
+            throw new Error("Clipboard copy is unavailable");
+          }
         }
       },
       async paste(content, options) { desktopOperation("paste", "clipboard.paste", clipboardContent(content, options)); },
@@ -437,6 +445,7 @@ package enum MacOSReviewedRaycastAPI {
         emitToast({ operation: "show", id, ...this.#options });
         this.#id = id;
         visibleToast = this;
+        return this;
       }
 
       async hide() {
@@ -492,7 +501,7 @@ package enum MacOSReviewedRaycastAPI {
     }
 
     export async function popToRoot(options) {
-      const clear = navigationFlag(options, "clearSearchBar", false);
+      const clear = navigationFlag(options, "clearSearchBar", true);
       if (!globalThis.keylane.popToRoot?.(String(clear))) throw new Error("Returning to root is unavailable");
     }
 
@@ -505,7 +514,8 @@ package enum MacOSReviewedRaycastAPI {
         }
         await closeMainWindow({ clearRootSearch, popToRootType });
       }
-      await showToast(presentation);
+      emitToast({ operation: "hud", id: nextToastID++, ...presentation });
+      visibleToast = undefined;
     }
     """#
 }

@@ -72,6 +72,41 @@ class ShortTimersTests(unittest.TestCase):
         self.assertEqual(status, 0, error)
         self.assertEqual(json.loads(output)["effects"], [])
 
+    def test_shared_handles_and_repeat_cancellation(self):
+        status, output, _, error = run(command("""
+            const seen = [];
+            const keep = setTimeout(() => seen.push("keep"), 0);
+            const drop = setImmediate(() => seen.push("wrong"));
+            let conversions = 0;
+            clearInterval({ valueOf() { conversions++; return drop; } });
+            clearTimeout(String(drop));
+            if (conversions !== 1 || keep === drop) throw Error("handle");
+            await new Promise(resolve => {
+                let ticks = 0;
+                const id = setInterval(label => {
+                    seen.push(label);
+                    if (++ticks === 2) {
+                        clearImmediate(String(id));
+                        setTimeout(resolve, 10);
+                    }
+                }, 1, "tick");
+            });
+            if (seen.join() !== "keep,tick,tick") throw Error("events");
+        """))
+        self.assertEqual(status, 0, error)
+        self.assertEqual(json.loads(output)["effects"], [])
+
+    def test_all_timer_globals_require_grant(self):
+        status, output, _, error = run(command("""
+            for (const kind of ["Timeout", "Interval", "Immediate"]) {
+                for (const prefix of ["set", "clear"]) {
+                    if (typeof globalThis[prefix + kind] !== "undefined") throw Error("exposed");
+                }
+            }
+        """), grant=False)
+        self.assertEqual(status, 0, error)
+        self.assertEqual(json.loads(output)["effects"], [])
+
     def test_no_timers_without_grant(self):
         status, output, _, _ = run(command("await new Promise(r => setTimeout(r, 0));"), grant=False)
         self.assertEqual((status, output), (71, b""))

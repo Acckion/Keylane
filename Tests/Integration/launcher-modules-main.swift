@@ -359,6 +359,102 @@ precondition(LauncherCommandSearch().results(for: dictionaryInput, registry: exp
     .map(\.commandID) == [dictionaryID, scriptID])
 print("PASS explicit dictionary result outranks matching commands")
 
+do {
+    let target = CommandID(rawValue: "extension:raycast:fixture/editor/recent")
+    let sibling = CommandID(rawValue: "extension:raycast:fixture/editor/open")
+    let owner = ModuleID(rawValue: "fixture.editor")
+    var hidden = Set<CommandID>()
+    let commands = [target, sibling].map { id in
+        LauncherModule.Command(declaration: .init(id: id, title: id == target ? "Recent" : "zqx",
+                                                detail: "Editor", symbol: "folder", keywords: []))
+    }
+    let registry = try LauncherModuleRegistry(modules: [.init(id: owner, commands: commands)],
+        preferences: extensionPreferences, commandEnabled: { !hidden.contains($0) })
+    let search = LauncherCommandSearch()
+    let updates = registry.searchUpdates.sink { search.invalidate() }
+    func matches(_ aliases: [String: String]) -> [CommandID] {
+        let input = LauncherCommandSearch.Input(query: "zqx", page: .root, aliases: aliases,
+            favorites: [], usage: [:], allowsFallback: false)
+        return search.results(for: input, registry: registry).map(\.commandID)
+    }
+    let alias = [target.rawValue: "zqx"]
+    precondition(matches([:]) == [sibling])
+    precondition(matches(alias).first == target)
+    precondition(matches([target.rawValue: "other"]) == [sibling])
+    hidden.insert(target)
+    search.invalidate()
+    precondition(matches(alias) == [sibling])
+    hidden.remove(target)
+    precondition(registry.setModuleEnabled(owner, false))
+    precondition(matches(alias).isEmpty)
+    precondition(registry.setModuleEnabled(owner, true))
+    precondition(matches(alias).first == target)
+    withExtendedLifetime(updates) {}
+    print("PASS extension command alias, reranking, hiding and restoration")
+}
+
+do {
+    let visibility = ExtensionSearchVisibility(defaults: extensionPreferences)
+    let ids = ["recent", "open"].map { CommandID(rawValue: "extension:raycast:fixture/visibility/" + $0) }
+    let owner = ModuleID(rawValue: "store:" + UUID().uuidString)
+    let all = Set(ids.map(\.rawValue))
+    var calls = [CommandID](), disabled = Set<CommandID>()
+    var starts = 0, stops = 0, active = true
+    let state = PassthroughSubject<Void, Never>()
+    let commands = ids.map { id in
+        LauncherModule.Command(declaration: .init(id: id, title: "SearchFixture", detail: "", symbol: "folder", keywords: []),
+            acceptsFallbackQuery: true, fallbackExecute: { _ in calls.append(id); return true },
+            visibleInSearch: { visibility.publishes(id.rawValue) }, execute: { _ in calls.append(id) })
+    }
+    let module = LauncherModule(id: owner, origin: .installedExtension, commands: commands,
+        services: [.init(start: { starts += 1 }, stop: { stops += 1 })],
+        searchUpdates: [visibility.changes.map { _ in () }.eraseToAnyPublisher()],
+        registration: .init(isPresent: { true }, updates: state.eraseToAnyPublisher(), isEnabled: { active }, generation: { 1 }))
+    let registry = try LauncherModuleRegistry(modules: [module], preferences: extensionPreferences,
+        commandEnabled: { !disabled.contains($0) })
+    registry.startServices()
+    let search = LauncherCommandSearch()
+    let stream = registry.searchUpdates.sink { search.invalidate() }
+    func rows() -> Set<CommandID> {
+        let input = LauncherCommandSearch.Input(query: "SearchFixture", page: .root, aliases: [:],
+            favorites: [], usage: [:], allowsFallback: false)
+        return Set(search.results(for: input, registry: registry).map(\.commandID))
+    }
+    let first = ids[0], second = ids[1]
+    let scope = registry.shortcutScope(for: first)
+    precondition(scope != .unavailable && rows() == Set(ids) && starts == 1)
+    visibility.setShown(false, ids: [first.rawValue])
+    precondition(rows() == [second] && registry.fallbackCatalog().map(\.commandID) == [second])
+    precondition(registry.shortcutScope(for: first) == scope && registry.invoke(first, origin: .shortcut) { _ in })
+    precondition(calls == [first])
+    visibility.showsExtensions = false
+    let restored = ExtensionSearchVisibility(defaults: extensionPreferences)
+    precondition(!restored.showsExtensions && !restored.isShown(first.rawValue) && restored.isShown(second.rawValue))
+    precondition(rows().isEmpty && registry.fallbackCatalog().isEmpty && stops == 0)
+    visibility.showsExtensions = true
+    precondition(rows() == [second])
+    visibility.setShown(false, ids: all)
+    precondition(rows().isEmpty && stops == 0)
+    visibility.setShown(true, ids: all)
+    precondition(rows() == Set(ids))
+    disabled.insert(first)
+    precondition(registry.shortcutScope(for: first) == .unavailable && !registry.invoke(first, origin: .shortcut) { _ in })
+    disabled.remove(first)
+    precondition(registry.shortcutScope(for: first) == scope)
+    let queued = registry.resolve(first, origin: .shortcut) { _ in }
+    precondition(queued != nil)
+    active = false
+    state.send()
+    precondition(stops == 1 && rows().isEmpty && registry.shortcutScope(for: first) == .unavailable)
+    active = true
+    state.send()
+    queued?()
+    precondition(calls == [first] && starts == 2 && rows() == Set(ids))
+    registry.stopServices()
+    withExtendedLifetime(stream) {}
+    print("PASS extension search visibility independent of execution, shortcut registration, fallback and service lifetime")
+}
+
 let permissionSuite = "org.keylane.permission-activation-test." + UUID().uuidString
 let permissionDefaults = UserDefaults(suiteName: permissionSuite)!
 defer { permissionDefaults.removePersistentDomain(forName: permissionSuite) }

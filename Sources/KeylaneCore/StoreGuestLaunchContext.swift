@@ -90,7 +90,7 @@ public struct StoreGuestLaunchContext: Sendable {
         let preferences: [String: OrdinaryPreference]
     }
 
-    private static func validKey(_ value: String) -> Bool {
+    static func validKey(_ value: String) -> Bool {
         guard !value.isEmpty, value.utf8.count <= 64,
               !["__proto__", "constructor", "prototype"].contains(value) else { return false }
         return value.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) ||

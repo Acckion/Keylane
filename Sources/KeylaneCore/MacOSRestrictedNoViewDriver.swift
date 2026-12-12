@@ -1,3 +1,4 @@
+import KeylaneBootstrapWire
 import Foundation
 import os
 
@@ -46,6 +47,13 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         deliver != nil || capabilities.isDisjoint(with: MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union([MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.liveToast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.openPreferences]))
     }
 
+    // Called only after this same ticket is consumed and the helper verified.
+    // Mere presence of a manifest field cannot supply this capability.
+    static func viewTimerTicket(_ ticket: StoreGuestRunTicket) -> StoreGuestRunTicket? {
+        guard ticket.launchContext.mode == .view, ticket.allowsEffect(MacOSNoViewCapabilities.timers) else { return nil }
+        return ticket
+    }
+
     enum ToolPhase: String, Encodable { case confirmation, approvedExecution }
 
     /// Pure-JS Tool transport. The caller resolves an entry from trusted admission.
@@ -88,7 +96,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
 
     package func runView(bytes: Data, ticket: StoreGuestRunTicket,
                          presentation: MacOSReviewedViewSession.Presentation) async throws {
-        guard MacOSReviewedViewSession.canRun(ticket.capabilities), canDeliver(capabilities: ticket.capabilities),
+        guard !(ticket.launchContext.mode == .menuBar && ticket.capabilities.contains(MacOSNoViewCapabilities.timers)),
+              MacOSReviewedViewSession.canRun(ticket.capabilities), canDeliver(capabilities: ticket.capabilities),
               !bytes.isEmpty, bytes.count <= 4 * 1024 * 1024,
               MacOSExtensionBuild.hash(bytes) == ticket.receipt.artifactDigest,
               let source = String(data: bytes, encoding: .utf8) else { throw Failure.invalidArtifact }
@@ -109,8 +118,33 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         let hosts = MacOSReviewedRaycastCommand.entry(forCommandID: ticket.commandID)?.networkHosts ?? []
         let transport: MacOSReviewedHTTP? = !ticket.capabilities.isDisjoint(with: [MacOSReviewedHTTP.capability, MacOSReviewedHTTP.writeCapability])
             ? network ?? (hosts.isEmpty ? nil : .init(hosts: hosts)) : nil
+        let virtualScope: MacOSReviewedSQLiteReferenceController.Scope?
+        if presentation.sqliteVirtualReference != nil {
+            guard ticket.launchContext.mode == .view,
+                  ticket.capabilities.contains(MacOSReviewedViewSession.selectedSQLite),
+                  let installation = UUID(uuidString: ticket.installation.id) else { throw Failure.rejected }
+            virtualScope = .init(installationID: installation, commandID: ticket.commandID,
+                                 invocationID: ticket.id, generation: ticket.installation.generation)
+        } else {
+            virtualScope = nil
+        }
+        let directoryAliases: [String]
+        if ticket.launchContext.mode == .view, ticket.capabilities.contains("files.select") {
+            directoryAliases = await MainActor.run {
+                guard presentation.isVisible(), ticket.isCurrent() else { return [] }
+                return presentation.directoryAliases().map(\.name)
+            }
+            guard directoryAliases.count <= 16 else { throw Failure.rejected }
+        } else { directoryAliases = [] }
+        let databaseAlias: String?
+        if let virtualScope, let controller = presentation.sqliteVirtualReference {
+            databaseAlias = await controller.activeAlias(scope: virtualScope)
+        } else {
+            databaseAlias = nil
+        }
         let artwork = MacOSReviewedViewSession.ArtworkAccess(ticket: ticket, network: transport)
-        let broker = MacOSReviewedDataBroker(transport: transport, fileAuthorized: { ticket.allowsEffect("files.selection.read") },
+        let broker = MacOSReviewedDataBroker(transport: transport,
+            allowVirtualSQLiteNames: virtualScope != nil, fileAuthorized: { ticket.allowsEffect("files.selection.read") },
             writeAuthorized: { ticket.allowsEffect(MacOSReviewedHTTP.writeCapability) },
             authenticationAuthorized: { ticket.allowsEffect(MacOSReviewedHTTP.authenticationCapability) }) {
             ticket.allowsEffect(MacOSReviewedHTTP.capability)
@@ -118,6 +152,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         defer { broker.stop() }
         let process = MacOSOwnedHelperProcess()
         let committedFrame = OSAllocatedUnfairLock(initialState: -1)
+        do {
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -129,16 +164,28 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                             timeout: ticket.launchContext.mode == .menuBar ? .seconds(12) : .seconds(180), ownership: ownership?.descriptor,
                             capabilities: presentation.aiAsk != nil && ticket.launchContext.mode == .view
                                 ? ticket.capabilities : ticket.capabilities.subtracting([MacOSReviewedAIAsk.capability]),
-                            storage: storageSeed, assets: ticket.launchContext.packagedAssets, launch: ticket.launchContext, identity: environment(for: ticket), preferencesJSON: preferencesJSON, broker: broker, mailbox: presentation.mailbox, isCurrent: { ticket.isCurrent() },
+                            storage: storageSeed, assets: ticket.launchContext.packagedAssets, launch: ticket.launchContext, identity: environment(for: ticket), preferencesJSON: preferencesJSON, virtualSQLite: virtualScope != nil, databaseAlias: databaseAlias, directoryAliases: directoryAliases,
+                            timerTicket: Self.viewTimerTicket(ticket), broker: broker, mailbox: presentation.mailbox, isCurrent: { ticket.isCurrent() },
                             canAdvance: { index in committedFrame.withLock { $0 == index } },
                             publish: { snapshot, revision in
                                 let writes = snapshot.storageWrites
                                 let effects = snapshot.effects ?? []
                                 let (outputs, granted) = try MacOSNoViewCapabilities.validate(.init(effects: effects), ticket: ticket)
                                 let storageGrants = writes.requiredCapabilities
-                                let required = granted.union(storageGrants).union([MacOSReviewedViewSession.capability])
+                                var required = granted.union(storageGrants).union([MacOSReviewedViewSession.capability])
+                                if virtualScope != nil { required.insert(MacOSReviewedViewSession.selectedSQLite) }
                                 Task { @MainActor in
                                     do {
+                                        let preparedVirtualRoutes: [Int: @Sendable () async -> MacOSReviewedDataBroker.Reply]
+                                        if let scope = virtualScope, let controller = presentation.sqliteVirtualReference {
+                                            let requests = snapshot.dataRequests ?? []
+                                            try broker.validate(requests)
+                                            preparedVirtualRoutes = try MacOSReviewedSQLiteBrokerRoute.prepareFrame(
+                                                controller: controller, scope: scope, requests: requests, revision: revision,
+                                                bindScope: presentation.bindSQLiteVirtualScope,
+                                                isVisible: { presentation.isVisible() },
+                                                isAuthorized: { ticket.allowsEffect(MacOSReviewedViewSession.selectedSQLite) })
+                                        } else { preparedVirtualRoutes = [:] }
                                         try ticket.commitMacOSEffects(required) {
                                             var desktop: [(MacOSReviewedDesktopAction, URL?)] = []
                                             guard try presentation.publishIfVisible(snapshot, revision, commit: {
@@ -166,15 +213,18 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                 try broker.accept(requests, sqlite: { request in
                                                     guard ticket.launchContext.mode == .view,
                                                           ticket.capabilities.contains(MacOSReviewedViewSession.selectedSQLite),
-                                                          let token = request.url, let statement = request.statement,
-                                                          let read = presentation.prepareSQLite(token) else { return nil }
+                                                          let token = request.url, let statement = request.statement else { return nil }
+                                                    if !MacOSReviewedFileSelection.isToken(token) {
+                                                        return preparedVirtualRoutes[request.id]
+                                                    }
+                                                    guard let read = presentation.prepareSQLite(token) else { return nil }
                                                     return {
                                                         let id = request.id
-                                                        guard !Task.isCancelled, ticket.allowsEffect(MacOSReviewedViewSession.selectedSQLite),
-                                                              let database = read(), !Task.isCancelled,
-                                                              await presentation.isSQLiteSelectionCurrent(token),
-                                                              ticket.allowsEffect(MacOSReviewedViewSession.selectedSQLite)
-                                                        else { return .init(id: id, error: "unavailable") }
+                                                        guard let database = await MacOSReviewedFileSelection.readSQLiteIfCurrent(
+                                                            isCurrent: { presentation.isSQLiteSelectionCurrent(token) },
+                                                            isAuthorized: { ticket.allowsEffect(MacOSReviewedViewSession.selectedSQLite) },
+                                                            read: read
+                                                        ) else { return .init(id: id, error: "unavailable") }
                                                         return .init(id: id, sqlite: .init(database: database, statement: statement))
                                                     }
                                                 }, aiAsk: { request in
@@ -201,6 +251,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                           let interaction = MacOSReviewedDesktopAction.Interaction(method: request.method, payload: request.url),
                                                           ticket.capabilities.contains(interaction.capability) else { return nil }
                                                     let id = request.id
+                                                    if case .operation(let operation) = interaction,
+                                                       operation.copyAction == true && !snapshot.allowsCopyAction { return nil }
                                                     if case .operation(let operation) = interaction,
                                                        operation.kind != .browser, let target = operation.target,
                                                        presentation.resolveFile(target) == nil {
@@ -235,6 +287,11 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                             MacOSNoViewCapabilities.$navigationCommitted.withValue(true) {
                                                 for effect in outputs {
                                                     if case .desktop = effect { continue }
+                                                    // View searches belong to the published visit, never the saved root query.
+                                                    if case .clearSearch(let forceScroll) = effect, let clear = presentation.clearSearch {
+                                                        if presentation.isVisible() { clear(revision, forceScroll) }
+                                                        continue
+                                                    }
                                                     deliver?(effect)
                                                 }
                                                 for (action, url) in desktop {
@@ -254,6 +311,15 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         } onCancel: {
             broker.stop()
             process.cancel()
+        }
+        } catch {
+            if let scope = virtualScope, let controller = presentation.sqliteVirtualReference {
+                await controller.revoke(scope: scope)
+            }
+            throw error
+        }
+        if let scope = virtualScope, let controller = presentation.sqliteVirtualReference {
+            await controller.revoke(scope: scope)
         }
         try Task.checkCancellation()
     }
@@ -437,7 +503,39 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         }
     }
 
-    private func runCommand(bytes: Data, ticket: StoreGuestRunTicket, liveFeedback: Bool) async throws {
+    /// Internal opt-in for a reviewed caller; ordinary Launcher dispatch remains unchanged.
+    package func runGuardedBootstrap(bytes: Data, ticket: StoreGuestRunTicket, capability: String) async throws {
+        guard ticket.launchContext.mode == .noView, !ticket.capabilities.contains(MacOSNoViewCapabilities.liveToast),
+              ticket.capabilities.contains(capability), !capability.isEmpty else { throw Failure.rejected }
+        try await runCommand(bytes: bytes, ticket: ticket, liveFeedback: false, bootstrapCapability: capability)
+    }
+
+    /// Receives only the helper's final bounded result frame; all bootstrap frames are ticket-guarded.
+    static func runBootstrapProcess(process: MacOSOwnedHelperProcess, helper: URL, request: Data,
+                                    ticket: StoreGuestRunTicket, capability: String, ownership: Int32?) throws -> Data {
+        var sender = try BootstrapFrames.Sender(request)
+        guard let first = sender.next() else { throw Failure.rejected }
+        var result: Data?, queuedCommit = false
+        let callbacks = MacOSOwnedHelperProcess.Duplex(ticket: ticket, capability: capability, receive: { frame in
+            guard queuedCommit, result == nil, let object = try JSONSerialization.jsonObject(with: frame) as? [String: Any],
+                  Set(object.keys) == ["result"], let value = object["result"] else { throw Failure.rejected }
+            let decoded = try JSONSerialization.data(withJSONObject: value)
+            guard decoded.count <= 192 * 1024 else { throw Failure.rejected }
+            result = decoded
+            return .finish
+        }, poll: {
+            guard let frame = sender.next() else { return .wait }
+            if frame == Data("E\n".utf8) { queuedCommit = true }
+            return .send(frame)
+        })
+        _ = try process.run(helper: helper, input: first, timeout: .seconds(5), outputLimit: 192 * 1024 + 32,
+                            ownership: ownership, frameInputLimit: 512,
+                            arguments: ["--reviewed-no-view-bootstrap"], duplex: callbacks)
+        guard ticket.isCurrent(), let result else { throw Failure.rejected }
+        return result
+    }
+
+    private func runCommand(bytes: Data, ticket: StoreGuestRunTicket, liveFeedback: Bool, bootstrapCapability: String? = nil) async throws {
         guard !bytes.isEmpty, bytes.count <= 4 * 1024 * 1024,
               MacOSExtensionBuild.hash(bytes) == ticket.receipt.artifactDigest else { throw Failure.invalidArtifact }
         guard canDeliver(capabilities: ticket.capabilities),
@@ -458,18 +556,20 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         let canUseCache = ticket.capabilities.contains(MacOSReviewedRaycastCache.capability)
         let canUseStorage = ticket.capabilities.contains(MacOSReviewedRaycastLocalStorage.capability)
         let canUseSupport = ticket.capabilities.contains(MacOSReviewedRaycastAssets.supportCapability)
-        let snapshots: (cache: String?, localStorage: String?, supportFiles: [String: Data]?)
+        let snapshots: (cache: String?, localStorage: String?, supportFiles: [String: Data]?,
+              supportMetadata: [String: SupportFileAttributes]?)
         if canUseCache || canUseStorage || canUseSupport {
             guard let storage, ticket.isCurrent() else { throw Failure.rejected }
             snapshots = try storage.read(for: ticket, cache: canUseCache, localStorage: canUseStorage, support: canUseSupport)
         } else {
-            snapshots = (nil, nil, nil)
+            snapshots = (nil, nil, nil, nil)
         }
         let foregroundDesktop = ticket.launchContext.invocation.type == .userInitiated ? MacOSNoViewCapabilities.desktop : nil
         let desktopGrants = try Self.desktopGrants(commandID: ticket.commandID, capabilities: ticket.capabilities,
                                                    foreground: foregroundDesktop != nil)
         guard !liveFeedback || (desktopGrants.isEmpty && Self.feedbackGrants.isSubset(of: ticket.capabilities) && deliver != nil)
         else { throw Failure.rejected }
+        guard bootstrapCapability == nil || desktopGrants.isEmpty else { throw Failure.rejected }
         let request = try JSONEncoder().encode(MacOSNoViewCapabilities.Request(
             cacheSnapshot: snapshots.cache, localStorageSnapshot: snapshots.localStorage,
             source: source, environment: environment, arguments: ticket.launchContext.arguments,
@@ -477,7 +577,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             preferenceFields: fields.filter { !restricted.contains($0.name) },
             packagedAssets: ticket.capabilities.contains(MacOSReviewedRaycastAssets.capability) ? ticket.launchContext.packagedAssets : nil,
             sqlite: ticket.capabilities.contains(MacOSNoViewCapabilities.sqlite) ? true : nil,
-            supportFiles: snapshots.supportFiles,
+            supportFiles: snapshots.supportFiles, supportMetadata: snapshots.supportMetadata,
             toast: ticket.capabilities.contains(MacOSNoViewCapabilities.toast),
             shortTimers: foregroundDesktop != nil && ticket.capabilities.contains(MacOSNoViewCapabilities.timers) ? true : nil,
             liveToast: liveFeedback ? true : nil,
@@ -489,6 +589,11 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             popToRoot: ticket.capabilities.contains(MacOSNoViewCapabilities.popToRoot),
             openPreferences: ticket.capabilities.contains(MacOSNoViewCapabilities.openPreferences),
             diagnostics: ticket.capabilities.contains(MacOSNoViewCapabilities.diagnostics),
+            processIdentity: ticket.capabilities.contains(MacOSNoViewCapabilities.processIdentity) ? true : nil,
+            osProfile: ticket.capabilities.contains(MacOSNoViewCapabilities.osProfile) ? true : nil,
+            osCPU: ticket.capabilities.contains(MacOSNoViewCapabilities.osCPU) ? true : nil,
+            osInterfaces: ticket.capabilities.contains(MacOSNoViewCapabilities.osInterfaces) ? true : nil,
+            osMetrics: ticket.capabilities.contains(MacOSNoViewCapabilities.osMetrics) ? true : nil,
             invocation: ticket.launchContext.invocation,
             commandLaunch: ticket.capabilities.contains(MacOSNoViewCapabilities.commandLaunch),
             commandMetadata: ticket.capabilities.contains(MacOSNoViewCapabilities.commandMetadata),
@@ -502,6 +607,10 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                     continuation.resume(with: Result {
                         let helper = try verifiedHelper()
                         guard ticket.consumeForStart() else { throw Failure.rejected }
+                        if let capability = bootstrapCapability {
+                            return try Self.runBootstrapProcess(process: process, helper: helper, request: request,
+                                                                ticket: ticket, capability: capability, ownership: ownership?.descriptor)
+                        }
                         if liveFeedback, let deliver {
                             return try runLiveFeedback(process: process, helper: helper, request: request, ticket: ticket, deliver: deliver)
                         }
@@ -530,9 +639,9 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             guard snapshots.localStorage != nil else { throw Failure.rejected }
             try MacOSReviewedRaycastLocalStorage.validate(data)
         }
-        if let data = response.supportFiles {
+        if response.supportFiles != nil || response.supportMetadata != nil {
             guard canUseSupport else { throw Failure.rejected }
-            try MacOSReviewedRaycastAssets.validateSupport(data)
+            try MacOSReviewedRaycastStorage.validateSupport(response.supportFiles, metadata: response.supportMetadata)
         }
         let diagnostics = response.diagnostics ?? []
         guard diagnostics.count <= 16 else { throw Failure.rejected }
@@ -548,7 +657,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                 try ticket.commitMacOSEffects(commitCapabilities) {
                     if response.cache != nil || response.localStorage != nil || response.supportFiles != nil {
                         guard let storage else { throw Failure.rejected }
-                        try storage.write(cache: response.cache, localStorage: response.localStorage, supportFiles: response.supportFiles, for: ticket)
+                        try storage.write(cache: response.cache, localStorage: response.localStorage, supportFiles: response.supportFiles,
+                                          supportMetadata: response.supportMetadata, for: ticket)
                     }
                     diagnostics.forEach { $0.log() }
                     if let deliver {

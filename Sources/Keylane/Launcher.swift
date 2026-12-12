@@ -123,6 +123,7 @@ struct Launcher: View {
     @State private var focusToken = 0
     @State private var rootQuerySelection: SearchFieldSelectionRequest?
     @State private var submenuPath: [String] = []
+    @State private var submenuCloseCallbacks: [String: () -> Void] = [:]
     @State private var argumentTarget: LauncherAction.ArgumentForm?
     @State private var argumentText = ""
     @State private var argumentPickerOpen = false
@@ -214,6 +215,7 @@ struct Launcher: View {
         let results = rows
         let selectedIndex = selectionIndex(in: results)
         let showsSearchBar = argumentTarget == nil && page?.contentPlacement != .form && page?.contentPlacement != .conversation
+        let typeFilterAvailable = showsSearchBar && showsTypeFilter
         let resize = model.launcherResize
         let compactSurface = resize.isCompactSurface
         let compactMode = model.windowMode == "compact"
@@ -329,7 +331,7 @@ struct Launcher: View {
                     .launcherViewportBottom(resize)
                     .launcherFrameFade(resize)
             }
-            if showsSearchBar && showsTypeFilter {
+            if typeFilterAvailable {
                 typeFilter.frame(maxWidth: .infinity, alignment: .topTrailing)
                     .padding(VisualStyle.launcherEdgeInset)
                     .launcherFrameLayer(resize) { content, geometry in
@@ -425,6 +427,8 @@ struct Launcher: View {
                 }
             }
         }
+        .modifier(LauncherFilterAvailability(available: typeFilterAvailable, open: filterOpen,
+                                             dismiss: closeMenus))
         .onChange(of: rootRow?.commandID, initial: true) { _, id in
             if !preview { lastHighlightedResultID = id }
         }
@@ -926,6 +930,7 @@ struct Launcher: View {
                     .help("使用搜索文字询问 AI")
                     .accessibilityLabel("询问 Quick AI")
                 }
+                if let accessory = page?.headerAccessory?() { accessory }
                 if showsTypeFilter {
                     Color.clear.frame(width: showsFileResults && model.fileSearch.browsingDirectory != nil ? 312 : page?.typeFilterWidth ?? 138, height: 36)
                         .accessibilityHidden(true)
@@ -1354,7 +1359,7 @@ struct Launcher: View {
     }
 
     private func dismissSubmenu() {
-        if !submenuPath.isEmpty { submenuPath.removeLast() }
+        if let id = submenuPath.popLast() { submenuCloseCallbacks.removeValue(forKey: id)?() }
         actionQuery = ""
         actionSelectionID = nil
         focusToken += 1
@@ -1365,12 +1370,15 @@ struct Launcher: View {
         // Resolve the current definition instead of executing its captured handler.
         let candidates = startsAtRoot ? shortcutActions : filteredMenu(applicationMenu: appMenu)
         guard let item = candidates.first(where: { $0.id == requested.id }), item.enabled else { return }
-        if item.submenu != nil {
-            if startsAtRoot { submenuPath = [item.id] }
-            else { submenuPath.append(item.id) }
+        if let submenu = item.submenu {
+            if !startsAtRoot { currentSubmenu(root: rootMenuItems(applicationMenu: false))?.cancelSearch?() }
+            if startsAtRoot { clearSubmenus() }
+            submenuPath.append(item.id)
+            submenuCloseCallbacks[item.id] = submenu.close
             actionQuery = ""
             actionSelectionID = nil
             focusToken += 1
+            submenu.open?()
         } else if item.id == "back", !submenuPath.isEmpty {
             dismissSubmenu()
         } else {
@@ -1390,11 +1398,14 @@ struct Launcher: View {
         } else {
             items = root
         }
-        if !applicationMenu, currentSubmenu(root: root)?.search != nil { return items }
-        return items.filter {
-            actionQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(actionQuery)
-                || $0.value?.localizedCaseInsensitiveContains(actionQuery) == true
+        let submenu = applicationMenu ? nil : currentSubmenu(root: root)
+        if submenu?.filtersLocally == true {
+            let query = SearchRanker.Query(actionQuery)
+            if query.isEmpty { return items }
+            return items.filter { $0.id != "back" && SearchRanker.score(SearchRanker.prepareName($0.title), query: query) != nil }
         }
+        return LauncherActionListPanel.matching(items, query: actionQuery,
+            filtersLocally: submenu?.filtersLocally ?? (submenu?.search == nil))
     }
 
     private func selectedAction(in items: [MenuAction]) -> MenuAction? {
@@ -1426,6 +1437,7 @@ struct Launcher: View {
 
     private func actionListPanel(applicationMenu: Bool, items: [MenuAction]) -> some View {
         let configuration = !applicationMenu && submenuPath.first == CommandActionEditor.configureActionID
+        let submenu = applicationMenu || submenuPath.isEmpty ? nil : currentSubmenu(root: rootMenuItems(applicationMenu: false))
         let title: String
         if applicationMenu, page?.badgeActions != nil {
             title = page?.badgeTitle?() ?? page?.badge?.title ?? ""
@@ -1434,16 +1446,24 @@ struct Launcher: View {
             title = "Keylane " + version
         } else {
             let base = page?.actionContextTitle?() ?? page?.actionTitle ?? selectedEntry?.name ?? "操作"
-            let submenu = submenuPath.isEmpty ? nil : currentSubmenu(root: rootMenuItems(applicationMenu: false))
             title = submenu.map { configuration ? $0.title : base + " › " + $0.title } ?? base
         }
         let focus = focusToken
         let selectedID = selectedAction(in: items)?.id
-        return LauncherActionListPanel(title: title, back: configuration ? dismissSubmenu : nil,
+        return LauncherActionListPanel(title: title, back: configuration ? dismissSubmenu : nil, isLoading: submenu?.isLoading == true,
             items: items, rowLimit: applicationMenu ? nil : page?.actionMenuRowLimit, selectedID: selectedID,
             query: Binding(get: { actionQuery }, set: { query in
                 guard actionQuery != query else { return }
                 actionQuery = query; actionSelectionID = nil
+                if !applicationMenu, !submenuPath.isEmpty,
+                   let submenu = currentSubmenu(root: rootMenuItems(applicationMenu: false)), submenu.filtersLocally == true {
+                    let needle = SearchRanker.Query(query)
+                    if !needle.isEmpty {
+                        actionSelectionID = submenu.items.lazy.filter(\.enabled).compactMap { item in
+                            SearchRanker.score(SearchRanker.prepareName(item.title), query: needle).map { (item.id, $0) }
+                        }.max(by: { $0.1 < $1.1 })?.0
+                    }
+                }
                 if !applicationMenu {
                     currentSubmenu(root: rootMenuItems(applicationMenu: false))?.search?(query)
                 }
@@ -1481,10 +1501,15 @@ struct Launcher: View {
         return true
     }
 
+    private func clearSubmenus() {
+        for id in submenuPath.reversed() { submenuCloseCallbacks.removeValue(forKey: id)?() }
+        submenuPath.removeAll()
+    }
+
     private func closeMenus() {
         inlineEmojiTarget = nil
         menu = nil
-        submenuPath.removeAll()
+        clearSubmenus()
         menuContext = nil
         actionQuery = ""
         actionSelectionID = nil
@@ -1637,17 +1662,24 @@ struct Launcher: View {
     }
 
     private func performRootEntry(_ row: Entry) {
+        let commandID = row.commandID.rawValue
         if row.id == CalculatorLauncherModule.resultID.rawValue, row.detail == CalculatorLauncherModule.colorDetail {
             toggleMenu(application: false)
-        } else if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: row.commandID.rawValue), let label = reviewed.argumentLabel {
+        } else if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: commandID)
+                    ?? model.extensionStore.activeInstallation(commandID: commandID)?.argumentEntry(commandID),
+                  let label = reviewed.argumentLabel {
             argumentText = reviewed.argumentChoices.first?.value ?? ""
             argumentPickerOpen = false
             argumentTarget = .init(title: row.name, singleValueLabel: reviewed.argumentNames.count > 1 ? nil
                                    : label,
                                    allowsEmptyValue: reviewed.argumentIsOptional,
                                    argumentHint: reviewed.argumentNames.count > 1
-                                       ? (reviewed.argumentNames.last == "numberOfUUIDsToGenerate" ? label + " 数量（可选，用空格分隔）" : "后缀 UUID（用空格分隔）") : nil,
+                                       ? reviewed.localArgumentHint ?? (reviewed.argumentNames.last == "numberOfUUIDsToGenerate" ? label + " 数量（可选，用空格分隔）" : "后缀 UUID（用空格分隔）") : nil,
                                    choices: reviewed.argumentChoices) { arguments in
+                guard !reviewed.promptsForLocalText || reviewed.namedArguments(arguments) != nil else {
+                    model.error = "请检查参数数量及内容，每项最多 256 字节。"
+                    return
+                }
                 if model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: arguments) {
                     dismissArgumentEditor()
                     focusToken += 1

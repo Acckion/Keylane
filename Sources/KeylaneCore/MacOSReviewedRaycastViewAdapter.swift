@@ -10,7 +10,7 @@ package enum MacOSReviewedRaycastViewAdapter {
         .init(path: "node_modules/@keylane/reviewed-view/package.json",
               body: Data(#"{"name":"@keylane/reviewed-view","main":"index.cjs"}"#.utf8)),
         .init(path: "node_modules/@keylane/reviewed-view/cache.js", body: Data(MacOSReviewedRaycastCache.source.utf8)),
-        .init(path: "node_modules/@raycast/api/index.js", body: Data([MacOSReviewedRaycastValues.pureSource,
+        .init(path: "node_modules/@raycast/api/index.js", body: Data([MacOSReviewedRaycastValues.source,
                           MacOSReviewedRaycastLocalStorage.source, api].joined(separator: "\n").utf8)),
         .init(path: "node_modules/@raycast/api/package.json",
               body: Data(#"{"name":"@raycast/api","type":"module","main":"index.js"}"#.utf8)),
@@ -29,6 +29,20 @@ package enum MacOSReviewedRaycastViewAdapter {
                   targetPath: "node_modules/react", optionalPeer: false),
         ]),
         node("scheduler", "0.25.0", "xFVuu11jh+xcO7JOAGJNOXld8/TcEHK/4CituBUeUb5hqxJLj9YuemAEuvm9gQ/+pgXYfbQuqAkiYu+u7YEsNA==")
+    ]
+
+    /// Explicitly selected only by trusted callers; no extension can request a profile.
+    package enum RendererProfile { case legacy, react1931 }
+
+    private static let react1931Dependencies: [RaycastStoreDependencyPlan.Node] = [
+        node("react", "19.3.1", "QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw=="),
+        node("react-reconciler", "0.33.0", "KetWRytFv1epdpJc3J4G75I4WrplZE5jOL7Yq0p34+OVOKF4Se7WrdIdVC45XsSSmUTlht2FM/fM1FZb1mfQeA==", edges: [
+            .init(name: "scheduler", requestedVersion: "^0.27.0", kind: .production,
+                  targetPath: "node_modules/scheduler", optionalPeer: false),
+            .init(name: "react", requestedVersion: "^19.2.0", kind: .peer,
+                  targetPath: "node_modules/react", optionalPeer: false),
+        ]),
+        node("scheduler", "0.27.0", "eNv+WrVbKu1f3vbYJT/xtiF5syA5HPIMtf9IgY/nKg0sWqzAUEvqY/xm7OcZc/qafLx/iO9FgOmeSAp4v5ti/Q==")
     ]
 
     package static func files(retainingLicense license: Data) throws -> [RaycastStoreBuildProject.File] {
@@ -67,8 +81,41 @@ package enum MacOSReviewedRaycastViewAdapter {
     }
 
     static func stagingDependencies(for source: RaycastStoreSource, target: RaycastStoreBuildDependencies.Target,
-                                    selection: RaycastStoreBuildDependencies) throws -> (archives: [RaycastStoreDependencyPlan.Node], usesRenderer: Bool) {
-        let runtime = dependencies(for: source, target: target, version: selection.runtimeAPIVersion)
+                                    selection: RaycastStoreBuildDependencies,
+                                    rendererProfile: RendererProfile = .legacy) throws -> (archives: [RaycastStoreDependencyPlan.Node], usesRenderer: Bool) {
+        var legacyRuntime = dependencies(for: source, target: target, version: selection.runtimeAPIVersion)
+        #if KEYLANE_LOCAL_STORE_TEST
+        if !selection.localEntries.isEmpty {
+            if rendererProfile == .react1931 {
+                guard source == MacOSLocalTrialSource.vscode, selection.runtimeAPIVersion == "2.15.1",
+                      selection.localEntries.contains(where: {
+                          $0.mode == .view && MacOSReviewedViewSession.canRun($0.capabilities)
+                      }) else { throw RaycastStoreArtifactSeal.Failure.recipe }
+            }
+            guard target == .macOSArm64,
+                  selection.localEntries.allSatisfy({ $0.slug == source.slug && $0.revision == source.revision })
+            else { throw RaycastStoreArtifactSeal.Failure.recipe }
+            if selection.localEntries.contains(where: { $0.mode == .view }) { legacyRuntime = dependencies }
+        }
+        #endif
+        let runtime: [RaycastStoreDependencyPlan.Node]
+        switch rendererProfile {
+        case .legacy:
+            runtime = legacyRuntime
+        case .react1931:
+            let stagedIdentity = react1931Dependencies.compactMap { node -> RendererReceiptIdentity.Archive? in
+                guard let integrity = node.integrity else { return nil }
+                return .init(name: node.name, version: node.version, integrity: integrity)
+            }
+            guard stagedIdentity == RendererReceiptIdentity.react1931.archives,
+                  !legacyRuntime.isEmpty,
+                  let lockedReact = selection.packages.first(where: { $0.path == "node_modules/react" }),
+                  let pinnedReact = react1931Dependencies.first,
+                  lockedReact.name == pinnedReact.name, lockedReact.version == pinnedReact.version, lockedReact.integrity == pinnedReact.integrity else {
+                throw RaycastStoreDependencyArchive.Failure.integrity
+            }
+            runtime = react1931Dependencies
+        }
         let byPath = Dictionary(uniqueKeysWithValues: runtime.map { ($0.path, $0) })
         var ordinary: [RaycastStoreDependencyPlan.Node] = []
         for node in selection.packages {
@@ -78,7 +125,17 @@ package enum MacOSReviewedRaycastViewAdapter {
                 ordinary.append(node)
             }
         }
-        return (ordinary + runtime, !runtime.isEmpty)
+        let webURL = target == .macOSArm64 && selection.runtimeAPIVersion != nil && MacOSReviewedStoreTool.reviewedSDK(for: source) == nil ? MacOSNodeWebURL.dependencies : []
+        guard ordinary.allSatisfy({ !isReservedNodeAdapterPath($0.path) }) else {
+            throw RaycastStoreDependencyArchive.Failure.integrity
+        }
+        return (ordinary + runtime + webURL, !runtime.isEmpty)
+    }
+
+    static func isReservedNodeAdapterPath(_ path: String) -> Bool {
+        let candidate = path.lowercased()
+        return [MacOSNodeWebURL.root, MacOSNodeProcess.root, MacOSNodeAsyncHooks.root, MacOSNodeQueryString.root, MacOSNodePunycode.root, MacOSNodeAssert.root, MacOSNodeStringDecoder.root, MacOSNodeDiagnostics.root, MacOSNodeEvents.root, MacOSNodeCrypto.root, MacOSNodeZlib.root, MacOSNodeStream.root, "node_modules/@keylane/node-bounded-transform", MacOSNodeBuffer.root, MacOSNodeTimers.root, MacOSNodeHTTPHeaders.root, MacOSNodeModule.root, MacOSNodeConsole.root, "node_modules/@keylane/react-jsx-dev", "node_modules/@keylane/node-path", "node_modules/@keylane/node-util", "node_modules/@keylane/node-os"]
+            .map { $0.lowercased() }.contains { candidate == $0 || candidate.hasPrefix($0 + "/") }
     }
 
     package static func plan(files: [MacOSExtensionBuild.File], entries: [String]) throws -> MacOSExtensionBuild.Plan {
@@ -92,6 +149,10 @@ package enum MacOSReviewedRaycastViewAdapter {
         let views = Set(manifest.commands.filter {
             $0.mode != .noView && MacOSReviewedViewSession.canRun(commandGrants[$0.id] ?? [])
         }.map(\.entry))
+        let timerViews = Set(views.filter { entry in
+            let matching = manifest.commands.filter { $0.entry == entry }
+            return !matching.isEmpty && matching.allSatisfy { $0.mode == .view && (commandGrants[$0.id] ?? []).contains(MacOSNoViewCapabilities.timers) }
+        })
         let generated = try MacOSReviewedIdentifierGeneration.buildFiles(files, entries: entries, source: project.source)
         let projected = try MacOSReviewedUnixTimestamp.buildFiles(generated, entries: entries, source: project.source)
         let clipboard = try MacOSReviewedBatch19.buildFiles(projected, entries: entries, source: project.source)
@@ -99,12 +160,19 @@ package enum MacOSReviewedRaycastViewAdapter {
         let plainText = try MacOSReviewedMarkdownPlainText.buildFiles(transforms, entries: entries, source: project.source)
         let json = try MacOSReviewedJSONFormat.buildFiles(plainText, entries: entries, source: project.source)
         let dice = try MacOSReviewedCustomDice.buildFiles(json, entries: entries, source: project.source)
+        #if KEYLANE_LOCAL_STORE_TEST
+        if project.usesLocalEntries {
+            let staged = MacOSReviewedStoreTool.wrap(dice, entries: toolEntries, source: project.source)
+            return try MacOSExtensionBuild.Plan.localViews(files: staged, entries: entries,
+                                                         views: views, timerViews: timerViews, localSQLiteImports: true)
+        }
+        #endif
         return try plan(files: MacOSReviewedStoreTool.wrap(dice, entries: toolEntries, source: project.source),
-                        entries: entries, wrapped: views, perEntryAdapter: true)
+                        entries: entries, wrapped: views, perEntryAdapter: true, timerViews: timerViews)
     }
 
     package static func plan(files: [MacOSExtensionBuild.File], entries: [String], wrapped: Set<String>,
-                             perEntryAdapter: Bool) throws -> MacOSExtensionBuild.Plan {
+                             perEntryAdapter: Bool, timerViews: Set<String> = []) throws -> MacOSExtensionBuild.Plan {
         var staged: [MacOSExtensionBuild.File] = []
         for file in files {
             guard wrapped.contains(file.path) else { staged.append(file); continue }
@@ -114,16 +182,16 @@ package enum MacOSReviewedRaycastViewAdapter {
             staged.append(.init(path: file.path, body: wrapper(command: original)))
             staged.append(.init(path: sibling, body: file.body))
         }
-        return try .init(files: staged, entries: entries, viewEntries: perEntryAdapter && !wrapped.isEmpty ? Array(wrapped) : nil)
+        return try .init(files: staged, entries: entries, viewEntries: perEntryAdapter && !wrapped.isEmpty ? Array(wrapped) : nil, timerViewEntries: timerViews.isEmpty ? nil : Array(timerViews))
     }
 
     private static let api = #"""
     import runtime from "@keylane/reviewed-view";
     export { Cache, __keylaneReadCacheIndex } from "@keylane/reviewed-view/cache.js";
-    export const { AI, __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
+    export const { AI, __keylaneReadSelectedFile, __keylaneHasQueriedDatabase, __keylaneIsSelectedDirectory, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
       ActionPanelSubmenu, PushAction, confirmAlert, Toast, ToastStyle, showToast, render,
       showHUD, closeMainWindow, clearSearchBar, popToRoot,
-      useNavigation, useActionPanel, useId } = runtime;
+      Navigation, useNavigation, useActionPanel, useId } = runtime;
     export const { FormCheckbox, FormDatePicker, FormDropdown, FormDropdownItem, FormDropdownSection,
       FormSeparator, FormTagPicker, FormTagPickerItem, FormTextArea, FormTextField } = runtime;
     export const CopyToClipboardAction = Action.CopyToClipboard, PasteAction = Action.Paste,
@@ -132,12 +200,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     """#
 
     package static func wrapper(command module: String) -> Data {
-        Data("""
-        import * as command from "./\(module)";
-        import runtime from "@keylane/reviewed-view";
-        export default () => runtime.start(command.default);
-        export const onEvent = runtime.onEvent;
-        """.utf8)
+        MacOSExtensionBuild.viewWrapper(command: module)
     }
 
     // Only reviewed utility exports are included in the view bundle.
@@ -154,7 +217,16 @@ package enum MacOSReviewedRaycastViewAdapter {
     private static let source = #"""
     // App-owned Raycast view projection. No filesystem, network, or native-effect bridge.
     const grants = new Set(globalThis.__keylaneViewCapabilities ?? []);
+    const virtualSQLiteEnabled = globalThis.__keylaneVirtualSQLite === true;
+    const timersEnabled = globalThis.__keylaneViewTimers === true;
+    delete globalThis.__keylaneViewTimers;
     delete globalThis.__keylaneViewCapabilities;
+    const directoryAliases = new Set(globalThis.__keylaneDirectoryAliases ?? []);
+    delete globalThis.__keylaneDirectoryAliases;
+    function __keylaneIsSelectedDirectory(name) { return directoryAliases.has(name); }
+    const initialDatabaseAlias = virtualSQLiteEnabled ? globalThis.__keylaneDatabaseAlias : undefined;
+    delete globalThis.__keylaneDatabaseAlias;
+    delete globalThis.__keylaneVirtualSQLite;
     const scheduled = new Map();
     let timer = 0;
     const schedule = callback => {
@@ -249,13 +321,39 @@ package enum MacOSReviewedRaycastViewAdapter {
     });
     delete globalThis.setTimeout;
     delete globalThis.clearTimeout;
+    const guestTimers = new Map();
+    let nextGuestTimer = 0;
+    let timerOps = [];
+    if (timersEnabled) {
+      const guestSchedule = (callback, delay, repeat, args) => {
+        if (typeof callback !== "function") return 0;
+        const delayMS = Number(delay);
+        if (!Number.isFinite(delayMS) || guestTimers.size >= 32 || timerOps.length >= 64 || nextGuestTimer >= 65535) throw new Error("Invalid view timer");
+        const id = ++nextGuestTimer, ms = Math.max(10, Math.trunc(delayMS));
+        if (ms > 60000) throw new Error("Invalid view timer delay");
+        guestTimers.set(id, {callback, args, repeat, ms}); timerOps.push({id, delay: ms}); return id;
+      };
+      const guestCancel = value => {
+        const id = Number(value);
+        if (!guestTimers.has(id)) return;
+        if (timerOps.length >= 64) throw new Error("Timer queue full");
+        guestTimers.delete(id);
+        timerOps.push({id, cancel:true});
+      };
+      globalThis.setTimeout = (callback, delay = 0, ...args) => guestSchedule(callback, delay, false, args);
+      globalThis.setInterval = (callback, delay = 0, ...args) => guestSchedule(callback, delay, true, args);
+      globalThis.setImmediate = (callback, ...args) => guestSchedule(callback, 0, false, args);
+      globalThis.clearTimeout = globalThis.clearInterval = globalThis.clearImmediate = guestCancel;
+      Object.defineProperty(globalThis, "__keylaneViewTimerReady", {value:true, writable:false, configurable:false});
+    }
     const h = React.createElement;
-    const Page = React.createContext(undefined);
+    const { Page, isPending } = require("../react-jsx-dev/async.cjs");
     const tree = create("root", {});
     const root = renderer.createContainer(tree, 1, null, false, null, "keylane-view", report, report, report, noop);
     const stack = [];
     const panels = new Map();
-    let alert, toast, handlers = new Map(), fallback, userActionPage;
+    let alert, toast, copyActionReceipt, handlers = new Map(), fallback, userActionPage;
+    let entryStarted = false;
     const update = () => {
       renderer.updateContainerSync(stack.map(({ node, id }, index) =>
         h(Page.Provider, { key: id, value: id },
@@ -280,6 +378,9 @@ package enum MacOSReviewedRaycastViewAdapter {
       },
     });
 
+    const useNavigation = () => navigation;
+    const Navigation = Object.freeze({ useNavigation });
+
     function observe(result) {
       if (result && typeof result.then === "function") Promise.resolve(result).catch(report);
     }
@@ -293,13 +394,21 @@ package enum MacOSReviewedRaycastViewAdapter {
     Action.Style = Object.freeze({ Regular: "regular", Destructive: "destructive" });
     Action.Push = ({ target, onPush, onPop, ...props }) =>
       h(Action, { ...props, onAction: () => { navigation.push(target, onPop); onPush?.(); } });
-    Action.CopyToClipboard = ({ content, title = "Copy to Clipboard", onCopy, ...props }) =>
-      h(Action, { ...props, title, onAction: () => {
+    const copyHandlers = new WeakSet();
+    Action.CopyToClipboard = ({ content, title = "Copy to Clipboard", onCopy, ...props }) => {
+      const onAction = () => {
         const concealed = props.concealed ?? props.transient;
-        const copied = Clipboard.copy(content, concealed == null ? undefined : { concealed });
-        return copied.then(() => onCopy?.(content), () =>
+        const copied = desktopRead("operation", "clipboard.write",
+          JSON.stringify({ kind: "copy", ...clipboardContent(content, { concealed }), copyAction: true }), true);
+        return copied.then(async ({ receipt }) => {
+          try { await onCopy?.(content); }
+          finally { if (typeof receipt === "string") copyActionReceipt = receipt; }
+        }, () =>
           showToast({ style: Toast.Style.Failure, title: "Could Not Copy to Clipboard" }));
-      } });
+      };
+      copyHandlers.add(onAction);
+      return h(Action, { ...props, title, icon: props.icon ?? "copy-clipboard-16", onAction });
+    };
     function desktop(kind, fields = {}) {
       const capability = {
         copy: "clipboard.write", paste: "clipboard.paste", clear: "clipboard.clear", browser: "desktop.web.open",
@@ -403,17 +512,36 @@ package enum MacOSReviewedRaycastViewAdapter {
     }
     const nativeAction = (title, perform) => ({ title: label = title, ...props }) =>
       h(Action, { ...props, title: label, onAction: () => perform(props) });
-    Action.Paste = nativeAction("Paste", async props => { await Clipboard.paste(props.content); await props.onPaste?.(props.content); });
-    Action.Open = nativeAction("Open", async props => { await open(props.target, props.application); await props.onOpen?.(props.target); });
+    Action.Paste = ({ content, onPaste, title, icon, ...props }) => {
+      const onAction = async () => {
+        try { await Clipboard.paste(content); }
+        catch {
+          if (grants.has("feedback.toast"))
+            await showToast({ style: Toast.Style.Failure, title: "Could Not Paste in Active App" });
+          return;
+        }
+        await onPaste?.(content);
+      };
+      return h(Action, { ...props, title: title ?? "Paste in Active App", icon: icon ?? "copy-clipboard-16", onAction });
+    };
+    Action.Open = nativeAction("Open", async props => {
+      await open(props.target, props.application);
+      if (grants.has("navigation.close")) await closeMainWindow();
+      await props.onOpen?.(props.target);
+    });
     Action.OpenInBrowser = nativeAction("Open in Browser", async props => {
-      await desktopOperation("browser", "desktop.web.open", { target: props.url }); await props.onOpen?.(props.url);
+      await desktopOperation("browser", "desktop.web.open", { target: props.url });
+      if (grants.has("navigation.close")) await closeMainWindow();
+      await props.onOpen?.(props.url);
     });
     Action.OpenWith = nativeAction("Open With", async props => {
       const path = props.path ?? props.target;
       await desktopOperation("openWith", "files.selection.open", { target: path }); await props.onOpen?.(path);
     });
     Action.ShowInFinder = nativeAction("Show in Finder", async props => {
-      await desktopOperation("reveal", "files.selection.open", { target: props.path }); await props.onShow?.(props.path);
+      await showInFinder(props.path);
+      if (grants.has("navigation.close")) await closeMainWindow();
+      await props.onShow?.(props.path);
     });
     Action.ToggleQuickLook = ({ title = "Quick Look", ...props }) => h("toggle-preview", { ...props, title });
     Action.Trash = nativeAction("Move to Trash", async props => {
@@ -448,11 +576,11 @@ package enum MacOSReviewedRaycastViewAdapter {
     });
     Action.InstallMCPServer = props => grants.has("launcher.mcp.draft") && remoteMCPDeclaration(props.server)
       ? installMCPServer(props) : null;
-    Action.SubmitForm = ({ onSubmit, title = "Submit", ...props }) => h("submit-form", { ...props, title, onSubmit });
+    Action.SubmitForm = ({ onSubmit, title, ...props }) => h("submit-form", { ...props, title: title ?? "Submit Form", onSubmit });
     Action.PickDate = props => h(ActionDate, props);
     const ActionPanel = ({ children, ...props }) => h("panel", props, children);
     ActionPanel.Item = Action;
-    ActionPanel.Section = ({ children }) => h("section", {}, children);
+    ActionPanel.Section = ({ children, ...props }) => h("section", props, children);
     ActionPanel.Submenu = ({ children, ...props }) => h("submenu", props, children);
     \#(MacOSReviewedRaycastListAdapter.source)
     \#(MacOSReviewedRaycastFormAdapter.source)
@@ -465,6 +593,9 @@ package enum MacOSReviewedRaycastViewAdapter {
       launchContext: context, fallbackText: host.fallbackText });
     const environment = Object.freeze({ ...host.identity, commandName: host.identity?.entryPointName,
       entryPointMode: host.mode ?? "view", commandMode: host.mode ?? "view", entryPointType: "command",
+      theme: host.identity?.appearance, raycastVersion: host.identity?.raycastVersion ?? "0.0.0",
+      assetsPath: typeof globalThis.keylane.readAsset === "function" ? "/assets" : undefined,
+      supportPath: typeof globalThis.keylane.readSupport === "function" ? "/support" : undefined,
       launchType: launchProps.launchType, launchContext: context, isDevelopment: false,
       canAccess(api) {
         if (api === AI) return grants.has("ai.ask");
@@ -481,7 +612,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     async function openExtensionPreferences() { effect("preferences.open", "openPreferences", "extension"); }
     async function openCommandPreferences() { effect("preferences.open", "openPreferences", "command"); }
     const { launchCommand, updateCommandMetadata } = reviewedLifecycle((kind, value) =>
-      effect(kind === "launchCommand" ? "command.launch" : "command.metadata", kind, value));
+      effect(kind === "launchCommand" ? "command.launch" : "command.metadata", kind, value), host.identity);
     Action.PickDate.Type = DateType;
     Action.PickDate.isFullDay = isFullDay;
     function confirmAlert(options) {
@@ -493,7 +624,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       constructor(options) {
         Object.assign(this, { style: Toast.Style.Success }, options);
       }
-      async show() { toast = this; }
+      async show() { toast = this; return this; }
       async hide() { if (toast === this) toast = undefined; }
     }
     const PopToRootType = Object.freeze({ Default: "default", Immediate: "immediate", Suspended: "suspended" });
@@ -527,16 +658,17 @@ package enum MacOSReviewedRaycastViewAdapter {
       effect("navigation.clearSearch", "clearSearch", bool(forceScrollToTop));
     }
     async function popToRoot(options) {
-      const { clearSearchBar = false } = fields(options, ["clearSearchBar"]);
+      const { clearSearchBar = true } = fields(options, ["clearSearchBar"]);
       effect("navigation.popToRoot", "popToRoot", bool(clearSearchBar));
     }
+    let nextHUDID = 1;
     async function showHUD(title, options) {
       const { clearRootSearch, popToRootType } = closeOptions(options);
       if (typeof title !== "string" || !title || !grants.has("feedback.toast")) throw new Error("Unavailable HUD");
       if (clearRootSearch === "true" || popToRootType !== "default") {
         await closeMainWindow({ clearRootSearch: clearRootSearch === "true", popToRootType });
       }
-      effect("feedback.toast", "toast", JSON.stringify({ operation: "show", id: 1, title, style: "SUCCESS" }));
+      effect("feedback.toast", "toast", JSON.stringify({ operation: "hud", id: nextHUDID++, title, style: "SUCCESS" }));
     }
     async function showToast(options, legacyTitle, legacyMessage) {
       const result = new Toast(typeof options === "string"
@@ -560,21 +692,30 @@ package enum MacOSReviewedRaycastViewAdapter {
       if (typeof fn === "function") handlers.set(id, fn);
     }
 
-    function actions(parent, prefix, depth = 0, group = 0, registry = { next: 0 }, quickLookPath) {
+    function actions(parent, prefix, depth = 0, group = 0, registry = { next: 0 }, quickLookPath, sectionTitle) {
       if (depth > 3) throw new Error("Action nesting limit");
       if (parent.children.length > 32) throw new Error("Action limit");
       return parent.children.flatMap((item, index) => {
         if (item.hidden) return [];
         const id = prefix + "-" + index;
-        if (item.type === "section") return actions(item, id, depth + 1, ++registry.next, registry, quickLookPath);
+        if (item.type === "section") return actions(item, id, depth + 1, ++registry.next, registry, quickLookPath, item.props.title);
         const { title, style, shortcut, onAction, onSearchTextChange } = item.props;
-        const data = { id, title, style: style ?? "regular", shortcut: shortcut?.macOS ?? shortcut, group };
+        const data = { id, title, copyAction: copyHandlers.has(onAction) || undefined, style: style ?? "regular", shortcut: shortcut?.macOS ?? shortcut, group, sectionTitle, icon: artwork(item.props.icon) };
         if (item.type === "submenu") {
-          if (onSearchTextChange) bind("search:" + id, query => onSearchTextChange(query));
-          return [{ ...data, children: actions(item, id, depth + 1, 0, { next: 0 }, quickLookPath), searchable: !!onSearchTextChange }];
+          const searchable = typeof onSearchTextChange === "function";
+          if (searchable) bind("search:" + id, onSearchTextChange);
+          const opensSubmenu = typeof item.props.onOpen === "function";
+          if (opensSubmenu) bind("submenuOpen:" + id, item.props.onOpen);
+          return [{ ...data, children: actions(item, id, depth + 1, 0, { next: 0 }, quickLookPath), searchable,
+            filtering: item.props.filtering == null ? !searchable : item.props.filtering !== false,
+            throttle: item.props.throttle === true,
+            opensSubmenu: opensSubmenu || undefined, isLoading: item.props.isLoading === true || undefined }];
         }
         if (item.type === "submit-form") {
-          if (!activeFields) throw new Error("SubmitForm needs a Form");
+          if (!activeFields) {
+            bind(id, () => item.props.onSubmit?.({}));
+            return [data];
+          }
           bind("submit:" + id, value => submitForm(item.props.onSubmit, value));
           return [{ ...data, submitsForm: true }];
         }
@@ -598,6 +739,13 @@ package enum MacOSReviewedRaycastViewAdapter {
     const requestedData = new Map();
     const dataRequests = [];
     let dataSequence = 0;
+    // Session-local observations only. This grants neither file access nor
+    // permission to repeat a query. The broker checks each request separately.
+    const queriedDatabases = new Set();
+    if (typeof initialDatabaseAlias === "string") queriedDatabases.add(initialDatabaseAlias);
+    function __keylaneHasQueriedDatabase(name) {
+      return queriedDatabases.has(name);
+    }
     function requestData(request, signals, desktop, streamKind) {
       const kind = streamKind ?? (desktop?.interactive ? "interaction" : desktop ? "desktop" : "fetch");
       const capability = desktop?.capability ?? (kind === "streamRead" || ["GET", "HEAD", "OPTIONS"].includes(request.method) ? "data.http.read" : "data.http.write");
@@ -612,7 +760,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       return new Promise((resolve, reject) => {
         const id = ++dataSequence;
         const clear = () => active.forEach(signal => signal.removeEventListener("abort", abort));
-        const abort = () => retire(active.find(signal => signal.aborted)?.reason);
+        const abort = () => { const signal = active.find(item => item.aborted); if (signal) retire(signal.reason); };
         function retire(reason) {
           if (!requestedData.delete(id)) return;
           clear();
@@ -621,10 +769,28 @@ package enum MacOSReviewedRaycastViewAdapter {
           else dataRequests.push({ kind: "cancel", id });
           reject(reason ?? Object.assign(new Error("Operation aborted"), { name: "AbortError" }));
         }
-        for (const signal of active) signal.addEventListener("abort", abort, { once: true });
-        requestedData.set(id, { resolve, reject, clear, kind, retire, page: desktop ? stack.at(-1)?.id : undefined });
+        for (const signal of active) signal.addEventListener("abort", abort);
+        const database = kind === "sqlite" && virtualSQLiteEnabled && typeof request.url === "string" &&
+          !request.url.startsWith("/selection/") ? request.url : undefined;
+        requestedData.set(id, { resolve, reject, clear, kind, retire, database, page: desktop ? stack.at(-1)?.id : undefined });
         dataRequests.push({ kind, id, ...request });
       });
+    }
+    """# + MacOSReviewedRaycastDataAPI.httpPrimitives + #"""
+    """# + MacOSReviewedFetchInstaller.source + #"""
+    if ((host.mode === "view" || host.mode === "menu-bar") && typeof globalThis.fetch === "undefined") installReviewedFetch();
+    function decodeFetchBytes(input) {
+      if (typeof input !== "string" || input.length > 4 * 1024 * 1024 || input.length % 4 !== 0 ||
+          !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(input)) throw new TypeError("Invalid response body");
+      const n = input.length / 4 * 3 - (input.endsWith("==") ? 2 : input.endsWith("=") ? 1 : 0);
+      if (n > 1024 * 1024) throw new RangeError("HTTP response body limit exceeded");
+      const out = new Uint8Array(n);
+      for (let i = 0, j = 0; i < input.length; i += 4) {
+        const x = (httpBase64Alphabet.indexOf(input[i]) << 18) | (httpBase64Alphabet.indexOf(input[i+1]) << 12) |
+          (Math.max(0,httpBase64Alphabet.indexOf(input[i+2])) << 6) | Math.max(0,httpBase64Alphabet.indexOf(input[i+3]));
+        if (j < n) out[j++] = x >> 16; if (j < n) out[j++] = x >> 8; if (j < n) out[j++] = x;
+      }
+      return out;
     }
     function retireAIRequests(page) {
       for (const pending of requestedData.values()) {
@@ -641,7 +807,12 @@ package enum MacOSReviewedRaycastViewAdapter {
       if (!pending) return; // An abort may have won the race.
       requestedData.delete(value.id);
       pending.clear();
-      if (pending.page != null && pending.page !== stack.at(-1)?.id) pending.reject(new Error("Desktop request page retired"));
+      const retired = pending.page != null && pending.page !== stack.at(-1)?.id;
+      if (pending.database !== undefined) {
+        if (!retired && !value.error && value.url === "sqlite") queriedDatabases.add(pending.database);
+        else queriedDatabases.delete(pending.database);
+      }
+      if (retired) pending.reject(new Error("Desktop request page retired"));
       else if (value.error) pending.reject(new Error("Reviewed data request failed: " + value.error));
       else pending.resolve(value);
     }
@@ -653,7 +824,8 @@ package enum MacOSReviewedRaycastViewAdapter {
       const current = tree.children.find(page => page.props.active);
       const page = current?.children[0];
       const isMenu = host.mode === "menu-bar";
-      if ((!page && !fallback && stack.length && !isMenu) || (page &&
+      const waiting = fallback || isPending(current?.props.id);
+      if ((!page && !waiting && stack.length && !isMenu) || (page &&
           (!(isMenu ? ["menu"] : ["detail", "list", "grid", "form"]).includes(page.type) || current.children.length > (isMenu ? 1 : 2))))
         throw new Error("Expected one reviewed page");
       handlers = new Map();
@@ -668,13 +840,18 @@ package enum MacOSReviewedRaycastViewAdapter {
       if (panel && panel.type !== "panel") throw new Error("Invalid ActionPanel");
       const toastAction = (id, action) => {
         if (!action) return undefined;
-        bind(id, action.onAction);
-        return { id, title: action.title, style: action.style === "destructive" ? "destructive" : "regular" };
+        const owner = toast;
+        const { onAction, shortcut } = action;
+        if (typeof onAction !== "function") throw new TypeError("Missing toast action handler");
+        bind(id, () => toast === owner ? onAction(owner) : undefined);
+        return { id, title: action.title, shortcut: shortcut?.macOS ?? shortcut,
+          style: action.style === "destructive" ? "destructive" : "regular" };
       };
       return {
         markdown: doc?.markdown ?? "", metadata: doc?.metadata, menu, list: projected?.list, form: form?.form, pageID: current?.props.id,
         navigationTitle: page?.props.navigationTitle,
-        isLoading: page?.props.isLoading ?? (!page && !!fallback),
+        isLoading: (isMenu && [...requestedData.values()].some(pending => pending.kind === "fetch")) ||
+          (page?.props.isLoading ?? (!page && !!waiting)),
         depth: Math.max(0, stack.length - 1),
         actions: panel ? actions(panel, "a", 0, 0, { next: 0 }, projected?.quickLookPath) : [],
         confirmation: alert && { title: alert.options.title, message: alert.options.message,
@@ -699,29 +876,42 @@ package enum MacOSReviewedRaycastViewAdapter {
           for (const [id, run] of callbacks) if (scheduled.delete(id)) run();
         }
         const value = snapshot();
-        if (!afterProjection.length) return { ...value,
-          effects: effects.length ? effects.splice(0) : undefined,
-          dataRequests: dataRequests.length ? dataRequests.splice(0) : undefined };
+        // Nested async callbacks can settle after the first eight microtask
+        // turns (for example Promise.all of two broker replies). Drain the
+        // existing bounded budget before publishing; never wait for I/O here.
+        if (!afterProjection.length) {
+          if (pass < 3) continue;
+          const receipt = copyActionReceipt;
+          copyActionReceipt = undefined;
+          return { ...value, copyActionReceipt: receipt,
+            effects: effects.length ? effects.splice(0) : undefined,
+            dataRequests: dataRequests.length ? dataRequests.splice(0) : undefined,
+            timerOps: timerOps.length ? timerOps.splice(0) : undefined };
+        }
         renderer.flushSyncFromReconciler(() => afterProjection.forEach(run => observe(run())));
       }
       throw new Error("Unstable list selection");
     }
     function start(Command) {
-      if (stack.length) return settle();
+      if (entryStarted || stack.length) return settle();
       if (typeof Command !== "function") throw new Error("Missing view default export");
-      // A regular component must run inside React to support hooks. An explicit
-      // render() entry can be a plain async command.
-      if (Command.constructor?.name === "AsyncFunction") {
-        fallback = true;
-        observe(Command(launchProps));
-      } else {
-        render(h(Command, launchProps));
-      }
+      entryStarted = true;
+      // Root commands and JSX children share the same hook-preserving bridge.
+      // An explicit render replaces the root and retires its outstanding result.
+      fallback = Command.constructor?.name === "AsyncFunction";
+      render(h(Command, launchProps));
       return settle();
     }
     function onEvent(event) {
       renderer.flushSyncFromReconciler(() => {
-        if (event.kind === "data") receiveData(event.data);
+        if (event.kind === "timer") {
+          if (!timersEnabled || !guestTimers.has(Number(event.actionID))) throw new Error("Invalid timer event");
+          const id = Number(event.actionID), item = guestTimers.get(id);
+          if (!item.repeat) guestTimers.delete(id);
+          try { observe(item.callback(...item.args)); }
+          finally { if (item.repeat && guestTimers.has(id)) { if (timerOps.length >= 64) throw new Error("Timer queue full"); timerOps.push({id, delay:item.ms}); } }
+        }
+        else if (event.kind === "data") receiveData(event.data);
         else if (event.kind === "back") navigation.pop();
         else if (event.kind === "confirm" || event.kind === "dismiss") {
           if (!alert) throw new Error("No pending confirmation");
@@ -744,6 +934,8 @@ package enum MacOSReviewedRaycastViewAdapter {
           observe(handlers.get("tag:" + event.actionID)?.());
         } else if (event.kind === "search") {
           observe(handlers.get("search:" + event.actionID)?.(event.query));
+        } else if (event.kind === "submenuOpen") {
+          observe(handlers.get("submenuOpen:" + event.actionID)?.());
         } else if (event.kind === "action" || event.kind === "toastAction") {
           if (event.kind === "action") userActionPage = stack.at(-1)?.id;
           try { observe(handlers.get(event.actionID)?.()); }
@@ -752,14 +944,14 @@ package enum MacOSReviewedRaycastViewAdapter {
       });
       return settle();
     }
-    module.exports = { AI, __keylaneReadSelectedFile, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
+    module.exports = { AI, __keylaneReadSelectedFile, __keylaneHasQueriedDatabase, __keylaneIsSelectedDirectory, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, SubmitFormAction: Action.SubmitForm,
       FormCheckbox: Form.Checkbox, FormDatePicker: Form.DatePicker, FormDropdown: Form.Dropdown,
       FormDropdownItem: Form.Dropdown.Item, FormDropdownSection: Form.Dropdown.Section,
       FormSeparator: Form.Separator, FormTagPicker: Form.TagPicker, FormTagPickerItem: Form.TagPicker.Item,
       FormTextArea: Form.TextArea, FormTextField: Form.TextField, ListItem: List.Item, ListSection: List.Section, ActionPanelItem: Action, ActionPanelSection: ActionPanel.Section,
       ActionPanelSubmenu: ActionPanel.Submenu, PushAction: Action.Push, confirmAlert, Toast, ToastStyle: Toast.Style, showToast, render,
       PopToRootType, showHUD, closeMainWindow, clearSearchBar, popToRoot,
-      useNavigation: () => navigation, useActionPanel, useId: React.useId, requestData, closeDataStream,
+      Navigation, useNavigation, useActionPanel, useId: React.useId, requestData, closeDataStream, virtualSQLiteEnabled,
       useAIPage: () => React.useContext(Page), isAIAvailable: () => grants.has("ai.ask"),
       isAIAction: page => page !== undefined && page === userActionPage && page === stack.at(-1)?.id,
       start, onEvent };

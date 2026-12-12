@@ -47,6 +47,9 @@ extension MacOSReviewedViewSession {
                 guard let date = formatter.date(from: value), formatter.string(from: date) == value else { return nil }
                 return date
             }
+            // Foundation may normalize impossible dates or ignore a trailing suffix.
+            guard value.wholeMatch(of: #/[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])/#) != nil,
+                  DateField(type: "date", min: nil, max: nil).parse(String(value.prefix(10))) != nil else { return nil }
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             if let date = formatter.date(from: value) { return date }
@@ -55,7 +58,7 @@ extension MacOSReviewedViewSession {
         }
         package func string(_ date: Date) -> String {
             let formatter = ISO8601DateFormatter()
-            if dayOnly { formatter.formatOptions = [.withFullDate] }
+            formatter.formatOptions = dayOnly ? [.withFullDate] : [.withInternetDateTime, .withFractionalSeconds]
             return formatter.string(from: date)
         }
         var valid: Bool {
@@ -86,6 +89,7 @@ extension MacOSReviewedViewSession {
             package let id: String
             package let kind: Kind
             package let title: String?
+            package let checkboxGroupTitle: String?
             package let placeholder: String?
             package let info: String?
             package let error: String?
@@ -139,6 +143,7 @@ extension MacOSReviewedViewSession {
             var valid: Bool {
                 let choices = options ?? []
                 return !id.isEmpty && id.utf8.count <= 96 && (title?.utf8.count ?? 0) <= 256
+                    && (checkboxGroupTitle.map { kind == .checkbox && $0.utf8.count <= 256 } ?? true)
                     && (placeholder?.utf8.count ?? 0) <= 256 && (info?.utf8.count ?? 0) <= 4096
                     && (error?.utf8.count ?? 0) <= 1024 && (link?.utf8.count ?? 0) <= 2048
                     && (linkText?.utf8.count ?? 0) <= 256 && (![.password, .file].contains(kind) || value == nil)
@@ -153,9 +158,15 @@ extension MacOSReviewedViewSession {
                     }
             }
         }
+        package struct LinkAccessory: Decodable, Equatable, Sendable {
+            package let target: String
+            package let text: String?
+            var valid: Bool { target.utf8.count <= 2048 && (text?.utf8.count ?? 0) <= 256 }
+        }
         package let fields: [Field]
+        package let linkAccessory: LinkAccessory?
         var valid: Bool {
-            fields.count <= 48 && Set(fields.map(\.id)).count == fields.count && fields.allSatisfy(\.valid)
+            (linkAccessory?.valid ?? true) && fields.count <= 48 && Set(fields.map(\.id)).count == fields.count && fields.allSatisfy(\.valid)
         }
         func accepts(_ values: [String: FieldValue]) -> Bool {
             let input = fields.filter(\.input)

@@ -50,8 +50,8 @@ struct MacOSReviewedRaycastCache: Sendable {
             parts.dropFirst().allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && $0 != "cache" }
     }
 
-    func remove(installationID: UUID) {
-        _ = Darwin.unlink(file(installationID: installationID.uuidString).path)
+    func remove(installationID: UUID) throws {
+        try MacOSReviewedRaycastStorage.unlinkIfPresent(file(installationID: installationID.uuidString))
     }
 
     private func file(installationID: String) -> URL {
@@ -136,7 +136,9 @@ extension MacOSReviewedRaycastCache {
 
     function notify(cache, namespace, key, data) {
       const subscribers = cache.subscribers.get(namespace);
-      if (subscribers) for (const callback of [...subscribers]) callback(key, data);
+      if (subscribers) for (const callback of [...subscribers]) {
+        try { callback(key, data); } catch { /* A subscriber cannot interrupt a committed write. */ }
+      }
     }
 
 
@@ -162,6 +164,9 @@ extension MacOSReviewedRaycastCache {
         this.#parent = cacheParent(directory ?? defaultCacheParent);
         this.#subscriptionKey = JSON.stringify([this.#parent, this.#namespace]);
         this.#capacity = capacity;
+        for (const method of ["has", "get", "set", "remove", "clear", "subscribe"]) {
+          this[method] = this[method].bind(this);
+        }
       }
 
       get storageDirectory() {
@@ -256,7 +261,11 @@ extension MacOSReviewedRaycastCache {
         }
         const subscription = (...args) => callback(...args);
         subscribers.add(subscription);
-        return () => { subscribers.delete(subscription); };
+        return () => {
+          if (subscribers.delete(subscription) && subscribers.size === 0) {
+            cache.subscribers.delete(namespace);
+          }
+        };
       }
     }
     """#

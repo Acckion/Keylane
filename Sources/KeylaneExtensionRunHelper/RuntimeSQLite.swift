@@ -8,7 +8,7 @@ enum RuntimeSQLite {
     private enum Failure: Error { case database, statement, limit }
     private static let functions: Set<String> = [
         "abs", "avg", "coalesce", "count", "date", "datetime", "glob", "ifnull", "instr",
-        "julianday", "length", "like", "lower", "ltrim", "max", "min", "nullif", "printf",
+        "json_extract", "julianday", "length", "like", "lower", "ltrim", "max", "min", "nullif", "printf",
         "replace", "round", "rtrim", "strftime", "substr", "substring", "sum", "time",
         "total", "trim", "typeof", "unicode", "unixepoch", "upper"
     ]
