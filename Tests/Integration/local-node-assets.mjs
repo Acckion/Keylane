@@ -55,7 +55,23 @@ export async function check() {
     stream.end(bytes.subarray(12));
   });
   expect(streamed.toString() === 'alpha', 'stream member');
+  const array = Array.from(bytes);
+  const wrap = data => ({ type: 'Buffer', data });
+  expect(gunzipSync(array).toString() === 'alpha', 'array member');
+  await rejects(() => gunzipSync(wrap(new Array(262145))), 'ERR_BUFFER_TOO_LARGE');
+  const events = [];
+  await new Promise((resolve, reject) => {
+    const stream = createGunzip();
+    stream.on('error', reject);
+    for (const event of ['finish', 'data', 'end']) stream.on(event, () => events.push(event));
+    stream.on('close', resolve);
+    stream.write(wrap(array.slice(0, 9)), () => events.push('write'));
+    stream.end(array.slice(9), error => events.push(error === null ? 'done' : 'bad'));
+  });
+  expect(events.join(',') === 'write,finish,done,data,end', 'gunzip event order');
   bytes[bytes.length - 6] ^= 1;
+  const failure = await new Promise(resolve => gunzip(wrap(Array.from(bytes)), resolve));
+  expect(failure?.code === 'Z_DATA_ERROR', 'callback rejects damaged member');
   await rejects(() => gunzipSync(bytes), 'Z_DATA_ERROR');
 
   expect(timingSafeEqual([1, 2], Uint8Array.of(3, 1, 2).subarray(1)), 'byte window');

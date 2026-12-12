@@ -25,7 +25,20 @@ function validateOptions(options) {
   if (typeof options !== 'object' || Array.isArray(options)) throw new TypeError('Invalid zlib options');
   if (Object.keys(options).length !== 0) throw failure('ERR_ZLIB_OPTIONS_UNSUPPORTED', 'zlib options are not supported');
 }
-function inputBytes(value) {
+function inputBytes(value, method) {
+  if (firstOnly && method === 'gunzip' && value && typeof value === 'object' &&
+      !(value instanceof ArrayBuffer) && !ArrayBuffer.isView(value)) {
+    const array = Array.isArray(value) ? value : value.type === 'Buffer' ? value.data : undefined;
+    if (Array.isArray(array)) {
+      // Snapshot indexed bytes without letting a custom iterator bypass the size check.
+      const length = array.length;
+      if (!Number.isSafeInteger(length) || length < 0 || length > inputLimit)
+        throw failure('ERR_BUFFER_TOO_LARGE', 'zlib input exceeds limit');
+      const result = new Uint8Array(length);
+      for (let index = 0; index < length; index++) result[index] = array[index];
+      return result;
+    }
+  }
   let bytes;
   if (typeof value === 'string') {
     if (value.length > inputLimit) throw failure('ERR_BUFFER_TOO_LARGE', 'zlib input exceeds limit');
@@ -75,12 +88,19 @@ function perform(method, bytes) {
     throw failure('ERR_ZLIB_INVALID_RESPONSE', 'Invalid gzip member size');
   return Buffer.from(output.subarray(0, end));
 }
-function synchronous(method) { return (input, options) => { validateOptions(options); return perform(method, inputBytes(input)); }; }
+function synchronous(method) { return (input, options) => { validateOptions(options); return perform(method, inputBytes(input, method)); }; }
 function asynchronous(method) { return (input, options, callback) => {
   if (typeof options === 'function') { callback = options; options = undefined; }
   if (typeof callback !== 'function') throw new TypeError('zlib callback must be a function');
   validateOptions(options);
-  const bytes = new Uint8Array(inputBytes(input));
+  if (firstOnly && method === 'gunzip') {
+    // Resolve the codec now, but deliver either result on the next microtask.
+    let value, error;
+    try { value = perform(method, inputBytes(input, method)); } catch (e) { error = e; }
+    Promise.resolve().then(() => callback(error ?? null, value));
+    return;
+  }
+  const bytes = new Uint8Array(inputBytes(input, method));
   Promise.resolve().then(() => {
     let value, error;
     try { value = perform(method, bytes); } catch (e) { error = e; }
@@ -110,7 +130,7 @@ class AggregateZlib extends Transform {
     try {
       if (++this.#writes > 1024) throw failure('ERR_STREAM_CHUNK_LIMIT', 'Too many stream chunks');
       if (typeof chunk === 'string' && encoding != null && encoding !== 'utf8' && encoding !== 'utf-8') throw failure('ERR_UNKNOWN_ENCODING', 'Unsupported stream encoding');
-      const bytes = inputBytes(chunk);
+      const bytes = inputBytes(chunk, this.#method);
       if (bytes.length > inputLimit - this.#size) throw failure('ERR_BUFFER_TOO_LARGE', 'Stream input exceeds limit');
       this.#size += bytes.length;
       return super.write(new Uint8Array(bytes), callback);
@@ -118,6 +138,17 @@ class AggregateZlib extends Transform {
       if (callback) Promise.resolve().then(() => callback(error));
       this.destroy(error); return false;
     }
+  }
+  end(chunk, encoding, callback) {
+    if (firstOnly && this.#method === 'gunzip') {
+      if (typeof chunk === 'function') { callback = chunk; chunk = undefined; }
+      else if (typeof encoding === 'function') { callback = encoding; encoding = undefined; }
+      if (typeof callback === 'function') {
+        const done = callback;
+        callback = error => done(error ?? null);
+      }
+    }
+    return super.end(chunk, encoding, callback);
   }
   _transform(chunk, encoding, callback) { this.#chunks.push(chunk); callback(); }
   _final(callback) {
