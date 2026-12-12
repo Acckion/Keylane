@@ -22,6 +22,41 @@ final class MacOSReviewedRaycastListTests: XCTestCase {
     }}
     """
 
+    func testGridAcceptsPublicStringRatiosAndLegacyNumbersForGridAndSection() throws {
+        func grid(_ value: String, _ sectionValue: String = #""3/4""#) throws -> View.ListSnapshot {
+            let input = """
+                {"pageID":1,"markdown":"","actions":[],"list":{
+                  "grid":{"columns":3,"inset":"md","fit":"contain","aspectRatio":\(value)},
+                  "sections":[{"title":"Tiles","grid":{"columns":2,"inset":"lg","fit":"fill","aspectRatio":\(sectionValue)},
+                               "rows":[{"id":"tile","title":"Tile"}]}],
+                  "filtering":true,"observesQuery":false,"showsDetail":false,"hasMore":false
+                }}
+                """
+            let detail = try decode(input)
+            return try XCTUnwrap(detail.list)
+        }
+
+        let ratios: [(String, Double)] = [
+            (#""1""#, 1), (#""3/2""#, 3.0 / 2), (#""2/3""#, 2.0 / 3),
+            (#""4/3""#, 4.0 / 3), (#""3/4""#, 3.0 / 4),
+            (#""16/9""#, 16.0 / 9), (#""9/16""#, 9.0 / 16), ("1.5", 1.5)
+        ]
+        for (literal, expected) in ratios {
+            let list = try grid(literal)
+            XCTAssertTrue(list.valid)
+            XCTAssertEqual(list.grid?.aspectRatio, expected)
+            XCTAssertEqual(list.sections.first?.grid?.aspectRatio, 0.75)
+            XCTAssertEqual(list.sections.first?.grid?.fit, "fill")
+            XCTAssertEqual(list.sections.first?.grid?.columns, 2)
+        }
+        for invalid in [#""1/0""#, #""xyz""#, #""1.25""#, "null", "true"] {
+            XCTAssertThrowsError(try grid(invalid))
+            XCTAssertThrowsError(try grid("1", invalid))
+        }
+        XCTAssertFalse(try grid("5").valid)
+        XCTAssertFalse(try grid("1", "-1").valid)
+    }
+
     func testListSearchMatchesOnlyRowsAndPreservesVisibleSections() throws {
         let list = try XCTUnwrap(decode(fixture).list)
         XCTAssertTrue(list.valid)
