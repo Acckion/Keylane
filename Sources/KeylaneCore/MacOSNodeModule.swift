@@ -23,6 +23,7 @@ if (__KL_STREAM__) add('stream', () => require('stream'));
 if (__KL_STREAM_PROMISES__) add('stream/promises', () => require('stream/promises'));
 if (__KL_CRYPTO__) add('crypto', () => require('crypto'));
 if (__KL_ZLIB__) add('zlib', () => require('zlib'));
+if (__KL_DGRAM__) add('dgram', () => require('dgram'));
 if (__KL_HTTP__) { add('http', () => require('http')); add('https', () => require('https')); }
 if (__KL_ASSERT__) add('assert', () => require('assert'));
 if (__KL_ASSERT_STRICT__) add('assert/strict', () => require('assert/strict'));

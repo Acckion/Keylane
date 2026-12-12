@@ -146,7 +146,7 @@ package enum MacOSReviewedRaycastViewAdapter {
 
     static func isReservedNodeAdapterPath(_ path: String) -> Bool {
         let candidate = path.lowercased()
-        return [MacOSNodeWebURL.root, MacOSNodeProcess.root, MacOSNodeAsyncHooks.root, MacOSNodeQueryString.root, MacOSNodePunycode.root, MacOSNodeAssert.root, MacOSNodeStringDecoder.root, MacOSNodeDiagnostics.root, MacOSNodeEvents.root, MacOSNodeCrypto.root, MacOSNodeZlib.root, MacOSNodeStream.root, "node_modules/@keylane/node-bounded-transform", MacOSNodeBuffer.root, MacOSNodeTimers.root, MacOSNodeHTTPHeaders.root, MacOSNodeModule.root, MacOSNodeConsole.root, "node_modules/@keylane/react-jsx-dev", "node_modules/@keylane/node-path", "node_modules/@keylane/node-util", "node_modules/@keylane/node-os"]
+        return [MacOSNodeWebURL.root, MacOSNodeProcess.root, MacOSNodeAsyncHooks.root, MacOSNodeQueryString.root, MacOSNodePunycode.root, MacOSNodeAssert.root, MacOSNodeStringDecoder.root, MacOSNodeDiagnostics.root, MacOSNodeEvents.root, MacOSNodeCrypto.root, MacOSNodeZlib.root, MacOSNodeDgram.root, MacOSNodeStream.root, "node_modules/@keylane/node-bounded-transform", MacOSNodeBuffer.root, MacOSNodeTimers.root, MacOSNodeHTTPHeaders.root, MacOSNodeModule.root, MacOSNodeConsole.root, "node_modules/@keylane/react-jsx-dev", "node_modules/@keylane/node-path", "node_modules/@keylane/node-util", "node_modules/@keylane/node-os"]
             .map { $0.lowercased() }.contains { candidate == $0 || candidate.hasPrefix($0 + "/") }
     }
 
@@ -856,6 +856,12 @@ package enum MacOSReviewedRaycastViewAdapter {
     """# + MacOSReviewedRaycastDataAPI.httpPrimitives + #"""
     """# + MacOSReviewedFetchInstaller.source + #"""
     if ((host.mode === "view" || host.mode === "menu-bar") && typeof globalThis.fetch === "undefined") installReviewedFetch();
+    if (grants.has("data.http.read") && grants.has("data.http.write")) {
+      globalThis.__keylaneResolveLocal = async name => {
+        const reply = await requestData({ url: name }, [], undefined, "localName");
+        return JSON.parse(new TextDecoder().decode(decodeFetchBytes(reply.body)));
+      };
+    }
     if (grants.has("data.http.read") && grants.has("data.http.write") && typeof globalThis.WebSocket === "undefined") {
       const socketRequest = async socket => {
         const reply = await requestData({ socket }, [], undefined, "socket");

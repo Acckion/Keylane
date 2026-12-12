@@ -199,7 +199,7 @@ private final class Supervisor: @unchecked Sendable {
                     ("PATH", "node-path/index.js"), ("OS", "node-os/index.js"), ("UTIL", "node-util/index.js"),
                     ("UTIL_TYPES", "node-util/types.cjs"), ("PROCESS", "node-process/index.js"), ("CONSOLE", "node-console/index.cjs"), ("BUFFER", "node-buffer/index.js"),
                     ("EVENTS", "node-events/index.js"), ("STREAM", "node-stream/index.js"), ("STREAM_PROMISES", "node-stream/promises.js"),
-                    ("CRYPTO", "node-crypto/index.js"), ("ZLIB", "node-zlib/index.js"), ("HTTP", "node-http-headers/index.js"),
+                    ("CRYPTO", "node-crypto/index.js"), ("ZLIB", "node-zlib/index.js"), ("DGRAM", "node-dgram/index.js"), ("HTTP", "node-http-headers/index.js"),
                     ("ASSERT", "node-assert/index.js"), ("ASSERT_STRICT", "node-assert/strict.cjs"),
                     ("DIAGNOSTICS", "node-diagnostics/index.js"), ("STRING_DECODER", "node-string-decoder/index.js"),
                     ("PUNYCODE", "node-punycode/index.js"), ("QUERYSTRING", "node-querystring/index.js"), ("ASYNC_HOOKS", "node-async-hooks/index.js"),
@@ -273,6 +273,11 @@ private final class Supervisor: @unchecked Sendable {
             if request.plan.files.contains(where: { $0.path == "node_modules/@keylane/node-zlib/index.js" }) {
                 for name in ["zlib", "node:zlib"] {
                     arguments.append("--alias:" + name + "=./node_modules/@keylane/node-zlib/index.js")
+                }
+            }
+            if request.plan.files.contains(where: { $0.path == "node_modules/@keylane/node-dgram/index.js" }) {
+                for name in ["dgram", "node:dgram"] {
+                    arguments.append("--alias:" + name + "=./node_modules/@keylane/node-dgram/index.js")
                 }
             }
             let reactRoot = "node_modules/@keylane/react-jsx-dev/"

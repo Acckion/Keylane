@@ -4,7 +4,7 @@ import Foundation
 /// grants and the active ticket are checked again before network I/O.
 final class MacOSReviewedDataBroker: @unchecked Sendable {
     struct Command: Decodable, Equatable, Sendable {
-        enum Kind: String, Decodable, Sendable { case fetch, cancel, desktop, interaction, streamOpen, streamRead, streamClose, sqlite, aiAsk, socket }
+        enum Kind: String, Decodable, Sendable { case fetch, cancel, desktop, interaction, streamOpen, streamRead, streamClose, sqlite, aiAsk, socket, localName }
         let kind: Kind
         let id: Int
         let url: String?
@@ -53,14 +53,17 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
     private let writeAuthorized: @Sendable () -> Bool
     private let fileAuthorized: @Sendable () -> Bool
     private let transport: MacOSReviewedHTTP?
+    private let localName: MacOSReviewedLocalName?
     private let sockets: MacOSReviewedSockets?
     private let allowVirtualSQLiteNames: Bool
 
     init(transport: MacOSReviewedHTTP?, allowVirtualSQLiteNames: Bool = false, fileAuthorized: @escaping @Sendable () -> Bool = { false },
+         localName: MacOSReviewedLocalName? = nil,
          socketOpen: MacOSReviewedSockets.Open? = nil,
          writeAuthorized: @escaping @Sendable () -> Bool = { false },
          authenticationAuthorized: @escaping @Sendable () -> Bool = { false },
          authorized: @escaping @Sendable () -> Bool) {
+        self.localName = localName
         if let transport, let socketOpen {
             sockets = MacOSReviewedSockets(transport: transport, allowed: { authorized() && writeAuthorized() }, open: socketOpen)
         } else { sockets = nil }
@@ -88,6 +91,13 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     throw MacOSReviewedViewSession.Failure.invalidReply
                 }
                 switch command.kind {
+                case .localName:
+                    guard command.id > issued, occupied.count < 8, command.method == nil, command.headers == nil,
+                          let name = command.url, MacOSReviewedLocalName.canonical(name) != nil else {
+                        throw MacOSReviewedViewSession.Failure.invalidReply
+                    }
+                    occupied.insert(command.id)
+                    issued = command.id
                 case .socket:
                     guard command.id > issued, occupied.count < 8, command.url == nil, command.method == nil,
                           command.headers == nil, command.socket?.valid == true else {
@@ -166,6 +176,27 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     tasks.removeValue(forKey: command.id)?.cancel()
                     streams.removeValue(forKey: command.id)?.close()
                     completed.removeAll { $0.id == command.id }
+                }
+            case .localName:
+                try lock.withLock {
+                    guard !closed, command.id > lastID, tasks.count + completed.count < 8, let name = command.url
+                    else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                    lastID = command.id
+                    guard let localName, tasks.count < 4 else {
+                        completed.append(.init(id: command.id, error: "denied"))
+                        return
+                    }
+                    tasks[command.id] = Task.detached { [weak self, authorized, writeAuthorized] in
+                        do {
+                            guard authorized(), writeAuthorized() else { throw CancellationError() }
+                            let addresses = try await localName.lookup(name)
+                            let body = try JSONEncoder().encode(addresses)
+                            self?.complete(.init(id: command.id, status: 200, headers: [:], body: body,
+                                url: "localName", publication: { authorized() && writeAuthorized() && localName.allowed }))
+                        } catch {
+                            self?.complete(.init(id: command.id, error: "unavailable"))
+                        }
+                    }
                 }
             case .socket:
                 try lock.withLock {

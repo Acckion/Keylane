@@ -55,7 +55,7 @@ public struct RaycastStoreBuildProject: Sendable {
         files += [MacOSNodeStringDecoder.file, MacOSNodeDiagnostics.file, MacOSNodeEvents.file,
                   MacOSNodeStream.indexFile(for: semantics), MacOSNodeStream.promisesFile,
                   MacOSNodeReadableStream.file, MacOSNodeWritableStream.file,
-                  MacOSNodeCrypto.file(for: semantics), MacOSNodeZlib.file(for: semantics), MacOSNodeBuffer.file(for: semantics)]
+                  MacOSNodeCrypto.file(for: semantics), MacOSNodeZlib.file(for: semantics), MacOSNodeDgram.file, MacOSNodeBuffer.file(for: semantics)]
         files += MacOSNodeTimers.stagedFiles(for: reviewed)
         files += [MacOSNodeAsyncHooks.file, semantics.queryFile, MacOSNodeOS.file, MacOSNodeHTTPHeaders.file]
         files += MacOSNodeHTTPClient.files
@@ -123,7 +123,7 @@ public struct RaycastStoreBuildProject: Sendable {
                                                             reviewedSource: source.source)
             if target == .macOSArm64,
                ["node_modules/@keylane/reviewed-assets", "node_modules/@keylane/reviewed-view",
-                "node_modules/@keylane/view-api", "node_modules/@keylane/view-utils", "node_modules/@keylane/node-path", "node_modules/@keylane/node-url", "node_modules/@keylane/node-util", "node_modules/@keylane/node-process", "node_modules/@keylane/node-os", MacOSNodeAsyncHooks.root, MacOSNodeQueryString.root, MacOSNodePunycode.root, MacOSNodeAssert.root, MacOSNodeStringDecoder.root, MacOSNodeDiagnostics.root, MacOSNodeEvents.root, MacOSNodeCrypto.root, MacOSNodeZlib.root, MacOSNodeStream.root, "node_modules/@keylane/node-bounded-transform", MacOSNodeBuffer.root, MacOSNodeTimers.root, MacOSNodeHTTPHeaders.root, MacOSNodeModule.root, MacOSNodeConsole.root, "node_modules/@keylane/react-jsx-dev"]
+                "node_modules/@keylane/view-api", "node_modules/@keylane/view-utils", "node_modules/@keylane/node-path", "node_modules/@keylane/node-url", "node_modules/@keylane/node-util", "node_modules/@keylane/node-process", "node_modules/@keylane/node-os", MacOSNodeAsyncHooks.root, MacOSNodeQueryString.root, MacOSNodePunycode.root, MacOSNodeAssert.root, MacOSNodeStringDecoder.root, MacOSNodeDiagnostics.root, MacOSNodeEvents.root, MacOSNodeCrypto.root, MacOSNodeZlib.root, MacOSNodeDgram.root, MacOSNodeStream.root, "node_modules/@keylane/node-bounded-transform", MacOSNodeBuffer.root, MacOSNodeTimers.root, MacOSNodeHTTPHeaders.root, MacOSNodeModule.root, MacOSNodeConsole.root, "node_modules/@keylane/react-jsx-dev"]
                 .contains(archive.installationPath.lowercased()) {
                 throw Failure.conflictingPath
             }

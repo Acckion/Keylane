@@ -13,13 +13,16 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
     private let deliver: MacOSNoViewCapabilities.Presenter?
     private let ownership: MacOSStoreOwnership?
     private let storage: MacOSReviewedRaycastStorage?
+    // Only a trusted host may supply a single-name grant for this specific run.
+    typealias LocalApproval = @Sendable (StoreGuestRunTicket) -> MacOSReviewedLocalName?
+    private let localApproval: LocalApproval
     private let network: MacOSReviewedHTTP?
 
     /// The composition root supplies the digest from the verified app profile
     /// and a signing requirement scoped to this helper's publisher and role.
     init(application: Bundle, expectedDigest: String, signingRequirement: String, ownership: MacOSStoreOwnership? = nil,
          deliver: MacOSNoViewCapabilities.Presenter? = nil, storage: MacOSReviewedRaycastStorage? = nil,
-         network: MacOSReviewedHTTP? = nil) {
+         network: MacOSReviewedHTTP? = nil, localApproval: @escaping LocalApproval = { _ in nil }) {
         runtime = application.bundleURL.resolvingSymlinksInPath()
             .appendingPathComponent("Contents/Helpers/KeylaneExtensionRun.app")
         let version = application.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
@@ -30,6 +33,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         self.deliver = deliver
         self.storage = storage
         self.network = network
+        self.localApproval = localApproval
     }
 
     func verifiedHelper() throws -> URL {
@@ -145,6 +149,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         let artwork = MacOSReviewedViewSession.ArtworkAccess(ticket: ticket, network: transport)
         let broker = MacOSReviewedDataBroker(transport: transport,
             allowVirtualSQLiteNames: virtualScope != nil, fileAuthorized: { ticket.allowsEffect("files.selection.read") },
+            localName: localApproval(ticket),
             socketOpen: { destination, address, protocols, allowed in
                 try await MacOSReviewedSocketTransport.open(destination: destination, address: address,
                                                             protocols: protocols, authorized: allowed)
