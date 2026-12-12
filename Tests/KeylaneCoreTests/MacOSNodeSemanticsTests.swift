@@ -8,6 +8,32 @@ final class MacOSNodeSemanticsTests: XCTestCase {
     }
 
     #if KEYLANE_LOCAL_STORE_TEST
+    func testTrialChildProcessRequiresExactAdaptersAndRegistry() throws {
+        typealias Build = MacOSExtensionBuild
+        let entry = "src/run.js"
+        let base = [
+            Build.File(path: "package.json", body: Data("{}".utf8)),
+            Build.File(path: entry, body: Data("import { exec } from 'node:child_process'".utf8))
+        ]
+        let trial = MacOSNodeSQLiteExec.file(for: .tinycast)
+        let ordinary = MacOSNodeSQLiteExec.file(for: .node)
+        XCTAssertEqual(ordinary, MacOSNodeSQLiteExec.file)
+        XCTAssertNotEqual(trial, ordinary)
+        let registry = MacOSNodeProcess.files(for: .tinycast)
+        let database = MacOSNodeSQLiteExec.databaseFile
+        func plan(_ modules: [Build.File]) throws -> Build.Plan {
+            try Build.Plan(files: base + modules, entries: [entry], viewEntries: nil, localSQLiteImports: true)
+        }
+        XCTAssertNoThrow(try plan([trial, database] + registry))
+        XCTAssertNoThrow(try plan([ordinary, database]))
+        XCTAssertThrowsError(try plan([trial, database]))
+        XCTAssertThrowsError(try plan([trial] + registry))
+        let changed = Build.File(path: trial.path, body: trial.body + Data([32]))
+        XCTAssertThrowsError(try plan([changed, database] + registry))
+        let noGrant = try Build.Plan(files: base + [trial, database] + registry, entries: [entry])
+        XCTAssertNil(noGrant.localSQLiteImports)
+    }
+
     func testOnlyExplicitLocalBuildSelectsAlternateSemantics() {
         let optIn = ["KEYLANE_LOCAL_NODE_SEMANTICS": "tinycast"]
         XCTAssertEqual(MacOSNodeSemantics.select(local: false, environment: optIn), .node)

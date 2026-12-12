@@ -7,8 +7,13 @@ package enum MacOSNodeSQLiteExec {
     static func file(for profile: MacOSNodeSemantics) -> MacOSExtensionBuild.File {
         #if KEYLANE_LOCAL_STORE_TEST
         if profile == .tinycast {
-            let trial = source.replacingOccurrences(of: "const register = null;",
+            var trial = source.replacingOccurrences(of: "const register = null;",
                 with: "import { register } from '@keylane/node-process/children.js';", options: .anchored)
+            guard let start = trial.range(of: "export function execFile("),
+                  let end = trial.range(of: "execFile[custom] = run;", range: start.upperBound..<trial.endIndex)
+            else { return file }
+            trial.replaceSubrange(start.lowerBound..<end.upperBound, with: trialCommands)
+            trial = trial.replacingOccurrences(of: "Object.freeze({ execFile,", with: "Object.freeze({ exec, execSync, execFile,")
             return .init(path: file.path, body: Data(trial.utf8))
         }
         #endif
@@ -84,6 +89,99 @@ export class DatabaseSync {
 }
 export default Object.freeze({ DatabaseSync });
 """#
+    #if KEYLANE_LOCAL_STORE_TEST
+    // Replace only the callback wrapper. Ordinary builds retain their exact module bytes.
+    private static let trialCommands = #"""
+function invalid() { return denied('Expected an authorized SQLite SELECT'); }
+function commandArgs(command) {
+  // Five whole literal words. No escapes, concatenation, substitutions or shell.
+  if (typeof command !== 'string' || command.length > 5200 ||
+      /[\x00-\x1f\x7f-\x9f\u2028\u2029\\$`;&|<>]/.test(command)) throw invalid();
+  const words = [];
+  for (let rest = command; rest.length;) {
+    const match = /^(?:'([^']*)'|"([^"]*)"|([a-zA-Z0-9._\/-]+))(?: +|$)/.exec(rest);
+    if (!match || words.length === 5) throw invalid();
+    words.push(match[1] ?? match[2] ?? match[3]);
+    rest = rest.slice(match[0].length);
+  }
+  const [file, flag, init, path, sql] = words;
+  if (words.length !== 5 || file !== 'sqlite3' || flag !== '--init' || init !== '/dev/null' ||
+      !permittedReference(path) || !/^ *select\b/i.test(sql) || /[?:@]/.test(sql) ||
+      new TextEncoder().encode(sql).length > 4096) throw invalid();
+  return [flag, init, path, sql];
+}
+function outputOptions(options) {
+  if (options == null) return {};
+  if (typeof options !== 'object' || Array.isArray(options) ||
+      Reflect.ownKeys(options).some(key => key !== 'encoding')) throw invalid();
+  const { encoding } = options;
+  if (![undefined, null, 'buffer', 'utf8', 'utf-8'].includes(encoding)) throw invalid();
+  return { encoding };
+}
+export function execSync(command, options) {
+  try { return execFileSync('sqlite3', commandArgs(command), outputOptions(options)); }
+  catch { throw invalid(); }
+}
+
+// A Tinycast-style thenable, without a shell, pipes or an OS PID. Cancellation
+// suppresses delivery even if the broker has already started the query.
+function queryChild(file, argumentsForQuery, options, callback) {
+  if (typeof options === 'function' && callback === undefined) { callback = options; options = undefined; }
+  if (callback !== undefined && typeof callback !== 'function') throw new TypeError('Expected a callback');
+  const child = { killed: false, stdout: null, stderr: null, on() { return child; } };
+  let resolve, reject;
+  const result = new Promise((yes, no) => { resolve = yes; reject = no; });
+  let settled = false;
+  const release = register(child, signal => {
+    child.killed = true;
+    finish(Object.assign(new Error('Query cancelled'), { code: 'ECANCELED', signal, killed: true }));
+  });
+  function finish(error, output) {
+    if (settled) return;
+    settled = true;
+    release();
+    if (error) reject(error);
+    else resolve(output);
+  }
+  // Snapshot input before returning the handle. A caller may reuse its argv or
+  // options immediately, while cancellation can still win before the query.
+  let encoding, args;
+  try {
+    encoding = outputOptions(options).encoding;
+    args = argumentsForQuery();
+  } catch { finish(invalid()); }
+  Promise.resolve().then(async () => {
+    if (settled) return;
+    try {
+      const { stdout, stderr } = await run(file, args);
+      if (settled) return;
+      const encode = s => encoding === null || encoding === 'buffer' ? Buffer.from(s) : s;
+      finish(null, { stdout: encode(stdout), stderr: encode(stderr), status: 0, signal: null });
+    } catch { finish(invalid()); }
+  });
+  if (callback) result.then(value => callback(null, value.stdout, value.stderr), error => callback(error, '', ''));
+  return Object.assign(child, { then: result.then.bind(result), catch: result.catch.bind(result) });
+}
+export function exec(command, options, callback) {
+  return queryChild('sqlite3', () => commandArgs(command), options, callback);
+}
+export function execFile(file, args, options, callback) {
+  return queryChild(file, () => {
+    if (!Array.isArray(args) || args.length !== 4) throw invalid();
+    return [args[0], args[1], args[2], args[3]];
+  }, options, callback);
+}
+for (const invoke of [exec, execFile]) {
+  invoke[custom] = (...args) => {
+    const child = invoke(...args);
+    const promise = child.then(({ stdout, stderr }) => ({ stdout, stderr }));
+    promise.child = child;
+    return promise;
+  };
+}
+"""#
+    #endif
+
     private static let source = #"""
 const register = null;
 import EventEmitter from '@keylane/node-events/index.js';
