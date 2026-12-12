@@ -116,6 +116,13 @@ extension MacOSReviewedViewSession {
             package var input: Bool {
                 kind == .file ? filePicker != nil : ![.description, .separator].contains(kind)
             }
+            package func resetsDraft(after previous: Self?) -> Bool {
+                // A reused ID cannot carry pending edits or draft values across the secure-field boundary.
+                if let previous, (previous.kind == .password) != (kind == .password) { return true }
+                guard let resetRequest else { return false }
+                return (previous?.resetRequest ?? 0) < resetRequest
+            }
+
             package var initial: FieldValue {
                 value ?? (kind == .checkbox ? .toggle(false) : [.tags, .file].contains(kind) ? .tags([]) : .text(""))
             }

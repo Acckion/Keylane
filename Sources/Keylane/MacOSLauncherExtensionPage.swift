@@ -483,8 +483,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         if let form = newFrame.detail.form {
             let previousFields = Dictionary(uniqueKeysWithValues: (current?.detail.form?.fields ?? []).map { ($0.id, $0) })
             let resets = Set(form.fields.filter { field in
-                guard let request = field.resetRequest else { return false }
-                return pageID != current?.detail.pageID || (previousFields[field.id]?.resetRequest ?? 0) < request
+                field.resetsDraft(after: pageID == current?.detail.pageID ? previousFields[field.id] : nil)
             }.map(\.id))
             let fields = Set(form.fields.filter { field in
                 guard let options = field.filePicker, !resets.contains(field.id) else { return false }
