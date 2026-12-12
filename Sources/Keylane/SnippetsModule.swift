@@ -79,6 +79,15 @@ enum SnippetsModule {
             returnBindings: .init(alternates: [.command: .init(actionID: {
                 snippets.options.primary == .paste ? "snippet-copy" : "snippet-paste"
             })]),
+            inlineTarget: {
+                guard let item = snippets.selected,
+                      let plan = try? DynamicTemplate(item.text).plan(context: snippets.templateContext()) else { return nil }
+                return InlineTarget(id: item.id, symbol: symbol, fields: plan.arguments.map(InlineArgument.init))
+            }, inlineSubmit: { values, finish in
+                guard let item = snippets.selected else { finish(.failure); return }
+                let success = snippets.use(item, paste: snippets.options.primary == .paste, inline: values)
+                finish(success ? .success : .failure)
+            },
             actionSelectionID: { snippets.selected?.id },
             primaryTitle: {
                 if snippets.entries.isEmpty { return "创建文字片段" }
