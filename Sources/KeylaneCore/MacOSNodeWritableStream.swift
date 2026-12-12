@@ -28,6 +28,15 @@ function init(self, options) {
   if (typeof options.final === 'function') self._final = options.final;
   if (typeof options.destroy === 'function') self._destroy = options.destroy;
 }
+// Aggregate codecs may finish their bounded write synchronously. Keep other
+// streams deferred, including writes queued while corked.
+export function useInlineCodecWrites(stream) {
+  writeStates.get(stream).inlineCodec = true;
+}
+function completeWrite(state, action) {
+  if (state.inlineCodec && !state.queue.length) action();
+  else defer(action);
+}
 const methods = {
   write(chunk, encoding, callback) {
     if (typeof encoding === 'function') { callback = encoding; encoding = undefined; }
@@ -65,25 +74,34 @@ const methods = {
     if (s.active || s.dead || s.corked) return;
     if (s.queue.length) {
       const entry = s.queue.shift(); s.active = true; s.current = entry; let called = false;
-      const done = error => { if (called) return; called = true; defer(() => {
-        s.active = false;
+      const done = error => { if (called) return; called = true; completeWrite(s, () => {
+        if (!s.inlineCodec) s.active = false;
         try { if (s.current === entry) { s.current = undefined; s.length -= entry.size; if (entry.callback) entry.callback(error || null); } }
         finally {
+          if (s.inlineCodec) s.active = false;
           if (!s.dead) {
             if (error) this.destroy(error);
-            else { if (s.needDrain && s.length === 0 && !s.ended) { s.needDrain = false; this.emit('drain'); } this._pumpWrites(); }
+            else {
+              if (s.needDrain && s.length === 0 && !s.ended) {
+                s.needDrain = false;
+                // A pipe pauses only after write() returns false.
+                if (s.inlineCodec) defer(() => { if (!s.dead) this.emit('drain'); });
+                else this.emit('drain');
+              }
+              this._pumpWrites();
+            }
           }
         }
       }); };
-      try { this._write(entry.value, entry.encoding, done); } catch (e) { done(e); }
+      try { this._write(entry.value, entry.encoding, done); } catch (e) { if (s.inlineCodec && called) throw e; done(e); }
     } else if (s.ended && !s.finalizing && !s.finished) {
       s.finalizing = true; let called = false;
-      const done = error => { if (called) return; called = true; defer(() => {
+      const done = error => { if (called) return; called = true; completeWrite(s, () => {
         if (s.dead) return;
         if (error) { this.destroy(error); return; }
         s.finished = true; this.emit('finish'); for (const cb of s.endCallbacks.splice(0)) cb();
       }); };
-      try { this._final(done); } catch (e) { done(e); }
+      try { this._final(done); } catch (e) { if (s.inlineCodec && called) throw e; done(e); }
     }
   },
   _write(chunk, encoding, callback) { callback(fail('ERR_METHOD_NOT_IMPLEMENTED', '_write is not implemented')); },

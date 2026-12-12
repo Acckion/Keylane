@@ -16,24 +16,44 @@ enum MacOSNodeZlib {
     private static let source = "const firstOnly = false;\n" + implementation
     private static let implementation = #"""
 import { Buffer } from '@keylane/node-buffer/index.js';
-import { Transform } from '@keylane/node-stream/writable.js';
+import { closeCodecAfterEnd } from '@keylane/node-stream/readable.js';
+import { Transform, useInlineCodecWrites } from '@keylane/node-stream/writable.js';
 const inputLimit = 256 * 1024, outputLimit = 256 * 1024;
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 function failure(code, message) { const e = new Error(message); e.code = code; return e; }
-function validateOptions(options) {
+function validateOptions(options, method) {
   if (options == null) return;
   if (typeof options !== 'object' || Array.isArray(options)) throw new TypeError('Invalid zlib options');
+  if (firstOnly && method === 'gunzip' &&
+      Object.keys(options).every(k => ['level', 'chunkSize', 'strategy', 'memLevel'].includes(k))) return;
   if (Object.keys(options).length !== 0) throw failure('ERR_ZLIB_OPTIONS_UNSUPPORTED', 'zlib options are not supported');
 }
 function inputBytes(value, method) {
-  if (firstOnly && method === 'gunzip' && value && typeof value === 'object' &&
+  const trial = firstOnly && method === 'gunzip';
+  if (trial && ArrayBuffer.isView(value) && !(value instanceof Uint8Array))
+    throw new TypeError('gunzip expects a byte array');
+  if (trial && value && typeof value === 'object' &&
       !(value instanceof ArrayBuffer) && !ArrayBuffer.isView(value)) {
     const array = Array.isArray(value) ? value : value.type === 'Buffer' ? value.data : undefined;
     if (Array.isArray(array)) {
-      // Snapshot indexed bytes without letting a custom iterator bypass the size check.
+      // Bound both the declared length and the actual number of yielded bytes.
       const length = array.length;
       if (!Number.isSafeInteger(length) || length < 0 || length > inputLimit)
         throw failure('ERR_BUFFER_TOO_LARGE', 'zlib input exceeds limit');
+      const iterator = array[Symbol.iterator];
+      if (iterator != null) {
+        // Read the iterator getter once. Finish collecting before numeric conversion.
+        const items = Object.create(null);
+        let count = 0;
+        for (const item of { [Symbol.iterator]: () => Reflect.apply(iterator, array, []) }) {
+          if (count >= inputLimit)
+            throw failure('ERR_BUFFER_TOO_LARGE', 'zlib input exceeds limit');
+          items[count++] = item;
+        }
+        const bytes = new Uint8Array(count);
+        for (let i = 0; i < count; i++) bytes[i] = items[i];
+        return bytes;
+      }
       const result = new Uint8Array(length);
       for (let index = 0; index < length; index++) result[index] = array[index];
       return result;
@@ -88,18 +108,20 @@ function perform(method, bytes) {
     throw failure('ERR_ZLIB_INVALID_RESPONSE', 'Invalid gzip member size');
   return Buffer.from(output.subarray(0, end));
 }
-function synchronous(method) { return (input, options) => { validateOptions(options); return perform(method, inputBytes(input, method)); }; }
+function synchronous(method) { return (input, options) => { validateOptions(options, method); return perform(method, inputBytes(input, method)); }; }
 function asynchronous(method) { return (input, options, callback) => {
+  if (firstOnly && method === 'gunzip') {
+    if (typeof options === 'function' && callback === undefined) { callback = options; options = undefined; }
+    validateOptions(options, method);
+    // Resolve the codec now, but deliver either result on the next microtask.
+    let value, error = null;
+    try { value = perform(method, inputBytes(input, method)); } catch (e) { error = e; }
+    if (typeof callback === 'function') Promise.resolve().then(() => callback(error, value));
+    return;
+  }
   if (typeof options === 'function') { callback = options; options = undefined; }
   if (typeof callback !== 'function') throw new TypeError('zlib callback must be a function');
   validateOptions(options);
-  if (firstOnly && method === 'gunzip') {
-    // Resolve the codec now, but deliver either result on the next microtask.
-    let value, error;
-    try { value = perform(method, inputBytes(input, method)); } catch (e) { error = e; }
-    Promise.resolve().then(() => callback(error ?? null, value));
-    return;
-  }
   const bytes = new Uint8Array(inputBytes(input, method));
   Promise.resolve().then(() => {
     let value, error;
@@ -118,6 +140,11 @@ class AggregateZlib extends Transform {
   constructor(method) {
     super();
     this.#method = method;
+    if (firstOnly && method === 'gunzip') {
+      useInlineCodecWrites(this);
+      closeCodecAfterEnd(this);
+      return;
+    }
     // Wait for consumption, including pipe end handlers, before releasing the stream.
     this.once('end', () => Promise.resolve().then(() => {
       if (this.readableEnded && this.writableFinished && !this.destroyed) this.destroy();
@@ -156,6 +183,13 @@ class AggregateZlib extends Transform {
     try { const input = new Uint8Array(this.#size); let at = 0; for (const part of this.#chunks) { input.set(part, at); at += part.length; }
       this.#chunks = []; this.#size = 0; output = perform(this.#method, input);
     } catch (error) { this.#chunks = []; this.#size = 0; callback(error); return; }
+    if (firstOnly && this.#method === 'gunzip') {
+      // Queue readable delivery before end() returns. The pump runs after finish.
+      this.push(output);
+      this.push(null);
+      callback();
+      return;
+    }
     callback();
     Promise.resolve().then(() => { if (!this.destroyed) { this.push(output); this.push(null); } });
   }

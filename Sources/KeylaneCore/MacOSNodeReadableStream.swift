@@ -39,6 +39,9 @@ function streamDecoder(name) {
 }
 export class Stream extends EventEmitter {}
 const readStates = new WeakMap();
+export function closeCodecAfterEnd(stream) {
+  readStates.get(stream).closeAfterEnd = true;
+}
 const schedule = Symbol('schedule'), pump = Symbol('pump'), request = Symbol('request'), finish = Symbol('finish'), take = Symbol('take');
 export function initializeReadableReceiver(receiver, options = {}) {
   if (readStates.has(receiver)) return;
@@ -98,7 +101,7 @@ export class Readable extends Stream {
     state.endSent = true;
     this.emit('end');
     // A duplex still owns the writable side. Its finalizer manages teardown.
-    if (state.autoDestroy && this.writableEnded === undefined) this.destroy();
+    if (state.closeAfterEnd || (state.autoDestroy && this.writableEnded === undefined)) this.destroy();
   }
   [take]() { const item = readStates.get(this).queue.shift(); readStates.get(this).length -= item.size; return item.value; }
   push(chunk, encoding) {
@@ -271,10 +274,13 @@ export class Readable extends Stream {
     const complete = err => {
       if (called) return;
       called = true;
-      defer(() => {
+      const notify = () => {
         try { if (err) this.emit('error', err); }
         finally { this.unpipe(); this.emit('close'); }
-      });
+      };
+      const state = readStates.get(this);
+      if (state.closeAfterEnd && state.endSent && !err) notify();
+      else defer(notify);
     };
     try { this._destroy(reason ?? null, complete); } catch (err) { complete(err); }
     return this;

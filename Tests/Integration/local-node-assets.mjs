@@ -58,17 +58,33 @@ export async function check() {
   const array = Array.from(bytes);
   const wrap = data => ({ type: 'Buffer', data });
   expect(gunzipSync(array).toString() === 'alpha', 'array member');
+  const iterable = [0];
+  iterable[Symbol.iterator] = function* () { yield* array; };
+  expect(gunzip(iterable) === undefined, 'omitted callback');
+  expect(gunzipSync(wrap(iterable), {chunkSize: 128}).toString() === 'alpha', 'serialized iterator');
+  const decoded = await new Promise((resolve, reject) => gunzip(iterable, (err, value) => err ? reject(err) : resolve(value)));
+  expect(decoded.toString() === 'alpha', 'callback iterator');
   await rejects(() => gunzipSync(wrap(new Array(262145))), 'ERR_BUFFER_TOO_LARGE');
   const events = [];
   await new Promise((resolve, reject) => {
     const stream = createGunzip();
     stream.on('error', reject);
     for (const event of ['finish', 'data', 'end']) stream.on(event, () => events.push(event));
-    stream.on('close', resolve);
+    stream.on('close', () => { events.push('close'); resolve(); });
     stream.write(wrap(array.slice(0, 9)), () => events.push('write'));
+    events.push('wrote');
     stream.end(array.slice(9), error => events.push(error === null ? 'done' : 'bad'));
+    events.push('returned');
+    Promise.resolve().then(() => events.push('tick'));
   });
-  expect(events.join(',') === 'write,finish,done,data,end', 'gunzip event order');
+  expect(events.join(',') === 'write,wrote,finish,done,returned,data,end,close,tick', 'gunzip event order');
+  const pressure = createGunzip();
+  expect(!pressure.write(new Uint8Array(65536)), 'gunzip high water');
+  let drained = false;
+  pressure.once('drain', () => { drained = true; });
+  await Promise.resolve();
+  expect(drained, 'gunzip drain after write returns');
+  pressure.destroy();
   bytes[bytes.length - 6] ^= 1;
   const failure = await new Promise(resolve => gunzip(wrap(Array.from(bytes)), resolve));
   expect(failure?.code === 'Z_DATA_ERROR', 'callback rejects damaged member');
@@ -100,6 +116,8 @@ export async function check() {
   await rejects(() => timingSafeEqual(new Uint16Array(1), [0, 0]), 'TypeError');
   const key = [0];
   key[Symbol.iterator] = function* () { yield 107; };
+  expect(createHmac('sha256', 'k').update('61:'.repeat(90000), 'hex').digest('hex') ===
+    '905bbd94201892df7bf39a1935afb610611d19d7ce5b6841c112e6c9e1abf66f', 'separated hex HMAC');
   expect(createHmac('sha256', key).update('abc').digest('hex') ===
     '342e519ce0ad6c03a36b98eeb3f1d130db4813b9df4d1160eda488d712dc78ee', 'iterated key');
 }

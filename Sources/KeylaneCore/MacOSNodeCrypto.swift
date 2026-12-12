@@ -90,12 +90,13 @@ export function randomInt(min, max, callback) {
 const maxHashBytes = 256 * 1024;
 const algorithms = ["md5", "sha1", "sha256", "sha384", "sha512"];
 export function getHashes() { return algorithms.slice(); }
-function asBytes(value, encoding) {
+function asBytes(value, encoding, hmac = false) {
   if (typeof value === "string") {
     const mode = String(encoding || "utf8").toLowerCase().replace(/[-_]/g, "");
     // Preserve large valid hex/base64 inputs whose decoded output is within budget.
     if (mode === "hex" && value.length > maxHashBytes) {
       if (value.length > maxHashBytes * 2) throw new RangeError("Digest input exceeds budget");
+      if (tinycastCrypto && hmac) value = value.replace(/[^0-9a-f]/gi, "");
       const out = [];
       for (let i = 0; i + 1 < value.length && /^[0-9a-f]{2}$/i.test(value.slice(i, i + 2)); i += 2) out.push(parseInt(value.slice(i, i + 2), 16));
       return Uint8Array.from(out);
@@ -143,7 +144,7 @@ export function pbkdf2(password, salt, iterations, keylen, digest, callback) {
 
 function cryptoInput(value, encoding, limit, hmac = false) {
   if (typeof value === 'string' || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
-    const bytes = asBytes(value, encoding);
+    const bytes = asBytes(value, encoding, hmac);
     if (bytes.byteLength > limit) throw new RangeError('Crypto input exceeds budget');
     return bytes;
   }
