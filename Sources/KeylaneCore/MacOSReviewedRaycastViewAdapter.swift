@@ -379,11 +379,12 @@ package enum MacOSReviewedRaycastViewAdapter {
         const item = { receiver, repeat, ms: undefined };
         guestTimers.set(id, item);
         try {
-          const delayMS = delay === undefined ? 0 : Number(delay);
-          if (!Number.isFinite(delayMS) || delayMS > 60000) throw new Error("Invalid view timer delay");
+          // Coerce once. NaN and negative delays use the next eligible host tick.
+          const delayMS = Number(delay);
+          if (delayMS > 60000) throw new Error("Invalid view timer delay");
           if (!guestTimers.has(id)) return id;
           if (timerOps.length >= 64) throw new Error("Timer queue full");
-          item.ms = Math.max(0, delayMS);
+          item.ms = delayMS > 0 ? delayMS : 0;
           timerOps.push({id, delay: item.ms});
           return id;
         } catch (failure) {
@@ -407,6 +408,9 @@ package enum MacOSReviewedRaycastViewAdapter {
       globalThis.setInterval = (callback, delay, ...args) => guestSchedule(callback, delay, true, args);
       globalThis.setImmediate = (callback, ...args) => guestSchedule(callback, 0, false, args);
       globalThis.clearTimeout = globalThis.clearInterval = globalThis.clearImmediate = guestCancel;
+      const bindTimers = globalThis.__keylaneBindViewTimers;
+      delete globalThis.__keylaneBindViewTimers;
+      if (typeof bindTimers === "function") bindTimers();
       Object.defineProperty(globalThis, "__keylaneViewTimerReady", {value:true, writable:false, configurable:false});
     }
     const h = React.createElement;

@@ -14,16 +14,28 @@ enum MacOSNodeTimers {
     private static let timers = #"""
 
 // The authorized runtime owns both the handle namespace and cancellation.
-// View bootstrap installs its globals after modules have been evaluated.
+// Command imports may precede view bootstrap. Bind those wrappers only after
+// the authorized view replaces React's temporary scheduler with guest timers.
+let host = globalThis;
+const pending = globalThis.__keylaneViewTimers === true;
+if (pending) {
+  host = Object.create(null);
+  globalThis.__keylaneBindViewTimers = () => {
+    if (host.setTimeout || typeof globalThis.setImmediate !== 'function') return;
+    host = { setTimeout: globalThis.setTimeout, setInterval: globalThis.setInterval,
+             setImmediate: globalThis.setImmediate, clearTimeout: globalThis.clearTimeout };
+    Object.assign(globalThis, { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate });
+  };
+}
 function invoke(name, args) {
-  const fn = globalThis[name];
+  const fn = host[name];
   if (typeof fn !== 'function') throw new Error('Timers unavailable in this invocation');
   return fn(...args);
 }
-export const setTimeout = (callback, delay, ...args) => invoke('setTimeout', [callback, delay, ...args]);
-export const setInterval = (callback, delay, ...args) => invoke('setInterval', [callback, delay, ...args]);
-export const setImmediate = (callback, ...args) => invoke('setImmediate', [callback, ...args]);
-export const clearTimeout = id => invoke('clearTimeout', [id]);
+export const setTimeout = host.setTimeout ?? ((callback, delay, ...args) => invoke('setTimeout', [callback, delay, ...args]));
+export const setInterval = host.setInterval ?? ((callback, delay, ...args) => invoke('setInterval', [callback, delay, ...args]));
+export const setImmediate = host.setImmediate ?? ((callback, ...args) => invoke('setImmediate', [callback, ...args]));
+export const clearTimeout = host.clearTimeout ?? (id => invoke('clearTimeout', [id]));
 export const clearInterval = clearTimeout;
 export const clearImmediate = clearTimeout;
 export default { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate };
