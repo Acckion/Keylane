@@ -4,8 +4,8 @@ import XCTest
 @testable import KeylaneCore
 
 final class MacOSReviewedAssetExistsTests: XCTestCase {
-    private func scriptSource() throws -> String {
-        let file = try XCTUnwrap(MacOSReviewedRaycastAssets.files.first { $0.path.hasSuffix("reviewed-assets/index.js") })
+    private func scriptSource(_ semantics: MacOSNodeSemantics = .node) throws -> String {
+        let file = try XCTUnwrap(MacOSReviewedRaycastAssets.files(for: semantics).first { $0.path.hasSuffix("reviewed-assets/index.js") })
         return try XCTUnwrap(String(data: file.body, encoding: .utf8))
             .split(separator: "\n", omittingEmptySubsequences: false)
             .filter { !$0.hasPrefix("import ") && !$0.hasPrefix("export default ") }
@@ -292,6 +292,80 @@ final class MacOSReviewedAssetExistsTests: XCTestCase {
         XCTAssertNil(context.exception)
         XCTAssertEqual(result?.toBool(), true)
     }
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    func testTinycastStatsDistinguishFileAncestorsWithBoundedLookups() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+            let reads = 0;
+            const file = '/assets' + '/d'.repeat(237) + '/item';
+            var keylaneAPI = {}, TextEncoder = class { encode(s) { return s; } };
+            var keylane = { listAssetDirectory(p) {
+              reads++;
+              if (p === file) return {kind:'file', size:0};
+              return file.startsWith(p+'/') ? {kind:'directory'} : null;
+            }};
+            """ + (try scriptSource(.tinycast)))
+        XCTAssertNil(context.exception)
+        let result = context.evaluateScript("""
+            (() => {
+              for (const lookup of [statSync, lstatSync]) {
+                const path = file + '/d'.repeat(265);
+                reads = 0;
+                try { lookup(path); return false; }
+                catch (e) { if (e.code !== 'ENOTDIR' || reads > 10) throw e; }
+                reads = 0;
+                if (lookup(path, {throwIfNoEntry:false}) !== undefined || reads !== 1) return false;
+                try { lookup(file + '2/child'); return false; }
+                catch (e) { if (e.code !== 'ENOENT') throw e; }
+              }
+              return true;
+            })()
+            """)
+        XCTAssertNil(context.exception, context.exception?.toString() ?? "")
+        XCTAssertEqual(result?.toBool(), true)
+    }
+
+    func testTinycastSelectedDirectoryStatsOnlyExposeType() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+            const name = '/synthetic/a b';
+            let calls = 0;
+            const trap = () => { calls++; throw Error('unexpected IO'); };
+            var keylane = {readAsset:trap, readSupport:trap, listAssetDirectory:trap, listSupportDirectory:trap};
+            var keylaneAPI = {
+              __keylaneIsSelectedDirectory:p=>p===name,
+              __keylaneHasQueriedDatabase:p=>p==='/synthetic/db',
+              __keylaneReadSelectedFile:trap
+            };
+            var URL=class {constructor(path){this.protocol='file:';this.hostname='';this.pathname=path}};
+            """ + (try scriptSource(.tinycast)))
+        XCTAssertNil(context.exception)
+        let result = context.evaluateScript("""
+            (() => {
+              for (const probe of [statSync, lstatSync]) {
+                for (const input of [name, name+'/', new URL('/synthetic/a%20b')]) {
+                  const s = probe(input, {bigint:true});
+                  if (!(s instanceof Stats) || !s.isDirectory() || s.isFile() || s.isSymbolicLink() ||
+                      Object.getOwnPropertyNames(s).sort().join() !== '_isDirectory,_isFile,_isSymbolicLink') return false;
+                }
+                for (const input of ['/synthetic', name+'/x', name+'//', name+'/../a b', name+'\\0',
+                                     '/selection/file', '/synthetic/db', new URL('/synthetic%2fa%20b')]) {
+                  if (probe(input, {throwIfNoEntry:false}) !== undefined) return false;
+                  try { probe(input); return false; }
+                  catch (e) { if (!['ENOENT','ERR_INVALID_FILE_URL_PATH'].includes(e.code)) throw e; }
+                }
+              }
+              for (const fn of [readFileSync, readdirSync]) {
+                try { fn(name); return false; } catch (e) { if (!e.code) throw e; }
+              }
+              return calls === 0;
+            })()
+            """)
+        XCTAssertNil(context.exception, context.exception?.toString() ?? "")
+        XCTAssertEqual(result?.toBool(), true)
+    }
+    #endif
 
     func testNoCapabilityReturnsFalse() throws {
         let context = try XCTUnwrap(JSContext())

@@ -476,13 +476,40 @@ package enum MacOSReviewedRaycastAssets {
       isSymbolicLink() { return this._isSymbolicLink; } isBlockDevice() { return false; } isCharacterDevice() { return false; }
       isFIFO() { return false; } isSocket() { return false; }
     }
+    // Only scoped paths reach here. Virtual directories form a contiguous
+    // prefix, so a deep miss costs at most nine additional bridge lookups.
+    function hasFileAncestor(path) {
+      const parts = path.split("/");
+      let low = 2, high = parts.length - 1;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        const kind = metadataAt(parts.slice(0, mid + 1).join("/"))?.kind;
+        if (kind === "file") return true;
+        if (kind === "directory") low = mid + 1;
+        else high = mid;
+      }
+      return false;
+    }
+
     export function statSync(input, options) {
-      const target = checkedPath(scopedPath, input, options);
+      const name = checkedPath(pathString, input, options);
+      const target = name === null ? null : scopedPath(name);
+      // Trial-only type probe. Never consult database/file grants or read the selected directory.
+      if (!target && tinycastFS && name !== null && name.length <= 1026) {
+        const directory = name.endsWith("/") ? name.slice(0, -1) : name;
+        const parts = directory.slice(1).split("/");
+        if (directory.startsWith("/") && !/[\\\x00-\x1f\x7f-\x9f]/.test(directory) &&
+            !["assets","support","selection"].includes(parts[0].toLowerCase()) &&
+            parts.every(p => p && p !== "." && p !== "..") && keylaneAPI["__keylaneIsSelectedDirectory"]?.(directory) === true) {
+          return new Stats({ __proto__: null, _isDirectory: true });
+        }
+      }
       if (!target) { if (options?.throwIfNoEntry === false) return undefined; throw assetError("ENOENT"); }
       const {path, trailing} = target;
       const info = metadataAt(path);
       if (!info || (info.kind !== "file" && info.kind !== "directory")) {
         if (options?.throwIfNoEntry === false) return undefined;
+        if (tinycastFS && hasFileAncestor(path)) throw assetError("ENOTDIR");
         throw assetError("ENOENT");
       }
       if (info.kind === "file" && trailing) { if (options?.throwIfNoEntry === false) return undefined; const error = new Error("Not a virtual directory"); error.code = "ENOTDIR"; throw error; }
