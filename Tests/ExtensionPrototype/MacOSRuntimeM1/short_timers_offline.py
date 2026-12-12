@@ -96,6 +96,34 @@ class ShortTimersTests(unittest.TestCase):
         self.assertEqual(status, 0, error)
         self.assertEqual(json.loads(output)["effects"], [])
 
+    def test_reentrant_timer_and_repeat_use_public_handles_only(self):
+        status, output, _, error = run(command("""
+            let inner;
+            const outer = setTimeout(() => { throw Error("cancelled"); }, {
+                valueOf() {
+                    inner = setImmediate(() => {});
+                    clearTimeout(inner - 1);
+                    return 0;
+                }
+            });
+            if (inner !== outer + 1) throw Error("reservation");
+            await new Promise((resolve, reject) => {
+                let first = true;
+                const interval = setInterval(function (arg) {
+                    if (first) {
+                        first = false;
+                        this.args = new Set(["again"]);
+                        return;
+                    }
+                    clearInterval(interval);
+                    if (arg !== "again" || setImmediate(resolve) !== interval + 1)
+                        reject(Error("interval"));
+                }, 2);
+            });
+        """))
+        self.assertEqual(status, 0, error)
+        self.assertEqual(json.loads(output)["effects"], [])
+
     def test_all_timer_globals_require_grant(self):
         status, output, _, error = run(command("""
             for (const kind of ["Timeout", "Interval", "Immediate"]) {

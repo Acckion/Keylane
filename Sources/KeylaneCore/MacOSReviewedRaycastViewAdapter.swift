@@ -353,18 +353,34 @@ package enum MacOSReviewedRaycastViewAdapter {
     if (timersEnabled) {
       const guestSchedule = (callback, delay, repeat, args) => {
         if (typeof callback !== "function") return 0;
-        const delayMS = delay === undefined ? 0 : Number(delay);
-        if (!Number.isFinite(delayMS) || guestTimers.size >= 32 || timerOps.length >= 64 || nextGuestTimer >= 65535) throw new Error("Invalid view timer");
-        // The host rate-limits delivery. Keep the requested delay for ordering.
-        const id = ++nextGuestTimer, ms = Math.max(0, delayMS);
-        if (ms > 60000) throw new Error("Invalid view timer delay");
-        // Keep guest-visible callback state separate from host scheduling policy.
+        if (guestTimers.size >= 32 || timerOps.length >= 64 || nextGuestTimer >= 65535) throw new Error("Invalid view timer");
+        // Coercion may schedule or cancel timers. Reserve the handle first,
+        // but publish nothing to the host until conversion succeeds.
+        const id = ++nextGuestTimer;
         const receiver = { callback, args, repeats: repeat };
-        guestTimers.set(id, {receiver, repeat, ms}); timerOps.push({id, delay: ms}); return id;
+        const item = { receiver, repeat, ms: undefined };
+        guestTimers.set(id, item);
+        try {
+          const delayMS = delay === undefined ? 0 : Number(delay);
+          if (!Number.isFinite(delayMS) || delayMS > 60000) throw new Error("Invalid view timer delay");
+          if (!guestTimers.has(id)) return id;
+          if (timerOps.length >= 64) throw new Error("Timer queue full");
+          item.ms = Math.max(0, delayMS);
+          timerOps.push({id, delay: item.ms});
+          return id;
+        } catch (failure) {
+          guestTimers.delete(id);
+          throw failure;
+        }
       };
       const guestCancel = value => {
         const id = Number(value);
-        if (!guestTimers.has(id)) return;
+        const item = guestTimers.get(id);
+        if (!item) return;
+        if (item.ms === undefined) {
+          guestTimers.delete(id);
+          return;
+        }
         if (timerOps.length >= 64) throw new Error("Timer queue full");
         guestTimers.delete(id);
         timerOps.push({id, cancel:true});
@@ -410,8 +426,13 @@ package enum MacOSReviewedRaycastViewAdapter {
     const useNavigation = () => navigation;
     const Navigation = Object.freeze({ useNavigation });
 
-    function observe(result) {
-      if (result && typeof result.then === "function") Promise.resolve(result).catch(report);
+    // A reviewed view has one session. Surface timer failures through its
+    // snapshot, including falsy throws, without exporting guest error details.
+    function reportTimerFailure() {
+      report(new Error("View timer callback failed"));
+    }
+    function observe(result, onFailure = report) {
+      if (result && typeof result.then === "function") Promise.resolve(result).catch(onFailure);
     }
     function render(node) {
       if (!React.isValidElement(node)) throw new Error("Expected React element");
@@ -943,7 +964,8 @@ package enum MacOSReviewedRaycastViewAdapter {
           if (!timersEnabled || !guestTimers.has(Number(event.actionID))) throw new Error("Invalid timer event");
           const id = Number(event.actionID), item = guestTimers.get(id);
           if (!item.repeat) guestTimers.delete(id);
-          try { observe(item.receiver.callback(...item.receiver.args)); }
+          try { observe(item.receiver.callback(...item.receiver.args), reportTimerFailure); }
+          catch { reportTimerFailure(); }
           finally { if (item.repeat && guestTimers.has(id)) { if (timerOps.length >= 64) throw new Error("Timer queue full"); timerOps.push({id, delay:item.ms}); } }
         }
         else if (event.kind === "data") receiveData(event.data);

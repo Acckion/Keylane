@@ -12,6 +12,8 @@ struct ViewTimerGate {
     private let enabled: Bool
     private let now: () -> UInt64
     private var timers: [UInt32: Timer] = [:]
+    // A guest interval reuses its handle in the reply to this delivery.
+    private var delivered: (timer: Timer, time: UInt64)?
     private var issued = 0
     private let maxTimers = 32
     private let maxDeliveries = 96
@@ -25,12 +27,25 @@ struct ViewTimerGate {
         guard enabled else { throw Failure.disabled }
         guard id > 0, delay <= maxDelay, timers[id] == nil, timers.count < maxTimers else { throw Failure.invalid }
         guard issued < maxDeliveries else { throw Failure.exhausted }
-        let time = now(), bounded = max(delay, minDelay)
-        guard time <= UInt64.max - bounded else { throw Failure.invalid }
-        timers[id] = Timer(id: id, deadline: time + delay, eligibleAt: time + bounded)
+        let time = now()
+        var base = time, offset = delay
+        if let previous = delivered, previous.timer.id == id {
+            // Coalesce ticks missed before delivery. Time spent running the
+            // callback must not shift the phase of every subsequent tick.
+            let period = max(delay, 1_000_000)
+            base = previous.time
+            offset = period - (base - previous.timer.deadline) % period
+            delivered = nil
+        }
+        guard base <= UInt64.max - offset, time <= UInt64.max - minDelay else { throw Failure.invalid }
+        let deadline = base + offset
+        timers[id] = Timer(id: id, deadline: deadline, eligibleAt: max(deadline, time + minDelay))
     }
-    mutating func cancel(id: UInt32) { timers.removeValue(forKey: id) }
-    mutating func retire() { timers.removeAll(); issued = maxDeliveries }
+    mutating func cancel(id: UInt32) {
+        timers.removeValue(forKey: id)
+        if delivered?.timer.id == id { delivered = nil }
+    }
+    mutating func retire() { timers.removeAll(); delivered = nil; issued = maxDeliveries }
     mutating func peekDue(isCurrent: Bool, canAdvance: Bool, hostBusy: Bool) throws -> Timer? {
         guard isCurrent else { retire(); return nil }
         guard enabled, canAdvance, !hostBusy else { return nil }
@@ -46,6 +61,7 @@ struct ViewTimerGate {
     }
     mutating func consume(_ candidate: Timer) -> Bool {
         guard timers[candidate.id] == candidate, issued < maxDeliveries else { return false }
+        delivered = (candidate, max(now(), candidate.deadline))
         timers.removeValue(forKey: candidate.id); issued += 1; return true
     }
     var pendingCount: Int { timers.count }

@@ -112,6 +112,26 @@ final class ViewTimerFixtureTests: XCTestCase {
         XCTAssertEqual(gate.pendingCount, 0)
     }
 
+    func testIntervalKeepsPhaseAcrossDelayedRepliesAndSkipsMissedTicks() throws {
+        let ms: UInt64 = 1_000_000
+        var time: UInt64 = 0
+        var gate = ViewTimerGate(enabled: true, now: { time })
+        try gate.schedule(id: 1, delayNanoseconds: 50 * ms)
+        for (delivery, reply, next) in [(50, 65, 100), (210, 220, 250), (250, 312, 322)] {
+            time = UInt64(delivery) * ms
+            let timer = try XCTUnwrap(gate.peekDue(isCurrent: true, canAdvance: true, hostBusy: false))
+            XCTAssertTrue(gate.consume(timer))
+            time = UInt64(reply) * ms
+            try gate.schedule(id: 1, delayNanoseconds: 50 * ms)
+            time = UInt64(next) * ms - 1
+            XCTAssertNil(try gate.peekDue(isCurrent: true, canAdvance: true, hostBusy: false))
+            time += 1
+            XCTAssertEqual(try gate.peekDue(isCurrent: true, canAdvance: true, hostBusy: false)?.id, 1)
+        }
+        gate.cancel(id: 1)
+        XCTAssertEqual(gate.pendingCount, 0)
+    }
+
     func testGateLimitsAndPriority() throws {
         var now: UInt64 = 1_000_000_000
         var gate = ViewTimerGate(enabled: true, now: { now })
