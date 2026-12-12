@@ -45,7 +45,7 @@ final class ExtensionPageImageCache {
     }
 
     func artwork(_ source: String, access: MacOSReviewedViewSession.ArtworkAccess) async -> ExtensionArtworkRaster? {
-        guard access.isCurrent else { return nil }
+        guard access.isCurrent, !source.isEmpty, source.utf8.count <= 2048 else { return nil }
         let identity = ObjectIdentifier(access)
         if owner != identity { reset(); owner = identity }
         let generation = generation
@@ -57,7 +57,18 @@ final class ExtensionPageImageCache {
         }
         guard pending.count < 32 else { return nil }
         let task = Task {
-            guard let bytes = await access.image(source), !Task.isCancelled else { return nil as ExtensionArtworkRaster? }
+            // Inline artwork is already in the authorized view snapshot. Never
+            // reinterpret rejected data URIs as packaged assets or remote URLs.
+            guard !Task.isCancelled, access.isCurrent else { return nil as ExtensionArtworkRaster? }
+            if source.prefix(5).lowercased() == "data:" {
+                guard let image = ExtensionInlineSVG.image(source),
+                      let poster = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                      (1...256).contains(poster.width), (1...256).contains(poster.height),
+                      !Task.isCancelled, access.isCurrent else { return nil }
+                return ExtensionArtworkRaster(frames: [.init(image: poster, duration: .zero)], playCount: 1,
+                                              byteCost: poster.bytesPerRow * poster.height)
+            }
+            guard let bytes = await access.image(source), !Task.isCancelled else { return nil }
             let raster = await Task.detached(priority: .utility) { ExtensionArtworkRaster.decode(bytes) }.value
             guard !Task.isCancelled, access.isCurrent else { return nil }
             return raster
