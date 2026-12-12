@@ -5,20 +5,24 @@ import Foundation
 package enum MacOSReviewedRaycastViewAdapter {
     package static let modulePath = MacOSExtensionBuild.reactViewRuntimeModule
 
-    package static let files: [RaycastStoreBuildProject.File] = [
-        .init(path: modulePath, body: Data(source.utf8)),
-        .init(path: "node_modules/@keylane/reviewed-view/package.json",
-              body: Data(#"{"name":"@keylane/reviewed-view","main":"index.cjs"}"#.utf8)),
-        .init(path: "node_modules/@keylane/reviewed-view/cache.js", body: Data(MacOSReviewedRaycastCache.source.utf8)),
-        .init(path: "node_modules/@raycast/api/index.js", body: Data([MacOSReviewedRaycastValues.source,
-                          MacOSReviewedRaycastLocalStorage.source, api].joined(separator: "\n").utf8)),
-        .init(path: "node_modules/@raycast/api/package.json",
-              body: Data(#"{"name":"@raycast/api","type":"module","main":"index.js"}"#.utf8)),
-        .init(path: "node_modules/@raycast/utils/index.js", body: Data([utils, MacOSReviewedRaycastFormAdapter.utils, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataHooks.source, MacOSReviewedRaycastDataAPI.source, MacOSReviewedRaycastDataAPI.view]
-                    .joined(separator: "\n").utf8)),
-        .init(path: "node_modules/@raycast/utils/package.json",
-              body: Data(#"{"name":"@raycast/utils","type":"module","main":"index.js"}"#.utf8)),
-    ]
+    package static let files = files(for: .node)
+
+    static func files(for profile: MacOSNodeSemantics) -> [RaycastStoreBuildProject.File] {
+        [
+            .init(path: modulePath, body: Data(source.utf8)),
+            .init(path: "node_modules/@keylane/reviewed-view/package.json",
+                  body: Data(#"{"name":"@keylane/reviewed-view","main":"index.cjs"}"#.utf8)),
+            .init(path: "node_modules/@keylane/reviewed-view/cache.js", body: Data(MacOSReviewedRaycastCache.source.utf8)),
+            .init(path: "node_modules/@raycast/api/index.js", body: Data([MacOSReviewedRaycastValues.source(for: profile),
+                              MacOSReviewedRaycastLocalStorage.source, api].joined(separator: "\n").utf8)),
+            .init(path: "node_modules/@raycast/api/package.json",
+                  body: Data(#"{"name":"@raycast/api","type":"module","main":"index.js"}"#.utf8)),
+            .init(path: "node_modules/@raycast/utils/index.js", body: Data([utils, MacOSReviewedRaycastFormAdapter.utils, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataHooks.source, MacOSReviewedRaycastDataAPI.source, MacOSReviewedRaycastDataAPI.view]
+                        .joined(separator: "\n").utf8)),
+            .init(path: "node_modules/@raycast/utils/package.json",
+                  body: Data(#"{"name":"@raycast/utils","type":"module","main":"index.js"}"#.utf8)),
+        ]
+    }
 
     package static let dependencies: [RaycastStoreDependencyPlan.Node] = [
         node("react", "19.0.0", "V8AVnmPIICiWpGfm6GLzCR/W5FXLchHop40W4nXBmdlEceh16rCN8O8LNWm5bh5XUX91fh7KpA+W0TgMKmgTpQ=="),
@@ -46,15 +50,23 @@ package enum MacOSReviewedRaycastViewAdapter {
     ]
 
     package static func files(retainingLicense license: Data) throws -> [RaycastStoreBuildProject.File] {
+        try licensedFiles(license, profile: .node)
+    }
+
+    private static func licensedFiles(_ license: Data, profile: MacOSNodeSemantics) throws -> [RaycastStoreBuildProject.File] {
         guard license.count <= 4_096, let notice = String(data: license, encoding: .utf8), !notice.contains("*/") else {
             throw RaycastStoreDependencyArchive.Failure.integrity
         }
         let header = Data(("/*!\n" + notice + "\n*/\n").utf8)
-        return files.map { $0.path == modulePath ? .init(path: $0.path, body: header + $0.body) : $0 }
+        return files(for: profile).map { $0.path == modulePath ? .init(path: $0.path, body: header + $0.body) : $0 }
     }
 
     package static func stagedFiles(retainingLicense license: Data) throws -> [RaycastStoreBuildProject.File] {
-        try files(retainingLicense: license).compactMap { file in
+        try stagedFiles(retainingLicense: license, profile: .node)
+    }
+
+    static func stagedFiles(retainingLicense license: Data, profile: MacOSNodeSemantics) throws -> [RaycastStoreBuildProject.File] {
+        try licensedFiles(license, profile: profile).compactMap { file in
             switch file.path {
             case "node_modules/@raycast/api/index.js": return .init(path: MacOSExtensionBuild.viewAPIAdapterPath, body: file.body)
             case "node_modules/@raycast/utils/index.js": return .init(path: MacOSExtensionBuild.viewUtilsAdapterPath, body: file.body)

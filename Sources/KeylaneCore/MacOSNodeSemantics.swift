@@ -83,25 +83,46 @@ module.exports = assert;
 'use strict';
 
 const { URLSearchParams } = require('@keylane/node-url/core.cjs');
+// Decode each field independently. A malformed escape preserves the original
+// field, including any plus signs and valid escapes next to it.
+function decodeField(raw) {
+    if (!/[+%]/.test(raw)) return raw;
+    try { return decodeURIComponent(raw.replace(/\+/g, ' ')); }
+    catch (_) { return raw; }
+}
 function parse(input) {
     const fields = Object.create(null);
     const text = input ? String(input) : '';
-    // The form parser also consumes one leading question mark.
-    const pairs = new URLSearchParams(text.replace(/^\?/, ''));
-    for (const [key, value] of pairs) {
-        const previous = fields[key];
-        if (previous === undefined) fields[key] = value;
-        else if (typeof previous === 'string') fields[key] = [previous, value];
-        else previous.push(value);
+    let start = text.startsWith('??') ? 2 : text.startsWith('?') ? 1 : 0;
+    while (start < text.length) {
+        const end = text.indexOf('&', start);
+        const part = text.slice(start, end < 0 ? text.length : end);
+        if (part) {
+            const split = part.indexOf('=');
+            const key = decodeField(split < 0 ? part : part.slice(0, split));
+            const value = split < 0 ? '' : decodeField(part.slice(split + 1));
+            const previous = fields[key];
+            if (previous === undefined) fields[key] = value;
+            else if (typeof previous === 'string') fields[key] = [previous, value];
+            else previous.push(value);
+        }
+        if (end < 0) break;
+        start = end + 1;
     }
     return fields;
 }
 
 function stringify(input) {
     const pairs = new URLSearchParams();
-    for (const [key, value] of Object.entries(input ?? {})) {
-        if (!Array.isArray(value)) pairs.append(key, value);
-        else for (const item of value) pairs.append(key, item);
+    // Validate before WHATWG converts unpaired surrogates to replacement characters.
+    for (const key of Object.keys(input || {})) {
+        const value = input[key];
+        for (const item of Array.isArray(value) ? value : [value]) {
+            const text = String(item);
+            encodeURIComponent(key);
+            encodeURIComponent(text);
+            pairs.append(key, text);
+        }
     }
     return pairs.toString();
 }

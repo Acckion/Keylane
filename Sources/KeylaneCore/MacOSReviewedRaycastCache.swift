@@ -148,6 +148,8 @@ extension MacOSReviewedRaycastCache {
     function notify(cache, namespace, key, data) {
       const subscribers = cache.subscribers.get(namespace);
       if (subscribers) for (const callback of [...subscribers]) {
+        // A prior callback may have unsubscribed a later listener during this delivery.
+        if (!subscribers.has(callback)) continue;
         try { callback(key, data); } catch { /* A subscriber cannot interrupt a committed write. */ }
       }
     }

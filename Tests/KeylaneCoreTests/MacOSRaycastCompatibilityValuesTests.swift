@@ -52,9 +52,34 @@ final class MacOSRaycastCompatibilityValuesTests: XCTestCase {
         XCTAssertEqual(result, true)
     }
 
-    private func makeContext() throws -> JSContext {
+    #if KEYLANE_LOCAL_STORE_TEST
+    func testTrialShortcutChordsAreIndependentAndStagedForBothAdapters() throws {
+        let context = try makeContext(profile: .tinycast)
+        let chords = context.evaluateScript("""
+        (() => {
+          const c = Keyboard.Shortcut.Common;
+          if (c.Copy === c.CopyDeeplink || Object.values(c).some(v =>
+              Object.keys(v).join() !== "modifiers,key" || Object.isFrozen(v))) return "";
+          return Object.values(c).map(v => [...v.modifiers, v.key].join("+")).join(" ");
+        })()
+        """)?.toString()
+        XCTAssertNil(context.exception)
+        XCTAssertEqual(chords, "cmd+shift+c cmd+shift+c cmd+shift+. cmd+shift+, cmd+s cmd+d cmd+e " +
+                       "cmd+shift+arrowDown cmd+shift+arrowUp cmd+n cmd+o cmd+shift+o cmd+shift+p " +
+                       "cmd+r ctrl+x ctrl+shift+x cmd+y")
+        let prefix = Data(MacOSReviewedRaycastValues.source(for: .tinycast).utf8)
+        let plain = RaycastStoreBuildProject.localAPIAdapters(hasRootUtils: true, profile: .tinycast)
+        let view = try MacOSReviewedRaycastViewAdapter.stagedFiles(retainingLicense: Data(), profile: .tinycast)
+        for files in [plain, view] {
+            XCTAssertEqual(files.filter { $0.body.starts(with: prefix) }.count, 1)
+        }
+        XCTAssertFalse(MacOSReviewedRaycastAPI.files.contains { $0.body.starts(with: prefix) })
+    }
+    #endif
+
+    private func makeContext(profile: MacOSNodeSemantics = .node) throws -> JSContext {
         let context = try XCTUnwrap(JSContext())
-        let source = MacOSReviewedRaycastValues.pureSource.replacingOccurrences(of: "export const ", with: "const ")
+        let source = MacOSReviewedRaycastValues.pureSource(for: profile).replacingOccurrences(of: "export const ", with: "const ")
         context.evaluateScript(source)
         XCTAssertNil(context.exception)
         return context

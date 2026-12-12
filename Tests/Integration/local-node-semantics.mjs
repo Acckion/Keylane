@@ -27,6 +27,13 @@ export async function check() {
   assertion.throws(() => { calls++; throw undefined; }, /ignored/);
   if (calls !== 1) throw new Error("callback count");
   rejects(() => assertion.throws(() => {}), "Missing expected exception");
+  const malformed = parse("??left=%20+%ZZ&right=a+b&k=%E0&k=%2B");
+  if (malformed.left !== "%20+%ZZ" || malformed.right !== "a b" ||
+      JSON.stringify(malformed.k) !== '["%E0","+"]') throw new Error("field decoding");
+  if (stringify({v: Symbol("x")}) !== "v=Symbol%28x%29") throw new Error("symbol coercion");
+  let rejected = false;
+  try { stringify({v: "\ud800"}); } catch (error) { rejected = error instanceof URIError; }
+  if (!rejected) throw new Error("invalid surrogate");
   const fields = parse("?k=a+b&k=%2B&__proto__=own");
   if (Object.getPrototypeOf(fields) !== null || fields.__proto__ !== "own" ||
       JSON.stringify(fields.k) !== '["a b","+"]') throw new Error("parse");

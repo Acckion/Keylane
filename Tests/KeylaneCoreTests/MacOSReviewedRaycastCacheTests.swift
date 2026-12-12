@@ -57,6 +57,30 @@ final class MacOSReviewedRaycastCacheTests: XCTestCase {
         }
     }
 
+    func testCacheUnsubscribeDuringSetSkipsPendingDelivery() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.exceptionHandler = { _, error in XCTFail(error?.toString() ?? "Cache script failed") }
+        let result = context.evaluateScript(#"""
+        const TextEncoder = class { encode(s) { return {length: unescape(encodeURIComponent(s)).length}; } };
+        let writes = 0;
+        globalThis.keylane = {cacheSnapshot: "[]", updateCache: () => { writes++; return true; }};
+        \#(MacOSReviewedRaycastCache.source.replacingOccurrences(of: "export ", with: ""))
+        const { set, subscribe } = new Cache();
+        const events = [];
+        subscribe(() => {
+          stop();
+          if (writes === 1) subscribe(() => events.push("late"));
+          throw new Error("subscriber failure");
+        });
+        const stop = subscribe(() => events.push("cancelled"));
+        subscribe((k, v) => events.push(k + v));
+        set("k", "1");
+        set("k", "2");
+        writes === 2 && events.join(",") === "k1,k2,late";
+        """#)
+        XCTAssertEqual(result?.toBool(), true)
+    }
+
     func testCachePersistsAcrossGenerationsForOneInstallation() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

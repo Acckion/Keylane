@@ -16,7 +16,36 @@ enum MacOSReviewedRaycastValues {
 
     """#
 
-    static let pureSource = #"""
+    static let pureSource = pureSource(for: .node)
+
+    static func source(for profile: MacOSNodeSemantics) -> String {
+        randomSource + "\n" + pureSource(for: profile)
+    }
+
+    static func pureSource(for profile: MacOSNodeSemantics) -> String {
+        let keyboard: String
+        #if KEYLANE_LOCAL_STORE_TEST
+        switch profile {
+        case .node: keyboard = platformKeyboard
+        case .tinycast:
+            // Only the local trial exports individual, independently mutable chords.
+            keyboard = #"""
+            const direct = {};
+            for (const [name, value] of Object.entries(common)) {
+              direct[name] = { modifiers: [...value.modifiers], key: value.key };
+            }
+            for (const [name, key] of Object.entries({
+              CopyName: ".", CopyPath: ",", MoveDown: "arrowDown", MoveUp: "arrowUp", Pin: "p"
+            })) {
+              direct[name] = { modifiers: ["cmd", "shift"], key };
+            }
+            export const Keyboard = { Shortcut: { Common: direct } };
+            """#
+        }
+        #else
+        keyboard = platformKeyboard
+        #endif
+        return #"""
     // Offline requests. Storage grants add token methods separately.
     function oauthRedirect(method) {
       switch (method) {
@@ -629,8 +658,13 @@ enum MacOSReviewedRaycastValues {
       RemoveAll: shortcut(chord("x", "ctrl", "shift"), chord("d", "ctrl", "alt")),
       ToggleQuickLook: shortcut(chord("y", "cmd"), chord("y", "ctrl")),
     });
-    export const Keyboard = Object.freeze({ Shortcut: Object.freeze({ Common: common }) });
+    \#(keyboard)
 
     export const LaunchType = Object.freeze({ UserInitiated: "userInitiated", Background: "background" });
+    """#
+    }
+
+    private static let platformKeyboard = #"""
+    export const Keyboard = Object.freeze({ Shortcut: Object.freeze({ Common: common }) });
     """#
 }

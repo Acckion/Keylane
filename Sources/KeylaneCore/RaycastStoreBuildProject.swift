@@ -21,9 +21,10 @@ public struct RaycastStoreBuildProject: Sendable {
     let usesLocalEntries: Bool
 
     // Keep the verified npm package intact. Route only the host adapter to its private slot.
-    static func localAPIAdapters(hasRootUtils: Bool) -> [File] {
-        guard hasRootUtils else { return MacOSReviewedRaycastAPI.files }
-        return MacOSReviewedRaycastAPI.files.compactMap { file in
+    static func localAPIAdapters(hasRootUtils: Bool, profile: MacOSNodeSemantics = .node) -> [File] {
+        let files = MacOSReviewedRaycastAPI.files(for: profile)
+        guard hasRootUtils else { return files }
+        return files.compactMap { file in
             switch file.path {
             case "node_modules/@raycast/utils/package.json": return nil
             case "node_modules/@raycast/utils/index.js":
@@ -183,14 +184,14 @@ public struct RaycastStoreBuildProject: Sendable {
                     }
                     adapterFiles = Self.localAPIAdapters(hasRootUtils: staging.archives.contains {
                         $0.path == "node_modules/@raycast/utils" && $0.name == "@raycast/utils"
-                    })
+                    }, profile: semantics)
                 }
                 #endif
                 if staging.usesRenderer {
                     guard let license = entries.first(where: { $0.path == "node_modules/react/LICENSE" })?.body else {
                         throw RaycastStoreDependencyArchive.Failure.integrity
                     }
-                    adapterFiles += try MacOSReviewedRaycastViewAdapter.stagedFiles(retainingLicense: license)
+                    adapterFiles += try MacOSReviewedRaycastViewAdapter.stagedFiles(retainingLicense: license, profile: semantics)
                 }
                 for file in adapterFiles {
                     try append(file.path, body: file.body)

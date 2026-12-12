@@ -3,14 +3,18 @@ import Foundation
 /// App-owned import adapter for reviewed no-view Raycast commands.
 /// Every effect still goes through the signed runner and its capability ticket.
 package enum MacOSReviewedRaycastAPI {
-    package static let files: [RaycastStoreBuildProject.File] = [
-        .init(path: "node_modules/@raycast/api/package.json",
-              body: Data(#"{"name":"@raycast/api","type":"module","main":"index.js"}"#.utf8)),
-        .init(path: "node_modules/@raycast/api/index.js", body: Data(([MacOSReviewedRaycastValues.source, MacOSReviewedRaycastCache.source, MacOSReviewedRaycastLocalStorage.source, source].joined(separator: "\n")).utf8)),
-        .init(path: "node_modules/@raycast/utils/package.json",
-              body: Data(#"{"name":"@raycast/utils","type":"module","main":"index.js"}"#.utf8)),
-        .init(path: "node_modules/@raycast/utils/index.js", body: Data(([utilsSource, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataAPI.source].joined(separator: "\n")).utf8))
-    ]
+    package static let files = files(for: .node)
+
+    static func files(for profile: MacOSNodeSemantics) -> [RaycastStoreBuildProject.File] {
+        [
+            .init(path: "node_modules/@raycast/api/package.json",
+                  body: Data(#"{"name":"@raycast/api","type":"module","main":"index.js"}"#.utf8)),
+            .init(path: "node_modules/@raycast/api/index.js", body: Data(([MacOSReviewedRaycastValues.source(for: profile), MacOSReviewedRaycastCache.source, MacOSReviewedRaycastLocalStorage.source, source].joined(separator: "\n")).utf8)),
+            .init(path: "node_modules/@raycast/utils/package.json",
+                  body: Data(#"{"name":"@raycast/utils","type":"module","main":"index.js"}"#.utf8)),
+            .init(path: "node_modules/@raycast/utils/index.js", body: Data(([utilsSource, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataAPI.source].joined(separator: "\n")).utf8))
+        ]
+    }
 
     private static let utilsSource = #"""
     import { Color, environment, showToast, ToastStyle } from "@raycast/api";
