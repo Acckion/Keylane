@@ -1484,8 +1484,12 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             model.themeStudio.open(url: themeURL)
             return
         }
-        if let link = urls.compactMap(MacOSReviewedCommandLifecycle.Link.parse).first {
-            openMacOSExtensionLink(link)
+        if let link = urls.lazy.compactMap({ self.model.extensionStore.extensionLink($0) }).first {
+            switch link {
+            case .command(let command): openMacOSExtensionLink(command)
+            case .unavailable: showLauncherFeedback("扩展链接无效或命令不可用。", style: .failure)
+            case .launcher: revealLauncher()
+            }
             return
         }
         guard let id = urls.compactMap(AIChatLink.parse).first else { return }

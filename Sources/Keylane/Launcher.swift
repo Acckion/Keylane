@@ -847,7 +847,8 @@ struct Launcher: View {
         if actions || appMenu {
             let items = filteredMenu(applicationMenu: appMenu)
             let enabled = items.filter(\.enabled)
-            if let current = enabled.firstIndex(where: { $0.id == actionSelectionID }) {
+            let selectedID = ranksLocalSubmenu ? selectedAction(in: items)?.id : actionSelectionID
+            if let current = enabled.firstIndex(where: { $0.id == selectedID }) {
                 actionSelectionID = enabled[NavigationBounds.move(current, by: delta, count: enabled.count)].id
             } else {
                 actionSelectionID = enabled.first?.id
@@ -1408,8 +1409,20 @@ struct Launcher: View {
             filtersLocally: submenu?.filtersLocally ?? (submenu?.search == nil))
     }
 
+    private var ranksLocalSubmenu: Bool {
+        actions && !appMenu && !submenuPath.isEmpty && !SearchRanker.Query(actionQuery).isEmpty
+            && currentSubmenu(root: rootMenuItems(applicationMenu: false))?.filtersLocally == true
+    }
+
     private func selectedAction(in items: [MenuAction]) -> MenuAction? {
-        guard let actionSelectionID else { return items.first(where: \.enabled) }
+        // A local search follows live results until the user explicitly moves the highlight.
+        guard let actionSelectionID else {
+            guard ranksLocalSubmenu else { return items.first(where: \.enabled) }
+            let needle = SearchRanker.Query(actionQuery)
+            return items.lazy.filter(\.enabled).compactMap { item in
+                SearchRanker.score(SearchRanker.prepareName(item.title), query: needle).map { (item, $0) }
+            }.max(by: { $0.1 < $1.1 })?.0
+        }
         return items.first { $0.id == actionSelectionID && $0.enabled }
     }
 
@@ -1455,15 +1468,6 @@ struct Launcher: View {
             query: Binding(get: { actionQuery }, set: { query in
                 guard actionQuery != query else { return }
                 actionQuery = query; actionSelectionID = nil
-                if !applicationMenu, !submenuPath.isEmpty,
-                   let submenu = currentSubmenu(root: rootMenuItems(applicationMenu: false)), submenu.filtersLocally == true {
-                    let needle = SearchRanker.Query(query)
-                    if !needle.isEmpty {
-                        actionSelectionID = submenu.items.lazy.filter(\.enabled).compactMap { item in
-                            SearchRanker.score(SearchRanker.prepareName(item.title), query: needle).map { (item.id, $0) }
-                        }.max(by: { $0.1 < $1.1 })?.0
-                    }
-                }
                 if !applicationMenu {
                     currentSubmenu(root: rootMenuItems(applicationMenu: false))?.search?(query)
                 }
@@ -1473,7 +1477,14 @@ struct Launcher: View {
             submit: { activateSelectedMenuItem(applicationMenu: applicationMenu, focus: focus) },
             move: moveSelection, escape: escape,
             forward: { activateSelectedMenuItem(applicationMenu: applicationMenu, focus: focus, requiresSubmenu: true) },
-            reconcile: { actionSelectionID = LauncherActionSelection.reconcile(actionSelectionID, enabledIDs: $0) })
+            reconcile: { ids in
+                guard focusToken == focus else { return }
+                if ranksLocalSubmenu {
+                    if let id = actionSelectionID, !ids.contains(id) { actionSelectionID = nil }
+                } else {
+                    actionSelectionID = LauncherActionSelection.reconcile(actionSelectionID, enabledIDs: ids)
+                }
+            })
 
     }
     private func toggleMenu(application: Bool) {

@@ -419,7 +419,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             })
     }
 
-    private static func keyboardShortcut(_ value: Snapshot.Action.Shortcut) -> KeyboardShortcut? {
+    static func keyboardShortcut(_ value: MacOSReviewedViewSession.Detail.Action.Shortcut) -> KeyboardShortcut? {
         let special: [String: KeyEquivalent] = [
             "return": .return, "enter": .return, "escape": .escape, "delete": .delete,
             "deleteForward": .deleteForward, "tab": .tab, "space": .space,
@@ -508,7 +508,14 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             flushForm()
         } else if current?.detail.form != nil { clearForm() }
         guard let snapshot = newFrame.detail.list, let pageID else { list = nil; return }
-        var next = (list?.id == pageID ? list : savedLists.removeValue(forKey: pageID)) ?? ListState(id: pageID)
+        let previous = list?.id == pageID ? list : savedLists.removeValue(forKey: pageID)
+        var next = previous ?? ListState(id: pageID)
+        if let seed = invocation.initialSearchText(depth: newFrame.detail.depth ?? 0,
+                                                   controlled: snapshot.searchText, isNew: previous == nil) {
+            next.query = seed
+            next.controlledQuery = snapshot.searchText
+            if snapshot.observesQuery { next.queuedQuery = seed }
+        }
         if next.controlledQuery != snapshot.searchText {
             next.controlledQuery = snapshot.searchText
             if let requested = snapshot.searchText, next.queuedQuery == nil, next.query != requested {

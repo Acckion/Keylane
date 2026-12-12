@@ -48,6 +48,53 @@ final class MacOSReviewedCommandLifecycleTests: XCTestCase {
         }
     }
 
+    func testDeliveredExtensionLinksAndInitialSearch() throws {
+        let target = "extension:raycast:owner/demo/find"
+        let query = "?arguments=%7B%22strict%22%3A%220%22%7D&launchContext=%7B%22n%22%3A1%7D&fallbackText=a%2Bb"
+        func resolve(_ raw: String, _ ids: [String]) throws -> Lifecycle.Link? {
+            Lifecycle.Link.parseExtensionURL(try XCTUnwrap(URL(string: raw)), installedIDs: ids)
+        }
+        for scheme in ["keylane", "raycast", "com.raycast"] {
+            for route in ["owner/demo/find", "demo/find"] {
+                let raw = scheme + "://extensions/" + route + query
+                let link = try XCTUnwrap(resolve(raw, [target]))
+                XCTAssertEqual(link.commandID, target)
+                XCTAssertEqual(link.arguments, ["strict": "0"])
+                XCTAssertEqual(link.input.context, #"{"n":1}"#)
+                XCTAssertEqual(link.input.initialSearchText(depth: 0, controlled: nil, isNew: true), "a+b")
+                XCTAssertEqual(link.input.initialSearchText(depth: 0, controlled: "", isNew: true), "a+b")
+                XCTAssertNil(link.input.initialSearchText(depth: 1, controlled: nil, isNew: true))
+                XCTAssertNil(link.input.initialSearchText(depth: 0, controlled: "custom", isNew: true))
+                XCTAssertNil(link.input.initialSearchText(depth: 0, controlled: nil, isNew: false))
+                XCTAssertNil(try resolve(raw + "&context=%7B%7D", [target]))
+            }
+        }
+        let short = "keylane://extensions/demo/find"
+        func destination(_ url: String, _ ids: [String]) throws -> String? {
+            switch Lifecycle.Link.destination(try XCTUnwrap(URL(string: url)), installedIDs: ids) {
+            case .command(let link): return link.commandID
+            case .unavailable: return "unavailable"
+            case .launcher: return "launcher"
+            case nil: return nil
+            }
+        }
+        XCTAssertEqual(try destination(short, [target]), target)
+        XCTAssertEqual(try destination(short, []), "unavailable")
+        XCTAssertEqual(try destination(short, [target, "extension:raycast:other/demo/find"]), "unavailable")
+        XCTAssertEqual(try destination("raycast://extensions/other/demo/find", [target]), "unavailable")
+        XCTAssertEqual(try destination("com.raycast://unsupported", [target]), "launcher")
+        XCTAssertNil(try destination("keylane://ai/chat/test", [target]))
+        XCTAssertNil(try resolve(short, []))
+        XCTAssertNil(try resolve(short, [target, "extension:raycast:other/demo/find"]))
+        XCTAssertNil(try resolve(short + "?source=webstore", [target]))
+        XCTAssertNil(try resolve(short + "?launchType=background", [target]))
+        XCTAssertNil(try resolve("https://extensions/owner/demo/find", [target]))
+        XCTAssertEqual(try resolve("keylane://extensions/other/demo/find", [target])?.commandID,
+                       "extension:raycast:other/demo/find")
+        XCTAssertNil(Lifecycle.Input(fallbackText: String(repeating: "字", count: 86))
+            .initialSearchText(depth: 0, controlled: nil, isNew: true))
+    }
+
     func testLaunchIsAuthorizedAndRestrictedToSiblingAndOneHop() throws {
         func ticket(_ capabilities: Set<String>, forwarded: Bool = false, background: Bool = false) -> StoreGuestRunTicket {
             let id = UUID().uuidString

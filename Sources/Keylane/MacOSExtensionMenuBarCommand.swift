@@ -239,24 +239,29 @@ final class MacOSExtensionMenuBarCommand {
         return result
     }
 
-    static func submenuCommand(title: String, symbol: String?, children: [MenuBarCommand]) -> MenuBarCommand {
-        .init(title: title, symbol: symbol, enabled: !children.isEmpty, children: children)
+    static func submenuCommand(title: String, symbol: String?, children: [MenuBarCommand],
+                               subtitle: String? = nil, tooltip: String? = nil,
+                               key: String = "", modifiers: NSEvent.ModifierFlags = []) -> MenuBarCommand {
+        .init(title: title, symbol: symbol, enabled: !children.isEmpty, children: children,
+              keyEquivalent: key.count == 1 ? key : "", keyModifiers: modifiers,
+              subtitle: subtitle, tooltip: tooltip)
     }
 
     private func commands(_ items: [Menu.Item]) -> [MenuBarCommand] {
         Self.sectionLayout(items) { item in
+            let key = item.shortcut.flatMap(MacOSLauncherExtensionPage.keyboardShortcut).map { String($0.key.character) } ?? ""
+            let masks: [String: NSEvent.ModifierFlags] = ["cmd": .command, "ctrl": .control, "opt": .option, "shift": .shift]
+            let modifiers: NSEvent.ModifierFlags = (item.shortcut?.modifiers ?? []).reduce(into: []) {
+                if let flag = masks[$1] { $0.insert(flag) }
+            }
             switch item.kind {
             case .submenu:
                 let children = commands(item.children ?? [])
                 return [Self.submenuCommand(title: item.title ?? "", symbol: ExtensionPageIcon.symbol(item.icon),
-                                            children: children)]
+                                            children: children, subtitle: item.subtitle, tooltip: item.tooltip,
+                                            key: key, modifiers: modifiers)]
             case .item:
                 let expected = snapshot
-                let key = item.shortcut?.key ?? ""
-                let masks: [String: NSEvent.ModifierFlags] = ["cmd": .command, "ctrl": .control, "opt": .option, "shift": .shift]
-                let modifiers: NSEvent.ModifierFlags = (item.shortcut?.modifiers ?? []).reduce(into: []) {
-                    if let flag = masks[$1] { $0.insert(flag) }
-                }
                 @MainActor func make(_ leaf: Menu.Item, alternate: Bool) -> MenuBarCommand {
                     let perform: (Bool) -> Void = { [weak self] rightClick in
                         MainActor.assumeIsolated {

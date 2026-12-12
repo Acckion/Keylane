@@ -128,6 +128,11 @@ final class ExtensionStoreController: ObservableObject {
     let metadataUpdates = PassthroughSubject<UUID, Never>()
     private var commandMetadata: [String: (installationID: String, generation: UInt64, subtitle: String)] = [:]
 
+    func extensionLink(_ url: URL) -> MacOSReviewedCommandLifecycle.Link.Destination? {
+        MacOSReviewedCommandLifecycle.Link.destination(url, installedIDs:
+            installed.values.flatMap { $0.manifest.commands.map(\.id) })
+    }
+
     func activeInstallation(commandID: String, id: String? = nil, generation: UInt64? = nil) -> RaycastStoreInstallation? {
         installed.values.first { installation in
             installation.enabled && (id == nil || id == installation.id.uuidString) &&

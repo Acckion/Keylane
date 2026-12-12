@@ -121,7 +121,10 @@ extension Delegate {
     @MainActor func openMacOSExtensionLink(_ link: MacOSReviewedCommandLifecycle.Link) {
         guard let installation = model.extensionStore.activeInstallation(commandID: link.commandID),
               let command = installation.manifest.commands.first(where: { $0.id == link.commandID }),
-              model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: link.commandID)) == true else { return }
+              model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: link.commandID)) == true else {
+            showLauncherFeedback("未找到可用的扩展命令。", style: .failure)
+            return
+        }
         let alert = NSAlert()
         alert.messageText = "运行扩展命令？"
         alert.informativeText = installation.manifest.title + " · " + command.title

@@ -13,6 +13,14 @@ package enum MacOSReviewedCommandLifecycle {
             self.type = type; self.context = context; self.fallbackText = fallbackText; self.depth = forwarded ? 1 : 0
         }
 
+        // Seed only a fresh root list. Never replace the extension's own nonempty
+        // controlled value, a user's edit, or a restored navigation entry.
+        package func initialSearchText(depth: Int, controlled: String?, isNew: Bool) -> String? {
+            guard isNew, depth == 0, controlled?.isEmpty != false, let fallbackText,
+                  !fallbackText.isEmpty, fallbackText.utf8.count <= 256 else { return nil }
+            return fallbackText
+        }
+
         package var forwarded: Bool { depth > 0 }
 
         package var valid: Bool {
@@ -65,18 +73,42 @@ package enum MacOSReviewedCommandLifecycle {
         package let arguments: [String: String]
 
         package static func parse(_ url: URL) -> Self? {
+            guard url.scheme?.lowercased() == "keylane" else { return nil }
+            return parseExtensionURL(url, installedIDs: [])
+        }
+
+        package enum Destination {
+            case command(Link)
+            case unavailable
+            case launcher
+        }
+
+        package static func destination(_ url: URL, installedIDs: [String]) -> Destination? {
+            guard let scheme = url.scheme?.lowercased(),
+                  ["keylane", "raycast", "com.raycast"].contains(scheme) else { return nil }
+            guard url.host == "extensions" else { return scheme == "keylane" ? nil : .launcher }
+            guard let link = parseExtensionURL(url, installedIDs: installedIDs),
+                  installedIDs.contains(link.commandID) else { return .unavailable }
+            return .command(link)
+        }
+
+        // Recognize explicitly delivered links without competing for Raycast's
+        // scheme registration or opening arbitrary URLs in another application.
+        package static func parseExtensionURL(_ url: URL, installedIDs: [String]) -> Self? {
             guard url.absoluteString.utf8.count <= 8192,
                   let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                  parts.scheme?.lowercased() == "keylane", parts.host == "extensions",
+                  ["keylane", "raycast", "com.raycast"].contains(parts.scheme?.lowercased() ?? ""), parts.host == "extensions",
                   parts.user == nil, parts.password == nil, parts.fragment == nil, parts.port == nil else { return nil }
             let path = parts.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
-            guard path.count == 4, path[0].isEmpty,
+            guard (3...4).contains(path.count), path[0].isEmpty,
                   path.dropFirst().allSatisfy({ Launch.identifier(String($0)) }) else { return nil }
             var fields: [String: String] = [:]
             for item in parts.queryItems ?? [] {
-                guard ["launchType", "context", "arguments", "fallbackText"].contains(item.name),
-                      let value = item.value, fields.updateValue(value, forKey: item.name) == nil else { return nil }
+                let name = item.name == "launchContext" ? "context" : item.name
+                guard ["launchType", "context", "arguments", "fallbackText", "source"].contains(name),
+                      let value = item.value, fields.updateValue(value, forKey: name) == nil else { return nil }
             }
+            guard fields["source"] == nil || fields["source"] == "webstore" else { return nil }
             guard (fields["launchType"] ?? "userInitiated") == "userInitiated" else { return nil }
             let input = Input(context: fields["context"], fallbackText: fields["fallbackText"])
             guard input.valid else { return nil }
@@ -86,7 +118,22 @@ package enum MacOSReviewedCommandLifecycle {
                       decoded.count <= 16, decoded.allSatisfy({ Launch.identifier($0.key) && $0.value.utf8.count <= 256 }) else { return nil }
                 args = decoded
             }
-            return Self(commandID: "extension:raycast:" + path.dropFirst().joined(separator: "/"), input: input, arguments: args)
+            let suffix = path.dropFirst().joined(separator: "/")
+            let id: String
+            if path.count == 4 {
+                // Never redirect a link naming a publisher to a different publisher.
+                id = "extension:raycast:" + suffix
+            } else {
+                // Store install links must not be interpreted as short command links.
+                guard fields["source"] == nil else { return nil }
+                let matches = installedIDs.filter { candidate in
+                    candidate.hasPrefix("extension:raycast:") && candidate.hasSuffix("/" + suffix) &&
+                        candidate.split(separator: "/").count == 3
+                }
+                guard matches.count == 1, let match = matches.first else { return nil }
+                id = match
+            }
+            return Self(commandID: id, input: input, arguments: args)
         }
     }
 
