@@ -19,10 +19,11 @@ export default function Command() {
       ]) {
         try { await executeSQL(source, statement); } catch { rejected++; }
       }
+      const json = await executeSQL(selection, `SELECT json_extract('{"value":7}', '$.value') AS value`);
       const response = await runtime.requestData({ url: selection, statement: "SELECT 7 AS value" }, [],
         { capability: "data.sqlite.selection.read" }, "sqlite");
       const result = JSON.parse(globalThis.keylane.decodeDataText(response.body));
-      setProbe(rejected === 3 && response.sqlite === undefined && response.url === "sqlite" &&
+      setProbe(rejected === 3 && json[0]?.value === 7 && response.sqlite === undefined && response.url === "sqlite" &&
         result[0]?.value === 7 ? "rows-only" : "unexpected");
     }}/></ActionPanel>} />;
 }

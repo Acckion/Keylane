@@ -157,6 +157,80 @@ final class RaycastStoreInstallCoordinatorTests: XCTestCase {
         XCTAssertEqual(lhs.contentDigest, rhs.contentDigest, file: file, line: line)
     }
 
+    func testAnchoredUninstallRemovesOnlyTargetSidecarsAfterDisable() async throws {
+        let (root, source, project, service) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = root.appendingPathComponent("registry")
+        let anchor = CoordinatorFixtureAnchor()
+        let backend = try RaycastStoreInstallCoordinator(root: storage, service: service, anchor: anchor) { _, _ in project }
+        let installed = try await backend.install(backend.prepare(source))
+        func files(_ id: UUID) -> [URL] {
+            let digest = MacOSExtensionBuild.hash(Data(id.uuidString.utf8))
+            return ["storage", "cache", "local-storage"].map { storage.appendingPathComponent($0 + "-" + digest + ".json") }
+        }
+        let target = files(installed.id)
+        let unrelated = files(UUID())
+        let marker = Data("{}".utf8)
+        for url in target + unrelated { try marker.write(to: url, options: .withoutOverwriting) }
+        _ = try await backend.setEnabled(installationID: installed.id, enabled: false)
+        for url in target + unrelated { XCTAssertEqual(try Data(contentsOf: url), marker) }
+        try await backend.uninstall(installationID: installed.id)
+        let reopened = try RaycastStoreInstallCoordinator(root: storage, service: service, anchor: anchor) { _, _ in project }
+        let remaining = try await reopened.installations()
+        XCTAssertTrue(remaining.isEmpty)
+        let names = try FileManager.default.contentsOfDirectory(atPath: storage.path)
+        for url in target { XCTAssertFalse(names.contains(url.lastPathComponent), url.lastPathComponent) }
+        for url in unrelated { XCTAssertEqual(try Data(contentsOf: url), marker) }
+    }
+
+    func testAnchoredUninstallRetriesFailedSidecarRemovalAfterRestart() async throws {
+        for blocked in ["storage", "cache", "local-storage"] {
+            let (root, source, project, service) = try fixture()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let storage = root.appendingPathComponent("registry")
+            let anchor = CoordinatorFixtureAnchor()
+            let backend = try RaycastStoreInstallCoordinator(root: storage, service: service, anchor: anchor) { _, _ in project }
+            let installed = try await backend.install(backend.prepare(source))
+            func file(_ id: UUID, _ kind: String) -> URL {
+                let digest = MacOSExtensionBuild.hash(Data(id.uuidString.utf8))
+                return storage.appendingPathComponent(kind + "-" + digest + ".json")
+            }
+            let other = UUID()
+            let kinds = ["storage", "cache", "local-storage"]
+            let obstacle = file(installed.id, blocked)
+            let marker = Data("{}".utf8)
+            let sentinel = obstacle.appendingPathComponent("sentinel")
+            try FileManager.default.createDirectory(at: obstacle, withIntermediateDirectories: false)
+            try marker.write(to: sentinel)
+            for kind in kinds {
+                if kind != blocked { try marker.write(to: file(installed.id, kind)) }
+                try marker.write(to: file(other, kind))
+            }
+            do {
+                try await backend.uninstall(installationID: installed.id)
+                XCTFail("Unlink failure must not report success for " + blocked)
+            } catch { XCTAssertEqual((error as? CocoaError)?.code, .fileWriteUnknown) }
+            XCTAssertEqual(try Data(contentsOf: sentinel), marker)
+            for kind in kinds { XCTAssertEqual(try Data(contentsOf: file(other, kind)), marker) }
+            try FileManager.default.removeItem(at: obstacle)
+            let reopened = try RaycastStoreInstallCoordinator(root: storage, service: service, anchor: anchor) { _, _ in project }
+            let restored = try await reopened.installation(for: source.slug)
+            let pending = try XCTUnwrap(restored)
+            XCTAssertEqual(pending.id, installed.id)
+            XCTAssertFalse(pending.enabled)
+            XCTAssertTrue(pending.pendingOperation)
+            XCTAssertEqual(pending.generation, installed.generation + 1)
+            try await reopened.uninstall(installationID: pending.id)
+            let remaining = try await reopened.installations()
+            XCTAssertTrue(remaining.isEmpty)
+            let names = try FileManager.default.contentsOfDirectory(atPath: storage.path)
+            for kind in kinds {
+                XCTAssertFalse(names.contains(file(installed.id, kind).lastPathComponent))
+                XCTAssertEqual(try Data(contentsOf: file(other, kind)), marker)
+            }
+        }
+    }
+
     func testCoordinatorResumesExactPendingUpdateWithoutRebuildingOrReplacingIt() async throws {
         for initiallyEnabled in [true, false] {
             let (root, a, projectA, service) = try fixture()

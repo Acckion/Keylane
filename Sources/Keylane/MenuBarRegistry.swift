@@ -40,6 +40,7 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
         var item: NSStatusItem?
         var enabledChanged: ((Bool) -> Void)?
         var opened: (() -> Void)?
+        var closed: (() -> Void)?
         var tracking = false
         var dropTypes: [NSPasteboard.PasteboardType] = []
         var dropHandler: ((NSPasteboard) -> Bool)?
@@ -85,6 +86,7 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
     }
     func observeEnabled(id: String, _ changed: @escaping (Bool) -> Void) { registrations[id]?.enabledChanged = changed }
     func observeOpening(id: String, _ opened: @escaping () -> Void) { registrations[id]?.opened = opened }
+    func observeClosing(id: String, _ closed: @escaping () -> Void) { registrations[id]?.closed = closed }
     func setEnabled(_ id: String, _ enabled: Bool) {
         precondition(Thread.isMainThread)
         guard let registration = registrations[id], isEnabled(id) != enabled else { return }
@@ -140,7 +142,9 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
     }
     func menuDidClose(_ menu: NSMenu) {
         guard let id = menu.identifier?.rawValue else { return }
-        registrations[id]?.tracking = false
+        guard let entry = registrations[id], entry.tracking else { return }
+        entry.tracking = false
+        entry.closed?()
     }
     func refreshTrackingMenu(id: String) {
         guard let entry = registrations[id], entry.tracking else { return }

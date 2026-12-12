@@ -168,9 +168,13 @@ final class Model: ObservableObject {
     @Published var usage = UserDefaults.standard.dictionary(forKey: "usage") as? [String:Int] ?? [:]
     private var searchUsage = UserDefaults.standard.data(forKey: SearchUsageHistory.storageKey)
         .flatMap { try? JSONDecoder().decode(SearchUsageHistory.self, from: $0) } ?? SearchUsageHistory()
+    let extensionShortcutChanges = PassthroughSubject<Void, Never>()
     @Published var disabledCommands = Set(UserDefaults.standard.stringArray(forKey: "disabledLauncherCommands") ?? []) {
         didSet {
             UserDefaults.standard.set(Array(disabledCommands), forKey: "disabledLauncherCommands")
+            if oldValue.symmetricDifference(disabledCommands).contains(where: { $0.hasPrefix("extension:raycast:") }) {
+                extensionShortcutChanges.send()
+            }
             commandSearch.invalidate()
             rootSearchUpdates.send()
         }
@@ -440,6 +444,31 @@ final class Model: ObservableObject {
             && launcherModules?.isCommandModuleEnabled(id) == true
             && apps.contains(where: { $0.path == path }) && FileManager.default.fileExists(atPath: path)
     }
+    @MainActor func forgetUninstalledCommands(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        if !ids.isDisjoint(with: bindings.keys) {
+            do { try updateShortcuts(bindings.filter { !ids.contains($0.key) }) }
+            catch { self.error = "清除已卸载命令的快捷键失败：" + error.localizedDescription }
+        }
+        for id in ids {
+            aliases.removeValue(forKey: id)
+            usage.removeValue(forKey: id)
+            searchUsage.reset(id: id)
+            MacOSReviewedMenuActivation.forget(id, preferences: .standard)
+        }
+        UserDefaults.standard.set(aliases, forKey: "aliases")
+        persistUsage()
+        favorites.subtract(ids)
+        UserDefaults.standard.set(Array(favorites), forKey: "favorites")
+        saveFavoriteOrder(favoriteOrder.filter { !ids.contains($0) })
+        if let order = fallbackCommandOrder.custom, !ids.isDisjoint(with: order) {
+            fallbackCommandIDs = order.filter { !ids.contains($0) }
+        }
+        if !ids.isDisjoint(with: disabledCommands) { disabledCommands.subtract(ids) }
+        commandSearch.invalidate()
+        rootSearchUpdates.send()
+    }
+
     func resetUsage(for key: String) {
         searchUsage.reset(id: key)
         usage.removeValue(forKey: key)
@@ -1382,7 +1411,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             registry.activationRevocations.sink { [weak self] _ in
                 self?.shortcuts.removeStaleRegistrations()
             }.store(in: &shortcutRegistrationChanges)
-            registry.registrationUpdates.sink { [weak self] in
+            registry.registrationUpdates.merge(with: model.extensionShortcutChanges).sink { [weak self] in
                 guard let self else { return }
                 do { try self.shortcuts.refreshExtensions() }
                 catch { self.model.error = error.localizedDescription }
@@ -1455,8 +1484,12 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             model.themeStudio.open(url: themeURL)
             return
         }
-        if let link = urls.compactMap(MacOSReviewedCommandLifecycle.Link.parse).first {
-            openMacOSExtensionLink(link)
+        if let link = urls.lazy.compactMap({ self.model.extensionStore.extensionLink($0) }).first {
+            switch link {
+            case .command(let command): openMacOSExtensionLink(command)
+            case .unavailable: showLauncherFeedback("扩展链接无效或命令不可用。", style: .failure)
+            case .launcher: revealLauncher()
+            }
             return
         }
         guard let id = urls.compactMap(AIChatLink.parse).first else { return }
@@ -1567,6 +1600,22 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    func showDesktopHUD(_ message: String, style: ToastStyle = .neutral, screen: NSScreen? = nil) {
+        toast.showHUD(message, style: style, screen: screen)
+    }
+
+    /// Explicit copy is a terminal Launcher action only after the write succeeds.
+    func completeLauncherCopy(written: Bool, message: String, reason: String = "copyAction") {
+        let screen = window?.screen
+        LauncherCopyFeedback.present(written: written, message: message, dismiss: {
+            if window?.isVisible == true { hideLauncher(reason: reason) }
+        }, hud: {
+            showDesktopHUD($0, style: .success, screen: screen)
+        }, failure: {
+            showLauncherFeedback($0, style: .failure)
+        })
+    }
+
     @MainActor func extensionDisplayPreferences() -> MacOSNoViewCapabilities.DisplayPreferences {
         let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
         let isDark = model.colorScheme.map { $0 == .dark }
@@ -1585,6 +1634,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func hideLauncher(reason: String = "command", suspendReturn: Bool = false) {
+        MainActor.assumeIsolated { model.extensionStore.cancelStoreInstallPreparations() }
         FileActionsWindow.shared.dismissExtensionPresentation()
         if window.isVisible || reason == "outsideClick" {
             cancelLauncherPaste()

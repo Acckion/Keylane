@@ -37,18 +37,60 @@ final class ShortCommandTimers {
             ((enqueue, remove) => {
               const apply = Reflect.apply;
               const { defineProperties } = Object;
+              // Stable public handles span all globals and imports. Each repeat
+              // still consumes a new slot in the native invocation budget.
+              const active = Object.create(null);
+              const numeric = Number;
+              const schedule = (callback, delay, args, repeating) => {
+                if (typeof callback !== "function") return 0;
+                const ms = Math.max(0, numeric(delay) || 0);
+                const queue = () => {
+                  const token = enqueue(deliver, ms);
+                  if (!token) throw new RangeError("Timer budget exceeded");
+                  return token;
+                };
+                const deliver = () => {
+                  if (!active[handle]) return;
+                  if (!repeating) delete active[handle];
+                  try { apply(callback, undefined, args); }
+                  finally {
+                    if (repeating && active[handle]) active[handle] = queue();
+                  }
+                };
+                const handle = queue();
+                active[handle] = handle;
+                return handle;
+              };
+              const cancel = value => {
+                const handle = numeric(value);
+                const token = active[handle];
+                if (!token) return;
+                delete active[handle];
+                remove(token);
+              };
               defineProperties(globalThis, {
-                setTimeout: { value(callback, delay = 0, ...args) {
-                  if (typeof callback !== "function") throw new TypeError("Expected timer callback");
-                  const id = enqueue(() => apply(callback, undefined, args), delay);
-                  if (!id) throw new RangeError("Timer budget exceeded");
-                  return id;
-                }},
-                clearTimeout: { value(id) { remove(id); }}
+                setTimeout: { value: (fn, ms, ...args) => schedule(fn, ms, args, false) },
+                setInterval: { value: (fn, ms, ...args) => schedule(fn, ms, args, true) },
+                setImmediate: { value: (fn, ...args) => schedule(fn, 0, args, false) },
+                clearTimeout: { value: cancel },
+                clearInterval: { value: cancel },
+                clearImmediate: { value: cancel }
               });
             })
             """)
         bind?.call(withArguments: [enqueue, remove])
+    }
+
+    /// Nonblocking check for the synthetic duplex loop; existing fireNext is unchanged.
+    func fireReady() -> Bool {
+        guard let end, let next = pending.min(by: {
+            $0.value.deadline == $1.value.deadline ? $0.key < $1.key : $0.value.deadline < $1.value.deadline
+        }) else { return false }
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now <= end, next.value.deadline <= now else { return false }
+        pending.removeValue(forKey: next.key)
+        next.value.callback.call(withArguments: [])
+        return true
     }
 
     func fireNext() -> Bool {

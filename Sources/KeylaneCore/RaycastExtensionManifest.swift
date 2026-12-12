@@ -66,13 +66,41 @@ public struct RaycastExtensionManifest: Encodable, Sendable {
             description = try values.decodeIfPresent(String.self, forKey: .description)
             placeholder = try values.decodeIfPresent(String.self, forKey: .placeholder)
             required = try values.decodeIfPresent(Bool.self, forKey: .required)
-            if ["password", "file", "directory", "appPicker"].contains(type) {
+            if type == "appPicker" {
+                // Keep an optional runtime hint distinct from a stored, typed selection.
+                let hint = (try? values.decode(String.self, forKey: .defaultValue)) ??
+                    (try? values.decode(PlatformDefault.self, forKey: .defaultValue))?.macOS.flatMap {
+                        if case .string(let path) = $0 { return path }
+                        return nil
+                    }
+                if required != true, let hint, Self.applicationHint(hint) != nil {
+                    defaultValue = .string(hint)
+                } else {
+                    defaultValue = nil
+                }
+            } else if ["password", "file", "directory"].contains(type) {
                 defaultValue = nil
             } else {
                 defaultValue = (try? values.decode(PreferenceValue.self, forKey: .defaultValue)) ??
                     (try? values.decode(PlatformDefault.self, forKey: .defaultValue))?.macOS
             }
             options = type == "dropdown" ? try values.decodeIfPresent([Option].self, forKey: .options) : nil
+        }
+
+        // Never query a bundle, the filesystem or Launch Services for manifest input.
+        private static func applicationHint(_ path: String) -> RaycastApplicationValue? {
+            guard path.hasPrefix("/"), path.utf8.count <= 512,
+                  !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                  path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+                    .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+            let url = URL(fileURLWithPath: path, isDirectory: false)
+            guard url.pathExtension.lowercased() == "app" else { return nil }
+            return RaycastApplicationValue(indexedURL: url, localizedName: nil, bundleId: nil)
+        }
+
+        var optionalApplicationHint: RaycastApplicationValue? {
+            guard type == "appPicker", required != true, case .string(let path)? = defaultValue else { return nil }
+            return Self.applicationHint(path)
         }
 
         public func accepts(_ value: PreferenceValue) -> Bool {
@@ -100,6 +128,10 @@ public struct RaycastExtensionManifest: Encodable, Sendable {
         public let preferences: [Field]
         public let disabledByDefault: Bool
         public let backgroundIntervalSeconds: Int?
+
+        package var supportsNoViewRefresh: Bool {
+            !disabledByDefault && mode == .noView && backgroundIntervalSeconds != nil && arguments.isEmpty
+        }
     }
 
     public let author: String

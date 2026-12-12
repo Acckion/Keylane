@@ -3,6 +3,8 @@ enum MacOSReviewedRaycastValues {
     static let source = randomSource + "\n" + pureSource
 
     private static let randomSource = #"""
+    import { randomBytes as oauthRandom, createHash as oauthHash } from '@keylane/node-crypto/index.js';
+    import { Buffer as OAuthBuffer } from '@keylane/node-buffer/index.js';
     export function randomId(size = 21) {
       if (!Number.isSafeInteger(size) || size < 0 || size > 65536) {
         throw new RangeError("Expected an integer ID length between 0 and 65536");
@@ -15,6 +17,55 @@ enum MacOSReviewedRaycastValues {
     """#
 
     static let pureSource = #"""
+    // Offline requests. Storage grants add token methods separately.
+    function oauthRedirect(method) {
+      switch (method) {
+        case "appURI": return "com.raycast:/oauth?package_name=Extension";
+        case "app": return "raycast://oauth?package_name=Extension";
+        case "web": return "https://raycast.com/redirect?packageName=Extension";
+        case "clientIdMetadataDocument": return "com.raycast:/oauth";
+        default: throw new Error("Unknown redirect method: " + method);
+      }
+    }
+
+    class PKCEClient {
+      constructor({ providerName, providerIcon, description, redirectMethod, providerId }) {
+        oauthRedirect(redirectMethod);
+        Object.assign(this, { redirectMethod, providerName, providerIcon, providerId: providerId ?? providerName, description });
+      }
+
+      async authorizationRequest(options) {
+        const { endpoint, scope, extraParameters } = options;
+        const redirectURI = oauthRedirect(this.redirectMethod);
+        const clientId = options.clientId ?? (this.redirectMethod === OAuth.RedirectMethod.ClientIdMetadataDocument
+          ? OAuth.clientIdMetadataDocument : undefined);
+        const codeVerifier = oauthRandom(32).toString("base64url");
+        const codeChallenge = oauthHash("sha256").update(codeVerifier).digest("base64url");
+        const nonce = oauthRandom(16).toString("base64url");
+        const state = this.redirectMethod === OAuth.RedirectMethod.Web
+          ? OAuthBuffer.from(JSON.stringify({ nonce, providerName: this.providerName, scheme: "raycast" })).toString("base64url")
+          : nonce;
+        const fields = Object.entries({
+          response_type: "code", client_id: clientId, redirect_uri: redirectURI, scope, state,
+          code_challenge: codeChallenge, code_challenge_method: "S256", ...extraParameters
+        });
+        function toURL() {
+          const target = new URL(endpoint);
+          for (const [name, value] of fields) {
+            if (value !== undefined) target.searchParams.set(name, value);
+          }
+          return target.href;
+        }
+        return { clientId, codeVerifier, codeChallenge, state, redirectURI, toURL };
+      }
+    }
+
+    export const OAuth = Object.freeze({
+      PKCEClient,
+      RedirectMethod: Object.freeze({ Web: "web", App: "app", AppURI: "appURI", ClientIdMetadataDocument: "clientIdMetadataDocument" }),
+      clientIdMetadataDocument: "https://www.raycast.com/.well-known/oauth-client-metadata/raycast.json",
+    });
+
     export const AlertActionStyle = Object.freeze({ Default: "default", Cancel: "cancel", Destructive: "destructive" });
     export const Alert = Object.freeze({ ActionStyle: AlertActionStyle });
 
@@ -550,7 +601,12 @@ enum MacOSReviewedRaycastValues {
     }
 
     function shortcut(macOS, Windows) {
-      return Object.freeze({ macOS, Windows });
+      const value = { macOS, Windows };
+      Object.defineProperties(value, {
+        key: { value: macOS.key },
+        modifiers: { value: macOS.modifiers },
+      });
+      return Object.freeze(value);
     }
 
     const copy = shortcut(chord("c", "cmd", "shift"), chord("c", "ctrl", "shift"));

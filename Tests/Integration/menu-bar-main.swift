@@ -12,7 +12,7 @@ var title = "初始动作"
 func register() {
     registry.register(id: "fixture.one", owner: "fixture", title: "生成测试", defaultVisible: false, presentation: .init(symbol: "circle", toolTip: "fixture")) {
         [.heading("生成资料"), .init(title: title, symbol: "calendar", keyEquivalent: "o", iconColor: .systemOrange, action: { clicks += 1 }), .separator,
-         .init(title: "子菜单", children: [.init(title: "执行", action: { clicks += 10 })]),
+         .init(title: "子菜单", children: [.init(title: "执行", keyEquivalent: "k", keyModifiers: [.command, .shift], action: { clicks += 10 })], subtitle: "状态", tooltip: "更多"),
          .init(title: "不可用", enabled: false, action: { clicks += 100 })]
     }
 }
@@ -30,6 +30,9 @@ registry.update(id: "fixture.one", presentation: .init(title: "仅文字摘要",
 precondition(first.button?.title == "仅文字摘要" && first.button?.image == nil)
 
 menu.performActionForItem(at: 1); precondition(clicks == 1)
+precondition(menu.items[3].subtitle == "状态" && menu.items[3].toolTip == "更多")
+let nested = menu.items[3].submenu!.items[0]
+precondition(nested.keyEquivalent.lowercased() == "k" && nested.keyEquivalentModifierMask.contains([.command, .shift]))
 menu.items[3].submenu!.performActionForItem(at: 0); precondition(clicks == 11)
 menu.performActionForItem(at: 4); precondition(clicks == 11)
 title = "刷新后的动作"; registry.menuNeedsUpdate(menu); precondition(menu.items[1].title == title && menu.items.count == 5)

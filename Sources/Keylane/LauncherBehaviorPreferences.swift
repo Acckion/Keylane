@@ -8,6 +8,7 @@ struct LauncherBehaviorPreferences: View {
     init(model: Model) {
         self.model = model
         _observation = StateObject(wrappedValue: ViewObservation([
+            model.extensionStore.searchVisibility.objectWillChange.eraseToAnyPublisher(),
             ViewObservation.changes(model.$placement),
             ViewObservation.changes(model.$launcherReturnDelay),
             ViewObservation.changes(model.$rootSearchSensitivity),
@@ -64,6 +65,13 @@ struct LauncherBehaviorPreferences: View {
                         .disabled(!model.fileSearch.options.enabled || !model.fileSearch.options.searchFromLauncher ||
                                   !model.fileSearch.options.contentSearch)
                 }.settingsAnchor(.rootFileContentSearch)
+                Divider()
+                SettingsRow("在主搜索中显示扩展命令", detail: "隐藏后保留各扩展的显示设置、快捷键和后台运行。") {
+                    Toggle("在主搜索中显示扩展命令", isOn: Binding(
+                        get: { model.extensionStore.searchVisibility.showsExtensions },
+                        set: { model.extensionStore.searchVisibility.showsExtensions = $0 }
+                    )).labelsHidden().toggleStyle(SettingsSwitchStyle())
+                }.settingsAnchor(.rootExtensionSearch)
                 Divider()
                 // TODO: Add an opt-in Contacts result provider for root search.
                 SettingsRow("在主搜索中显示联系人", detail: "待实现") {

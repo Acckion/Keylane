@@ -1,23 +1,16 @@
+import KeylaneBootstrapWire
+import Darwin
 import Foundation
 
 /// Read-only per-invocation projection of resources authenticated by the receipt.
 package enum MacOSReviewedRaycastAssets {
     static let capability = "files.assets.read"
     static let supportCapability = "files.support.write"
-    static let supportLimit = 32 * 1024
 
     static func validateSupport(_ data: Data) throws {
         guard data.count <= 56 * 1024 else { throw CocoaError(.fileWriteOutOfSpace) }
         let files = try JSONDecoder().decode([String: Data].self, from: data)
-        var bytes = 0
-        guard files.count <= 32 else { throw CocoaError(.fileWriteOutOfSpace) }
-        for (path, body) in files {
-            let parts = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
-            guard path.hasPrefix("/support/"), path.utf8.count <= 256, !path.contains("\\"), !path.contains("\0"),
-                  parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
-                  body.count <= supportLimit - bytes else { throw CocoaError(.fileReadCorruptFile) }
-            bytes += body.count
-        }
+        guard SupportFileMap.isValid(files) else { throw CocoaError(.fileReadCorruptFile) }
     }
     static let maximumFiles = 128
     static let maximumBytes = 512 * 1024
@@ -41,14 +34,37 @@ package enum MacOSReviewedRaycastAssets {
     package static let files: [RaycastStoreBuildProject.File] = [
         .init(path: "node_modules/@keylane/reviewed-assets/index.js", body: Data(source.utf8)),
         .init(path: "node_modules/@keylane/reviewed-assets/promises.js", body: Data(
-            #"export { readFile, writeFile } from "./index.js"; import { readFile, writeFile } from "./index.js"; export default Object.freeze({ readFile, writeFile });"#.utf8))
+            #"export { constants, asyncReadFile as readFile, asyncWriteFile as writeFile, asyncAppendFile as appendFile, asyncAccess as access, asyncRealpath as realpath, asyncReaddir as readdir, asyncOpendir as opendir, asyncCopyFile as copyFile, asyncRename as rename, asyncUnlink as unlink, asyncChmod as chmod, asyncUtimes as utimes, asyncMkdir as mkdir, asyncMkdtemp as mkdtemp, asyncRm as rm, asyncRmdir as rmdir, asyncStat as stat, asyncLstat as lstat } from "./index.js"; import { constants, asyncReadFile as readFile, asyncWriteFile as writeFile, asyncAppendFile as appendFile, asyncAccess as access, asyncRealpath as realpath, asyncReaddir as readdir, asyncOpendir as opendir, asyncCopyFile as copyFile, asyncRename as rename, asyncUnlink as unlink, asyncChmod as chmod, asyncUtimes as utimes, asyncMkdir as mkdir, asyncMkdtemp as mkdtemp, asyncRm as rm, asyncRmdir as rmdir, asyncStat as stat, asyncLstat as lstat } from "./index.js"; export default Object.freeze({ constants, readFile, writeFile, appendFile, access, realpath, readdir, opendir, copyFile, rename, unlink, chmod, utimes, mkdir, mkdtemp, rm, rmdir, stat, lstat });"#.utf8))
     ]
 
+    private static let constantValues: [(String, Int32)] = [
+        ("F_OK", F_OK), ("R_OK", R_OK), ("W_OK", W_OK), ("X_OK", X_OK),
+        ("O_RDONLY", O_RDONLY), ("O_WRONLY", O_WRONLY), ("O_RDWR", O_RDWR),
+        ("O_APPEND", O_APPEND), ("O_NOFOLLOW", O_NOFOLLOW), ("O_CREAT", O_CREAT),
+        ("O_TRUNC", O_TRUNC), ("O_EXCL", O_EXCL)
+    ]
+    private static let jsConstants = constantValues.map { "\($0.0):\($0.1)" }.joined(separator: ",")
     private static let source = #"""
     import * as keylaneAPI from "@raycast/api";
+    import { Buffer } from "@keylane/node-buffer/index.js";
+    import { Readable } from "@keylane/node-stream/readable.js";
+    import { Writable } from "@keylane/node-stream/writable.js";
     const readAsset = globalThis.keylane.readAsset;
     const readSupport = globalThis.keylane.readSupport;
+    const readAssetRange = globalThis.keylane.readAssetRange;
+    const readSupportRange = globalThis.keylane.readSupportRange;
     const writeSupport = globalThis.keylane.writeSupport;
+    const writeSupportRange = globalThis.keylane.writeSupportRange;
+    const renameSupport = globalThis.keylane.renameSupport;
+    const setSupportAttributes = globalThis.keylane.setSupportAttributes;
+    const mutateSupportDirectory = globalThis.keylane.mutateSupportDirectory;
+    const unlinkSupport = globalThis.keylane.unlinkSupport;
+    const canWriteSupport = globalThis.keylane.canWriteSupport;
+    const listAssetDirectory = globalThis.keylane.listAssetDirectory;
+    const listSupportDirectory = globalThis.keylane.listSupportDirectory;
+
+    // Darwin ABI constants only; they do not confer filesystem permissions.
+    export const constants = Object.freeze({ \#(jsConstants), COPYFILE_EXCL: 1 });
 
     function assetError(code) {
       const error = new Error(code === "ENOENT" ? "Packaged asset not found" : "Packaged asset read denied");
@@ -56,55 +72,760 @@ package enum MacOSReviewedRaycastAssets {
       return error;
     }
 
-    export function readFileSync(path, options) {
-      const encoding = typeof options === "string" ? options : options?.encoding;
-      if (options?.flag !== undefined && options.flag !== "r") throw assetError("EACCES");
-      if (typeof path !== "string") throw assetError("EACCES");
-      if (path.startsWith("/support/") && path.endsWith("/cache/entries.json")) {
-        const index = keylaneAPI.__keylaneReadCacheIndex(path);
-        if (index !== undefined) return encoding == null ? new TextEncoder().encode(index) : index;
+    const isSupportPath = path => path === "/support" || path.startsWith("/support/");
+
+    // Capture URL fields once and share validation across all virtual operations.
+    function pathString(input) {
+      let path = input;
+      // Strict UTF-8 with no BOM stripping or lossy replacement of path bytes.
+      if (path instanceof Uint8Array) {
+        const size = path.length;
+        if (!Number.isInteger(size) || size < 1 || size > 1025) return null;
+        let encoded = "";
+        for (let i = 0; i < size; i++) encoded += "%" + path[i].toString(16).padStart(2, "0");
+        path = decodeURIComponent(encoded);
       }
-      const read = path.startsWith("/support/") ? readSupport : readAsset;
-      if (typeof read !== "function") throw assetError("EACCES");
-      if (encoding != null && encoding !== "utf8" && encoding !== "utf-8") {
-        throw new TypeError("Only UTF-8 and binary asset reads are available");
+      if (typeof path !== "string") {
+        if (typeof URL !== "function" || !(path instanceof URL)) return null;
+        const protocol = path.protocol, hostname = path.hostname, pathname = path.pathname;
+        if (protocol !== "file:" || hostname !== "" || /%2f/i.test(pathname)) return null;
+        path = decodeURIComponent(pathname);
       }
-      const value = read(path, encoding != null);
-      if (value == null) throw assetError("ENOENT");
-      return encoding == null ? Uint8Array.from(value) : value;
+      return path;
     }
 
-    export async function readFile(path, options) {
+    function scopedPath(input) {
+      let path = pathString(input);
+      if (path === null) return null;
+      const trailing = path.endsWith("/");
+      if (trailing) path = path.slice(0, -1);
+      const support = isSupportPath(path);
+      if (!(support || path === "/assets" || path.startsWith("/assets/")) || path.includes("\\") || path.includes("\0")) return null;
+      if (path.slice(1).split("/").some(part => part === "" || part === "." || part === "..")) return null;
+      return new TextEncoder().encode(path).length <= (support ? 256 : 1025) ? { path, trailing } : null;
+    }
+
+    function virtualPath(input) {
+      const target = scopedPath(input);
+      if (!target || target.trailing || target.path === "/assets" || target.path === "/support") return null;
+      return target.path;
+    }
+
+    function metadataAt(path) {
+      const list = isSupportPath(path) ? listSupportDirectory : listAssetDirectory;
+      return typeof list === "function" ? list(path) : null;
+    }
+
+    function existingTarget(input) {
+      const target = scopedPath(input);
+      if (!target) return null;
+      const info = metadataAt(target.path);
+      if (info?.kind === "directory" || (info?.kind === "file" && !target.trailing)) return target;
+      if (!target.trailing && isSupportPath(target.path) && target.path.endsWith("/cache/entries.json") &&
+          typeof keylaneAPI.__keylaneReadCacheIndex === "function" &&
+          keylaneAPI.__keylaneReadCacheIndex(target.path) !== undefined) return target;
+      return null;
+    }
+
+    // An observed name may be resolved, but carries no read/write permission.
+    function lookupTarget(input) {
+      try {
+        const name = pathString(input);
+        if (name === null) return null;
+        if (keylaneAPI["__keylaneHasQueriedDatabase"]?.(name)) return { path: name, observed: true };
+        const directory = name.endsWith("/") ? name.slice(0, -1) : name;
+        if (keylaneAPI["__keylaneIsSelectedDirectory"]?.(directory)) return { path: directory, observed: true };
+        return existingTarget(name);
+      } catch (_) { return null; }
+    }
+    export function existsSync(input) { return lookupTarget(input) !== null; }
+
+    // Report current support write policy without attempting a write or predicting quota.
+    export function accessSync(path, mode = 0) {
+      if (!Number.isInteger(mode) || mode < 0 || mode > 7) throw new TypeError("Invalid access mode");
+      const target = lookupTarget(path);
+      if (!target) throw assetError("ENOENT");
+      if ((target.observed && mode !== 0) || (mode & 1)) throw assetError("EACCES");
+      if ((mode & 4) && isSupportPath(target.path)) {
+        const permissions = metadataAt(target.path)?.mode;
+        if (permissions !== undefined && !(permissions & 0o400)) throw assetError("EACCES");
+      }
+      if ((mode & 2) && (typeof canWriteSupport !== "function" || !canWriteSupport(target.path))) throw assetError("EACCES");
+    }
+    export function realpathSync(input, options) {
+      const encoding = typeof options === "string" ? options : options?.encoding;
+      if (encoding !== undefined && encoding !== "utf8" && encoding !== "utf-8") throw new TypeError("Only UTF-8 paths are available");
+      const target = lookupTarget(input);
+      if (!target) throw assetError("ENOENT");
+      return target.path;
+    }
+    function callbackResult(operation, args) {
+      const callback = args.pop();
+      if (typeof callback !== "function") throw new TypeError("Expected callback");
+      let result, error = null;
+      try { result = operation(...args); } catch (caught) { error = caught; }
+      queueMicrotask(() => callback(error, error ? undefined : result));
+    }
+    export function exists(input, callback) {
+      if (typeof callback !== "function") throw new TypeError("Expected callback");
+      queueMicrotask(() => {
+        const present = existsSync(input);
+        callback(present);
+      });
+    }
+    export function access(...args) { callbackResult(accessSync, args); }
+    export function realpath(...args) { callbackResult(realpathSync, args); }
+    export const asyncAccess = async (path, mode) => accessSync(path, mode);
+    export const asyncRealpath = async (path, options) => realpathSync(path, options);
+
+    export class Dirent {
+      constructor(entry) {
+        this.name = entry.name;
+        this.path = this.parentPath = entry.parentPath;
+        this._isFile = !!entry._isFile;
+        this._isDirectory = !!entry._isDirectory;
+        this._isSymbolicLink = !!entry._isSymbolicLink;
+      }
+      isFile() { return this._isFile; }
+      isDirectory() { return this._isDirectory; }
+      isSymbolicLink() { return this._isSymbolicLink; }
+      isBlockDevice() { return false; } isCharacterDevice() { return false; } isFIFO() { return false; } isSocket() { return false; }
+    }
+    function directoryEntry(entry, parentPath) {
+      const directory = entry.directory === true;
+      return new Dirent({name: entry.name, parentPath, _isDirectory: directory, _isFile: !directory});
+    }
+    function directoryListing(input, options) {
+      const encoding = typeof options === "string" ? options : options?.encoding;
+      if (encoding != null && encoding !== "utf8" && encoding !== "utf-8") throw new TypeError("Only UTF-8 directory names are available");
+      if (options?.recursive) throw new TypeError("Recursive listing is unavailable");
+      let target; try { target = scopedPath(input); } catch (_) { target = null; }
+      if (!target) throw assetError("ENOENT");
+      const {path} = target;
+      const result = metadataAt(path);
+      if (result?.kind === "file") { const error = new Error("Not a virtual directory"); error.code = "ENOTDIR"; throw error; }
+      if (result?.kind === "directory" && result.mode !== undefined && !(result.mode & 0o400)) throw assetError("EACCES");
+      if (result?.kind !== "directory" || !Array.isArray(result.entries)) throw assetError("ENOENT");
+      return {path, trailing: target.trailing, entries: result.entries};
+    }
+    export function readdirSync(input, options) {
+      const {path, entries} = directoryListing(input, options);
+      const withTypes = !!options?.withFileTypes;
+      return entries.map(entry => withTypes ? directoryEntry(entry, path) : entry.name);
+    }
+    export function readdir(...args) { callbackResult(readdirSync, args); }
+    export const asyncReaddir = async (path, options) => readdirSync(path, options);
+
+    export class Dir {
+      #snapshot;
+      #next = 0;
+      constructor(path, entries) {
+        this.path = path;
+        this.#snapshot = entries;
+      }
+      #opened() {
+        if (this.#snapshot === null) {
+          const error = new Error("Virtual directory is closed");
+          error.code = "ERR_DIR_CLOSED"; throw error;
+        }
+        return this.#snapshot;
+      }
+      readSync() {
+        const entries = this.#opened();
+        return this.#next < entries.length ? entries[this.#next++] : null;
+      }
+      read(callback) {
+        if (callback == null) return (async () => this.readSync())();
+        return callbackResult(() => this.readSync(), [callback]);
+      }
+      closeSync() { this.#opened(); this.#snapshot = null; }
+      close(callback) {
+        if (callback == null) return (async () => this.closeSync())();
+        return callbackResult(() => this.closeSync(), [callback]);
+      }
+      async *[Symbol.asyncIterator]() {
+        try {
+          for (;;) {
+            const entry = this.readSync();
+            if (entry === null) break;
+            yield entry;
+          }
+        } finally {
+          if (this.#snapshot !== null) this.closeSync();
+        }
+      }
+    }
+    export function opendirSync(input, options) {
+      const {path, trailing, entries} = directoryListing(input, options);
+      return new Dir(trailing ? path + "/" : path, entries.map(entry => directoryEntry(entry, path)));
+    }
+    export function opendir(...args) { return callbackResult(opendirSync, args); }
+    export const asyncOpendir = async (path, options) => opendirSync(path, options);
+
+    function checkSupportEndpoint(path) {
+      if (!path || !path.startsWith("/support/") || typeof writeSupport !== "function" ||
+          (path.endsWith("/cache/entries.json") && typeof globalThis.keylane.updateCache === "function")) throw assetError("EACCES");
+    }
+    function checkSupportDestination(path) {
+      checkSupportEndpoint(path);
+      const kind = metadataAt(path)?.kind;
+      if (kind === "directory") throw assetError("EISDIR");
+      let ancestor = path.slice(0, path.lastIndexOf("/"));
+      while (ancestor.length > "/support".length) {
+        if (metadataAt(ancestor)?.kind === "file") throw assetError("ENOTDIR");
+        ancestor = ancestor.slice(0, ancestor.lastIndexOf("/"));
+      }
+      return kind;
+    }
+    export function copyFileSync(source, destination, flags = 0) {
+      if (flags !== 0 && flags !== constants.COPYFILE_EXCL) {
+        const error = new TypeError("Unsupported virtual copy mode"); error.code = "ERR_INVALID_ARG_VALUE"; throw error;
+      }
+      let from, to;
+      try { from = virtualPath(source); to = virtualPath(destination); } catch (_) { from = to = null; }
+      if (!from) throw assetError("EACCES");
+      const destinationKind = checkSupportDestination(to);
+      const parent = to.slice(0, to.lastIndexOf("/"));
+      if (parent !== "/support" && metadataAt(parent)?.kind !== "directory") throw assetError("ENOENT");
+      if (metadataAt(from)?.kind === "directory") throw assetError("EISDIR");
+      if (flags === constants.COPYFILE_EXCL && destinationKind === "file") throw assetError("EEXIST");
+      const snapshot = readFileSync(from);
+      if (from !== to) writeFileSync(to, snapshot);
+    }
+    export function copyFile(...args) { return callbackResult(copyFileSync, args); }
+    export const asyncCopyFile = async (from, to, flags) => copyFileSync(from, to, flags);
+
+    function setAttributes(op, input, first, second) {
+      if (typeof setSupportAttributes !== "function") throw assetError("EACCES");
+      let target;
+      try { target = scopedPath(input); } catch (_) { target = null; }
+      checkSupportEndpoint(target?.path);
+      if (target.trailing && metadataAt(target.path)?.kind === "file") throw assetError("ENOTDIR");
+      const code = setSupportAttributes(op, target.path, first, second);
+      if (code === "EINVAL" || code === "ENOSPC") throw assetError(code);
+      mutationResult(code);
+    }
+    export function chmodSync(input, mode) {
+      if (typeof mode === "string" && /^[0-7]+$/.test(mode)) mode = Number.parseInt(mode, 8);
+      if (!Number.isInteger(mode) || mode < 0 || mode > 0xffffffff)
+        throw Object.assign(new TypeError("Invalid virtual file mode"), { code: "ERR_INVALID_ARG_VALUE" });
+      setAttributes("chmod", input, mode & 0o7777, 0);
+    }
+    function timestampSeconds(value) {
+      let seconds = value;
+      if (value instanceof Date) seconds = Date.prototype.getTime.call(value) / 1000;
+      else if (typeof value === "string" && value.trim()) seconds = Number(value);
+      if (!Number.isFinite(seconds) || Math.abs(seconds) > 8640000000000)
+        throw Object.assign(new TypeError("Invalid virtual timestamp"), { code: "ERR_INVALID_ARG_VALUE" });
+      // Only a negative number requests the current time. Dates may precede the epoch.
+      return typeof value === "number" && seconds < 0 ? Date.now() / 1000 : seconds;
+    }
+    export function utimesSync(input, atime, mtime) {
+      setAttributes("utimes", input, timestampSeconds(atime), timestampSeconds(mtime));
+    }
+    export function chmod(...args) { return callbackResult(chmodSync, args); }
+    export function utimes(...args) { return callbackResult(utimesSync, args); }
+    export const asyncChmod = async (input, mode) => chmodSync(input, mode);
+    export const asyncUtimes = async (input, atime, mtime) => utimesSync(input, atime, mtime);
+
+    function directoryMutation(op, input, recursive = false, force = false) {
+      if (typeof mutateSupportDirectory !== "function") throw assetError("EACCES");
+      let target;
+      try { target = scopedPath(input); } catch (_) { target = null; }
+      if (!target) throw assetError("EACCES");
+      const path = target.path + (op === "mkdtemp" && target.trailing ? "/" : "");
+      checkSupportEndpoint(path);
+
+      if (target.trailing && op !== "mkdtemp" && metadataAt(path)?.kind === "file") throw assetError("ENOTDIR");
+      const pending = [];
+      if (op === "rm" || op === "rmdir") {
+        // Snapshot each shared file once. A refused removal must leave all descriptors attached.
+        const paths = new Set();
+        for (const handle of openSnapshots.values()) {
+          const name = handle.file?.path;
+          if (name === path || (recursive && name?.startsWith(path + "/"))) paths.add(name);
+        }
+        for (const name of paths) pending.push(prepareDetach(name));
+      }
+      const result = mutateSupportDirectory(op, path, recursive, force);
+      if (op === "mkdtemp" && typeof result === "string" && result.startsWith(path)) return result;
+      if (result != null || op === "mkdtemp") {
+        const known = ["EACCES", "ENOENT", "EISDIR", "ENOTDIR", "EEXIST", "ENOTEMPTY", "ENOSPC"];
+        throw assetError(known.includes(result) ? result : "EACCES");
+      }
+      for (const detach of pending) detach();
+      if (op === "mkdir" && recursive) return path;
+    }
+    export function mkdirSync(input, options) {
+      return directoryMutation("mkdir", input, options === true || options?.recursive === true);
+    }
+    export function mkdtempSync(prefix, options) {
+      const encoding = typeof options === "string" ? options : options?.encoding;
+      if (encoding !== undefined && encoding !== "utf8" && encoding !== "utf-8" && encoding !== "buffer")
+        throw new TypeError("Unsupported temporary directory encoding");
+      const path = directoryMutation("mkdtemp", prefix);
+      return encoding === "buffer" ? Buffer.from(path) : path;
+    }
+    export function rmSync(input, options) {
+      return directoryMutation("rm", input, options?.recursive === true, options?.force === true);
+    }
+    export function rmdirSync(input, options) {
+      return directoryMutation("rmdir", input, options?.recursive === true);
+    }
+    export function mkdir(...args) { return callbackResult(mkdirSync, args); }
+    export function mkdtemp(...args) { return callbackResult(mkdtempSync, args); }
+    export function rm(...args) { return callbackResult(rmSync, args); }
+    export function rmdir(...args) { return callbackResult(rmdirSync, args); }
+    export const asyncMkdir = async (input, options) => mkdirSync(input, options);
+    export const asyncMkdtemp = async (prefix, options) => mkdtempSync(prefix, options);
+    export const asyncRm = async (input, options) => rmSync(input, options);
+    export const asyncRmdir = async (input, options) => rmdirSync(input, options);
+
+    function mutationPath(input) {
+      let path;
+      try { path = virtualPath(input); } catch (_) { path = null; }
+      checkSupportEndpoint(path);
+      return path;
+    }
+    function mutationResult(code) {
+      if (code == null) return;
+      if (["EACCES", "ENOENT", "EISDIR", "ENOTDIR"].includes(code)) throw assetError(code);
+      throw assetError("EACCES");
+    }
+    export function renameSync(source, destination) {
+      if (typeof renameSupport !== "function") throw assetError("EACCES");
+      const from = mutationPath(source), to = mutationPath(destination);
+      const displaced = from !== to ? prepareDetach(to) : null;
+      mutationResult(renameSupport(from, to));
+      if (displaced) displaced();
+      for (const handle of openSnapshots.values()) {
+        if (handle.file?.path === from) handle.file.path = to;
+      }
+    }
+    export function unlinkSync(input) {
+      if (typeof unlinkSupport !== "function") throw assetError("EACCES");
+      const path = mutationPath(input), detach = prepareDetach(path);
+      mutationResult(unlinkSupport(path));
+      if (detach) detach();
+    }
+    export function rename(...args) { return callbackResult(renameSync, args); }
+    export function unlink(...args) { return callbackResult(unlinkSync, args); }
+    export const asyncRename = async (source, destination) => renameSync(source, destination);
+    export const asyncUnlink = async input => unlinkSync(input);
+
+
+
+
+    // Preserve absent metadata in projections that only supply type and size.
+    export class Stats {
+      constructor(record = {}) {
+        this._isFile = Boolean(record._isFile);
+        this._isDirectory = Boolean(record._isDirectory);
+        this._isSymbolicLink = Boolean(record._isSymbolicLink);
+        if (record.size !== undefined) this.size = record.size;
+        for (const key of ["mode", "uid", "gid"]) {
+          if (Number.isInteger(record[key])) this[key] = record[key];
+        }
+        for (const name of ["atime", "mtime", "ctime", "birthtime"]) {
+          const ms = record[name + "Ms"];
+          if (Number.isFinite(ms)) {
+            this[name + "Ms"] = ms;
+            this[name] = new Date(ms);
+          }
+        }
+      }
+      isFile() { return this._isFile; }
+      isDirectory() { return this._isDirectory; }
+      isSymbolicLink() { return this._isSymbolicLink; } isBlockDevice() { return false; } isCharacterDevice() { return false; }
+      isFIFO() { return false; } isSocket() { return false; }
+    }
+    export function statSync(input, options) {
+      let target; try { target = scopedPath(input); } catch (_) { target = null; }
+      if (!target) { if (options?.throwIfNoEntry === false) return undefined; throw assetError("ENOENT"); }
+      const {path, trailing} = target;
+      const info = metadataAt(path);
+      if (!info || (info.kind !== "file" && info.kind !== "directory")) {
+        if (options?.throwIfNoEntry === false) return undefined;
+        throw assetError("ENOENT");
+      }
+      if (info.kind === "file" && trailing) { if (options?.throwIfNoEntry === false) return undefined; const error = new Error("Not a virtual directory"); error.code = "ENOTDIR"; throw error; }
+      if ((info.kind === "file" || info.size !== undefined) && (!Number.isSafeInteger(info.size) || info.size < 0)) throw new Error("Invalid virtual metadata");
+      const record = { __proto__: null, _isDirectory: info.kind === "directory", _isFile: info.kind === "file" };
+      if (info.size !== undefined) record.size = options?.bigint === true ? BigInt(info.size) : info.size;
+      for (const key of ["mode", "uid", "gid", "atimeMs", "mtimeMs", "ctimeMs", "birthtimeMs"]) {
+        if (Object.prototype.hasOwnProperty.call(info, key)) record[key] = info[key];
+      }
+      return new Stats(record);
+    }
+    export function lstatSync(path, options) { return statSync(path, options); }
+    export function stat(...args) { callbackResult(statSync, args); }
+    export function lstat(...args) { callbackResult(lstatSync, args); }
+    export const asyncStat = async (path, options) => statSync(path, options);
+    export const asyncLstat = async (path, options) => lstatSync(path, options);
+
+    function readEncoding(options) {
+      const encoding = typeof options === "string" ? options : options?.encoding;
+      if (encoding == null || encoding === "") return null;
+      if (!Buffer.isEncoding(encoding)) throw new TypeError("Unknown encoding");
+      return encoding;
+    }
+    function readAsText(encoding) {
+      return encoding !== null && /^(utf8|utf-8)$/i.test(encoding);
+    }
+    function decodeRead(value, encoding, textual) {
+      if (textual) return value;
+      const bytes = Buffer.from(value);
+      return encoding === null ? bytes : bytes.toString(encoding);
+    }
+    export function readFileSync(path, options) {
+      const encoding = readEncoding(options);
+      if (options?.flag !== undefined && options.flag !== "r") throw assetError("EACCES");
+      try { path = virtualPath(path); } catch (_) { path = null; }
+      if (path === null) throw assetError("EACCES");
+      if (path.startsWith("/support/") && path.endsWith("/cache/entries.json")) {
+        const index = keylaneAPI.__keylaneReadCacheIndex(path);
+        if (index !== undefined) return readAsText(encoding) ? index : decodeRead(Buffer.from(index, "utf8"), encoding, false);
+      }
+      const permissions = isSupportPath(path) ? metadataAt(path)?.mode : undefined;
+      if (permissions !== undefined && !(permissions & 0o400)) throw assetError("EACCES");
+      const read = path.startsWith("/support/") ? readSupport : readAsset;
+      if (typeof read !== "function") throw assetError("EACCES");
+      const textual = readAsText(encoding);
+      const value = read(path, textual);
+      if (value == null) throw assetError("ENOENT");
+      return decodeRead(value, encoding, textual);
+    }
+
+    export async function asyncReadFile(path, options) {
       if (typeof path === "string" && path.startsWith("/selection/")) {
-        const encoding = typeof options === "string" ? options : options?.encoding;
+        const encoding = readEncoding(options);
         if (options?.flag !== undefined && options.flag !== "r") throw assetError("EACCES");
-        if (encoding != null && encoding !== "utf8" && encoding !== "utf-8") throw new TypeError("Unsupported encoding");
         const read = keylaneAPI["__keylaneReadSelectedFile"];
         if (typeof read !== "function") throw assetError("EACCES");
-        return read(path, encoding != null);
+        const textual = readAsText(encoding);
+        const value = await read(path, textual);
+        return decodeRead(value, encoding, textual);
       }
       return readFileSync(path, options);
     }
+    export function readFile(path, options, callback) {
+      if (typeof options === "function") { callback = options; options = undefined; }
+      if (callback === undefined) return asyncReadFile(path, options);
+      if (typeof callback !== "function") throw new TypeError("Expected callback");
+      asyncReadFile(path, options).then(value => callback(null, value), error => callback(error, undefined));
+    }
 
-    export function writeFileSync(path, value, options) {
-      if (typeof path !== "string" || !path.startsWith("/support/") || (path.endsWith("/cache/entries.json") && typeof globalThis.keylane.updateCache === "function") || typeof writeSupport !== "function") {
+    // Assets are immutable snapshots. Support handles share a virtual file
+    // until its last close, including when its name is removed or replaced.
+    // IDs are guest-local, never recycled or passed to the host.
+    const openSnapshots = new Map();
+    const typedViewPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+    const viewGetters = [typedViewPrototype, DataView.prototype].map(proto =>
+      ["byteLength", "buffer", "byteOffset"].map(key => Object.getOwnPropertyDescriptor(proto, key).get));
+    let nextSnapshotID = 3, snapshotBytes = 0;
+    function badFD() { const error = new Error("Bad virtual file descriptor"); error.code = "EBADF"; return error; }
+    function fileHandle(fd) {
+      if (!Number.isSafeInteger(fd) || !openSnapshots.has(fd)) throw badFD();
+      return openSnapshots.get(fd);
+    }
+    function sharedFile(path) {
+      for (const handle of openSnapshots.values()) {
+        if (handle.file?.path === path) return handle.file;
+      }
+    }
+    function prepareDetach(path) {
+      const file = sharedFile(path);
+      if (!file) return null;
+      const bytes = readFileSync(path);
+      return () => { file.path = null; file.bytes = bytes; };
+    }
+    function currentBytes(entry) {
+      return entry.file?.path ? readFileSync(entry.file.path) : entry.file?.bytes ?? entry.bytes;
+    }
+    function openFlags(flags) {
+      const { O_CREAT: create, O_APPEND: append, O_TRUNC: truncate, O_EXCL: exclusive,
+              O_RDWR: both, O_WRONLY: write } = constants;
+      if (typeof flags === "string") {
+        if (!/^(r|[wa]x?)\+?$/.test(flags)) throw new TypeError("Invalid file flags");
+        const direction = flags.endsWith("+") ? both : flags[0] === "r" ? 0 : write;
+        return direction | (flags[0] === "r" ? 0 : create | (flags[0] === "a" ? append : truncate)) |
+          (flags.includes("x") ? exclusive : 0);
+      }
+      const mask = create | append | truncate | exclusive | both | write | constants.O_NOFOLLOW;
+      if (!Number.isSafeInteger(flags) || flags < 0 || flags > mask || (flags & ~mask) ||
+          (flags & 3) === 3 || ((flags & (truncate | append)) && !(flags & 3))) throw assetError("EACCES");
+      return flags;
+    }
+    export function openSync(input, flags = "r", mode = 0o666) {
+      const bits = openFlags(flags);
+      if (typeof mode === "string") mode = Number.parseInt(mode, 8);
+      if (!Number.isFinite(mode)) throw new TypeError("Invalid mode");
+      const path = virtualPath(input);
+      if (!path) throw assetError("EACCES");
+      if (openSnapshots.size >= 16 || nextSnapshotID >= Number.MAX_SAFE_INTEGER) throw assetError("EMFILE");
+      const writable = !!(bits & 3), readable = (bits & 3) !== constants.O_WRONLY;
+      const create = !!(bits & constants.O_CREAT);
+      let bytes, file;
+      if (writable || create) {
+        const kind = checkSupportDestination(path);
+        if (!kind && !create) throw assetError("ENOENT");
+        if (kind && create && (bits & constants.O_EXCL)) throw assetError("EEXIST");
+        const modeBits = kind ? metadataAt(path)?.mode : undefined;
+        if (modeBits !== undefined && ((readable && !(modeBits & 0o400)) || (writable && !(modeBits & 0o200)))) throw assetError("EACCES");
+        if (!kind || (bits & constants.O_TRUNC)) writeFileSync(path, new Uint8Array());
+        file = sharedFile(path) ?? { path };
+      } else {
+        bytes = readFileSync(path);
+        if (isSupportPath(path) && typeof writeSupport === "function" && metadataAt(path)?.kind === "file") {
+          file = sharedFile(path) ?? { path };
+          bytes = undefined;
+        } else {
+          if (snapshotBytes + bytes.length > 1024 * 1024) throw assetError("EMFILE");
+          snapshotBytes += bytes.length;
+        }
+      }
+      const fd = nextSnapshotID++;
+      openSnapshots.set(fd, { bytes, file, readable, writable, append: !!(bits & constants.O_APPEND), position: 0 });
+      return fd;
+    }
+    export function closeSync(fd) {
+      const entry = fileHandle(fd);
+      if (entry.bytes) snapshotBytes -= entry.bytes.length;
+      openSnapshots.delete(fd);
+    }
+    function transferView(buffer, offset, length, position) {
+      if (!ArrayBuffer.isView(buffer)) throw new TypeError("Expected a buffer view");
+      let size, backing, byteOffset, valid = false;
+      for (const getters of viewGetters) {
+        try {
+          size = getters[0].call(buffer); backing = getters[1].call(buffer);
+          byteOffset = getters[2].call(buffer); valid = true; break;
+        } catch (_) {}
+      }
+      if (!valid) throw new TypeError("Expected a buffer view");
+      if (length === undefined) length = size - offset;
+      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0 || offset > size || length > size - offset ||
+          (position !== null && (!Number.isSafeInteger(position) || position < 0))) throw new RangeError("Invalid transfer range");
+      return new Uint8Array(backing, byteOffset + offset, length);
+    }
+    export function readSync(fd, buffer, offset = 0, length = undefined, position = null) {
+      const entry = fileHandle(fd);
+      if (!entry.readable) throw badFD();
+      const dest = transferView(buffer, offset, length, position);
+      const bytes = currentBytes(entry);
+      const start = position === null ? entry.position : position;
+      const count = Math.min(dest.length, Math.max(0, bytes.length - start));
+      dest.set(bytes.subarray(start, start + count));
+      if (position === null) entry.position += count;
+      return count;
+    }
+    export function writeSync(fd, buffer, offset = 0, length = undefined, position = null) {
+      const entry = fileHandle(fd);
+      if (!entry.writable) throw badFD();
+      const chunk = transferView(buffer, offset, length, position);
+      if (!chunk.length) return 0;
+      if (entry.file.path && typeof writeSupportRange === "function") {
+        const offsetInFile = entry.append ? -1 : position ?? entry.position;
+        const end = writeSupportRange(entry.file.path, Array.from(chunk), offsetInFile);
+        if (!Number.isSafeInteger(end) || end < 0) throw assetError("EACCES");
+        if (position === null) entry.position = end;
+        return chunk.length;
+      }
+      const old = currentBytes(entry);
+      const start = entry.append ? old.length : position ?? entry.position;
+      if (start > 32768 - chunk.length) throw assetError("EACCES");
+      const bytes = new Uint8Array(Math.max(old.length, start + chunk.length));
+      bytes.set(old);
+      bytes.set(chunk, start);
+      if (entry.file.path) writeFileSync(entry.file.path, bytes);
+      else entry.file.bytes = bytes;
+      if (position === null) entry.position = start + chunk.length;
+      return chunk.length;
+    }
+    export function write(fd, buffer, offset, length, position, callback) {
+      deferredCall(writeSync, [fd, buffer, offset, length, position], callback, true);
+    }
+    function deferredCall(operation, args, callback, withBuffer) {
+      if (typeof callback !== "function") throw new TypeError("Expected callback");
+      let result, error = null;
+      try { result = operation(...args); } catch (caught) { error = caught; }
+      queueMicrotask(() => withBuffer ? callback(error, error ? undefined : result, args[1]) : callback(error, error ? undefined : result));
+    }
+    export function open(path, flags, mode, callback) {
+      if (typeof flags === "function") { callback = flags; flags = "r"; mode = undefined; }
+      else if (typeof mode === "function") { callback = mode; mode = undefined; }
+      deferredCall(openSync, [path, flags, mode], callback, false);
+    }
+    export function close(fd, callback) { deferredCall(closeSync, [fd], callback, false); }
+    export function read(fd, buffer, offset, length, position, callback) {
+      deferredCall(readSync, [fd, buffer, offset, length, position], callback, true);
+    }
+
+    // Pull virtual bytes on demand. Only older helpers require a whole-file snapshot.
+    // No real descriptor or file handle survives a guest invocation.
+    export function createReadStream(input, options) {
+      if (typeof options === "string") options = { encoding: options };
+      if (options == null) options = {};
+      if (typeof options !== "object") throw new TypeError("Expected stream options");
+      if (options.fd != null || (options.flags !== undefined && options.flags !== "r")) throw assetError("EACCES");
+      const start = options.start ?? 0, end = options.end ?? Infinity;
+      const mark = options.highWaterMark ?? 65536;
+      if (!Number.isSafeInteger(start) || start < 0 ||
+          (end !== Infinity && (!Number.isSafeInteger(end) || end < start)) ||
+          !Number.isSafeInteger(mark) || mark <= 0 || mark > 65536) {
+        const error = new RangeError("Invalid virtual read range or chunk size");
+        error.code = "ERR_OUT_OF_RANGE"; throw error;
+      }
+      let path;
+      try { path = virtualPath(input); } catch (_) { path = null; }
+      const support = path !== null && isSupportPath(path);
+      const range = support ? readSupportRange : readAssetRange;
+      let snapshot = null, position = start, byteCount = 0, initialized = false;
+      let stop = end === Infinity ? Infinity : end + 1;
+      const stream = new Readable({
+        highWaterMark: mark, encoding: options.encoding,
+        read() {
+          if (!initialized) {
+            if (path === null) throw assetError("EACCES");
+            if (range === undefined) {
+              snapshot = readFileSync(path);
+            } else if (support && path.endsWith("/cache/entries.json")) {
+              // The virtual cache index belongs to the API, outside support files.
+              const index = keylaneAPI.__keylaneReadCacheIndex(path);
+              if (index !== undefined) snapshot = Buffer.from(index, "utf8");
+            }
+            if (snapshot) stop = Math.min(stop, snapshot.length);
+            initialized = true;
+          }
+          const previousLength = this.readableLength;
+          // A tiny chunk can contain only a prefix of a UTF-8 character. Keep
+          // moving until the shared decoder produces a value or reaches EOF.
+          while (!this.destroyed && position < stop && this.readableLength === previousLength) {
+            const count = Math.min(mark, stop - position);
+            let part;
+            if (snapshot) {
+              part = snapshot.subarray(position, position + count);
+            } else {
+              const permissions = support ? metadataAt(path)?.mode : undefined;
+              if (typeof range !== "function" || (permissions !== undefined && !(permissions & 0o400))) {
+                throw assetError("EACCES");
+              }
+              const bytes = range(path, position, count);
+              if (bytes == null) throw assetError("ENOENT");
+              if (bytes.length > count) throw assetError("EACCES");
+              if (!bytes.length) { stop = position; break; }
+              part = Buffer.from(bytes);
+            }
+            position += part.length; byteCount += part.length;
+            this.push(part);
+          }
+          if (!this.destroyed && position >= stop) {
+            snapshot = null;
+            this.push(null);
+          }
+        },
+        destroy(reason, done) { snapshot = null; done(reason); }
+      });
+      Object.defineProperties(stream, {
+        path: { value: path ?? undefined, enumerable: true },
+        bytesRead: { get: () => byteCount, enumerable: true }
+      });
+      stream.once("end", () => { Promise.resolve().then(() => stream.destroy()); });
+      return stream;
+    }
+
+    function wholeFileBytes(value, options) {
+      const encoding = readEncoding(options);
+      if (typeof value === "string") {
+        if (value.length > 65536) throw assetError("EACCES");
+        value = Buffer.from(value, encoding || "utf8");
+      } else if (value instanceof ArrayBuffer) {
+        value = new Uint8Array(value);
+      }
+      if (!(value instanceof Uint8Array)) throw new TypeError("Expected text or bytes");
+      if (value.length > 32768) throw assetError("EACCES");
+      return value;
+    }
+
+    export function writeFileSync(input, value, options) {
+      let path; try { path = virtualPath(input); } catch (_) { path = null; }
+      if (!path || !path.startsWith("/support/") || (path.endsWith("/cache/entries.json") && typeof globalThis.keylane.updateCache === "function") || typeof writeSupport !== "function") {
         throw assetError("EACCES");
       }
-      const encoding = typeof options === "string" ? options : options?.encoding;
       if (options?.flag !== undefined && options.flag !== "w") throw assetError("EACCES");
-      if (encoding != null && encoding !== "utf8" && encoding !== "utf-8") {
-        throw new TypeError("Only UTF-8 and binary support writes are available");
+      const bytes = wholeFileBytes(value, options);
+      if (!writeSupport(path, Array.from(bytes))) throw assetError("EACCES");
+    }
+
+    export function appendFileSync(input, value, options) {
+      let path; try { path = virtualPath(input); } catch (_) { path = null; }
+      if (!path || !path.startsWith("/support/") || typeof readSupport !== "function" || typeof writeSupport !== "function" ||
+          (path.endsWith("/cache/entries.json") && typeof globalThis.keylane.updateCache === "function")) throw assetError("EACCES");
+      if (options?.flag !== undefined && options.flag !== "a") throw assetError("EACCES");
+      const suffix = wholeFileBytes(value, options);
+      if (typeof writeSupportRange === "function") {
+        if (writeSupportRange(path, Array.from(suffix), -1) < 0) throw assetError("EACCES");
+        return;
       }
-      const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
-      if (!(bytes instanceof Uint8Array)) throw new TypeError("Expected text or bytes");
-      if (bytes.length > 32768 || !writeSupport(path, Array.from(bytes))) throw assetError("EACCES");
+      if (metadataAt(path)?.kind === "file") accessSync(path, 4);
+      const current = readSupport(path, false), previous = current == null ? new Uint8Array() : Uint8Array.from(current);
+      if (previous.length > 32768 - suffix.length) throw assetError("EACCES");
+      const combined = new Uint8Array(previous.length + suffix.length); combined.set(previous); combined.set(suffix, previous.length);
+      if (!writeSupport(path, Array.from(combined))) throw assetError("EACCES");
+    }
+    // Per-chunk support writes follow the same authorization and quotas as writeFile.
+    export function createWriteStream(input, options) {
+      if (typeof options === "string") options = { encoding: options };
+      if (options == null) options = {};
+      if (typeof options !== "object") throw new TypeError("Expected stream options");
+      const flags = options.flags, defaultEncoding = options.encoding;
+      if (options.fd != null || options.start != null || (flags !== undefined && flags !== "w" && flags !== "a" && flags !== "a+")) throw assetError("EACCES");
+      if (defaultEncoding != null && !Buffer.isEncoding(defaultEncoding)) throw new TypeError("Unknown encoding");
+      let path; try { path = virtualPath(input); } catch (_) { path = null; }
+      let append = flags === "a" || flags === "a+", count = 0;
+      const stream = new Writable({
+        write(chunk, encoding, done) {
+          try {
+            checkSupportDestination(path);
+            const [readSize, readBuffer, readOffset] = viewGetters[0];
+            const size = readSize.call(chunk);
+            if (size > 32768) throw assetError("EACCES");
+            const bytes = new Uint8Array(readBuffer.call(chunk), readOffset.call(chunk), size);
+            if (append) appendFileSync(path, bytes); else writeFileSync(path, bytes);
+            append = true; count += size; done();
+          } catch (error) { done(error); }
+        },
+        final(done) {
+          try {
+            checkSupportDestination(path);
+            if (!append) writeFileSync(path, new Uint8Array(0));
+            done();
+          } catch (error) { done(error); }
+        }
+      });
+      if (defaultEncoding != null) {
+        const write = stream.write;
+        stream.write = function(chunk, encoding, callback) {
+          if (typeof encoding === "function") { callback = encoding; encoding = undefined; }
+          return write.call(this, chunk, encoding ?? defaultEncoding, callback);
+        };
+      }
+      Object.defineProperties(stream, {path: {value: path ?? undefined, enumerable: true}, bytesWritten: {get: () => count, enumerable: true}});
+      stream.once("finish", () => { Promise.resolve().then(() => stream.destroy()); });
+      return stream;
     }
 
-    export async function writeFile(path, value, options) {
-      writeFileSync(path, value, options);
+    export async function asyncWriteFile(path, value, options) { writeFileSync(path, value, options); }
+    export async function asyncAppendFile(path, value, options) { appendFileSync(path, value, options); }
+    function writeCallback(operation, path, value, options, callback) {
+      if (typeof options === "function") { callback = options; options = undefined; }
+      if (callback === undefined) return operation(path, value, options);
+      if (typeof callback !== "function") throw new TypeError("Expected callback");
+      operation(path, value, options).then(() => callback(null), error => callback(error));
     }
-
-    export const promises = Object.freeze({ readFile, writeFile });
-    export default Object.freeze({ readFileSync, writeFileSync, promises });
+    export function writeFile(path, value, options, callback) { return writeCallback(asyncWriteFile, path, value, options, callback); }
+    export function appendFile(path, value, options, callback) { return writeCallback(asyncAppendFile, path, value, options, callback); }
+    export const promises = Object.freeze({ constants, readFile: asyncReadFile, writeFile: asyncWriteFile, appendFile: asyncAppendFile, access: asyncAccess, realpath: asyncRealpath, readdir: asyncReaddir, opendir: asyncOpendir, copyFile: asyncCopyFile, rename: asyncRename, unlink: asyncUnlink, chmod: asyncChmod, utimes: asyncUtimes, mkdir: asyncMkdir, mkdtemp: asyncMkdtemp, rm: asyncRm, rmdir: asyncRmdir, stat: asyncStat, lstat: asyncLstat });
+    export default Object.freeze({ constants, readFileSync, readFile, writeFileSync, writeFile, appendFileSync, appendFile, existsSync, exists, accessSync, access, realpathSync, realpath, readdirSync, readdir, statSync, stat, lstatSync, lstat, createReadStream, createWriteStream, Stats, Dir, Dirent, opendirSync, opendir, openSync, open, readSync, read, writeSync, write, closeSync, close, copyFileSync, copyFile, renameSync, rename, unlinkSync, unlink, chmodSync, chmod, utimesSync, utimes, mkdirSync, mkdir, mkdtempSync, mkdtemp, rmSync, rm, rmdirSync, rmdir, promises });
     """#
 }

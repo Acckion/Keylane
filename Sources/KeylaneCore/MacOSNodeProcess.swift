@@ -1,0 +1,155 @@
+import Foundation
+
+/// Per-context virtual process metadata, with no host environment or process controls.
+enum MacOSNodeProcess {
+    static let root = "node_modules/@keylane/node-process"
+    static let files: [MacOSExtensionBuild.File] = [
+        .init(path: root + "/index.js", body: Data(source.utf8)),
+        .init(path: root + "/globals.js", body: Data(globals.utf8))
+    ]
+    private static let source = #"""
+const values = Object.create(null);
+export const env = new Proxy(values, {
+  set(target, key, value) {
+    if (typeof key !== 'string') throw new TypeError('Environment keys must be strings');
+    if (typeof value === 'symbol') throw new TypeError('Environment values cannot be symbols');
+    target[key] = String(value);
+    return true;
+  }
+});
+export const platform = 'darwin';
+export const arch = 'arm64';
+const workingDirectory = typeof globalThis.keylane?.readSupport === 'function' ? '/support' : '/';
+export function cwd() { return workingDirectory; }
+// Snapshot once per guest. Host names, environment and process controls stay private.
+const identity = globalThis.keylane?.processIdentity;
+const groupIDs = identity ? Array.from(identity.groups) : [];
+function credentials() {
+  if (!identity) {
+    const error = new Error('Process identity permission denied');
+    error.code = 'ERR_ACCESS_DENIED';
+    throw error;
+  }
+  return identity;
+}
+export function getuid() { return credentials().uid; }
+export function getgid() { return credentials().gid; }
+export function geteuid() { return credentials().euid; }
+export function getegid() { return credentials().egid; }
+export function getgroups() { credentials(); return groupIDs.slice(); }
+const clock = globalThis.__keylaneMonotonicNS;
+delete globalThis.__keylaneMonotonicNS;
+if (typeof clock !== 'function') throw new Error('Monotonic clock unavailable');
+export function uptime() { return clock() / 1e9; }
+// These are guest stream façades, not descriptors 1 and 2 of the helper process.
+function guestWriter(level) {
+  return Object.freeze({
+    isTTY: false, columns: 80,
+    write(chunk) {
+      let text = String(chunk);
+      if (text.endsWith('\n')) text = text.slice(0, -1);
+      globalThis.console?.[level]?.(text);
+    }
+  });
+}
+export const stdout = guestWriter('log');
+export const stderr = guestWriter('error');
+export const pid = 1, ppid = 0, execPath = '';
+// Compatibility constants only. No executable, input pipe or helper statistics.
+// The tinycast key names the virtual process compatibility profile.
+export const versions = { node: '22.0.0', v8: '12.0.0', tinycast: '1' };
+export const version = 'v' + versions.node;
+export const argv0 = 'node';
+export const argv = [argv0, 'extension'];
+export const execArgv = [];
+export const title = 'keylane-extension';
+export const stdin = {
+  isTTY: false,
+  on() {},
+  pause() {},
+  resume() {}
+};
+export function memoryUsage() {
+  return { heapUsed: 0, heapTotal: 0, external: 0, arrayBuffers: 0, rss: 0 };
+}
+
+export function hrtime(previous) {
+  const now = clock();
+  let seconds = Math.floor(now / 1e9), nanos = Math.floor(now % 1e9);
+  if (previous !== undefined) {
+    if (!Array.isArray(previous)) { const error = new TypeError('time must be an array'); error.code = 'ERR_INVALID_ARG_TYPE'; throw error; }
+    if (previous.length !== 2) { const error = new RangeError('time must have two items'); error.code = 'ERR_OUT_OF_RANGE'; throw error; }
+    seconds -= previous[0]; nanos -= previous[1];
+    if (nanos < 0) { seconds--; nanos += 1e9; }
+  }
+  return [seconds, nanos];
+}
+hrtime.bigint = () => BigInt(Math.floor(clock()));
+// Guest-only bounded event subscriptions; never registers host signal handlers.
+const listenersByEvent = new Map();
+let listenerCount = 0;
+function add(event, listener, oneShot) {
+  if (typeof listener !== 'function') throw new TypeError('Listener must be a function');
+  let entries = listenersByEvent.get(event);
+  if (listenerCount >= 1024 || (!entries && listenersByEvent.size >= 1024)) throw new RangeError('Process listener limit exceeded');
+  if (!entries) { entries = []; listenersByEvent.set(event, entries); }
+  entries.push({ listener, oneShot }); listenerCount++;
+  return virtualProcess;
+}
+function removeEntry(event, entry) {
+  const entries = listenersByEvent.get(event); if (!entries) return;
+  const index = entries.indexOf(entry); if (index < 0) return;
+  entries.splice(index, 1); listenerCount--;
+  if (!entries.length) listenersByEvent.delete(event);
+}
+export function on(event, listener) { return add(event, listener, false); }
+export function once(event, listener) { return add(event, listener, true); }
+export function addListener(event, listener) { return on(event, listener); }
+export function off(event, listener) {
+  if (typeof listener !== 'function') throw new TypeError('Listener must be a function');
+  const entries = listenersByEvent.get(event);
+  if (entries) { for (let i = entries.length - 1; i >= 0; i--) if (entries[i].listener === listener) { removeEntry(event, entries[i]); break; } }
+  return virtualProcess;
+}
+export function removeListener(event, listener) { return off(event, listener); }
+export function removeAllListeners(event) {
+  if (arguments.length) { const entries = listenersByEvent.get(event); if (entries) { listenerCount -= entries.length; listenersByEvent.delete(event); } }
+  else { listenersByEvent.clear(); listenerCount = 0; }
+  return virtualProcess;
+}
+export function listeners(event) { return (listenersByEvent.get(event) ?? []).map(entry => entry.listener); }
+export function emit(event, ...args) {
+  const entries = listenersByEvent.get(event); if (!entries?.length) return false;
+  for (const entry of entries.slice()) {
+    if (entry.oneShot) { if (entry.fired) continue; entry.fired = true; removeEntry(event, entry); }
+    try { entry.listener.apply(virtualProcess, args); } catch (error) { queueMicrotask(() => { throw error; }); }
+  }
+  return true;
+}
+
+export function nextTick(callback, ...args) { queueMicrotask(() => callback(...args)); }
+// Keep warnings on the current JavaScript console. Never send warning text to a host effect.
+export function emitWarning(value) {
+  const message = String(value);
+  console.warn(message);
+}
+const virtualProcess = { env, cwd, getuid, getgid, geteuid, getegid, getgroups, hrtime, uptime, stdin, stdout, stderr, pid, ppid, execPath,
+  version, versions, argv0, argv, execArgv, title, memoryUsage, nextTick, emitWarning, on, once, addListener, off, removeListener, removeAllListeners, listeners, emit, [Symbol.toStringTag]: 'process' };
+Object.defineProperties(virtualProcess, {
+  platform: { value: platform, enumerable: true, configurable: true },
+  arch: { value: arch, enumerable: true, configurable: true }
+});
+export default virtualProcess;
+"""#
+    private static let globals = #"""
+import virtualProcess from './index.js';
+const prior = Object.getOwnPropertyDescriptor(globalThis, 'process');
+if (globalThis.process !== undefined && globalThis.process !== virtualProcess) throw new Error('Existing process global cannot be replaced');
+try {
+  Object.defineProperty(globalThis, 'process', { value: virtualProcess, configurable: true, writable: true });
+} catch (error) {
+  if (prior) Object.defineProperty(globalThis, 'process', prior); else delete globalThis.process;
+  throw error;
+}
+"""#
+}

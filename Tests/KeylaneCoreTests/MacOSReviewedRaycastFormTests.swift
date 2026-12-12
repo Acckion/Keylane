@@ -70,6 +70,23 @@ final class MacOSReviewedRaycastFormTests: XCTestCase {
         XCTAssertEqual(date.string(parsed), "2026-11-23")
     }
 
+    func testPasswordOnlyAllowsExplicitSubmissionWithinUTF8Limit() throws {
+        let frame = try decode(fixture)
+        let field = try XCTUnwrap(frame.form?.fields.first { $0.id == "secret" })
+        func allowed(_ value: Session.FieldValue) -> Bool {
+            Session.Event.formSubmit("save", values: [
+                "title": .text(""), "secret": value, "pick": .text("2026-11-01")
+            ]).allowed(in: frame)
+        }
+        guard case .text("") = field.initial else { return XCTFail("Expected empty initial field") }
+        XCTAssertTrue(allowed(field.initial))
+        let boundary = String(repeating: "🔒", count: 256)
+        XCTAssertTrue(allowed(.text(boundary)))
+        XCTAssertFalse(allowed(.text(boundary + "a")))
+        XCTAssertFalse(allowed(.toggle(false)))
+        XCTAssertFalse(Session.Event.formEdit("secret", value: .text(boundary), blur: true).allowed(in: frame))
+    }
+
     func testPasswordValueIsNotAcceptedFromGuestSnapshot() throws {
         let invalid = fixture.replacingOccurrences(of: #""kind":"password""#, with: #""kind":"password","value":"should-never-return""#)
         XCTAssertFalse(try decode(invalid).form?.valid == true)

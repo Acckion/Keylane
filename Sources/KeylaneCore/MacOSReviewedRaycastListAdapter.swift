@@ -26,8 +26,7 @@ enum MacOSReviewedRaycastListAdapter {
     const Grid = ({ children, actions, searchBarAccessory, ...props }) =>
       h("grid", props, children, actions, searchBarAccessory);
     Grid.Item = ({ content, title, actions, ...props }) => h("row", {
-      ...props, title: title ?? (typeof content === "string" ? content : undefined) ?? props.id ?? "Item",
-      gridContent: content,
+      ...props, title: title ?? props.id ?? "Item", gridTitle: title, gridContent: content,
     }, actions);
     Grid.Section = List.Section;
     Grid.EmptyView = List.EmptyView;
@@ -35,11 +34,21 @@ enum MacOSReviewedRaycastListAdapter {
     Grid.Fit = Object.freeze({ Contain: "contain", Fill: "fill" });
     Grid.Inset = Object.freeze({ Zero: "zero", Small: "sm", Medium: "md", Large: "lg" });
     Grid.ItemSize = Object.freeze({ Small: "small", Medium: "medium", Large: "large" });
+    Grid.AspectRatio = Object.freeze({ One: "1", ThreeToTwo: "3/2", TwoToThree: "2/3", FourToThree: "4/3", ThreeToFour: "3/4", SixteenToNine: "16/9", NineToSixteen: "9/16" });
+    function colorVariants(value) {
+      return {
+        light: typeof value === "string" ? value : typeof value?.light === "string" ? value.light : undefined,
+        dark: typeof value?.dark === "string" ? value.dark : undefined
+      };
+    }
     function gridMedia(content) {
       const value = content?.value ?? content;
-      if (typeof value === "string" && !/[/.:-]/.test(value)) return { glyph: value };
-      if (typeof value?.color === "string") return { color: value.color };
-      return { icon: artwork(value) };
+      const gridTooltip = typeof content?.tooltip === "string" ? content.tooltip : undefined;
+      if (typeof value === "string" && !/[/.:-]/.test(value) && value.length <= 16) return { glyph: value, gridTooltip };
+      const swatch = colorVariants(value?.color);
+      const art = artwork(value);
+      if (art) return { icon: art, gridTooltip };
+      return { color: swatch.light ?? swatch.dark, darkColor: swatch.dark, gridTooltip };
     }
     const visible = node => node.children.filter(child => !child.hidden);
     function separate(node, allowed) {
@@ -55,17 +64,34 @@ enum MacOSReviewedRaycastListAdapter {
       if (value instanceof Date && Number.isFinite(+value)) return value.toISOString();
       return typeof value.value === "string" ? value.value : undefined;
     }
+    function projectAccessory({ text, tag, date, icon, tooltip }) {
+      const tagValue = tag?.value ?? tag;
+      const time = value => value instanceof Date && Number.isFinite(+value) ? +value : undefined;
+      const light = value => typeof value === "string" ? value : typeof value?.light === "string" ? value.light : undefined;
+      const dark = value => typeof value?.dark === "string" ? value.dark : undefined;
+      const tagDate = time(tagValue);
+      return {
+        text: typeof text === "string" ? text : typeof text?.value === "string" ? text.value : undefined,
+        tag: tagDate === undefined && typeof tagValue === "string" ? tagValue : undefined,
+        dateMilliseconds: time(date?.value ?? date),
+        tagDateMilliseconds: tagDate,
+        color: light(text?.color), darkColor: dark(text?.color),
+        tagColor: light(tag?.color), tagDarkColor: dark(tag?.color),
+        icon: artwork(icon), tooltip
+      };
+    }
     function artwork(value) {
       if (!value) return undefined;
       if (typeof value === "string") return { source: value };
-      const { source, fallback, mask } = value;
-      const uri = typeof source === "string" ? source : source?.light ?? source?.dark;
-      if (typeof uri !== "string") return typeof fallback === "string" ? { source: fallback, mask } : undefined;
+      const { source, fallback, mask, tintColor } = value;
+      const files = colorVariants(source ?? value);
+      const tint = colorVariants(tintColor);
+      const uri = files.light ?? files.dark ?? fallback;
+      if (typeof uri !== "string") return undefined;
       return {
-        source: uri,
-        darkSource: typeof source?.dark === "string" ? source.dark : undefined,
+        source: uri, darkSource: files.dark,
         fallback: typeof fallback === "string" ? fallback : undefined,
-        mask,
+        tintColor: tint.light ?? tint.dark, darkTintColor: tint.dark, mask,
       };
     }
     function metadata(node, prefix) {
@@ -74,7 +100,15 @@ enum MacOSReviewedRaycastListAdapter {
         const { title, text, target, icon } = row.props;
         switch (row.type) {
           case "separator": return { kind: "separator" };
-          case "label": return { kind: "label", title, text, icon: artwork(icon) };
+          case "label": {
+            const value = richText(text);
+            const date = text instanceof Date && Number.isFinite(+text) ? +text : undefined;
+            const tint = value !== undefined && typeof text === "object" && text !== null ? text.color : undefined;
+            const color = typeof tint === "string" ? tint : tint?.light;
+            const darkColor = typeof tint?.dark === "string" ? tint.dark : undefined;
+            return { kind: "label", title, text: value, dateMilliseconds: date,
+              color: typeof color === "string" ? color : undefined, darkColor, icon: artwork(icon) };
+          }
           case "link": return { kind: "link", title, text, target };
           case "tags":
             return { kind: "tags", title, tags: visible(row).map((tag, tagIndex) => {
@@ -82,7 +116,9 @@ enum MacOSReviewedRaycastListAdapter {
               const { text, color, icon, onAction } = tag.props;
               const actionID = typeof onAction === "function" ? prefix + "-" + index + "-" + tagIndex : undefined;
               if (actionID) bind("tag:" + actionID, onAction);
-              return { text, color, icon: artwork(icon), actionID };
+              const lightColor = typeof color === "string" ? color : color?.light;
+              const darkColor = typeof color?.dark === "string" ? color.dark : undefined;
+              return { text: text ?? "", color: typeof lightColor === "string" ? lightColor : undefined, darkColor, icon: artwork(icon), actionID };
             }) };
           default: throw new Error("Invalid metadata row");
         }
@@ -117,10 +153,10 @@ enum MacOSReviewedRaycastListAdapter {
         const id = p.id ?? (row.key == null ? "row:" + path : String(row.key));
         if (rows.has(id)) throw new Error("Duplicate list ID");
         rows.set(id, row);
-        return { ...(list.type === "grid" ? gridMedia(p.gridContent) : {}), id, title: richText(p.title), subtitle: richText(p.subtitle), keywords: p.keywords,
-          ...(p.icon !== undefined ? { icon: artwork(p.icon) } : {}), accessories: (p.accessories ?? []).map(a =>
-            ({ text: richText(a.tag ?? a.text ?? a.date), color: a.tag?.color ?? a.text?.color,
-               icon: artwork(a.icon), tooltip: a.tooltip })) };
+        const media = list.type === "grid" ? { ...gridMedia(p.gridContent), gridTitle: richText(p.gridTitle) } : {};
+        return { ...(p.icon !== undefined ? { icon: artwork(p.icon) } : {}), ...media,
+          id, title: richText(p.title), subtitle: richText(p.subtitle), keywords: p.keywords,
+          accessories: (p.accessories ?? []).map(projectAccessory) };
       };
       for (const [index, child] of visible(list).entries()) {
         switch (child.type) {
@@ -129,7 +165,7 @@ enum MacOSReviewedRaycastListAdapter {
             ungrouped.rows.push(projectRow(child, String(index)));
             continue;
           case "list-section":
-            sections.push({ title: child.props.title, subtitle: child.props.subtitle,
+            sections.push({ title: list.type === "grid" ? child.props.title : (child.props.title ?? ""), subtitle: child.props.subtitle,
               grid: grid && { columns: child.props.columns ?? grid.columns, inset: child.props.inset ?? grid.inset,
                 fit: child.props.fit ?? grid.fit, aspectRatio: child.props.aspectRatio ?? grid.aspectRatio },
               rows: visible(child).map((row, j) => projectRow(row, index + ":" + j)) });
@@ -156,7 +192,7 @@ enum MacOSReviewedRaycastListAdapter {
       const row = rows.get(selected);
       const content = row && separate(row, ["panel", "row-detail"]);
       const showsDetail = props.isShowingDetail === true;
-      const activePanel = content?.get("panel") ?? (!row && emptyNode ? separate(emptyNode, ["panel"]).get("panel") : undefined) ?? panel;
+      const activePanel = content?.get("panel") ?? (!row && emptyNode && props.isLoading !== true ? separate(emptyNode, ["panel"]).get("panel") : undefined) ?? panel;
       const filters = filtersLocally(props.filtering, props.onSearchTextChange);
       bind("listSelect", id => {
         local.selected = id;
@@ -170,7 +206,7 @@ enum MacOSReviewedRaycastListAdapter {
         const d = dropdownNode.props;
         const option = item => {
           if (item.type !== "option") throw new Error("Invalid dropdown item");
-          return { value: item.props.value, title: item.props.title, icon: artwork(item.props.icon) };
+          return { value: item.props.value, title: item.props.title, keywords: item.props.keywords, icon: artwork(item.props.icon) };
         };
         const groups = [];
         let open;
@@ -187,15 +223,19 @@ enum MacOSReviewedRaycastListAdapter {
         const canStore = d.storeValue === true && dropdownStorage && typeof storageID === "string" &&
           storageID.length > 0 && new TextEncoder().encode(storageID).length <= 128;
         const stored = canStore ? dropdownStorage.__keylanePeek(storageID) : undefined;
-        const preferred = d.value ?? local.dropdown ?? stored ?? d.defaultValue;
-        if (d.value == null && local.dropdown == null && stored === preferred && values.includes(stored)) {
-          local.dropdown = stored;
-          afterProjection.push(() => d.onChange?.(stored));
+        const preferred = d.value ?? local.dropdown ?? (values.includes(stored) ? stored : d.defaultValue);
+        const selectedValue = typeof preferred === "string" && new TextEncoder().encode(preferred).length <= 96
+          ? preferred : values[0];
+        if (d.value == null && local.dropdown == null && selectedValue !== undefined) {
+          local.dropdown = selectedValue;
+          afterProjection.push(() => d.onChange?.(selectedValue));
         }
-        dropdown = { sections: groups, value: values.includes(preferred) ? preferred : values[0],
+        dropdown = { sections: groups,
+          value: values.includes(selectedValue) ? selectedValue : undefined,
+          unmatchedTitle: values.includes(selectedValue) ? undefined : selectedValue,
           tooltip: d.tooltip, placeholder: d.placeholder ?? d.searchBarPlaceholder,
           observesQuery: typeof d.onSearchTextChange === "function",
-          filtering: filtersLocally(d.filtering, d.onSearchTextChange), isLoading: d.isLoading };
+          filtering: filtersLocally(d.filtering, d.onSearchTextChange), isLoading: d.isLoading, throttle: d.throttle };
         bind("listDropdownQuery", d.onSearchTextChange);
         bind("listDropdown", value => {
           local.dropdown = value;

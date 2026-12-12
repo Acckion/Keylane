@@ -22,6 +22,7 @@ public struct RaycastStoreTrustedDescription: Sendable {
     public let manifest: RaycastExtensionManifest
     /// Aggregate only, used to verify the persisted installation grant.
     public let requiredCapabilities: Set<String>
+    let localArguments: [String: MacOSReviewedRaycastCommand.Entry]
     private let commandCapabilities: [String: Set<String>]?
     let tools: [MacOSReviewedStoreTool.Tool]
 
@@ -39,8 +40,10 @@ public struct RaycastStoreTrustedDescription: Sendable {
 
     // Core verifier factory owns creation; tests use @testable controlled fixtures.
     init(extensionID: String, manifest: RaycastExtensionManifest, requiredCapabilities: Set<String>,
+         localArguments: [String: MacOSReviewedRaycastCommand.Entry] = [:],
          commandCapabilities: [String: Set<String>]? = nil, tools: [MacOSReviewedStoreTool.Tool] = []) {
         self.extensionID = extensionID; self.manifest = manifest; self.requiredCapabilities = requiredCapabilities
+        self.localArguments = localArguments
         self.commandCapabilities = commandCapabilities
         self.tools = tools
     }
@@ -349,6 +352,7 @@ public actor RaycastStoreDiskRegistry {
         }
         return .init(id: record.id, source: try record.source, generation: record.generation, manifest: description.manifest,
                      enabled: record.enabled && record.phase == .active, pendingOperation: record.phase == .pending, tools: tools,
+                     localArguments: description.localArguments,
                      reviewedAICommands: description.reviewedAICommands, aiRequestAuthorizations: record.aiRequestAuthorizations ?? [:],
                      enabledDefaultOffCommands: record.enabledDefaultOffCommands ?? [])
     }
@@ -862,11 +866,13 @@ public actor RaycastStoreDiskRegistry {
         // pending disabled state visible on restart; explicit retry requires new gen.
         try await trust.revoke(installationID: record.id, before: record.generation)
         if remove {
+            // Retain the durable disabled record until all owned sidecars are gone.
+            // A crash or unlink failure can then be reconciled and retried by ID.
+            if anchor != nil {
+                try MacOSReviewedRaycastStorage(root: root).remove(installationID: record.id)
+            }
             state.records.remove(at: index)
             try write(state)
-            if anchor != nil {
-                MacOSReviewedRaycastStorage(root: root).remove(installationID: record.id)
-            }
             return nil
         }
         record.phase = .active; record.enabled = enabled

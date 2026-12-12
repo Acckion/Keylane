@@ -1,4 +1,5 @@
 import Foundation
+import KeylaneBootstrapWire
 import OSLog
 
 package enum MacOSNoViewCapabilities {
@@ -16,6 +17,11 @@ package enum MacOSNoViewCapabilities {
     static let popToRoot = "navigation.popToRoot"
     static let openPreferences = "preferences.open"
     static let diagnostics = "diagnostics.capture"
+    static let processIdentity = "runtime.process.identity"
+    static let osProfile = "runtime.os.profile"
+    static let osCPU = "runtime.os.cpu"
+    static let osInterfaces = "runtime.os.interfaces"
+    static let osMetrics = "runtime.os.metrics"
     static let commandLaunch = "command.launch"
     static let commandMetadata = "command.metadata"
     static let lifecycle: Set<String> = [commandLaunch, commandMetadata]
@@ -37,7 +43,7 @@ package enum MacOSNoViewCapabilities {
     @TaskLocal package static var displayPreferences: DisplayPreferences?
     package typealias Desktop = @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data?
     @TaskLocal package static var desktop: Desktop?
-    static let supported = navigation.union(lifecycle).union(MacOSReviewedDesktopAction.Interaction.noViewCapabilities).union([preferences, selectedPreferences, secretPreferences, toast, liveToast, timers, clipboard, openPreferences, diagnostics, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
+    static let supported = navigation.union(lifecycle).union(MacOSReviewedDesktopAction.Interaction.noViewCapabilities).union([preferences, selectedPreferences, secretPreferences, toast, liveToast, timers, clipboard, openPreferences, diagnostics, osMetrics, osProfile, osCPU, osInterfaces, processIdentity, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
                                              MacOSReviewedRaycastLocalStorage.capability, sqlite])
 
     struct Request: Encodable {
@@ -51,6 +57,7 @@ package enum MacOSNoViewCapabilities {
         let packagedAssets: [String: Data]?
         var sqlite: Bool? = nil
         let supportFiles: [String: Data]?
+        var supportMetadata: [String: SupportFileAttributes]? = nil
         let toast: Bool
         var shortTimers: Bool? = nil
         var liveToast: Bool? = nil
@@ -60,6 +67,11 @@ package enum MacOSNoViewCapabilities {
         let popToRoot: Bool
         let openPreferences: Bool
         let diagnostics: Bool
+        var processIdentity: Bool? = nil
+        var osProfile: Bool? = nil
+        var osCPU: Bool? = nil
+        var osInterfaces: Bool? = nil
+        var osMetrics: Bool? = nil
         var invocation: MacOSReviewedCommandLifecycle.Input? = nil
         var commandLaunch: Bool? = nil
         var commandMetadata: Bool? = nil
@@ -72,17 +84,20 @@ package enum MacOSNoViewCapabilities {
         let localStorage: Data?
         let diagnostics: [Diagnostic]?
         let supportFiles: Data?
+        let supportMetadata: [String: SupportFileAttributes]?
 
-        init(effects: [Effect], cache: Data? = nil, localStorage: Data? = nil, diagnostics: [Diagnostic]? = nil, supportFiles: Data? = nil) {
+        init(effects: [Effect], cache: Data? = nil, localStorage: Data? = nil, diagnostics: [Diagnostic]? = nil, supportFiles: Data? = nil,
+             supportMetadata: [String: SupportFileAttributes]? = nil) {
             self.effects = effects
             self.cache = cache
             self.localStorage = localStorage
             self.diagnostics = diagnostics
             self.supportFiles = supportFiles
+            self.supportMetadata = supportMetadata
         }
     }
 
-    package struct Diagnostic: Codable, Sendable {
+    package struct Diagnostic: Codable, Equatable, Sendable {
         package enum Category: String, Codable, Sendable {
             case undefined, boolean, number, string, bigint, symbol, object, function
         }

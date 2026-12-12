@@ -109,15 +109,23 @@ enum MacOSReviewedRaycastFormAdapter {
         const controlled = p.value !== undefined;
         if (!node.formSeed && !passive) node.formSeed = {
           initial: ["password", "file"].includes(p.kind) ? undefined : p.defaultValue !== undefined ? p.defaultValue :
-            controlled ? p.value : p.kind === "dropdown" ? choice[0]?.value : undefined
+            controlled ? p.value : p.kind === "dropdown" ? "" : undefined
+        };
+        const restored = controlled || saved.has(key) ? undefined : restoreFormValue(storageKey, p, date, choice);
+        let value = controlled ? p.value : saved.has(key) ? saved.get(key) : restored !== undefined ? restored : node.formSeed?.initial;
+        const defaultValue = p.kind === "checkbox" ? false : p.kind === "tags" || p.kind === "file" ? [] : p.kind === "date" ? null : "";
+        const sameValue = (left, right) => {
+          if (left instanceof Date && right instanceof Date) return left.getTime() === right.getTime();
+          if (Array.isArray(left) && Array.isArray(right)) return left.length === right.length && left.every((item, index) => item === right[index]);
+          return left === right;
         };
         const resetRequest = passive || (p.kind === "file" && !grants.has("files.select")) ? undefined : node.resetRequest;
         if (resetRequest && node.formSeed.appliedReset !== resetRequest) {
           node.formSeed.appliedReset = resetRequest;
           if (p.kind !== "password") {
-            let reset = p.kind === "file" || p.kind === "tags" ? node.formSeed.initial ?? [] :
-              p.kind === "checkbox" ? node.formSeed.initial ?? false :
-              p.kind === "date" ? node.formSeed.initial ?? null : node.formSeed.initial ?? "";
+            // The mount seed keeps edits stable, but a reset uses the current declaration.
+            // File references must only come from an authorized native selection.
+            let reset = p.kind === "file" ? [] : p.defaultValue ?? defaultValue;
             if (p.kind === "dropdown" && !choice.some(option => option.value === reset)) reset = "";
             if (p.kind === "tags") reset = Array.isArray(reset) ? reset.filter(tag => choice.some(option => option.value === tag)) : [];
             if (date && reset != null) {
@@ -126,15 +134,14 @@ enum MacOSReviewedRaycastFormAdapter {
                 if ((date.min != null && encoded < date.min) || (date.max != null && encoded > date.max)) reset = null;
               } catch { reset = null; }
             }
-            if (!controlled) saved.set(key, reset);
-            if (p.onChange && p.value !== reset) afterProjection.push(() => p.onChange(reset));
+            const changed = !sameValue(value ?? defaultValue, reset);
+            if (!controlled) { saved.set(key, reset); value = reset; }
+            if (p.onChange && changed) afterProjection.push(() => p.onChange(reset));
           }
         }
-        const restored = controlled || saved.has(key) ? undefined : restoreFormValue(storageKey, p, date, choice);
-        const value = controlled ? p.value : saved.has(key) ? saved.get(key) : restored !== undefined ? restored : node.formSeed?.initial;
         let rendered = passive || ["password", "file"].includes(p.kind) ? undefined : date ? dateWire(value, date.type) : value ?? undefined;
         if (choice && p.kind === "dropdown") {
-          rendered = choice.some(option => option.value === rendered) ? rendered : (p.value === undefined && !saved.has(key) ? choice[0]?.value : undefined);
+          rendered = rendered === "" || choice.some(option => option.value === rendered) ? rendered : (p.value === undefined && !saved.has(key) ? choice[0]?.value : undefined);
         } else if (choice && p.kind === "tags" && Array.isArray(rendered)) {
           rendered = rendered.filter(tag => choice.some(option => option.value === tag));
         }
@@ -143,6 +150,7 @@ enum MacOSReviewedRaycastFormAdapter {
           ? { files: p.canChooseFiles !== false, directories: p.canChooseDirectories === true, multiple: p.allowMultipleSelection !== false }
           : undefined;
         wire.push({ filePicker, id: key, kind: p.kind, title: p.kind === "checkbox" ? p.label ?? p.title : p.title,
+          checkboxGroupTitle: p.kind === "checkbox" && p.label ? p.title : undefined,
           placeholder: p.placeholder, info: p.text ?? p.info, autoFocus: p.autoFocus,
           error: p.kind === "password" ? (p.error ? "Invalid password" : undefined) : p.error, value: rendered, date, options: choice,
           link: accessory?.target, linkText: accessory?.text, observesChange: typeof p.onChange === "function",
@@ -164,7 +172,9 @@ enum MacOSReviewedRaycastFormAdapter {
         bind("blur:" + field.id, value => p.onBlur?.(eventFor(value)));
         bind("focus:" + field.id, value => p.onFocus?.(eventFor(value)));
       }
-      return { panel, form: { fields: wire } };
+      const accessory = form.props.searchBarAccessory?.type === Form.LinkAccessory
+        ? form.props.searchBarAccessory.props : undefined;
+      return { panel, form: { fields: wire, linkAccessory: accessory && { target: accessory.target, text: accessory.text } } };
     }
 
     function submitForm(callback, values) {
@@ -172,7 +182,11 @@ enum MacOSReviewedRaycastFormAdapter {
       const applied = Object.fromEntries(activeFields.wire.filter(field => !["description", "separator"].includes(field.kind))
         .map(field => [field.id, field.kind === "file" ? (field.filePicker ? values[field.id] : []) : field.date ? dateFrom(values[field.id], field.date) : values[field.id]]));
       if (typeof callback !== "function") return;
-      const remember = [...activeFields.storageKeys].map(([id, key]) => [key, values[id]]);
+      // Capture tag order before a submit callback can mutate the array. Commit only on success.
+      const remember = [...activeFields.storageKeys].map(([id, key]) => {
+        const value = values[id];
+        return [key, Array.isArray(value) ? value.slice() : value];
+      });
       const revision = ++nextFormSubmit;
       const result = callback(applied);
       const store = accepted => {

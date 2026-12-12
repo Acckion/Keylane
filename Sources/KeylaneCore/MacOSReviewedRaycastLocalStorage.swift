@@ -20,23 +20,41 @@ struct MacOSReviewedRaycastLocalStorage: Sendable {
             throw CocoaError(.fileReadCorruptFile)
         }
         let data = try handle.read(upToCount: Self.maximumBytes + 1) ?? Data()
-        try Self.validate(data)
+        try Self.validate(data, allowTokens: false)
         return String(decoding: data, as: UTF8.self)
     }
 
     func write(_ data: Data, for ticket: StoreGuestRunTicket) throws {
-        try Self.validate(data)
+        try Self.validate(data, allowTokens: false)
         try data.write(to: file(installationID: ticket.installation.id), options: .atomic)
     }
 
-    static func validate(_ data: Data) throws {
+    @discardableResult
+    static func validate(_ data: Data, allowTokens: Bool = true) throws -> Bool {
+        var containsTokens = false
         guard data.count <= maximumBytes else { throw CocoaError(.fileWriteOutOfSpace) }
         let entries = try JSONDecoder().decode([[String]].self, from: data)
         var keys = Set<String>()
         for entry in entries {
-            guard entry.count == 2, isUTF16Hex(entry[0]), keys.insert(entry[0]).inserted,
-                  isValue(entry[1]) else { throw CocoaError(.fileReadCorruptFile) }
+            guard entry.count == 2, keys.insert(entry[0]).inserted else { throw CocoaError(.fileReadCorruptFile) }
+            if allowTokens && entry[0].hasPrefix("oauth1:") {
+                let provider = entry[0].dropFirst(7)
+                guard !provider.isEmpty, isUTF16Hex(provider),
+                      let token = try JSONSerialization.jsonObject(with: Data(entry[1].utf8)) as? [String: Any],
+                      token["accessToken"] is String, token["updatedAt"] is String,
+                      token.allSatisfy({ key, value in
+                          switch key {
+                          case "accessToken", "refreshToken", "idToken", "scope", "updatedAt": return value is String
+                          case "expiresIn": return value is NSNumber
+                          default: return false
+                          }
+                      }) else { throw CocoaError(.fileReadCorruptFile) }
+                containsTokens = true
+            } else if !isUTF16Hex(entry[0]) || !isValue(entry[1]) {
+                throw CocoaError(.fileReadCorruptFile)
+            }
         }
+        return containsTokens
     }
 
     private static func isUTF16Hex(_ string: some StringProtocol, length: Int? = nil) -> Bool {
@@ -54,8 +72,8 @@ struct MacOSReviewedRaycastLocalStorage: Sendable {
         }
     }
 
-    func remove(installationID: UUID) {
-        _ = Darwin.unlink(file(installationID: installationID.uuidString).path)
+    func remove(installationID: UUID) throws {
+        try MacOSReviewedRaycastStorage.unlinkIfPresent(file(installationID: installationID.uuidString))
     }
 
     private func file(installationID: String) -> URL {
@@ -118,6 +136,42 @@ struct MacOSReviewedRaycastLocalStorage: Sendable {
       localStorageEntries = entries;
     }
 
+    // Ordinary keys are UTF-16 hex, so a colon cannot collide with any caller key.
+    const tokenRow = ([key]) => key.startsWith("oauth1:");
+    if (typeof PKCEClient !== "undefined" && typeof nativeStorageRead === "string" &&
+        typeof nativeStorageWrite === "function") {
+      const providerKey = client => {
+        if (!client.providerId) throw new TypeError("Missing OAuth provider");
+        return "oauth1:" + localStorageKey(client.providerId);
+      };
+      Object.assign(PKCEClient.prototype, {
+        async setTokens(input) {
+          const fields = { updatedAt: new Date().toISOString() };
+          for (const name of ["accessToken", "refreshToken", "idToken", "expiresIn"]) {
+            const wireName = name.replace(/[A-Z]/g, c => "_" + c.toLowerCase());
+            fields[name] = input[name] ?? input[wireName] ?? undefined;
+          }
+          fields.scope = Array.isArray(input.scope) ? input.scope.join(" ") : input.scope ?? undefined;
+          if (typeof fields.accessToken !== "string") throw new TypeError("Invalid access token");
+          saveLocalStorage(new Map(localStorageState()).set(providerKey(this), JSON.stringify(fields)));
+        },
+        async getTokens() {
+          const value = localStorageState().get(providerKey(this));
+          if (value === undefined) return;
+          const result = JSON.parse(value);
+          result.updatedAt = new Date(result.updatedAt);
+          const deadline = Number.isFinite(result.expiresIn)
+            ? result.updatedAt.valueOf() + result.expiresIn * 1000 - 10000 : Infinity;
+          result.isExpired = () => Date.now() >= deadline;
+          return result;
+        },
+        async removeTokens() {
+          const next = new Map(localStorageState());
+          if (next.delete(providerKey(this))) saveLocalStorage(next);
+        }
+      });
+    }
+
     export const LocalStorage = Object.freeze({
       async getItem(key) {
         return localStorageDecode(localStorageState().get(localStorageKey(key)));
@@ -132,11 +186,12 @@ struct MacOSReviewedRaycastLocalStorage: Sendable {
         if (entries.delete(localStorageKey(key))) saveLocalStorage(entries);
       },
       async allItems() {
-        return Object.fromEntries([...localStorageState()].map(([key, value]) =>
+        return Object.fromEntries([...localStorageState()].filter(row => !tokenRow(row)).map(([key, value]) =>
           [localStorageString(key), localStorageDecode(value)]));
       },
       async clear() {
-        if (localStorageState().size > 0) saveLocalStorage(new Map());
+        const kept = new Map([...localStorageState()].filter(tokenRow));
+        if (kept.size !== localStorageState().size) saveLocalStorage(kept);
       },
     });
 

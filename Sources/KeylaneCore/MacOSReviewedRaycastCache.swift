@@ -50,8 +50,8 @@ struct MacOSReviewedRaycastCache: Sendable {
             parts.dropFirst().allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && $0 != "cache" }
     }
 
-    func remove(installationID: UUID) {
-        _ = Darwin.unlink(file(installationID: installationID.uuidString).path)
+    func remove(installationID: UUID) throws {
+        try MacOSReviewedRaycastStorage.unlinkIfPresent(file(installationID: installationID.uuidString))
     }
 
     private func file(installationID: String) -> URL {
@@ -77,7 +77,18 @@ extension MacOSReviewedRaycastCache {
       if (typeof nativeCacheRead !== "string" || typeof nativeCacheWrite !== "function") {
         throw new Error("Cache is unavailable for this extension invocation");
       }
-      return cacheScope ??= { entries: new Map(JSON.parse(nativeCacheRead)), subscribers: new Map() };
+      if (!cacheScope) {
+        const entries = new Map(JSON.parse(nativeCacheRead));
+        // Older installations allowed an independent namespace named "default".
+        // Never merge a directory that already has such data.
+        const separateDefaults = new Set();
+        for (const encoded of entries.keys()) {
+          const [name, , parent = defaultCacheParent] = JSON.parse(encoded);
+          if (name === "default") separateDefaults.add(parent);
+        }
+        cacheScope = { entries, separateDefaults, subscribers: new Map() };
+      }
+      return cacheScope;
     }
 
     function save(entries) {
@@ -136,7 +147,9 @@ extension MacOSReviewedRaycastCache {
 
     function notify(cache, namespace, key, data) {
       const subscribers = cache.subscribers.get(namespace);
-      if (subscribers) for (const callback of [...subscribers]) callback(key, data);
+      if (subscribers) for (const callback of [...subscribers]) {
+        try { callback(key, data); } catch { /* A subscriber cannot interrupt a committed write. */ }
+      }
     }
 
 
@@ -156,13 +169,29 @@ extension MacOSReviewedRaycastCache {
       #parent;
       #subscriptionKey;
 
-      constructor({ namespace = "", capacity = Cache.DEFAULT_CAPACITY, directory } = {}) {
+      constructor({ namespace, capacity, directory } = {}) {
+        namespace ??= "";
+        capacity ??= Cache.DEFAULT_CAPACITY;
         this.#namespace = validateString(namespace, maximumNameBytes, "cache namespace");
         if (!Number.isSafeInteger(capacity) || capacity < 0) throw new RangeError("Invalid cache capacity");
         this.#parent = cacheParent(directory ?? defaultCacheParent);
+        if (this.#namespace === "default" && typeof nativeCacheRead === "string" &&
+            typeof nativeCacheWrite === "function" && !currentScope().separateDefaults.has(this.#parent)) {
+          this.#namespace = "";
+        }
         this.#subscriptionKey = JSON.stringify([this.#parent, this.#namespace]);
         this.#capacity = capacity;
+        for (const method of ["has", "get", "set", "remove", "clear", "subscribe"]) {
+          this[method] = this[method].bind(this);
+        }
       }
+
+      static __keylaneSupportsName(value) {
+        return typeof value === "string" && !unpairedSurrogate.test(value) && byteLength(value) <= maximumNameBytes;
+      }
+
+      get namespace() { return this.#namespace || "default"; }
+      get capacity() { return this.#capacity; }
 
       get storageDirectory() {
         return this.#parent + "/" + cacheName;
@@ -203,6 +232,8 @@ extension MacOSReviewedRaycastCache {
         const cache = currentScope(true);
         const encoded = wireKey(this.#namespace, key, this.#parent);
         validateString(data, maximumValueBytes, "cache value");
+        // A value that cannot fit on its own must not evict existing entries.
+        if (byteLength(data) > this.#capacity) throw new RangeError("Value exceeds cache capacity");
         const entries = new Map(cache.entries);
         entries.delete(encoded);
         entries.set(encoded, data);
@@ -256,7 +287,11 @@ extension MacOSReviewedRaycastCache {
         }
         const subscription = (...args) => callback(...args);
         subscribers.add(subscription);
-        return () => { subscribers.delete(subscription); };
+        return () => {
+          if (subscribers.delete(subscription) && subscribers.size === 0) {
+            cache.subscribers.delete(namespace);
+          }
+        };
       }
     }
     """#

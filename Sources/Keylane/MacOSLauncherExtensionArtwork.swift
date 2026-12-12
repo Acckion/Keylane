@@ -1,20 +1,25 @@
 import AppKit
-import ImageIO
 import KeylaneCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 @MainActor
 final class ExtensionPageImageCache {
-    private let images = NSCache<NSString, NSImage>()
-    private var pending: [String: Task<NSImage?, Never>] = [:]
+    private final class Entry {
+        let artwork: ExtensionArtworkRaster
+        init(_ artwork: ExtensionArtworkRaster) { self.artwork = artwork }
+    }
+
+    private let images = NSCache<NSString, Entry>()
+    private var pending: [String: Task<ExtensionArtworkRaster?, Never>] = [:]
     private var unavailable = Set<String>()
     private var generation = 0
+    private var owner: ObjectIdentifier?
 
     init() { images.totalCostLimit = 4 * 1024 * 1024 }
 
     func reset() {
         generation += 1
+        owner = nil
         pending.values.forEach { $0.cancel() }
         pending.removeAll()
         unavailable.removeAll()
@@ -22,43 +27,40 @@ final class ExtensionPageImageCache {
     }
 
     func image(_ source: String, access: MacOSReviewedViewSession.ArtworkAccess) async -> NSImage? {
-        guard access.isCurrent, !unavailable.contains(source) else { return nil }
-        if let image = images.object(forKey: source as NSString) { return image }
-        if let task = pending[source] { return await task.value }
-        guard pending.count < 32 else { return nil }
+        guard let raster = await artwork(source, access: access) else { return nil }
+        let thumbnail = raster.poster
+        return NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width, height: thumbnail.height))
+    }
+
+    func artwork(_ source: String, access: MacOSReviewedViewSession.ArtworkAccess) async -> ExtensionArtworkRaster? {
+        guard access.isCurrent else { return nil }
+        let identity = ObjectIdentifier(access)
+        if owner != identity { reset(); owner = identity }
         let generation = generation
+        guard !unavailable.contains(source) else { return nil }
+        if let entry = images.object(forKey: source as NSString) { return entry.artwork }
+        if let task = pending[source] {
+            let raster = await task.value
+            return self.generation == generation && access.isCurrent ? raster : nil
+        }
+        guard pending.count < 32 else { return nil }
         let task = Task {
-            guard let bytes = await access.image(source), !Task.isCancelled else { return nil as NSImage? }
-            let thumbnail = await Task.detached(priority: .utility) { Self.thumbnail(bytes) }.value
-            guard let thumbnail, !Task.isCancelled, access.isCurrent else { return nil }
-            return NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width, height: thumbnail.height))
+            guard let bytes = await access.image(source), !Task.isCancelled else { return nil as ExtensionArtworkRaster? }
+            let raster = await Task.detached(priority: .utility) { ExtensionArtworkRaster.decode(bytes) }.value
+            guard !Task.isCancelled, access.isCurrent else { return nil }
+            return raster
         }
         pending[source] = task
-        let image = await task.value
-        guard self.generation == generation, access.isCurrent else { return nil }
+        let raster = await task.value
+        guard self.generation == generation else { return nil }
         pending[source] = nil
-        if let image {
-            images.setObject(image, forKey: source as NSString, cost: Int(image.size.width * image.size.height) * 4)
+        guard access.isCurrent else { return nil }
+        if let raster {
+            images.setObject(Entry(raster), forKey: source as NSString, cost: raster.byteCost)
         } else if unavailable.count < 180 {
             unavailable.insert(source)
         }
-        return image
-    }
-
-    private nonisolated static func thumbnail(_ data: Data) -> CGImage? {
-        guard data.count <= 512 * 1024, let source = CGImageSourceCreateWithData(data as CFData,
-                  [kCGImageSourceShouldCache: false] as CFDictionary),
-              let type = CGImageSourceGetType(source) as String?,
-              [UTType.png.identifier, UTType.jpeg.identifier, UTType.gif.identifier, UTType.ico.identifier].contains(type),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              (1...4096).contains(width), (1...4096).contains(height) else { return nil }
-        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                       kCGImageSourceCreateThumbnailWithTransform: true,
-                       kCGImageSourceThumbnailMaxPixelSize: 256,
-                       kCGImageSourceShouldCacheImmediately: true] as [CFString: Any]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        return raster
     }
 }
 
@@ -70,18 +72,35 @@ struct ExtensionPageIcon: View {
     var fallback = "photo"
     var size: CGFloat = 20
     var fill = false
-    @State private var decoded: (String, NSImage)?
+    var animates = false
+    private struct LoadKey: Hashable {
+        let source: String
+        let access: ObjectIdentifier
+    }
+    @State private var decoded: (LoadKey, ExtensionArtworkRaster)?
     @Environment(\.colorScheme) private var scheme
     private var source: String? { scheme == .dark ? artwork?.darkSource ?? artwork?.source : artwork?.source }
+    private var loadKey: LoadKey? {
+        guard let source, let access else { return nil }
+        return LoadKey(source: source, access: ObjectIdentifier(access))
+    }
+    private var tint: Color? {
+        Self.color(scheme == .dark ? artwork?.darkTintColor ?? artwork?.tintColor : artwork?.tintColor ?? artwork?.darkTintColor)
+    }
 
     var body: some View {
         Group {
-            if let source, let (key, image) = decoded, key == source {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
+            if let (key, image) = decoded, key == loadKey, let access, access.isCurrent {
+                ExtensionArtworkPlayback(raster: image, access: access, fills: fill, animates: animates, tint: tint)
+                    .id(key)
+            } else if !size.isFinite {
+                Image(systemName: Self.symbol(source) ?? Self.symbol(artwork?.fallback) ?? fallback)
+                    .resizable().scaledToFit().padding(12)
+                    .foregroundStyle(tint ?? .secondary)
             } else {
                 Image(systemName: Self.symbol(source) ?? Self.symbol(artwork?.fallback) ?? fallback)
-                    .font(.system(size: (size.isFinite ? size : 42) * 0.73))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: size * 0.73))
+                    .foregroundStyle(tint ?? .secondary)
             }
         }
         .frame(width: size.isFinite ? size : nil, height: size.isFinite ? size : nil)
@@ -89,10 +108,10 @@ struct ExtensionPageIcon: View {
         .clipped()
         .clipShape(RoundedRectangle(cornerRadius: artwork?.mask == "circle" ? (size.isFinite ? size / 2 : 128) : artwork?.mask == "roundedRectangle" ? 4 : 0))
         .accessibilityHidden(true)
-        .task(id: source) {
-            guard let source, Self.symbol(source) == nil, let access else { return }
-            if let image = await cache.image(source, access: access), !Task.isCancelled {
-                decoded = (source, image)
+        .task(id: loadKey) {
+            guard let key = loadKey, Self.symbol(key.source) == nil, let access else { return }
+            if let image = await cache.artwork(key.source, access: access), !Task.isCancelled {
+                decoded = (key, image)
             }
         }
     }
@@ -115,9 +134,115 @@ struct ExtensionPageIcon: View {
         guard let value else { return nil }
         let named: [String: Color] = ["red": .red, "orange": .orange, "yellow": .yellow, "green": .green,
             "blue": .blue, "purple": .purple, "magenta": .pink, "primary": .primary, "secondary": .secondary]
-        if let color = named[value.lowercased()] { return color }
-        guard value.hasPrefix("#"), value.count == 7, let rgb = UInt32(value.dropFirst(), radix: 16) else { return nil }
-        return Color(red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
+        let normalized = value.lowercased()
+        let alias = normalized == "raycast-primary-text" ? "primary"
+            : normalized == "raycast-secondary-text" ? "secondary"
+            : normalized.hasPrefix("raycast-") ? String(normalized.dropFirst(8)) : normalized
+        if let color = named[alias] { return color }
+        guard let color = CalculatorColor(value)?.color else { return nil }
+        return Color(.sRGB, red: color.red, green: color.green, blue: color.blue, opacity: color.alpha)
+    }
+}
+
+private struct ExtensionArtworkPlayback: View {
+    let raster: ExtensionArtworkRaster
+    let access: MacOSReviewedViewSession.ArtworkAccess
+    let fills: Bool
+    let animates: Bool
+    let tint: Color?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var frame = 0
+    @State private var retired = false
+
+    private var playing: Bool { animates && !reduceMotion && raster.frames.count > 1 }
+
+    var body: some View {
+        Group {
+            if !retired {
+                Image(decorative: raster.frames[playing ? frame : 0].image, scale: 1)
+                    .renderingMode(tint == nil ? .original : .template)
+                    .resizable().aspectRatio(contentMode: fills ? .fill : .fit)
+                    .foregroundStyle(tint ?? .secondary)
+            } else { Color.clear }
+        }
+        .task(id: playing) {
+            frame = 0
+            guard playing else { return }
+            var completed = 0
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: raster.frames[frame].duration) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                guard access.isCurrent else { retired = true; return }
+                if frame == raster.frames.count - 1 {
+                    if let limit = raster.playCount {
+                        completed += 1
+                        if completed >= limit { return }
+                    }
+                    frame = 0
+                } else { frame += 1 }
+            }
+        }
+    }
+}
+
+/// Grid content reuses the same lease-bound image loader as all other artwork.
+struct ExtensionGridItemMedia: View {
+    let row: MacOSReviewedViewSession.ListSnapshot.Row
+    let access: MacOSReviewedViewSession.ArtworkAccess?
+    let cache: ExtensionPageImageCache
+    let fills: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let color = scheme == .dark ? row.darkColor ?? row.color : row.color ?? row.darkColor
+        if let swatch = ExtensionPageIcon.color(color) {
+            Rectangle().fill(swatch)
+        } else if let glyph = row.glyph {
+            if let symbol = ExtensionPageIcon.symbol(glyph) {
+                Image(systemName: symbol).resizable().scaledToFit().padding(12).foregroundStyle(.secondary)
+            } else {
+                Text(glyph).font(.system(size: 36)).lineLimit(1).minimumScaleFactor(0.3)
+            }
+        } else {
+            ExtensionPageIcon(artwork: row.icon, access: access, cache: cache, size: .infinity, fill: fills, animates: true)
+        }
+    }
+}
+
+/// The reviewed metadata value is data only. The host formats dates and colors
+/// using its current environment, without querying the extension or its files.
+struct ExtensionMetadataLabelValue: View {
+    let row: MacOSReviewedViewSession.Metadata
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if let date = row.labelDate {
+            Text(date, format: Date.FormatStyle(date: .abbreviated, time: .shortened))
+                .textSelection(.enabled)
+        } else if let text = row.text {
+            let tint = colorScheme == .dark ? row.darkColor ?? row.color : row.color ?? row.darkColor
+            Text(verbatim: text)
+                .foregroundStyle(ExtensionPageIcon.color(tint) ?? Color.primary)
+                .textSelection(.enabled)
+        }
+    }
+}
+
+/// Shared by standalone and list-item details. The page still owns activation
+/// checks and the operating-system effect.
+struct ExtensionMetadataLinkValue: View {
+    let row: MacOSReviewedViewSession.Metadata
+    let open: (String) -> Void
+
+    @ViewBuilder var body: some View {
+        if let target = row.target, MacOSReviewedViewSession.ArtworkAccess.webLink(target) != nil {
+            Button(row.text ?? target) { open(target) }
+                .buttonStyle(.link)
+                .help(target)
+        } else if let text = row.text ?? row.target {
+            Text(verbatim: text).foregroundStyle(.secondary)
+        }
     }
 }
 

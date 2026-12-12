@@ -10,12 +10,34 @@ public struct RaycastStoreArtifactSeal: Sendable {
         public let runtimeDigest: String
         public let qualifiedAPIVersions: Set<String>
         public let buildRecipe: MacOSExtensionBuild.Recipe?
+        package let rendererIdentity: RendererReceiptIdentity?
+        package let manifestIdentity: MacOSReviewedManifestIdentity?
 
         public init(identifier: String, runtimeDigest: String, qualifiedAPIVersions: Set<String>, buildRecipe: MacOSExtensionBuild.Recipe? = nil) {
             self.identifier = identifier
             self.runtimeDigest = runtimeDigest
             self.qualifiedAPIVersions = qualifiedAPIVersions
             self.buildRecipe = buildRecipe
+            self.rendererIdentity = nil
+            self.manifestIdentity = nil
+        }
+
+        package init(identifier: String, runtimeDigest: String, qualifiedAPIVersions: Set<String>,
+                     buildRecipe: MacOSExtensionBuild.Recipe, rendererIdentity: RendererReceiptIdentity) {
+            self.identifier = identifier
+            self.runtimeDigest = runtimeDigest
+            self.qualifiedAPIVersions = qualifiedAPIVersions
+            self.buildRecipe = buildRecipe
+            self.rendererIdentity = rendererIdentity
+            self.manifestIdentity = nil
+        }
+
+        package init(identifier: String, runtimeDigest: String, qualifiedAPIVersions: Set<String>,
+                     buildRecipe: MacOSExtensionBuild.Recipe?, rendererIdentity: RendererReceiptIdentity?,
+                     manifestIdentity: MacOSReviewedManifestIdentity?) {
+            self.identifier = identifier; self.runtimeDigest = runtimeDigest
+            self.qualifiedAPIVersions = qualifiedAPIVersions; self.buildRecipe = buildRecipe
+            self.rendererIdentity = rendererIdentity; self.manifestIdentity = manifestIdentity
         }
     }
     public struct RunArtifact: Sendable {
@@ -46,6 +68,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
         let commands: [Unit]
         let tools: [Unit]?
         let build: BuildContent?
+        let rendererIdentity: RendererReceiptIdentity?
     }
     private struct BuildContent: Codable {
         let inventory: MacOSExtensionBuild.Inventory
@@ -58,6 +81,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
 
     private static let limit = 32 * 1024 * 1024
     private static let scopedSignatureDomain = Data("keylane-store-command-grants-v3\0".utf8)
+    private static let rendererSignatureDomain = Data("keylane-store-renderer-profile-v4\0".utf8)
     private let publicKey: P256.Signing.PublicKey
     private let recipe: Recipe
     private let toolReviews: [MacOSReviewedStoreTool.Review]
@@ -74,6 +98,8 @@ public struct RaycastStoreArtifactSeal: Sendable {
         self.publicKey = publicKey
         self.recipe = recipe
         self.toolReviews = toolReviews
+        guard recipe.rendererIdentity.map(\.isSupported) ?? true,
+              recipe.rendererIdentity == nil || recipe.buildRecipe != nil else { throw Failure.recipe }
         try recipe.buildRecipe?.validate()
     }
 
@@ -98,6 +124,8 @@ public struct RaycastStoreArtifactSeal: Sendable {
                buildArtifact: MacOSExtensionBuild.Artifact? = nil,
                sign: (Data) throws -> P256.Signing.ECDSASignature) throws -> RaycastStoreInstallCoordinator.BuiltArtifact {
         guard project.source == source else { throw Failure.identity }
+        guard project.rendererIdentity == recipe.rendererIdentity,
+              recipe.rendererIdentity == nil || commandCapabilities != nil else { throw Failure.recipe }
         let files = project.files.map { StoreRuntimeBridge.File(path: $0.path, body: $0.body) }
         guard let manifestData = project.files.first(where: { $0.path == "package.json" })?.body else {
             throw Failure.malformed
@@ -112,7 +140,8 @@ public struct RaycastStoreArtifactSeal: Sendable {
                                     allowsToolOnly: allowsToolOnly)
         let manifest = try commandCapabilities == nil ? declared : declared.selectingStoreEntries(
             Set(commandUnits.map(\.receipt.provenance.entry)), allowsToolOnly: allowsToolOnly)
-        guard manifest.name == source.slug, RaycastPublicCatalog.declaresMacOS(manifest.platforms) else { throw Failure.identity }
+        guard MacOSReviewedManifestIdentity.accepts(source: source, manifest: manifest, bytes: manifestData, binding: recipe.manifestIdentity),
+              RaycastPublicCatalog.declaresMacOS(manifest.platforms) else { throw Failure.identity }
         guard (1...256).contains(built.count), commandUnits.count == manifest.commands.count,
               built.reduce(0, { $0 + min(Self.limit, $1.artifact.count) }) <= 12 * 1024 * 1024 else { throw Failure.limit }
         let entries = Set(manifest.commands.map(\.entry))
@@ -145,17 +174,18 @@ public struct RaycastStoreArtifactSeal: Sendable {
                               apiVersion: project.runtimeAPIVersion, manifest: manifestData,
                               manifestFiles: manifestFiles.sorted(), capabilities: capabilities.sorted(),
                               commandCapabilities: commandCapabilities?.mapValues { $0.sorted() },
-                              commands: Self.units(commandUnits), tools: toolUnits.isEmpty ? nil : Self.units(toolUnits), build: content)
+                              commands: Self.units(commandUnits), tools: toolUnits.isEmpty ? nil : Self.units(toolUnits), build: content,
+                              rendererIdentity: recipe.rendererIdentity)
         _ = try checkedManifest(payload, source: source, installationID: installationID)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let body = try encoder.encode(payload)
         guard body.count <= 20 * 1024 * 1024 else { throw Failure.limit }
         let scoped = commandCapabilities != nil
-        let signed = scoped ? Self.scopedSignatureDomain + body : body
+        let signed = recipe.rendererIdentity != nil ? Self.rendererSignatureDomain + body : (scoped ? Self.scopedSignatureDomain + body : body)
         let signature = try sign(signed)
         guard publicKey.isValidSignature(signature, for: signed) else { throw Failure.untrusted }
-        let schema = scoped ? 3 : (recipe.buildRecipe == nil ? 1 : 2)
+        let schema = recipe.rendererIdentity != nil ? 4 : (scoped ? 3 : (recipe.buildRecipe == nil ? 1 : 2))
         let bytes = try encoder.encode(Envelope(schema: schema, payload: body, signature: signature.rawRepresentation))
         guard bytes.count <= Self.limit else { throw Failure.limit }
         return .init(bytes: bytes, digest: Self.hex(bytes), capabilities: capabilities)
@@ -164,7 +194,19 @@ public struct RaycastStoreArtifactSeal: Sendable {
     public func verify(bytes: Data, source: RaycastStoreSource, installationID: UUID) throws -> RaycastStoreTrustedDescription {
         let payload = try read(bytes)
         let manifest = try checkedManifest(payload, source: source, installationID: installationID)
+        // Reconstruct from the checked, selected manifest only. Never persist or trust a caller's local command contracts.
+        var localArguments: [String: MacOSReviewedRaycastCommand.Entry] = [:]
+        #if KEYLANE_LOCAL_STORE_TEST
+        if recipe.buildRecipe != nil, let version = payload.apiVersion, !manifest.commands.isEmpty,
+           MacOSReviewedRaycastCommand.commands(for: source).isEmpty {
+            for entry in try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: version, manifest: manifest, manifestBytes: payload.manifest)
+                where entry.requiresLocalContract {
+                localArguments[entry.commandID] = entry
+            }
+        }
+        #endif
         return .init(extensionID: payload.slug, manifest: manifest, requiredCapabilities: Set(payload.capabilities),
+                     localArguments: localArguments,
                      commandCapabilities: payload.commandCapabilities?.mapValues { Set($0) }, tools: try checkedTools(payload, source: source))
     }
 
@@ -219,15 +261,16 @@ public struct RaycastStoreArtifactSeal: Sendable {
         guard !bytes.isEmpty, bytes.count <= Self.limit else { throw Failure.limit }
         let decoder = JSONDecoder()
         guard let envelope = try? decoder.decode(Envelope.self, from: bytes),
-              envelope.schema == 3 || envelope.schema == (recipe.buildRecipe == nil ? 1 : 2),
+              envelope.schema == 4 || envelope.schema == 3 || envelope.schema == (recipe.buildRecipe == nil ? 1 : 2),
               envelope.signature.count == 64, !envelope.payload.isEmpty, envelope.payload.count <= 20 * 1024 * 1024,
               let signature = try? P256.Signing.ECDSASignature(rawRepresentation: envelope.signature)
         else { throw Failure.malformed }
-        let scoped = envelope.schema == 3
-        let signed = scoped ? Self.scopedSignatureDomain + envelope.payload : envelope.payload
+        let scoped = envelope.schema == 3 || envelope.schema == 4
+        let signed = envelope.schema == 4 ? Self.rendererSignatureDomain + envelope.payload : (scoped ? Self.scopedSignatureDomain + envelope.payload : envelope.payload)
         guard publicKey.isValidSignature(signature, for: signed) else { throw Failure.untrusted }
         let payload = try decoder.decode(Payload.self, from: envelope.payload)
-        guard (payload.commandCapabilities != nil) == scoped else { throw Failure.malformed }
+        guard (payload.commandCapabilities != nil) == scoped,
+              (payload.rendererIdentity != nil) == (envelope.schema == 4) else { throw Failure.malformed }
         return payload
     }
 
@@ -235,7 +278,8 @@ public struct RaycastStoreArtifactSeal: Sendable {
                                  installationID: UUID) throws -> RaycastExtensionManifest {
         guard payload.slug == source.slug, payload.revision == source.revision,
               payload.installationID == installationID else { throw Failure.identity }
-        guard payload.recipeID == recipe.identifier, payload.runtimeDigest == recipe.runtimeDigest,
+        guard payload.rendererIdentity == recipe.rendererIdentity,
+              payload.recipeID == recipe.identifier, payload.runtimeDigest == recipe.runtimeDigest,
               payload.apiVersion.map(recipe.qualifiedAPIVersions.contains) ?? true else { throw Failure.recipe }
         guard payload.manifestFiles.count <= 2_048, Set(payload.manifestFiles).count == payload.manifestFiles.count,
               payload.capabilities.count <= 128, Set(payload.capabilities).count == payload.capabilities.count,
@@ -250,7 +294,8 @@ public struct RaycastStoreArtifactSeal: Sendable {
                                     allowsToolOnly: allowsToolOnly)
         let manifest = try payload.commandCapabilities == nil ? declared :
             declared.selectingStoreEntries(sealedEntries, allowsToolOnly: allowsToolOnly)
-        guard manifest.name == source.slug, RaycastPublicCatalog.declaresMacOS(manifest.platforms) else { throw Failure.identity }
+        guard MacOSReviewedManifestIdentity.accepts(source: source, manifest: manifest, bytes: payload.manifest, binding: recipe.manifestIdentity),
+              RaycastPublicCatalog.declaresMacOS(manifest.platforms) else { throw Failure.identity }
         // A signed per-command table must account for every installed command, with no widening or orphaned grants.
         let aggregate = Set(payload.capabilities)
         if let scoped = payload.commandCapabilities {
@@ -261,7 +306,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
         if let version = payload.apiVersion, allowsToolOnly {
             guard MacOSReviewedStoreTool.reviewedSDK(for: source) == version, manifest.commands.isEmpty else { throw Failure.recipe }
         } else if recipe.buildRecipe != nil, let version = payload.apiVersion {
-            let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: version)
+            let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: version, manifest: declared, manifestBytes: payload.manifest)
             if let scoped = payload.commandCapabilities {
                 let ceilings = Dictionary(uniqueKeysWithValues: reviewed.map { ($0.commandID, $0.capabilities) })
                 guard scoped.allSatisfy({ id, grants in ceilings[id].map { Set(grants).isSubset(of: $0) } == true })

@@ -17,6 +17,10 @@ enum ViewSession {
         let arguments: [String: String]?
         let identity: [String: String]?
         let preferencesJSON: String?
+        let virtualSQLite: Bool?
+        let databaseAlias: String?
+        let directoryAliases: [String]?
+        let viewTimers: Bool?
         let event: Event?
         let data: DataReply?
     }
@@ -70,7 +74,7 @@ enum ViewSession {
     }
 
     private struct Event: Codable {
-        enum Kind: String, Codable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formFocus, formSubmit, pickDate, menuAction, menuRightClick }
+        enum Kind: String, Codable { case action, back, confirm, dismiss, toastAction, search, submenuOpen, data, timer, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formFocus, formSubmit, pickDate, menuAction, menuRightClick }
         let kind: Kind
         let actionID: String?
         let query: String?
@@ -114,6 +118,7 @@ enum ViewSession {
         var buffer = Data()
         var session: UUID?
         var sequence = 0
+        var viewTimersAllowed = false
         guard let context = JSContext() else { return false }
         context.isInspectable = false
         var failed = false
@@ -130,7 +135,8 @@ enum ViewSession {
         var receive: JSValue?
         var dirtyCache: Data?
         var dirtyStorage: Data?
-        installRuntimeTextEncoder(in: context)
+        installRuntimeWebPlatform(in: context) { failed = true }
+        installRuntimeMonotonicClock(in: context)
         var bytes = [UInt8](repeating: 0, count: 16384)
         var selectedSQLiteAllowed = false
         var selectedSQLiteRemaining = 8
@@ -152,12 +158,13 @@ enum ViewSession {
             let callback: JSValue
             let event: [String: Any]
             if let session {
-                guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, request.mode == nil, request.invocation == nil, request.arguments == nil, request.identity == nil, request.preferencesJSON == nil, let input = request.event,
-                      let receive, (input.kind == .listSelect || ([Event.Kind.action, .toastAction, .search, .listDropdown, .tag, .formEdit, .formBlur, .formFocus, .formSubmit, .pickDate, .menuAction, .menuRightClick].contains(input.kind) == (input.actionID != nil))),
+                guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, request.mode == nil, request.invocation == nil, request.arguments == nil, request.identity == nil, request.preferencesJSON == nil, request.virtualSQLite == nil, request.databaseAlias == nil, request.directoryAliases == nil, request.viewTimers == nil, let input = request.event,
+                      let receive, (input.kind == .listSelect || ([Event.Kind.action, .timer, .toastAction, .search, .submenuOpen, .listDropdown, .tag, .formEdit, .formBlur, .formFocus, .formSubmit, .pickDate, .menuAction, .menuRightClick].contains(input.kind) == (input.actionID != nil))),
                       ([Event.Kind.search, .listQuery, .listDropdownQuery].contains(input.kind) == (input.query != nil)),
                       ([Event.Kind.formEdit, .formBlur, .formFocus, .formSubmit, .pickDate].contains(input.kind) == (input.values != nil)),
                       (input.values?.count ?? 0) <= 48,
                       (input.kind == .data) == (request.data != nil),
+                      (input.kind != .timer || viewTimersAllowed),
                       (input.query?.utf8.count ?? 0) <= 256,
                       input.actionID.map({ !$0.isEmpty && $0.utf8.count <= 96 }) ?? true else { return false }
                 callback = receive
@@ -181,7 +188,22 @@ enum ViewSession {
                 guard request.event == nil, request.data == nil, let source = request.source, !source.isEmpty,
                       source.utf8.count <= 4 * 1024 * 1024 else { return false }
                 let capabilities = request.capabilities ?? []
+                viewTimersAllowed = request.viewTimers == true && request.mode == "view" && capabilities.contains("runtime.short-timers")
+                guard request.viewTimers != true || viewTimersAllowed else { return false }
+                context.setObject(viewTimersAllowed, forKeyedSubscript: "__keylaneViewTimers" as NSString)
                 selectedSQLiteAllowed = request.mode == "view" && capabilities.contains("data.sqlite.selection.read")
+                guard request.virtualSQLite != true || selectedSQLiteAllowed else { return false }
+                if let directories = request.directoryAliases {
+                    guard request.mode == "view", capabilities.contains("files.select"), directories.count <= 16,
+                          directories.allSatisfy({ $0.hasPrefix("/") && $0.utf8.count <= 1025 }) else { return false }
+                    context.setObject(directories, forKeyedSubscript: "__keylaneDirectoryAliases" as NSString)
+                }
+                if let alias = request.databaseAlias {
+                    guard request.virtualSQLite == true, alias.hasPrefix("/"), alias.utf8.count <= 1025,
+                          !alias.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
+                    context.setObject(alias, forKeyedSubscript: "__keylaneDatabaseAlias" as NSString)
+                }
+                context.setObject(request.virtualSQLite == true, forKeyedSubscript: "__keylaneVirtualSQLite" as NSString)
                 guard capabilities.count <= 12, capabilities.allSatisfy({ $0.utf8.count <= 64 }) else { return false }
                 guard let api = JSValue(newObjectIn: context) else { return false }
                 let decodeDataText: @convention(block) (JSValue) -> NSString? = { value in
@@ -209,15 +231,25 @@ enum ViewSession {
                 if let assets = request.assets {
                     guard capabilities.contains("files.assets.read"), assets.count <= 128,
                           assets.values.reduce(0, { $0 + $1.count }) <= 512 * 1024 else { return false }
-                    let read: @convention(block) (JSValue, Bool) -> NSObject? = { path, text in
-                        guard path.isString, let key = path.toString(), let data = assets[key] else { return nil }
-                        if text { return String(decoding: data, as: UTF8.self) as NSString }
-                        return data.map { NSNumber(value: $0) } as NSArray
+                    bindVirtualReads(to: api, name: "readAsset") { path in
+                        guard path.isString, let key = path.toString() else { return nil }
+                        return assets[key]
                     }
-                    api.setObject(read, forKeyedSubscript: "readAsset" as NSString)
+                    let list: @convention(block) (JSValue) -> NSDictionary? = { path in
+                        virtualDirectoryEntries(path, root: "/assets", files: assets, limit: 1025)
+                    }
+                    api.setObject(list, forKeyedSubscript: "listAssetDirectory" as NSString)
                     if capabilities.contains("data.sqlite.read") { RuntimeSQLite.bind(to: api, assets: assets) }
                 }
                 session = request.session
+                installRuntimeProcessIdentity(in: api, allowed: capabilities.contains("runtime.process.identity"))
+                installRuntimeOSProfile(
+                    in: api, profile: capabilities.contains("runtime.os.profile"),
+                    cpu: capabilities.contains("runtime.os.cpu"), interfaces: capabilities.contains("runtime.os.interfaces")
+                )
+                installRuntimeOSMetrics(in: api, allowed: capabilities.contains("runtime.os.metrics"))
+                installRuntimeCrypto(in: api)
+                installRuntimeZlib(in: api)
                 context.setObject(api, forKeyedSubscript: "keylane" as NSString)
                 context.evaluateScript("Object.freeze(globalThis.keylane)")
                 context.setObject(capabilities, forKeyedSubscript: "__keylaneViewCapabilities" as NSString)
@@ -231,6 +263,7 @@ enum ViewSession {
                 launch["fallbackText"] = request.invocation?.fallbackText
                 context.setObject(launch, forKeyedSubscript: "__keylaneInvocation" as NSString)
                 context.evaluateScript(source)
+                context.evaluateScript("delete globalThis.__keylaneMonotonicNS")
                 guard !failed, let exports = context.objectForKeyedSubscript("__keylaneCommandExports"),
                       let root = exports.objectForKeyedSubscript("default"), !root.isUndefined,
                       let onEvent = exports.objectForKeyedSubscript("onEvent"), !onEvent.isUndefined else { return false }

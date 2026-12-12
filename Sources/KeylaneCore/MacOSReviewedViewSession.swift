@@ -7,20 +7,31 @@ package enum MacOSReviewedViewSession {
     package static let capability = "view.render"
     package static let selectedSQLite = "data.sqlite.selection.read"
     static let supported = MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union(MacOSReviewedDesktopAction.capabilities).union(MacOSReviewedDesktopAction.queryCapabilities).union(MacOSReviewedDesktopAction.Creation.capabilities).union([
-        capability, "files.select", MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.preferences, MacOSNoViewCapabilities.openPreferences, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
+        capability, MacOSNoViewCapabilities.timers, MacOSNoViewCapabilities.diagnostics, MacOSNoViewCapabilities.osMetrics,
+        MacOSNoViewCapabilities.osProfile, MacOSNoViewCapabilities.osCPU, MacOSNoViewCapabilities.osInterfaces, MacOSNoViewCapabilities.processIdentity, "files.select", MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.preferences, MacOSNoViewCapabilities.openPreferences, MacOSReviewedRaycastCache.capability, MacOSReviewedRaycastLocalStorage.capability,
         MacOSReviewedRaycastAssets.capability, MacOSNoViewCapabilities.sqlite, selectedSQLite, MacOSReviewedHTTP.capability, MacOSReviewedHTTP.writeCapability,
         MacOSReviewedHTTP.authenticationCapability, MacOSReviewedAIAsk.capability
     ])
 
     static func canRun(_ capabilities: Set<String>) -> Bool {
-        capabilities.contains(capability) && capabilities.isSubset(of: supported)
+        #if KEYLANE_LOCAL_STORE_TEST
+        if capabilities.contains(MacOSNoViewCapabilities.selectedPreferences) {
+            return capabilities.contains(capability) && capabilities.contains(MacOSNoViewCapabilities.preferences)
+                && capabilities.subtracting([MacOSNoViewCapabilities.selectedPreferences]).isSubset(of: supported)
+        }
+        #endif
+        return capabilities.contains(capability) && capabilities.isSubset(of: supported)
     }
 
     package struct Presentation: Sendable {
         package let mailbox: Mailbox
         private let isActive: @MainActor @Sendable () -> Bool
+        let clearSearch: (@MainActor @Sendable (_ revision: Int, _ forceScrollToTop: Bool) -> Void)?
         private let artwork: @MainActor @Sendable (ArtworkAccess) -> Void
         let prepareSQLite: @MainActor @Sendable (String) -> (@Sendable () -> Data?)?
+        let directoryAliases: @MainActor @Sendable () -> [MacOSReviewedFileSelection.DirectoryAlias]
+        let sqliteVirtualReference: MacOSReviewedSQLiteReferenceController?
+        let bindSQLiteVirtualScope: @MainActor @Sendable (MacOSReviewedSQLiteReferenceController.Scope) -> Bool
         let isSQLiteSelectionCurrent: @MainActor @Sendable (String) -> Bool
         let prepareFileRead: @MainActor @Sendable (String) -> (@Sendable () -> Data?)?
         let resolveFile: @MainActor @Sendable (String) -> URL?
@@ -31,8 +42,12 @@ package enum MacOSReviewedViewSession {
         private let publish: @MainActor @Sendable (Detail, Int) -> Void
 
         package init(mailbox: Mailbox, isActive: @escaping @MainActor @Sendable () -> Bool = { true },
+                     clearSearch: (@MainActor @Sendable (Int, Bool) -> Void)? = nil,
                      artwork: @escaping @MainActor @Sendable (ArtworkAccess) -> Void = { _ in },
                      prepareSQLite: @escaping @MainActor @Sendable (String) -> (@Sendable () -> Data?)? = { _ in nil },
+                     directoryAliases: @escaping @MainActor @Sendable () -> [MacOSReviewedFileSelection.DirectoryAlias] = { [] },
+                     sqliteVirtualReference: MacOSReviewedSQLiteReferenceController? = nil,
+                     bindSQLiteVirtualScope: @escaping @MainActor @Sendable (MacOSReviewedSQLiteReferenceController.Scope) -> Bool = { _ in false },
                      isSQLiteSelectionCurrent: @escaping @MainActor @Sendable (String) -> Bool = { _ in false },
                      prepareFileRead: @escaping @MainActor @Sendable (String) -> (@Sendable () -> Data?)? = { _ in nil },
                      resolveFile: @escaping @MainActor @Sendable (String) -> URL? = { _ in nil },
@@ -46,12 +61,16 @@ package enum MacOSReviewedViewSession {
             self.publish = publish
             self.prepareFileRead = prepareFileRead
             self.prepareSQLite = prepareSQLite
+            self.directoryAliases = directoryAliases
+            self.sqliteVirtualReference = sqliteVirtualReference
+            self.bindSQLiteVirtualScope = bindSQLiteVirtualScope
             self.isSQLiteSelectionCurrent = isSQLiteSelectionCurrent
             self.resolveFile = resolveFile
             self.desktop = desktop
             self.desktopQuery = desktopQuery
             self.desktopInteraction = desktopInteraction
             self.aiAsk = aiAsk
+            self.clearSearch = clearSearch
             self.artwork = artwork
         }
 
@@ -69,15 +88,23 @@ package enum MacOSReviewedViewSession {
     @TaskLocal package static var presentation: Presentation?
 
     package struct Detail: Decodable, Equatable, Sendable {
+        struct TimerOp: Decodable, Equatable, Sendable { let id: UInt32; let delay: UInt64?; let cancel: Bool? }
         package struct Action: Decodable, Equatable, Sendable {
             package enum Style: String, Decodable, Sendable { case regular, destructive }
             package let id: String
             package let title: String
+            package let copyAction: Bool?
             package let style: Style
             package let children: [Action]?
             package let searchable: Bool?
+            package let filtering: Bool?
+            package let throttle: Bool?
+            package let opensSubmenu: Bool?
+            package let isLoading: Bool?
             package let group: Int?
+            package let sectionTitle: String?
             package let shortcut: Shortcut?
+            package let icon: Artwork?
             package let submitsForm: Bool?
             package let date: DateField?
 
@@ -107,6 +134,11 @@ package enum MacOSReviewedViewSession {
                 return (id == actionID && searchable == true) || children.contains { $0.allowsSearch(actionID) }
             }
 
+            func allowsSubmenuOpen(_ actionID: String) -> Bool {
+                guard let children else { return false }
+                return (id == actionID && opensSubmenu == true) || children.contains { $0.allowsSubmenuOpen(actionID) }
+            }
+
             func allows(_ actionID: String) -> Bool {
                 if let children { return children.contains { $0.allows(actionID) } }
                 return id == actionID && submitsForm != true && date == nil
@@ -115,12 +147,13 @@ package enum MacOSReviewedViewSession {
             func collectIDs(_ ids: inout Set<String>, depth: Int = 0) -> Bool {
                 guard depth <= 3, ids.count < 32, !id.isEmpty, id.utf8.count <= 96,
                       !title.isEmpty, title.utf8.count <= 256, ids.insert(id).inserted,
-                      (0...31).contains(group ?? 0), shortcut?.isValid ?? true,
-                      searchable != true || children != nil,
+                      (0...31).contains(group ?? 0), (sectionTitle?.utf8.count ?? 0) <= 256, shortcut?.isValid ?? true, icon?.valid != false,
+                      (searchable != true && opensSubmenu != true && isLoading != true && filtering == nil && throttle == nil) || children != nil,
+                      (copyAction == nil || (copyAction == true && children == nil && submitsForm != true && date == nil)),
                       date?.valid != false, (submitsForm != true || date == nil),
                       (date == nil && submitsForm != true || children == nil) else { return false }
                 guard let children else { return true }
-                return (searchable == true || !children.isEmpty) && children.allSatisfy { $0.collectIDs(&ids, depth: depth + 1) }
+                return (searchable == true || opensSubmenu == true || isLoading == true || !children.isEmpty) && children.allSatisfy { $0.collectIDs(&ids, depth: depth + 1) }
             }
         }
         package struct Confirmation: Decodable, Equatable, Sendable {
@@ -142,6 +175,7 @@ package enum MacOSReviewedViewSession {
             package let secondary: Action?
         }
 
+        package let copyActionReceipt: UUID?
         package let confirmation: Confirmation?
         package let toast: Toast?
         package let depth: Int?
@@ -154,19 +188,36 @@ package enum MacOSReviewedViewSession {
         package let menu: Menu?
         package let pageID: Int?
         package let actions: [Action]
+        var diagnostics: [MacOSNoViewCapabilities.Diagnostic] = []
+        var exceptionCategories: [MacOSNoViewCapabilities.Diagnostic.Category]? = nil
         let effects: [MacOSNoViewCapabilities.Effect]?
         let dataRequests: [MacOSReviewedDataBroker.Command]?
+        let timerOps: [TimerOp]?
         var allowsDesktopAction = false
+        var allowsCopyAction = false
         var allowsAIAsk = false
         var storageWrites = StorageWrites(cache: nil, localStorage: nil)
 
         private enum CodingKeys: String, CodingKey {
-            case confirmation, toast, depth, navigationTitle, isLoading, markdown, actions, effects, dataRequests, metadata, list, form, menu, pageID
+            case confirmation, toast, copyActionReceipt, depth, navigationTitle, isLoading, markdown, actions, effects, exceptionCategories, dataRequests, metadata, list, form, menu, pageID, timerOps
+        }
+    }
+
+    struct ExceptionBudget {
+        private var remaining = 16
+
+        mutating func consume(_ categories: [MacOSNoViewCapabilities.Diagnostic.Category]?,
+                              capabilities: Set<String>) throws -> [MacOSNoViewCapabilities.Diagnostic] {
+            guard let categories else { return [] }
+            guard capabilities.contains(MacOSNoViewCapabilities.diagnostics),
+                  categories.count <= remaining else { throw Failure.invalidReply }
+            remaining -= categories.count
+            return categories.map { .init(exceptionCategory: $0, peakResidentBytes: nil, residentBytes: nil) }
         }
     }
 
     package struct Event: Encodable, Sendable {
-        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, data, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formFocus, formSubmit, pickDate, menuAction, menuRightClick }
+        enum Kind: String, Encodable, Sendable { case action, back, confirm, dismiss, toastAction, search, submenuOpen, data, timer, listSelect, listQuery, listDropdown, listDropdownQuery, listMore, tag, formEdit, formBlur, formFocus, formSubmit, pickDate, menuAction, menuRightClick }
         private let kind: Kind
         fileprivate var allowsDesktopAction: Bool { remembered != true && [.action, .formSubmit, .confirm, .toastAction].contains(kind) }
         fileprivate var allowsAIAsk: Bool { kind == .action }
@@ -183,6 +234,7 @@ package enum MacOSReviewedViewSession {
         }
         package static func toastAction(_ id: String) -> Self { .init(kind: .toastAction, actionID: id) }
         package static func search(_ id: String, query: String) -> Self { .init(kind: .search, actionID: id, query: query) }
+        package static func submenuOpen(_ id: String) -> Self { .init(kind: .submenuOpen, actionID: id) }
         package static func listSelect(_ id: String?) -> Self { .init(kind: .listSelect, actionID: id) }
         package static func listQuery(_ query: String) -> Self { .init(kind: .listQuery, actionID: nil, query: query) }
         package static func listDropdown(_ id: String) -> Self { .init(kind: .listDropdown, actionID: id) }
@@ -205,7 +257,13 @@ package enum MacOSReviewedViewSession {
             .init(kind: rightClick ? .menuRightClick : .menuAction, actionID: id)
         }
         static let data = Self(kind: .data, actionID: nil)
+        static func timer(_ id: UInt32) -> Self { .init(kind: .timer, actionID: String(id)) }
         package static let back = Self(kind: .back, actionID: nil)
+
+        fileprivate func selectsCopy(in snapshot: Detail) -> Bool {
+            guard kind == .action, let actionID else { return false }
+            return snapshot.actions.lazy.compactMap { $0.leaf(actionID) }.first?.copyAction == true
+        }
 
         package func allowed(in snapshot: Detail) -> Bool {
             if let confirmation = snapshot.confirmation {
@@ -216,6 +274,9 @@ package enum MacOSReviewedViewSession {
             case .search:
                 guard let actionID, let query, query.utf8.count <= 256 else { return false }
                 return snapshot.actions.contains { $0.allowsSearch(actionID) }
+            case .submenuOpen:
+                guard let actionID else { return false }
+                return snapshot.actions.contains { $0.allowsSubmenuOpen(actionID) }
             case .listSelect:
                 return snapshot.list.map { list in actionID.map { id in list.rows.contains { $0.id == id } } ?? true } == true
             case .listDropdown:
@@ -244,7 +305,7 @@ package enum MacOSReviewedViewSession {
                       let date = snapshot.actions.lazy.compactMap({ $0.leaf(actionID)?.date }).first else { return false }
                 return date.accepts(value)
             case .menuAction, .menuRightClick: return actionID.map { snapshot.menu?.contains($0) == true } == true
-            case .confirm, .dismiss, .data: return false
+            case .confirm, .dismiss, .data, .timer: return false
             case .action:
                 guard let actionID else { return false }
                 return snapshot.actions.contains { $0.allows(actionID) }
@@ -288,6 +349,10 @@ package enum MacOSReviewedViewSession {
         let arguments: [String: String]?
         let identity: [String: String]?
         let preferencesJSON: String?
+        let virtualSQLite: Bool?
+        let databaseAlias: String?
+        let directoryAliases: [String]?
+        let viewTimers: Bool?
         let event: Event?
         let data: MacOSReviewedDataBroker.Reply?
     }
@@ -307,13 +372,24 @@ package enum MacOSReviewedViewSession {
         private struct State: Sendable {
             var revision: Int?
             var selection: Selection?
+            var reusableMenu = false
         }
         package init() {}
 
         private let state = OSAllocatedUnfairLock(initialState: State())
 
-        fileprivate func open(revision: Int) {
-            state.withLock { $0 = State(revision: revision) }
+        fileprivate func open(revision: Int, reusableMenu: Bool) {
+            state.withLock { $0 = State(revision: revision, reusableMenu: reusableMenu) }
+        }
+
+        // A background ticket cannot be promoted to interactive privileges.
+        // Effectful commands still need separate foreground admission.
+        package func submitMenuClick(_ id: String, rightClick: Bool, revision: Int) -> Bool {
+            state.withLock {
+                guard $0.reusableMenu, $0.revision == revision, $0.selection == nil else { return false }
+                $0.selection = .action(.menuAction(id, rightClick: rightClick))
+                return true
+            }
         }
 
         @discardableResult package func submit(_ selection: Selection, revision: Int) -> Bool {
@@ -346,9 +422,17 @@ package enum MacOSReviewedViewSession {
     static func run(helper: URL, source: String, process: MacOSOwnedHelperProcess, timeout: Duration,
                     ownership: Int32? = nil, capabilities: Set<String> = [], storage: StorageSeed? = nil, assets: [String: Data]? = nil,
                     launch: StoreGuestLaunchContext = .init(), identity: [String: String] = [:], preferencesJSON: String? = nil,
-                    broker: MacOSReviewedDataBroker? = nil, mailbox: Mailbox, isCurrent: @escaping () -> Bool,
+                    virtualSQLite: Bool = false, databaseAlias: String? = nil, directoryAliases: [String] = [],
+                    timerTicket: StoreGuestRunTicket? = nil, broker: MacOSReviewedDataBroker? = nil, mailbox: Mailbox, isCurrent: @escaping () -> Bool,
                     canAdvance: @escaping (Int) -> Bool = { _ in true },
                     publish: @escaping (Detail, Int) throws -> Void) throws {
+        let viewTimers = timerTicket != nil
+        func timerAuthorized() -> Bool { timerTicket?.allowsEffect(MacOSNoViewCapabilities.timers) ?? true }
+        guard timerAuthorized() else { throw Failure.retired }
+        if let timerTicket {
+            guard launch.mode == .view, timerTicket.launchContext.mode == .view, capabilities.contains(MacOSNoViewCapabilities.timers),
+                  timerTicket.capabilities.contains(capability) else { throw Failure.invalidEvent }
+        }
         let session = UUID()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -359,22 +443,30 @@ package enum MacOSReviewedViewSession {
                 capabilities: source == nil ? nil : capabilities.sorted(), storage: source == nil ? nil : storage, assets: source == nil ? nil : assets,
                 mode: source == nil ? nil : launch.mode == .noView ? "view" : launch.mode.rawValue,
                 invocation: source == nil ? nil : launch.invocation, arguments: source == nil ? nil : launch.arguments,
-                identity: source == nil ? nil : identity, preferencesJSON: source == nil ? nil : preferencesJSON, event: event, data: data))
+                identity: source == nil ? nil : identity, preferencesJSON: source == nil ? nil : preferencesJSON,
+                virtualSQLite: source == nil || !virtualSQLite ? nil : true,
+                databaseAlias: source != nil && virtualSQLite ? databaseAlias : nil,
+                directoryAliases: source != nil && !directoryAliases.isEmpty ? directoryAliases : nil,
+                viewTimers: source == nil || !viewTimers ? nil : true, event: event, data: data))
             bytes.append(10)
             return bytes
         }
 
-        guard isCurrent() else { throw Failure.retired }
+        guard isCurrent(), timerAuthorized() else { throw Failure.retired }
+        guard !viewTimers || launch.mode == .view else { throw Failure.invalidEvent }
         defer { mailbox.close() }
+        var exceptionBudget = ExceptionBudget()
         var sequence = 0
         var currentDetail: Detail?
         var allowsDesktopAction = false
+        var allowsCopyAction = false
         var allowsAIAsk = false
         var completedData: MacOSReviewedDataBroker.Reply?
+        var timers = ViewTimerGate(enabled: viewTimers)
         _ = try process.run(helper: helper, input: message(sequence: sequence, source: source),
                             timeout: timeout, outputLimit: 192 * 1024, ownership: ownership, frameInputLimit: capabilities.contains(selectedSQLite) ? 768 * 1024 : 128 * 1024,
                             arguments: ["--reviewed-view-session"], nextFrame: { data in
-            guard isCurrent() else { throw Failure.retired }
+            guard isCurrent(), timerAuthorized() else { throw Failure.retired }
             let reply = try decoder.decode(Reply.self, from: data)
             guard reply.session == session, reply.sequence == sequence,
                   reply.snapshot.utf8.count <= 32 * 1024 else { throw Failure.invalidReply }
@@ -401,23 +493,43 @@ package enum MacOSReviewedViewSession {
                       ($0.message?.utf8.count ?? 0) <= 2048 }) ?? true,
                   actions.allSatisfy({ $0.collectIDs(&actionIDs) }) else { throw Failure.invalidReply }
             detail.allowsDesktopAction = allowsDesktopAction
+            detail.allowsCopyAction = allowsCopyAction
             detail.allowsAIAsk = allowsAIAsk
             detail.storageWrites = StorageWrites(cache: reply.cache, localStorage: reply.localStorage)
             try detail.storageWrites.validate(capabilities: capabilities)
+            guard (detail.timerOps?.count ?? 0) <= 64 else { throw Failure.invalidReply }
+            for op in detail.timerOps ?? [] {
+                guard viewTimers else { throw Failure.invalidReply }
+                if op.cancel == true && op.delay == nil { timers.cancel(id: op.id) }
+                else if op.cancel == nil, let delay = op.delay, delay <= 60000 { try timers.schedule(id: op.id, delayNanoseconds: delay * 1_000_000) }
+                else { throw Failure.invalidReply }
+            }
+            detail.diagnostics = try exceptionBudget.consume(detail.exceptionCategories, capabilities: capabilities)
+            detail.exceptionCategories = nil
             currentDetail = detail
-            mailbox.open(revision: sequence)
+            mailbox.open(revision: sequence, reusableMenu: launch.mode == .menuBar &&
+                (launch.invocation.type == .userInitiated || capabilities.isSubset(of: [capability, MacOSNoViewCapabilities.preferences])))
             // Publish callbacks enqueue work for the UI rather than awaiting user
             // input on the process supervisor.
             try publish(detail, sequence)
             return .wait
         }, pollFrame: {
-            guard isCurrent() else { throw Failure.retired }
+            guard isCurrent(), timerAuthorized() else { throw Failure.retired }
             guard canAdvance(sequence) else { return .wait }
             guard let selection = mailbox.take() else {
                 if completedData == nil { completedData = broker?.take() }
-                guard let reply = completedData, mailbox.reserveDataFrame() else { return .wait }
+                guard let reply = completedData else {
+                    guard let due = try timers.peekDue(isCurrent: isCurrent(), canAdvance: true, hostBusy: false), mailbox.reserveDataFrame() else { return .wait }
+                    guard isCurrent(), timerAuthorized(), timers.consume(due) else { throw Failure.retired }
+                    guard sequence < 127 else { throw Failure.invalidEvent }
+                    allowsDesktopAction = false; allowsCopyAction = false; allowsAIAsk = false; sequence += 1
+                    guard let timerTicket else { throw Failure.retired }
+                    return .guardedTimer(try message(sequence: sequence, event: .timer(due.id)), timerTicket)
+                }
+                guard mailbox.reserveDataFrame() else { return .wait }
                 guard sequence < 127 else { throw Failure.invalidEvent }
                 allowsDesktopAction = false
+                allowsCopyAction = false
                 allowsAIAsk = false
                 completedData = nil
                 sequence += 1
@@ -430,6 +542,7 @@ package enum MacOSReviewedViewSession {
                     throw Failure.invalidEvent
                 }
                 allowsDesktopAction = event.allowsDesktopAction
+                allowsCopyAction = event.selectsCopy(in: currentDetail)
                 allowsAIAsk = event.allowsAIAsk
                 sequence += 1
                 return .send(try message(sequence: sequence, event: event))

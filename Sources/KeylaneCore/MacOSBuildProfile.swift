@@ -58,10 +58,21 @@ package final class MacOSBuildProfile: @unchecked Sendable {
     static let sdkVersionsBeforeCHMOD = sdkVersionsBefore1432.union(["1.43.2"])
     static let sdkVersionsBeforeDuckTool = sdkVersionsBeforeCHMOD.union(["1.104.24"])
     static let sdkVersionsBeforeJSONFormat = sdkVersionsBeforeDuckTool.union(["1.104.25"])
-    static let previousQualifiedRuntimeSDKVersions: Set<Set<String>> =
+    private static let historicalRuntimeSDKVersions: Set<Set<String>> =
         [sdkVersionsBefore1432, sdkVersionsBeforeCHMOD, sdkVersionsBeforeDuckTool, sdkVersionsBeforeJSONFormat]
-    static let qualifiedRuntimeSDKVersions = Set(MacOSReviewedRaycastCommand.entries.map(\.apiVersion))
+    static let productionRuntimeSDKVersions = Set(MacOSReviewedRaycastCommand.entries.map(\.apiVersion))
         .union(["1.43.2"]).union(MacOSReviewedStoreTool.production.compactMap(\.sdkVersion))
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    // The pre-trial receipt binding is frozen. Only the local catalog trial adds
+    // this exact SDK, with command identity and grants checked independently.
+    static let previousQualifiedRuntimeSDKVersions = historicalRuntimeSDKVersions
+        .union([sdkVersionsBeforeJSONFormat.union(["1.81.2"])])
+    static let qualifiedRuntimeSDKVersions = productionRuntimeSDKVersions.union(["2.15.1"])
+    #else
+    static let previousQualifiedRuntimeSDKVersions = historicalRuntimeSDKVersions
+    static let qualifiedRuntimeSDKVersions = productionRuntimeSDKVersions
+    #endif
 
     package var sealRecipe: RaycastStoreArtifactSeal.Recipe {
         get throws {
@@ -166,9 +177,19 @@ package final class MacOSBuildProfile: @unchecked Sendable {
         guard let digest = configuration.runHelperSHA256, let identifier = application.bundleIdentifier else { return nil }
         let runRequirement = requirement.replacingOccurrences(of: "identifier \""+identifier+"\"",
                                                               with: "identifier \"org.keylane.extension-run\"")
+        let vault = Slot(id: record.id, suffix: "oauth-storage-v1", backend: backend)
         return MacOSRestrictedNoViewDriver(application: application, expectedDigest: digest,
                                            signingRequirement: runRequirement, ownership: ownership, deliver: deliver,
-                                           storage: MacOSReviewedRaycastStorage(root: root))
+                                           storage: MacOSReviewedRaycastStorage(root: root) { create in
+            if let bytes = try vault.readExisting() {
+                guard bytes.count == 32 else { throw Failure.missing }
+                return SymmetricKey(data: bytes)
+            }
+            guard create else { throw Failure.missing }
+            let key = SymmetricKey(size: .bits256)
+            try vault.create(key.withUnsafeBytes { Data($0) })
+            return key
+        })
     }
 
     package func acquireBuildLock() throws -> Int32 {

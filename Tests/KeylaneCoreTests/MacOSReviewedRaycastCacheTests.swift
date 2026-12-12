@@ -1,8 +1,62 @@
 import Foundation
+import JavaScriptCore
 import XCTest
 @testable import KeylaneCore
 
 final class MacOSReviewedRaycastCacheTests: XCTestCase {
+    func testOversizedCacheValueCannotEvictExistingEntries() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.exceptionHandler = { _, error in XCTFail(error?.toString() ?? "Cache script failed") }
+        let result = context.evaluateScript(#"""
+        const TextEncoder = class { encode(s) { return {length: unescape(encodeURIComponent(s)).length}; } };
+        let writes = 0;
+        globalThis.keylane = {cacheSnapshot: "[]", updateCache: () => { writes++; return true; }};
+        \#(MacOSReviewedRaycastCache.source.replacingOccurrences(of: "export ", with: ""))
+        const cache = new Cache({capacity: 4});
+        const zero = new Cache({capacity: 0});
+        cache.set("a", "中");
+        cache.set("b", "B");
+        const events = [];
+        cache.subscribe((key, value) => events.push([key, value]));
+        function rejected(write) {
+          try { write(); } catch (error) { return error instanceof RangeError; }
+          return false;
+        }
+        const preserved = rejected(() => cache.set("c", "💾X")) &&
+          rejected(() => cache.set("a", "💾X")) && rejected(() => zero.set("b", "X")) &&
+          writes === 2 && events.length === 0 && cache.has("a") && cache.has("b") && !cache.has("c");
+        cache.set("c", "C");
+        preserved && writes === 3 && !cache.has("a") && cache.get("b") === "B" && cache.get("c") === "C"
+          && events.length === 2 && events[0][0] === "a" && events[0][1] === undefined
+          && events[1][0] === "c" && events[1][1] === "C";
+        """#)
+        XCTAssertEqual(result?.toBool(), true)
+    }
+
+    func testDefaultNamespaceSharesNewEntriesButPreservesLegacySnapshots() throws {
+        for legacy in [false, true] {
+            let context = try XCTUnwrap(JSContext())
+            context.exceptionHandler = { _, error in XCTFail(error?.toString() ?? "Cache script failed") }
+            let result = context.evaluateScript(#"""
+            const TextEncoder = class { encode(s) { return {length: unescape(encodeURIComponent(s)).length}; } };
+            const legacy = \#(legacy);
+            let writes = 0;
+            const seed = legacy ? [[JSON.stringify(["","k"]), "old"], [JSON.stringify(["default","k"]), "other"]] : [];
+            globalThis.keylane = {cacheSnapshot: JSON.stringify(seed), updateCache: () => { writes++; return true; }};
+            \#(MacOSReviewedRaycastCache.source.replacingOccurrences(of: "export ", with: ""))
+            const plain = new Cache(), named = new Cache({namespace:"default"});
+            const fallback = new Cache({namespace:null, capacity:null});
+            let events = 0;
+            named.subscribe(() => events++);
+            const untouched = writes === 0 && plain.namespace === "default" && fallback.capacity === 10485760;
+            plain.set("k", "new");
+            untouched && fallback.get("k") === "new" && named.get("k") === (legacy ? "other" : "new")
+              && events === (legacy ? 0 : 1);
+            """#)
+            XCTAssertEqual(result?.toBool(), true, "legacy snapshot: \(legacy)")
+        }
+    }
+
     func testCachePersistsAcrossGenerationsForOneInstallation() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -17,7 +71,7 @@ final class MacOSReviewedRaycastCacheTests: XCTestCase {
         XCTAssertEqual(Data(try reopened.read(for: first).utf8), snapshot)
         XCTAssertEqual(Data(try reopened.read(for: ticket(installation, generation: 2)).utf8), snapshot)
         XCTAssertEqual(try reopened.read(for: ticket(UUID().uuidString, generation: 1)), "[]")
-        reopened.remove(installationID: try XCTUnwrap(UUID(uuidString: installation)))
+        try reopened.remove(installationID: try XCTUnwrap(UUID(uuidString: installation)))
         XCTAssertEqual(try reopened.read(for: first), "[]")
     }
 

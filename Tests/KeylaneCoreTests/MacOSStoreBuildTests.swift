@@ -78,6 +78,19 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         XCTAssertThrowsError(try toast.apply(forged, from: id))
     }
 
+    func testDesktopHUDIsDistinctAndCannotBeUpdatedAsToast() throws {
+        let ticket = UUID()
+        var state = RaycastStoreToastState()
+        let hud = #"{"operation":"hud","id":2,"title":"Copied","style":"SUCCESS"}"#
+        let toast = #"{"operation":"show","id":1,"title":"Preparing","style":"ANIMATED"}"#
+        XCTAssertFalse(try state.apply(toast, from: ticket).isHUD)
+        XCTAssertThrowsError(try state.apply(hud.replacingOccurrences(of: "SUCCESS", with: "FAILURE"), from: ticket))
+        XCTAssertTrue(try state.apply(hud, from: ticket).isHUD)
+        XCTAssertThrowsError(try state.apply(hud, from: ticket))
+        XCTAssertThrowsError(try state.apply(hud.replacingOccurrences(of: "hud", with: "update"), from: ticket))
+        XCTAssertFalse(state.finish(ticket))
+    }
+
     let key = P256.Signing.PrivateKey()
     func testReviewedCommandCohortsBindRevisionVersionModeAndGrants() throws {
         typealias Group = (names: [String], mode: RaycastExtensionManifest.Mode, grants: Set<String>)
@@ -318,7 +331,7 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         XCTAssertTrue(entry.argumentNames.isEmpty)
         XCTAssertEqual(entry.capabilities, ["view.render", "preferences.read", "preferences.open", "command.metadata"])
         XCTAssertTrue(entry.networkHosts.isEmpty)
-        XCTAssertEqual(MacOSBuildProfile.qualifiedRuntimeSDKVersions, MacOSBuildProfile.sdkVersionsBeforeJSONFormat.union(["1.81.2"]))
+        XCTAssertEqual(MacOSBuildProfile.productionRuntimeSDKVersions, MacOSBuildProfile.sdkVersionsBeforeJSONFormat.union(["1.81.2"]))
         let differentRevision = try RaycastStoreSource(slug: slug,
             catalog: .init(revision: String(repeating: "0", count: 40), slugs: [slug]))
         XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: differentRevision, apiVersion: "1.43.2"))
@@ -358,9 +371,11 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         XCTAssertEqual(selection.runtimeAPIVersion, "1.43.2")
         XCTAssertEqual(selection.packages.map(\.name), ["date-fns"])
         let staging = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source, target: .macOSArm64, selection: selection)
-        let tarballs = try Dictionary(uniqueKeysWithValues: staging.archives.map {
-            let root = $0.name == "date-fns" ? fixture : react
-            return ($0.path, try Data(contentsOf: root.appendingPathComponent($0.name + ".tgz")))
+        let tarballs = try Dictionary(uniqueKeysWithValues: staging.archives.map { entry in
+            let file = MacOSNodeWebURL.dependencies.contains(where: { $0.path == entry.path })
+                ? try MacOSNodeWebURLArchiveTests.archiveURL(for: entry)
+                : (entry.name == "date-fns" ? fixture : react).appendingPathComponent(entry.name + ".tgz")
+            return (entry.path, try Data(contentsOf: file))
         })
         let node = try XCTUnwrap(staging.archives.first { $0.name == "date-fns" })
         let archive = try XCTUnwrap(tarballs[node.path])
@@ -464,8 +479,12 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
             ($0.path, try Data(contentsOf: fixture.appendingPathComponent($0.path)))
         })
         let package = try RaycastStoreSourcePackage(snapshot: snapshot, files: files)
-        let tarballs = try Dictionary(uniqueKeysWithValues: MacOSReviewedRaycastViewAdapter.dependencies.map {
-            ($0.path, try Data(contentsOf: react.appendingPathComponent($0.name + ".tgz")))
+        let selection = try RaycastStoreBuildDependencies(source: package, supportedRuntimeAPIVersions: MacOSBuildProfile.qualifiedRuntimeSDKVersions, target: .macOSArm64)
+        let staging = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source, target: .macOSArm64, selection: selection)
+        let tarballs = try Dictionary(uniqueKeysWithValues: staging.archives.map { entry in
+            let file = MacOSNodeWebURL.dependencies.contains(where: { $0.path == entry.path })
+                ? try MacOSNodeWebURLArchiveTests.archiveURL(for: entry) : react.appendingPathComponent(entry.name + ".tgz")
+            return (entry.path, try Data(contentsOf: file))
         })
         let project = try RaycastStoreBuildProject(source: package, supportedRuntimeAPIVersions: MacOSBuildProfile.qualifiedRuntimeSDKVersions,
                                                   tarballs: tarballs, target: .macOSArm64)
@@ -513,6 +532,7 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         let package = try RaycastStoreSourcePackage(snapshot: snapshot, files: files)
         let versions = MacOSBuildProfile.qualifiedRuntimeSDKVersions
         let project = try RaycastStoreBuildProject(source: package, supportedRuntimeAPIVersions: versions, tarballs: [:], target: .macOSArm64)
+        XCTAssertFalse(project.files.contains { $0.path.hasPrefix(MacOSNodeWebURL.root + "/") })
         let runtime = String(repeating: "3", count: 64)
         let build = try MacOSExtensionBuild.Recipe(compilerSHA256: String(repeating: "1", count: 64),
                                                    helperSHA256: String(repeating: "2", count: 64))
@@ -585,6 +605,77 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         XCTAssertEqual(RaycastStorePresentationState.catalogAdmission(source: duck, supportsMacOS: false), .unsupportedPlatform)
         XCTAssertEqual(RaycastStorePresentationState.catalogAdmission(source: try source(duck.slug, String(repeating: "f", count: 40)),
                                                                        supportsMacOS: true), .browseOnly)
+    }
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    func testLocalVerifiedAPICommandsUseOnlyRendererAndRejectForgedIdentity() throws {
+        let revision = String(repeating: "b", count: 40)
+        let slug = "local-sample"
+        let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: revision, slugs: [slug]))
+        let api = "1.104.24"
+        let manifest = Data(#"""
+        {"name":"local-sample","title":"Sample","author":"fixture","platforms":["macOS"],
+         "dependencies":{"@raycast/api":"1.104.24"},"commands":[
+         {"name":"show","title":"Show","mode":"view","capabilities":["clipboard.write"]},
+         {"name":"quiet","title":"Quiet","mode":"no-view"},
+         {"name":"disabled","title":"Disabled","mode":"no-view","disabledByDefault":true}]}
+        """#.utf8)
+        let lock = try JSONSerialization.data(withJSONObject: ["lockfileVersion": 3, "packages": [
+            "": ["dependencies": ["@raycast/api": api]],
+            "node_modules/@raycast/api": ["version": api, "integrity": "sha512-" + Data(repeating: 7, count: 64).base64EncodedString(),
+                "resolved": "https://registry.npmjs.org/@raycast/api/-/api-1.104.24.tgz"]]])
+        let entry = Data("export default function main() {}".utf8)
+        var files = ["package.json": manifest, "package-lock.json": lock, "src/show.tsx": entry,
+                     "src/quiet.ts": entry, "src/disabled.ts": entry]
+        let tree = files.map { path, bytes -> [String: Any] in
+            let blob = Insecure.SHA1.hash(data: Data("blob \(bytes.count)\0".utf8) + bytes)
+            return ["path": path, "sha": blob.map { String(format: "%02x", $0) }.joined(),
+                    "size": bytes.count, "mode": "100644", "type": "blob"]
+        } + [["path": "src", "sha": revision, "mode": "040000", "type": "tree"]]
+        let snapshot = try RaycastStoreSnapshot(source: source, treeSHA: revision,
+            recursiveTreeJSON: JSONSerialization.data(withJSONObject: ["sha": revision, "truncated": false, "tree": tree]))
+        let package = try RaycastStoreSourcePackage(snapshot: snapshot, files: files)
+        let selection = try RaycastStoreBuildDependencies(source: package, supportedRuntimeAPIVersions: [api], target: .macOSArm64)
+        let modules = RaycastStoreBuildProject.virtualFileModules(for: selection.localEntries, selection: selection)
+        XCTAssertEqual(modules.map(\.path), ["node_modules/@keylane/reviewed-assets/index.js",
+                                            "node_modules/@keylane/reviewed-assets/promises.js"])
+        XCTAssertEqual(modules.map(\.body), MacOSReviewedRaycastAssets.files.map(\.body))
+        XCTAssertEqual(selection.localEntries.map(\.capabilities), [[MacOSReviewedViewSession.capability], []])
+        XCTAssertEqual(selection.localEntries.map(\.mode), [.view, .noView])
+        XCTAssertTrue(try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source, target: .macOSArm64,
+                                                                             selection: selection).usesRenderer)
+        XCTAssertThrowsError(try RaycastStoreBuildDependencies(source: package, supportedRuntimeAPIVersions: [], target: .macOSArm64))
+        files["package.json"] = Data()
+        XCTAssertThrowsError(try RaycastStoreSourcePackage(snapshot: snapshot, files: files))
+        let known = MacOSReviewedRaycastCommand.entries[0]
+        let other = try RaycastStoreSource(slug: known.slug, catalog: .init(revision: revision, slugs: [known.slug]))
+        let forged = Data(String(decoding: manifest, as: UTF8.self).replacingOccurrences(of: slug, with: known.slug).utf8)
+        XCTAssertThrowsError(try MacOSReviewedRaycastCommand.manifest(data: forged, files: Set(files.keys),
+                                                                      source: other, apiVersion: api))
+    }
+    #endif
+
+    func testLocalCatalogAttemptsNeverGrantRuntimeAPI() throws {
+        let catalog = RaycastPublicCatalog.Index(revision: String(repeating: "a", count: 40), slugs: ["synthetic-local"])
+        let source = try RaycastStoreSource(slug: "synthetic-local", catalog: catalog)
+        typealias State = RaycastStorePresentationState
+        let admission = State.catalogAdmission(source: source, supportsMacOS: true, catalog: catalog)
+        #if KEYLANE_LOCAL_STORE_TEST
+        XCTAssertEqual(admission, .testAttempt)
+        XCTAssertTrue(admission.permitsAttempt)
+        #else
+        XCTAssertEqual(admission, .browseOnly)
+        XCTAssertFalse(admission.permitsAttempt)
+        #endif
+        XCTAssertFalse(State.catalogAdmission(source: source, supportsMacOS: false, catalog: catalog).permitsAttempt)
+        XCTAssertFalse(State.catalogAdmission(source: source, supportsMacOS: true,
+                                              catalog: .init(revision: catalog.revision, slugs: [])).permitsAttempt)
+        let newer = RaycastPublicCatalog.Index(revision: String(repeating: "b", count: 40), slugs: catalog.slugs)
+        XCTAssertFalse(State.catalogAdmission(source: source, supportsMacOS: true, catalog: newer).permitsAttempt)
+        let examples = MacOSReviewedDeveloperExamples.source
+        XCTAssertFalse(State.catalogAdmission(source: examples, supportsMacOS: true,
+                                              catalog: .init(revision: examples.revision, slugs: [examples.slug])).permitsAttempt)
+        XCTAssertThrowsError(try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "1.0.0"))
     }
 
     func testPreviouslySealedSingleCommandRemainsTheOnlyCommandOnReopen() throws {

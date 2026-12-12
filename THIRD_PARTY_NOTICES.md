@@ -28,6 +28,13 @@ trademarks, private source code, or proprietary distribution artifacts.
   The signed view bundle includes their [MIT notice](https://github.com/facebook/react/blob/v19.0.0/LICENSE).
   They remain outside the Keylane.app bundle.
 
+- The explicit alternate renderer profile and isolated fixture refer to
+  integrity-pinned React 19.3.1, react-reconciler 0.33.0, and scheduler 0.27.0
+  from the official npm registry. Their original MIT notices are identical
+  in the three pinned archives. The build retains the archived notice with
+  the renderer when generating an alternate bundle. The default installer
+  continues to use the legacy profile.
+
 These original notices must be retained when redistributing the corresponding
 materials. Test fixtures are not included by the app packaging script.
 
@@ -127,3 +134,44 @@ SOFTWARE.
 ## macOS extension build toolchain
 
 ARM64 packages include the fixed esbuild 0.25.5 compiler (MIT) and its Go 1.23.8 runtime (BSD-3-Clause). Original licenses ship inside KeylaneExtensionBuild.app/Contents/Resources. Sources: https://github.com/evanw/esbuild/tree/v0.25.5 and https://github.com/golang/go/tree/go1.23.8. React remains test-only; no React or third-party extension source is bundled by this change.
+
+## Node.js POSIX basename
+
+The POSIX `basename` implementation in `MacOSNodePath.swift` is adapted from
+[Node.js v25.9.0 `lib/path.js`](https://github.com/nodejs/node/blob/v25.9.0/lib/path.js),
+under the following MIT license. The notice is also embedded in the generated JavaScript.
+
+Copyright Joyent, Inc. and other Node contributors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to
+deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+## WHATWG URL runtime dependencies
+
+The isolated JavaScript runtime stages verified npm source archives of
+[whatwg-url 14.2.0](https://github.com/jsdom/whatwg-url/tree/v14.2.0) (MIT),
+[tr46 5.1.1](https://github.com/jsdom/tr46/tree/v5.1.1) (MIT),
+[punycode 2.3.1](https://github.com/bestiejs/punycode.js/tree/v2.3.1) (MIT), and
+[webidl-conversions 7.0.0](https://github.com/jsdom/webidl-conversions/tree/v7.0.0) (BSD-2-Clause).
+Their original license files are retained from the integrity-verified archives.
+The tr46 5.1.1 package sets `unicodeVersion` to 16.0.0; its
+[mapping generator](https://github.com/jsdom/tr46/blob/v5.1.1/scripts/generateMappingTable.js)
+and [regular-expression generator](https://github.com/jsdom/tr46/blob/v5.1.1/scripts/generateRegexes.js)
+derive data from that Unicode release. The staged `LICENSE-UNICODE.txt` retains
+the [Unicode license](https://www.unicode.org/license.txt).
+Dependencies are bundled at extension build time, not committed as generated bundles.

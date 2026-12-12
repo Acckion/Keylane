@@ -22,6 +22,17 @@ package enum MacOSReviewedRaycastCommand {
         package var argumentNames: [String] { argument.map { [$0] + additionalArguments } ?? [] }
         var optionalTrailingArgumentCount: Int? = nil
         package var argumentChoices: [ArgumentChoice] = []
+        var localTextArguments = false
+        package var promptsForLocalText: Bool { localTextArguments && !argumentNames.isEmpty }
+        var requiresLocalContract: Bool {
+            localTextArguments && (promptsForLocalText || capabilities.contains(MacOSNoViewCapabilities.preferences))
+        }
+        package var localArgumentHint: String? {
+            guard promptsForLocalText else { return nil }
+            return argumentNames.enumerated().map { index, name in
+                index < argumentCount.lowerBound ? name : name + "（可选）"
+            }.joined(separator: " ")
+        }
         var argumentContract: MacOSReviewedCommandArguments {
             let optionalCount = optionalTrailingArgumentCount ?? (slug == "lorem-ipsum" || slug == "chmod-lookup" ? argumentNames.count : 0)
             return .init(names: argumentNames, requiredCount: argumentNames.count - optionalCount)
@@ -40,6 +51,7 @@ package enum MacOSReviewedRaycastCommand {
         }
         package var argumentLabel: String? {
             guard let argument else { return nil }
+            if localTextArguments { return localArgumentHint }
             switch argument {
             case "uuid": return "输入要格式化的 UUID"
             case "typeID": return "输入 TypeID"
@@ -170,8 +182,86 @@ package enum MacOSReviewedRaycastCommand {
         commands(for: source).first
     }
 
-    static func buildEntries(for source: RaycastStoreSource, apiVersion: String) throws -> [Entry] {
+    #if KEYLANE_LOCAL_STORE_TEST
+    static func localGrants(for command: RaycastExtensionManifest.Command,
+                            manifest: RaycastExtensionManifest) -> Set<String>? {
+        guard let schema = try? RaycastStorePreferenceSchema(manifest: manifest, commandID: command.id) else { return nil }
+        var grants: Set<String> = command.mode == .view ? [MacOSReviewedViewSession.capability] : []
+        guard !schema.entries.isEmpty else { return grants }
+        let fields = schema.entries.map(\.field)
+        guard fields.allSatisfy({ field in
+            if field.type == "appPicker" { return field.defaultValue == nil || field.optionalApplicationHint != nil }
+            guard ["checkbox", "dropdown", "textfield"].contains(field.type),
+                  field.defaultValue.map(field.accepts) ?? true else { return false }
+            if field.type == "textfield", case .string(let text)? = field.defaultValue {
+                return text.utf8.count <= 1024
+            }
+            if field.type != "dropdown" { return true }
+            guard let options = field.options, !options.isEmpty,
+                  options.allSatisfy({ $0.value.utf8.count <= 1024 }),
+                  Set(options.map(\.value)).count == options.count else { return false }
+            return true
+        }), (try? StoreGuestLaunchContext(arguments: [:], ordinaryPreferences: [:],
+                                         preferenceFields: fields).validatedPreferenceFields()) != nil else { return nil }
+        // Typed selections and optional manifest hints require the same grant. No file access.
+        if fields.contains(where: { $0.type == "appPicker" }) {
+            grants.insert(MacOSNoViewCapabilities.selectedPreferences)
+        }
+        grants.insert(MacOSNoViewCapabilities.preferences)
+        return grants
+    }
+
+    // The launcher is positional. Optional fields must be a suffix to prevent shifting values.
+    static func localTextContract(_ fields: [RaycastExtensionManifest.Field]) -> MacOSReviewedCommandArguments? {
+        let names = fields.map(\.name)
+        let required = fields.prefix { $0.required == true }.count
+        guard fields.count <= 16, Set(names).count == names.count,
+              names.allSatisfy(StoreGuestLaunchContext.validKey),
+              fields.enumerated().allSatisfy({ index, field in
+                  field.type == "text" && field.required == (index < required) && field.defaultValue == nil
+              }) else { return nil }
+        return .init(names: names, requiredCount: required)
+    }
+    #endif
+
+    static func buildEntries(for source: RaycastStoreSource, apiVersion: String,
+                             manifest: RaycastExtensionManifest? = nil, manifestBytes: Data? = nil) throws -> [Entry] {
         let reviewed = commands(for: source)
+        #if KEYLANE_LOCAL_STORE_TEST
+        if reviewed.isEmpty, let manifest {
+            // A catalog source can never inherit another revision's identity or grants.
+            guard MacOSBuildProfile.qualifiedRuntimeSDKVersions.contains(apiVersion),
+                  bySlug[source.slug] == nil, source.slug != MacOSReviewedDeveloperExamples.slug,
+                  !MacOSReviewedStoreTool.production.contains(where: { $0.source.slug == source.slug }),
+                  RaycastPublicCatalog.declaresMacOS(manifest.platforms),
+                  manifest.commands.allSatisfy({ byCommandID[$0.id] == nil })
+            else { throw RaycastStoreArtifactSeal.Failure.recipe }
+            if MacOSLocalTrialSource.reserved(slug: source.slug, manifest: manifest) {
+                guard apiVersion == "2.15.1", let manifestBytes,
+                      MacOSReviewedManifestIdentity.accepts(source: source, manifest: manifest, bytes: manifestBytes,
+                                                           binding: MacOSLocalTrialSource.manifestIdentity)
+                else { throw RaycastStoreArtifactSeal.Failure.identity }
+            } else if manifest.name != source.slug {
+                throw RaycastStoreArtifactSeal.Failure.recipe
+            }
+            let entries = manifest.commands.compactMap { command -> Entry? in
+                guard command.mode != .menuBar, !command.disabledByDefault,
+                      command.backgroundIntervalSeconds == nil,
+                      let grants = localGrants(for: command, manifest: manifest),
+                      let contract = localTextContract(command.arguments) else { return nil }
+                let entry = Entry(mode: command.mode, slug: source.slug, revision: source.revision, apiVersion: apiVersion,
+                                  commandID: command.id, argument: contract.names.first, capabilities: grants,
+                                  additionalArguments: Array(contract.names.dropFirst()),
+                                  optionalTrailingArgumentCount: contract.names.count - contract.requiredCount,
+                                  localTextArguments: true)
+                guard MacOSExtensionRunAdmission.supports(command: command, manifest: manifest,
+                                                         capabilities: grants, localEntry: entry) else { return nil }
+                return entry
+            }
+            guard !entries.isEmpty else { throw RaycastStoreInstaller.Failure.noRunnableCommands }
+            return entries
+        }
+        #endif
         guard !reviewed.isEmpty, reviewed.allSatisfy({ $0.apiVersion == apiVersion }) else { throw RaycastStoreBuildDependencies.Failure.unsupportedRuntimeAPI(apiVersion) }
         return reviewed
     }
@@ -493,6 +583,15 @@ package enum MacOSReviewedRaycastCommand {
             object["commands"] = []
             return try .readStoreManifest(JSONSerialization.data(withJSONObject: object), files: files, allowsToolOnly: true)
         }
+        #if KEYLANE_LOCAL_STORE_TEST
+        if commands(for: source).isEmpty {
+            guard !allowsToolOnly else { throw RaycastStoreArtifactSeal.Failure.recipe }
+            let parsed = try RaycastExtensionManifest.readStoreManifest(data, files: files)
+            let entries = try buildEntries(for: source, apiVersion: apiVersion, manifest: parsed, manifestBytes: data)
+            let ids = Set(entries.map(\.commandID))
+            return try parsed.selectingStoreEntries(Set(parsed.commands.filter { ids.contains($0.id) }.map(\.entry)))
+        }
+        #endif
         let reviewed = try buildEntries(for: source, apiVersion: apiVersion)
         guard let entry = reviewed.first,
               var object = try JSONSerialization.jsonObject(with: data) as? [String: Any],

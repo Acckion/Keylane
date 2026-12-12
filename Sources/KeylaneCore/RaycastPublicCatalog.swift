@@ -113,12 +113,27 @@ public struct RaycastPublicCatalog {
         public let metadata: [URL]?
     }
 
+    /// Display tuple only; repository downloads always use RaycastStoreSource.
+    package struct ListingIdentity: Hashable, Sendable {
+        package let owner: String
+        package let name: String
+        package init?(owner: String, name: String) {
+            guard RaycastPublicCatalog.isSlug(owner), RaycastPublicCatalog.isSlug(name) else { return nil }
+            self.owner = owner; self.name = name
+        }
+        package var cacheKey: String { owner + "/" + name }
+    }
+
+    package func listing(identity: ListingIdentity) async throws -> Listing {
+        try await listing(slug: identity.name, author: identity.owner)
+    }
+
     public func listing(slug: String, author: String) async throws -> Listing {
         guard Self.isSlug(slug), Self.isSlug(author) else { throw Failure.malformedIndex }
         let url = URL(string: "https://backend.raycast.com/api/v1/extensions")!
             .appendingPathComponent(author).appendingPathComponent(slug)
         let listing: Listing = try await decode(url, maxBytes: 2 * 1024 * 1024)
-        guard listing.name == slug else { throw Failure.unexpectedResponse }
+        guard listing.name == slug, listing.author.handle == author else { throw Failure.unexpectedResponse }
         return listing
     }
 
@@ -179,9 +194,16 @@ public struct RaycastPublicCatalog {
     public func prepareBuildProject(
         _ source: RaycastStoreSourcePackage, supportedRuntimeAPIVersions: Set<String>, target: RaycastStoreBuildDependencies.Target = .linuxArm64
     ) async throws -> RaycastStoreBuildProject {
+        try await prepareBuildProject(source, supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target, rendererProfile: .legacy)
+    }
+
+    package func prepareBuildProject(
+        _ source: RaycastStoreSourcePackage, supportedRuntimeAPIVersions: Set<String>, target: RaycastStoreBuildDependencies.Target,
+        rendererProfile: MacOSReviewedRaycastViewAdapter.RendererProfile
+    ) async throws -> RaycastStoreBuildProject {
         let selection = try RaycastStoreBuildDependencies(source: source, supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target)
         var archives: [String: Data] = [:], remaining = 32 * 1024 * 1024
-        let staging = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source.source, target: target, selection: selection)
+        let staging = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source.source, target: target, selection: selection, rendererProfile: rendererProfile)
         for node in staging.archives {
             try Task.checkCancellation()
             guard remaining > 0, let url = node.registryTarball else { throw Failure.oversized }
@@ -190,7 +212,7 @@ public struct RaycastPublicCatalog {
             remaining -= bytes.count
             archives[node.path] = bytes
         }
-        return try RaycastStoreBuildProject(source: source, supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, tarballs: archives, target: target)
+        return try RaycastStoreBuildProject(source: source, supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, tarballs: archives, target: target, rendererProfile: rendererProfile)
     }
 
     func prepareDeveloperExamples(supportedRuntimeAPIVersions: Set<String>) async throws -> RaycastStoreBuildProject {

@@ -91,20 +91,37 @@ package final class MacOSExtensionRunAdmission: Sendable {
 
     static func supports(commandID: String, trusted: RaycastStoreTrustedDescription) -> Bool {
         guard let command = trusted.manifest.commands.first(where: { $0.id == commandID }) else { return false }
-        return supports(command: command, manifest: trusted.manifest, capabilities: trusted.capabilities(for: commandID))
+        return supports(command: command, manifest: trusted.manifest, capabilities: trusted.capabilities(for: commandID),
+                        localEntry: trusted.localArguments[commandID])
     }
 
     static func supports(command: RaycastExtensionManifest.Command, manifest: RaycastExtensionManifest,
-                         capabilities: Set<String>) -> Bool {
+                         capabilities: Set<String>, localEntry: MacOSReviewedRaycastCommand.Entry? = nil) -> Bool {
+        var localContract = false
+        #if KEYLANE_LOCAL_STORE_TEST
+        if let entry = localEntry, entry.requiresLocalContract {
+            guard entry.commandID == command.id, entry.mode == command.mode,
+                  MacOSLocalTrialSource.matches(slug: entry.slug, revision: entry.revision, manifest: manifest),
+                  MacOSReviewedRaycastCommand.entry(forCommandID: command.id) == nil,
+                  !command.disabledByDefault, command.backgroundIntervalSeconds == nil, command.mode != .menuBar,
+                  let grants = MacOSReviewedRaycastCommand.localGrants(for: command, manifest: manifest),
+                  capabilities == grants, entry.capabilities == grants,
+                  let contract = MacOSReviewedRaycastCommand.localTextContract(command.arguments),
+                  entry.argumentNames == contract.names, entry.argumentCount == contract.count else { return false }
+            localContract = true
+        }
+        #endif
         if capabilities.contains(MacOSNoViewCapabilities.sqlite) && !capabilities.contains(MacOSReviewedRaycastAssets.capability) {
             return false
         }
+        if command.mode == .menuBar && capabilities.contains(MacOSNoViewCapabilities.timers) { return false }
         if command.mode == .view || command.mode == .menuBar {
             return MacOSReviewedViewSession.canRun(capabilities)
                 && !command.disabledByDefault && (command.mode == .menuBar || command.backgroundIntervalSeconds == nil)
-                && (command.arguments.isEmpty || (command.mode == .view &&
+                && (command.arguments.isEmpty || localContract || (command.mode == .view &&
                     MacOSReviewedRaycastCommand.entry(forCommandID: command.id)?.permitsViewArguments(command.arguments) == true))
                 && (try? RaycastStorePreferenceSchema(manifest: manifest, commandID: command.id).entries.allSatisfy {
+                    if localContract { return true } // localGrants already checked the complete schema and exact grants.
                     if command.mode == .view, command.id == MacOSReviewedIdentifierHistory.commandID {
                         return MacOSReviewedIdentifierHistory.permitsUnusedPreference($0)
                     }
@@ -118,7 +135,7 @@ package final class MacOSExtensionRunAdmission: Sendable {
                         && ["checkbox", "dropdown", "textfield"].contains($0.field.type)
                 }) == true
         }
-        guard command.mode == .noView, command.arguments.isEmpty || MacOSReviewedRaycastCommand.entry(forCommandID: command.id)?.argument != nil,
+        guard command.mode == .noView, command.arguments.isEmpty || localContract || MacOSReviewedRaycastCommand.entry(forCommandID: command.id)?.argument != nil,
               (!command.disabledByDefault || MacOSReviewedDefaultOffCommand.supports(command)),
               capabilities.isSubset(of: MacOSNoViewCapabilities.supported),
               let schema = try? RaycastStorePreferenceSchema(manifest: manifest, commandID: command.id) else { return false }
@@ -136,7 +153,8 @@ package final class MacOSExtensionRunAdmission: Sendable {
                               snapshot: RaycastStorePreferenceSnapshot, arguments: [String: String]? = nil) throws -> StoreGuestLaunchContext {
         var valuesToSend = arguments ?? [:]
         if let arguments {
-            if let entry = MacOSReviewedRaycastCommand.entry(forCommandID: commandID), !entry.argumentNames.isEmpty {
+            if let entry = MacOSReviewedRaycastCommand.entry(forCommandID: commandID) ?? trusted.localArguments[commandID],
+               !entry.argumentNames.isEmpty {
                 guard entry.orderedArguments(arguments) != nil else { throw Failure.unsupportedCommand }
             } else if !arguments.isEmpty {
                 throw Failure.unsupportedCommand
@@ -144,19 +162,53 @@ package final class MacOSExtensionRunAdmission: Sendable {
         }
         let schema = try RaycastStorePreferenceSchema(manifest: trusted.manifest, commandID: commandID)
         if schema.entries.isEmpty { return .init(arguments: valuesToSend) }
+        // A command preference replaces an extension preference of the same name
+        // before required-value checks; settings storage remains separately scoped.
+        let commandNames = Set(schema.entries.compactMap { entry -> String? in
+            if case .command = entry.id.scope { return entry.id.name }
+            return nil
+        })
+        let effectiveEntries = schema.entries.filter { entry in
+            if case .extensionWide = entry.id.scope { return !commandNames.contains(entry.id.name) }
+            return true
+        }
         var values: [String: StoreGuestLaunchContext.OrdinaryPreference] = [:]
         var passwords: [String: String] = [:]
-        for entry in schema.entries {
+        for entry in effectiveEntries {
             values.removeValue(forKey: entry.id.name)
             passwords.removeValue(forKey: entry.id.name)
             if entry.field.type == "password" {
                 if entry.field.required == true && !snapshot.storedSecretKeys.contains(entry.id) { throw Failure.preferencesRequired }
-                if let secret = snapshot.launchSecrets[entry.id] { passwords[entry.id.name] = secret }
+                if let secret = snapshot.launchSecrets[entry.id] {
+                    passwords[entry.id.name] = secret
+                } else if !snapshot.storedSecretKeys.contains(entry.id) {
+                    // An unset password still travels only through the secret-gated payload.
+                    passwords[entry.id.name] = ""
+                }
                 continue
             }
-            guard let value = schema.value(for: entry, snapshot: snapshot), entry.field.accepts(value) else {
+            guard let value = schema.value(for: entry, snapshot: snapshot) else {
+                if entry.field.required == true { throw Failure.preferencesRequired }
+                // Runtime fallbacks are ephemeral. Never turn a manifest path into a user selection.
+                switch entry.field.type {
+                case "appPicker":
+                    if trusted.capabilities(for: commandID).isSuperset(of: [MacOSNoViewCapabilities.preferences, MacOSNoViewCapabilities.selectedPreferences]),
+                       let hint = entry.field.optionalApplicationHint {
+                        values[entry.id.name] = .application(hint)
+                    }
+                case "checkbox": values[entry.id.name] = .toggle(false)
+                case "textfield", "dropdown", "file", "directory": values[entry.id.name] = .text("")
+                default: break
+                }
+                continue
+            }
+            guard entry.field.accepts(value) else {
                 if entry.field.required == true { throw Failure.preferencesRequired }
                 continue
+            }
+            if entry.field.required == true, case .string(let text) = value,
+               text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw Failure.preferencesRequired
             }
             switch value {
             case .string(let text): values[entry.id.name] = .text(text)
@@ -172,8 +224,7 @@ package final class MacOSExtensionRunAdmission: Sendable {
             }
             valuesToSend = normalized
         }
-        // The schema orders extension preferences before command overrides.
-        let byName = schema.entries.reduce(into: [String: RaycastExtensionManifest.Field]()) { fields, entry in
+        let byName = effectiveEntries.reduce(into: [String: RaycastExtensionManifest.Field]()) { fields, entry in
             fields[entry.field.name] = entry.field
         }
         var context = StoreGuestLaunchContext(arguments: valuesToSend, ordinaryPreferences: values,

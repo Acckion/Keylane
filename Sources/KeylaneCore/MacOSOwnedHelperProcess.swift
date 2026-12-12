@@ -4,8 +4,19 @@ import Foundation
 /// Bounded pipe transport and stop supervision for signed native helpers.
 final class MacOSOwnedHelperProcess: @unchecked Sendable {
     enum Failure: Error { case transport, failed }
-    enum FrameStep { case send(Data), wait, finish }
+    enum FrameStep { case send(Data), guardedDuplexFinal(Data, StoreGuestRunTicket.BufferedHTTPProof), guardedTimer(Data, StoreGuestRunTicket), wait, finish }
+    struct Duplex {
+        let ticket: StoreGuestRunTicket
+        let capability: String
+        let receive: (Data) throws -> FrameStep
+        let poll: () throws -> FrameStep
+    }
 
+    #if DEBUG
+    var beforeGuardedWrite: (() -> Void)?
+    var fragmentReady: (() -> Bool)?
+    var beforeGuardedPoll: ((Int32, Int32) -> Void)?
+    #endif
     private let lock = NSLock()
     private var cancelled = false
     private var cancellationFailure: (any Error)?
@@ -16,9 +27,21 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
         }
     }
     private var isCancelled: Bool { lock.withLock { cancelled } }
+    // Only called while the ticket lease is held. Lock order is ticket then
+    // process, matching effect-commit callbacks which may cancel this process.
+    // The sole syscall is one prevalidated nonblocking bounded pipe write.
+    func writeTimerIfActive(fd: Int32, bytes: Data, deadline: ContinuousClock.Instant) -> StoreGuestRunTicket.TimerWriteResult {
+        lock.withLock {
+            guard !cancelled, ContinuousClock.now < deadline else { return .retired }
+            let count = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
+            return StoreGuestRunTicket.classifyTimerWrite(count: count, expected: bytes.count, error: errno)
+        }
+    }
     func run(helper: URL, input: Data, timeout: Duration, outputLimit: Int, ownership: Int32? = nil, frameInputLimit: Int = 4096,
              arguments: [String] = [], didStart: (@Sendable (pid_t) -> Void)? = nil, nextFrame: ((Data) throws -> FrameStep)? = nil,
-             pollFrame: (() throws -> FrameStep)? = nil) throws -> Data {
+             pollFrame: (() throws -> FrameStep)? = nil, duplex: Duplex? = nil) throws -> Data {
+        guard duplex == nil || (nextFrame == nil && pollFrame == nil && input.count <= frameInputLimit &&
+              input.last == 10 && !input.dropLast().contains(10)) else { throw Failure.transport }
         guard !input.isEmpty else { throw Failure.transport }
         if isCancelled { throw lock.withLock { cancellationFailure } ?? CancellationError() }
         func pipePair() throws -> [Int32] {
@@ -63,6 +86,8 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
         for fd in [incoming[1],outgoing[0],diagnostics[0]] { _ = fcntl(fd,F_SETFL,O_NONBLOCK) }
         var position = 0, output = Data(), diagnosticBytes = 0
         var pending: Data? = input
+        var pendingTicket: StoreGuestRunTicket?
+        var pendingProof: StoreGuestRunTicket.BufferedHTTPProof?
         var awaitingReply = false
         var waitingForInput = false
         var frameFailure: (any Error)?
@@ -71,14 +96,25 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
         func advance(_ step: FrameStep) throws {
             switch step {
             case .send(let data):
-                guard !data.isEmpty, data.count <= frameInputLimit, data.last == 10 else { throw Failure.transport }
+                guard pending == nil, !data.isEmpty, data.count <= frameInputLimit, data.last == 10,
+                      (duplex == nil || !data.dropLast().contains(10)) else { throw Failure.transport }
                 pending = data
+                pendingTicket = nil
                 position = 0
                 waitingForInput = false
+            case .guardedDuplexFinal(let data, let proof):
+                guard duplex != nil, pending == nil, !data.isEmpty, data.count <= frameInputLimit,
+                      data.last == 10, !data.dropLast().contains(10) else { throw Failure.transport }
+                pending = data; pendingProof = proof; pendingTicket = nil
+                position = 0; waitingForInput = false
+            case .guardedTimer(let data, let ticket):
+                guard duplex == nil, !data.isEmpty, data.count <= frameInputLimit, data.last == 10 else { throw Failure.transport }
+                pending = data; pendingTicket = ticket; position = 0; waitingForInput = false
             case .wait:
-                guard pollFrame != nil else { throw Failure.transport }
+                guard pollFrame != nil || duplex != nil else { throw Failure.transport }
                 waitingForInput = true
             case .finish:
+                guard duplex == nil || pending == nil else { throw Failure.transport }
                 waitingForInput = false
                 release(incoming[1])
                 inputOpen = false
@@ -110,36 +146,39 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
                 if waitError == ECHILD { throw Failure.transport }
                 bad = true
             }
-            var polls = [pollfd(fd: inputOpen && pending != nil ? incoming[1] : -1,events: Int16(POLLOUT),revents:0),
+            if let duplex, pending == nil, inputOpen, stoppedAt == nil, !bad, !exited {
+                if !duplex.ticket.allowsEffect(duplex.capability) { frameFailure = MacOSExtensionRunAdmission.Failure.retired; bad = true }
+                else { do { try advance(duplex.poll()) } catch { frameFailure = error; bad = true } }
+            }
+            var polls = [pollfd(fd: inputOpen && pending != nil && stoppedAt == nil && !bad ? incoming[1] : -1,events: Int16(POLLOUT),revents:0),
                          pollfd(fd: outputOpen ? outgoing[0] : -1,events:Int16(POLLIN),revents:0),
                          pollfd(fd: errorOpen ? diagnostics[0] : -1,events:Int16(POLLIN),revents:0)]
+            #if DEBUG
+            if pendingProof != nil { beforeGuardedPoll?(incoming[1], outgoing[0]) }
+            #endif
             _ = Darwin.poll(&polls,nfds_t(polls.count),50)
-            if inputOpen, let bytes = pending, polls[0].revents != 0 {
-                let count = bytes.withUnsafeBytes { buffer in
-                    Darwin.write(incoming[1], buffer.baseAddress!.advanced(by: position), min(65536, bytes.count - position))
-                }
-                if count > 0 { position += count }
-                else if count < 0 && errno != EAGAIN && errno != EINTR { bad = true; position = bytes.count }
-                if position == bytes.count {
-                    pending = nil
-                    if nextFrame == nil || bad {
-                        release(incoming[1]); inputOpen = false
-                    } else {
-                        awaitingReply = true
-                    }
-                }
-            }
-            for index in 1...2 where polls[index].revents != 0 {
+            // Only guarded final frames read already-available guest bytes first.
+            // An incomplete line remains buffered and does not delay this write.
+            func readReady(_ index: Int) {
                 let fd = polls[index].fd
                 var buffer = [UInt8](repeating:0,count:65536)
                 let count = Darwin.read(fd,&buffer,buffer.count)
                 if count > 0 {
                     if index == 1 {
-                        guard count <= outputLimit - output.count else { bad = true; continue }
+                        guard count <= outputLimit - output.count else { bad = true; return }
                         output.append(contentsOf: buffer.prefix(count))
-                        if let nextFrame, let newline = output.firstIndex(of: 10), !bad, !isCancelled, stoppedAt == nil {
+                        if let duplex, !bad, !isCancelled, stoppedAt == nil {
+                            while let newline = output.firstIndex(of: 10), !bad {
+                                // A prior callback can cancel this process with the ticket still current.
+                                guard !isCancelled, ContinuousClock.now < deadline else { break }
+                                guard inputOpen, duplex.ticket.allowsEffect(duplex.capability) else { frameFailure = MacOSExtensionRunAdmission.Failure.retired; bad = true; break }
+                                let reply = Data(output[...newline]); output.removeSubrange(...newline)
+                                do { try advance(duplex.receive(reply)) }
+                                catch { frameFailure = error; bad = true }
+                            }
+                        } else if let nextFrame, let newline = output.firstIndex(of: 10), !bad, !isCancelled, stoppedAt == nil {
                             guard awaitingReply, newline == output.index(before: output.endIndex) else {
-                                bad = true; continue
+                                bad = true; return
                             }
                             awaitingReply = false
                             do {
@@ -156,13 +195,53 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
                     release(fd); if index == 1 { outputOpen = false } else { errorOpen = false }
                 }
             }
+            if pendingProof != nil, polls[1].revents & Int16(POLLIN) != 0 {
+                readReady(1)
+                polls[1].revents = 0
+            }
+            if inputOpen, let bytes = pending, stoppedAt == nil, !bad, polls[0].revents != 0 {
+                if let duplex {
+                    #if DEBUG
+                    if pendingProof != nil { beforeGuardedWrite?() }
+                    #endif
+                    let result = pendingProof.map { duplex.ticket.writeBufferedHTTPFinal($0, fd: incoming[1], bytes: bytes, process: self, deadline: deadline) } ?? duplex.ticket.writeDuplexFrame(fd: incoming[1], bytes: bytes, capability: duplex.capability, process: self, deadline: deadline)
+                    switch result {
+                    case .sent: position = bytes.count
+                    case .retry: break
+                    case .retired: frameFailure = MacOSExtensionRunAdmission.Failure.retired; bad = true; position = bytes.count
+                    case .failed: frameFailure = Failure.transport; bad = true; position = bytes.count
+                    }
+                } else if let ticket = pendingTicket {
+                    switch ticket.writeTimerFrame(fd: incoming[1], bytes: bytes, process: self, deadline: deadline) {
+                    case .sent: position = bytes.count
+                    case .retry: break
+                    case .retired: frameFailure = MacOSExtensionRunAdmission.Failure.retired; bad = true; position = bytes.count
+                    case .failed: frameFailure = Failure.transport; bad = true; position = bytes.count
+                    }
+                } else {
+                    let count = bytes.withUnsafeBytes { buffer in
+                        Darwin.write(incoming[1], buffer.baseAddress!.advanced(by: position), min(65536, bytes.count - position))
+                    }
+                    if count > 0 { position += count }
+                    else if count < 0 && errno != EAGAIN && errno != EINTR { bad = true; position = bytes.count }
+                }
+                if position == bytes.count {
+                    pending = nil; pendingTicket = nil; pendingProof = nil
+                    if (nextFrame == nil && duplex == nil) || bad {
+                        release(incoming[1]); inputOpen = false
+                    } else {
+                        awaitingReply = true
+                    }
+                }
+            }
+            for index in 1...2 where polls[index].revents != 0 { readReady(index) }
         }
         var status: Int32 = 0
         while waitpid(pid,&status,0) < 0 { if errno != EINTR { throw Failure.transport } }
         if isCancelled { throw lock.withLock { cancellationFailure } ?? CancellationError() }
         if let frameFailure { throw frameFailure }
         guard !bad, stoppedAt == nil, status == 0,
-              nextFrame == nil || (!awaitingReply && !inputOpen && output.isEmpty) else { throw Failure.failed }
+              (nextFrame == nil && duplex == nil) || (!inputOpen && output.isEmpty && (duplex != nil || !awaitingReply)) else { throw Failure.failed }
         return output
     }
 }

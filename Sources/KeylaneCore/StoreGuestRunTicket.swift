@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import os
 
 
@@ -64,6 +65,101 @@ public final class StoreGuestRunTicket: Sendable {
         try macOSLease.withLock { current in
             guard current, !Task.isCancelled else { throw MacOSExtensionRunAdmission.Failure.retired }
             try body()
+        }
+    }
+
+    enum TimerWriteResult: Equatable { case sent, retry, retired, failed }
+
+    // Timer frames are bounded by PIPE_BUF and submitted with exactly one
+    // nonblocking write, using ticket-then-process lock order. No liveness
+    // or permission callback runs under either lock.
+    static func classifyTimerWrite(count: Int, expected: Int, error: Int32) -> TimerWriteResult {
+        if count == expected { return .sent }
+        if count < 0 && (error == EAGAIN || error == EINTR) { return .retry }
+        return .failed
+    }
+    func writeTimerFrame(fd: Int32, bytes: Data, process: MacOSOwnedHelperProcess,
+                         deadline: ContinuousClock.Instant) -> TimerWriteResult {
+        guard claim.withLock({ $0 }), capabilities.contains(MacOSNoViewCapabilities.timers),
+              let macOSLease, !bytes.isEmpty, bytes.last == 10 else { return .retired }
+        let flags = fcntl(fd, F_GETFL), bound = fpathconf(fd, _PC_PIPE_BUF)
+        guard flags >= 0, flags & O_NONBLOCK != 0, bound > 0, bytes.count <= bound else { return .failed }
+        return macOSLease.withLock { current in
+            guard current else { return .retired }
+            return process.writeTimerIfActive(fd: fd, bytes: bytes, deadline: deadline)
+        }
+    }
+
+    // Duplex control replies use one PIPE_BUF-bounded write while the authorized lease is held.
+    func writeDuplexFrame(fd: Int32, bytes: Data, capability: String, process: MacOSOwnedHelperProcess,
+                          deadline: ContinuousClock.Instant) -> TimerWriteResult {
+        guard claim.withLock({ $0 }), capabilities.contains(capability), let macOSLease,
+              !bytes.isEmpty, bytes.last == 10 else { return .retired }
+        let flags = fcntl(fd, F_GETFL), bound = fpathconf(fd, _PC_PIPE_BUF)
+        guard flags >= 0, flags & O_NONBLOCK != 0, bound > 0, bytes.count <= bound else { return .failed }
+        return macOSLease.withLock { current in
+            guard current else { return .retired }
+            return process.writeTimerIfActive(fd: fd, bytes: bytes, deadline: deadline)
+        }
+    }
+
+    // Access to this state is exclusively under macOSLease, which also owns
+    // run retirement. No broker callback or broker lock is used under it.
+    private final class PublicationState: @unchecked Sendable {
+        let identity = UUID()
+        var next: UInt64 = 0
+        var active: [Int: UInt64] = [:]
+    }
+    private let publication = PublicationState()
+    struct BufferedHTTPProof: Sendable {
+        fileprivate let ticket: UUID
+        fileprivate let request: Int
+        fileprivate let generation: UInt64
+        fileprivate let required: Set<String>
+    }
+
+    // Internal seam only. The caller must derive the method and header flag
+    // from the broker-validated command, never from guest claims about grants.
+    func beginBufferedHTTP(request: Int, http: MacOSReviewedHTTP.Request) -> BufferedHTTPProof? {
+        guard MacOSReviewedHTTP.readMethods.contains(http.method) || MacOSReviewedHTTP.writeMethods.contains(http.method) else { return nil }
+        guard request > 0, claim.withLock({ $0 }), let lease = macOSLease else { return nil }
+        var required: Set<String> = [http.writes ? MacOSReviewedHTTP.writeCapability : MacOSReviewedHTTP.capability]
+        if http.authenticated { required.insert(MacOSReviewedHTTP.authenticationCapability) }
+        guard required.isSubset(of: capabilities) else { return nil }
+        let proofRequirements = required
+        return lease.withLock { current in
+            guard current, publication.active.count < 8, publication.active[request] == nil,
+                  publication.next < UInt64.max else { return nil }
+            publication.next += 1
+            publication.active[request] = publication.next
+            return BufferedHTTPProof(ticket: publication.identity, request: request, generation: publication.next, required: proofRequirements)
+        }
+    }
+
+    func matchesBufferedHTTP(_ proof: BufferedHTTPProof, request: Int) -> Bool {
+        proof.ticket == publication.identity && proof.request == request
+    }
+
+    func cancelBufferedHTTP(_ proof: BufferedHTTPProof) {
+        guard proof.ticket == publication.identity, let lease = macOSLease else { return }
+        lease.withLock { _ in
+            if publication.active[proof.request] == proof.generation { publication.active.removeValue(forKey: proof.request) }
+        }
+    }
+
+    // Final E must be a canonical prevalidated frame; only one bounded write
+    // is performed, under the same lock that owns cancellation and retirement.
+    func writeBufferedHTTPFinal(_ proof: BufferedHTTPProof, fd: Int32, bytes: Data,
+                                process: MacOSOwnedHelperProcess, deadline: ContinuousClock.Instant) -> TimerWriteResult {
+        guard proof.ticket == publication.identity, claim.withLock({ $0 }), proof.required.isSubset(of: capabilities),
+              let lease = macOSLease, !bytes.isEmpty, bytes.last == 10 else { return .retired }
+        let flags = fcntl(fd, F_GETFL), bound = fpathconf(fd, _PC_PIPE_BUF)
+        guard flags >= 0, flags & O_NONBLOCK != 0, bound > 0, bytes.count <= bound else { return .failed }
+        return lease.withLock { current in
+            guard current, publication.active[proof.request] == proof.generation else { return .retired }
+            let result = process.writeTimerIfActive(fd: fd, bytes: bytes, deadline: deadline)
+            if result == .sent { publication.active.removeValue(forKey: proof.request) }
+            return result
         }
     }
 

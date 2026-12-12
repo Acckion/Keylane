@@ -136,7 +136,7 @@ public struct RaycastStoreDependencyPlan: Sendable {
         var result: [Node] = []
         for path in paths.sorted() where !path.isEmpty {
             let entry = lock.packages[path]!, name = Self.packageName(path)!
-            guard let version = entry.version, Self.exactVersion(version) else { throw Failure.invalidVersion(path) }
+            guard let version = entry.version, Self.exactVersion(version) || Self.prereleaseVersion(version) else { throw Failure.invalidVersion(path) }
             if let integrity = entry.integrity {
                 guard integrity.hasPrefix("sha512-"),
                       let digest = Data(base64Encoded: String(integrity.dropFirst(7))), digest.count == 64,
@@ -155,6 +155,18 @@ public struct RaycastStoreDependencyPlan: Sendable {
             result.append(Node(path: path, name: name, version: version, dev: entry.dev ?? false,
                 optional: entry.optional ?? false, devOptional: entry.devOptional ?? false, os: entry.os, cpu: entry.cpu, hasNativeBuild: entry.gypfile == true,
                 edges: dependencies, blockers: blockers, registryTarball: url, integrity: entry.integrity))
+        }
+        let indexed = Dictionary(uniqueKeysWithValues: result.map { ($0.path, $0) })
+        var pending = rootEdges.filter { $0.kind != .development }.compactMap(\.targetPath)
+        var reachable = Set<String>()
+        while let path = pending.popLast() {
+            guard reachable.insert(path).inserted, let node = indexed[path] else { continue }
+            pending.append(contentsOf: node.edges.compactMap(\.targetPath))
+        }
+        for node in result where !Self.exactVersion(node.version) {
+            guard (node.dev || node.optional || node.devOptional), !reachable.contains(node.path) else {
+                throw Failure.invalidVersion(node.path)
+            }
         }
         nodes = result
     }
@@ -180,6 +192,11 @@ public struct RaycastStoreDependencyPlan: Sendable {
     private static func exactVersion(_ value: String) -> Bool {
         // Pre-release/build metadata unsupported in this first slice, not coerced.
         value.utf8.count <= 64 && value.range(of: #"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"#, options: .regularExpression) != nil
+    }
+    private static func prereleaseVersion(_ value: String) -> Bool {
+        guard value.utf8.count <= 64 else { return false }
+        let pattern = #"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-((0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)\z"#
+        return value.range(of: pattern, options: .regularExpression) != nil
     }
     private static func resolve(_ name: String, from path: String, peer: Bool, paths: Set<String>) -> String? {
         var scope = path
