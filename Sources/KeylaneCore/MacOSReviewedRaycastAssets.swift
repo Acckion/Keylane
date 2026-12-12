@@ -387,6 +387,12 @@ package enum MacOSReviewedRaycastAssets {
         if (retry !== "ENOTEMPTY") result = retry;
       }
       if (op === "mkdtemp" && typeof result === "string" && result.startsWith(path)) return result;
+      // Report only the validated virtual endpoint, never the original input or a host path.
+      if (tinycastFS && result === "ENOENT" && (op === "rm" || op === "rmdir")) {
+        const error = assetError(result);
+        error.message = "ENOENT: no such file or directory, unlink '" + path + "'";
+        throw error;
+      }
       if (result != null || op === "mkdtemp") {
         const known = ["EACCES", "ENOENT", "EISDIR", "ENOTDIR", "EEXIST", "ENOTEMPTY", "ENOSPC"];
         throw assetError(known.includes(result) ? result : "EACCES");

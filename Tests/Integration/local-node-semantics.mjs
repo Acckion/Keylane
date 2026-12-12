@@ -53,6 +53,21 @@ export async function check() {
   let rejected = false;
   try { stringify({v: "\ud800"}); } catch (error) { rejected = error instanceof URIError; }
   if (!rejected) throw new Error("invalid surrogate");
+  if (query.parse !== parse || parse.length !== 1) throw new Error("parse alias or arity");
+  // Encoded and literal names must accumulate only their own input values.
+  const isolated = parse("??%5F_proto__=a&__proto__=b&constructor=c&%63onstructor=d&toString=e&toString=f");
+  if (Object.getPrototypeOf(isolated) !== null || Object.keys(isolated).length !== 3)
+    throw new Error("query field isolation");
+  for (const [key, values] of [["__proto__", ["a", "b"]], ["constructor", ["c", "d"]], ["toString", ["e", "f"]]]) {
+    if (!Object.hasOwn(isolated, key) || JSON.stringify(isolated[key]) !== JSON.stringify(values))
+      throw new Error("query inherited key " + key);
+  }
+  const nested = parse("???q=x=y&%3Fq=+%2B&&=a&=b&bare", ";", ":", {
+    maxKeys: 1, get decodeURIComponent() { throw new Error("unexpected decoder lookup"); }
+  });
+  if (JSON.stringify(nested["?q"]) !== '["x=y"," +"]' ||
+      JSON.stringify(nested[""]) !== '["a","b"]' || nested.bare !== "")
+    throw new Error("query prefix, empty fields or options");
   const fields = parse("?k=a+b&k=%2B&__proto__=own");
   if (Object.getPrototypeOf(fields) !== null || fields.__proto__ !== "own" ||
       JSON.stringify(fields.k) !== '["a b","+"]') throw new Error("parse");

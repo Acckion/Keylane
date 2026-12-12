@@ -48,8 +48,13 @@ function randomData(size) {
 }
 export function randomBytes(size, callback) {
   if (tinycastCrypto) {
-    // Accept decimal byte counts without truncating fractions or wrapping large requests.
-    if (typeof size === 'string' && size.length <= 16 && /^[0-9]+$/.test(size)) size = Number(size);
+    // Coerce primitive sizes without wrapping oversized requests into a smaller allocation.
+    if (typeof size === 'string' && size.length > 64) throw new RangeError('Invalid size');
+    if (size === null || ['string', 'number', 'boolean', 'undefined'].includes(typeof size)) {
+      const count = Number(size);
+      if (count > maxRandomBytes) throw new RangeError('Invalid size');
+      size = count > 0 ? Math.trunc(count) : 0;
+    }
     if (!callback) callback = undefined;
   }
   size = integer(size, 'size'); if (size < 0 || size > maxRandomBytes) throw new RangeError('Invalid size');
@@ -66,11 +71,20 @@ export function randomFillSync(target, offset = 0, size) {
   const bytes = comparisonView(target);
   let length;
   try { length = typedLength.call(target); }
-  catch (_) { length = bytes.length; } // DataView uses byte offsets.
+  catch (_) {
+    if (tinycastCrypto) throw new TypeError('Expected a typed array');
+    length = bytes.length; // DataView uses byte offsets.
+  }
   const unit = length === 0 ? 1 : bytes.length / length;
   offset = integer(offset, 'offset'); if (offset < 0 || offset > length) throw new RangeError('Invalid offset');
   size = size === undefined ? length - offset : integer(size, 'size');
   if (size < 0 || size > length - offset || size * unit > maxRandomBytes) throw new RangeError('Invalid size');
+  if (tinycastCrypto) {
+    // Validate ranges above, then fill the entire typed window with one byte per element.
+    if (bytes.length > maxRandomBytes) throw new RangeError('Invalid size');
+    Uint8Array.prototype.set.call(target, randomData(length));
+    return target;
+  }
   const data = randomData(size * unit);
   bytes.set(data, offset * unit);
   return target;
