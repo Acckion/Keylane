@@ -695,3 +695,62 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         }
     }
 }
+
+#if KEYLANE_LOCAL_STORE_TEST
+extension MacOSRestrictedNoViewDriver {
+    /// Local trial only. The caller validates the session before launch and before displaying text.
+    func runPrebuilt(source: String) async throws -> String? {
+        try Task.checkCancellation()
+        let request = try Self.prebuiltRequest(source: source)
+        let process = MacOSOwnedHelperProcess()
+        let output: Data = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(with: Result {
+                        try process.run(helper: verifiedHelper(), input: request, timeout: .seconds(5),
+                                        outputLimit: 192 * 1024, ownership: ownership?.descriptor)
+                    })
+                }
+            }
+        } onCancel: { process.cancel() }
+        try Task.checkCancellation()
+        return try Self.decodePrebuiltReply(output)
+    }
+
+    static func prebuiltRequest(source: String) throws -> Data {
+        guard !source.isEmpty, source.utf8.count <= 4 * 1024 * 1024 else { throw Failure.invalidArtifact }
+        let request = try JSONEncoder().encode(MacOSNoViewCapabilities.Request(
+            cacheSnapshot: nil, localStorageSnapshot: nil, source: source, environment: [:],
+            arguments: [:], preferences: [:], preferenceFields: [], packagedAssets: nil,
+            supportFiles: nil, toast: true, clipboard: false, closeWindow: false,
+            clearSearch: false, popToRoot: false, openPreferences: false, diagnostics: false))
+        guard request.count <= 8 * 1024 * 1024 else { throw Failure.rejected }
+        return request
+    }
+
+    static func decodePrebuiltReply(_ output: Data) throws -> String? {
+        guard output.count <= 192 * 1024,
+              let object = try JSONSerialization.jsonObject(with: output) as? [String: Any],
+              Set(object.keys) == ["effects"], let effects = object["effects"] as? [[String: String]],
+              effects.count <= 8 else { throw Failure.rejected }
+        var state = RaycastStoreToastState()
+        let owner = UUID() // Correlates updates within this reply only.
+        var result: String?
+        for effect in effects {
+            guard Set(effect.keys) == ["kind", "value"], effect["kind"] == "toast",
+                  let event = effect["value"], event.utf8.count <= 4096,
+                  let fields = try JSONSerialization.jsonObject(with: Data(event.utf8)) as? [String: Any]
+            else { throw Failure.rejected }
+            if fields["operation"] as? String == "hide" {
+                try state.withdraw(event, from: owner)
+                result = nil
+            } else {
+                let toast = try state.apply(event, from: owner)
+                result = [toast.title, toast.message].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
+            }
+        }
+        return result
+    }
+}
+#endif

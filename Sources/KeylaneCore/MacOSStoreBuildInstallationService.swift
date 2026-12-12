@@ -8,6 +8,9 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
     private let ownership: MacOSStoreOwnership
     private let admission = MacOSExtensionRunAdmission()
     private let runtimeSlot = MacOSStoreRuntimeSlot()
+    #if KEYLANE_LOCAL_STORE_TEST
+    private let trialOwner = UUID()
+    #endif
     private let driver: MacOSRestrictedNoViewDriver?
     private let seal: RaycastStoreArtifactSeal
     package let rendererInstallPolicy: MacOSRendererInstallPolicy
@@ -238,3 +241,26 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
         return backend
     }
 }
+
+#if KEYLANE_LOCAL_STORE_TEST
+extension MacOSStoreBuildInstallationService {
+    func preparePrebuilt(_ source: URL) async throws -> RaycastPrebuiltSession {
+        guard let driver else { throw RaycastStoreInstaller.Failure.unavailable }
+        return try await RaycastPrebuiltSession.build(source, owner: trialOwner, using: coordinator) { [profile] in
+            try profile.verify()
+            _ = try driver.verifiedHelper()
+        }
+    }
+
+    func runPrebuilt(_ session: RaycastPrebuiltSession, command: String) async throws -> String? {
+        guard let driver else { throw RaycastStoreInstaller.Failure.unavailable }
+        return try await runtimeSlot.run(installation: session.id, generation: 1) { [profile, trialOwner] in
+            try profile.verify()
+            let source = try session.program(for: command, owner: trialOwner)
+            let result = try await driver.runPrebuilt(source: source)
+            try session.checkCurrent()
+            return result
+        }
+    }
+}
+#endif

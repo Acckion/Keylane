@@ -325,3 +325,25 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         return .init(installation: receipt, commandID: commandID, artifact: artifact, registry: registry)
     }
 }
+
+#if KEYLANE_LOCAL_STORE_TEST
+extension RaycastStoreInstallCoordinator {
+    package func preparePrebuilt(_ source: URL) async throws -> RaycastPrebuiltSession {
+        guard !runtimeRetired, let service = service as? MacOSStoreBuildInstallationService else {
+            throw RaycastStoreInstaller.Failure.unavailable
+        }
+        let session = try await service.preparePrebuilt(source)
+        guard !runtimeRetired else { session.revoke(); throw MacOSExtensionRunAdmission.Failure.retired }
+        return session
+    }
+
+    package func runPrebuilt(_ session: RaycastPrebuiltSession, command: String) async throws -> String? {
+        guard !runtimeRetired, let service = service as? MacOSStoreBuildInstallationService else {
+            throw RaycastStoreInstaller.Failure.unavailable
+        }
+        let message = try await service.runPrebuilt(session, command: command)
+        guard !runtimeRetired else { throw MacOSExtensionRunAdmission.Failure.retired }
+        return message
+    }
+}
+#endif

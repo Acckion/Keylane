@@ -44,15 +44,32 @@ struct PrebuiltExtensionPreferences: View {
             if enabled { controller.start(.reload) } else { controller.choices = [] }
         }
 
+        if store.developerMode, let name = store.trial.name {
+            let trialID = store.trial.id
+            SettingsGroup("本次试用 · " + name) {
+                SettingsRow(store.trial.status) {
+                    Button(store.trial.active ? "停用" : "取消") { store.stopTrial() }
+                }
+                if let session = store.trial.session, !store.trial.active {
+                    ForEach(session.commands, id: \.name) { command in
+                        SettingsRow(PrebuiltTrial.label(command.title), detail: command.name) { EmptyView() }
+                    }
+                    SettingsRow("确认试用", detail: "仅限本次启动。只试用无参数、无需必填设置的无界面命令，只允许返回文字提示。请仅启用可信来源。") {
+                        Button("启用以上命令") { store.confirmTrial(trialID) }.disabled(store.trial.busy)
+                    }
+                }
+            }
+        }
         if store.developerMode && !controller.packages.isEmpty {
-            SettingsListCard(title: "已导入（\(controller.packages.count)）", detail: "仅保存在本地，尚未注册为可运行命令。") {
+            SettingsListCard(title: "已导入（\(controller.packages.count)）", detail: "导入不会自动启用。一次只能试用一个包，退出后失效。") {
                 SettingsIconButton("刷新", symbol: "arrow.clockwise") { controller.start(.reload) }
                 SettingsIconButton("在访达中显示", symbol: "folder") { NSWorkspace.shared.open(controller.inbox) }
             } content: {
                 SettingsCompactList(items: controller.packages, id: \.name) { item in
                     SettingsCompactItemRow(title: item.title, symbol: "shippingbox",
                                            detail: "\(item.name) · \(item.commands.count) 个命令") {
-                        SettingsDescription("未启用")
+                        Button("检查可试用命令") { store.prepareTrial(item) }
+                            .disabled(!store.backendReady || store.trial.name != nil)
                     }
                 }
             }.disabled(controller.busy)

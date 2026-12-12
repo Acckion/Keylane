@@ -42,6 +42,8 @@ final class ExtensionStoreController: ObservableObject {
     @Published var configurationError: String?
     @Published var canReplaceIncompatibleProfile = false
     #if KEYLANE_LOCAL_STORE_TEST
+    @Published private(set) var trial = PrebuiltTrial()
+    private var trialTask: Task<Void, Never>?
     @MainActor lazy var prebuiltInbox = PrebuiltExtensionInbox(
         inbox: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Keylane/PrebuiltInbox", isDirectory: true),
@@ -59,6 +61,9 @@ final class ExtensionStoreController: ObservableObject {
             await mutate(receipt.source, operation: .toggle(enabled))
             guard developerExamples?.enabled == enabled else { return }
         }
+        #if KEYLANE_LOCAL_STORE_TEST
+        if !enabled { stopTrial() }
+        #endif
         developerMode = enabled
         UserDefaults.standard.set(enabled, forKey: Self.developerModeKey)
     }
@@ -179,6 +184,9 @@ final class ExtensionStoreController: ObservableObject {
     var launcherModules: [UUID: (generation: UInt64, installed: Bool)] = [:]
 
     @MainActor func attach(_ backend: RaycastStoreInstallCoordinator) {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if self.backend !== backend { stopTrial() }
+        #endif
         self.backend = backend
         installer = RaycastStoreInstaller(backend: backend)
         configurationError = nil
@@ -1643,3 +1651,112 @@ extension View {
         }
     }
 }
+
+#if KEYLANE_LOCAL_STORE_TEST
+struct PrebuiltTrial {
+    let id = UUID()
+    var name: String?
+    var session: RaycastPrebuiltSession?
+    var busy = false
+    var active = false
+    var status = ""
+    var module: ModuleID { ModuleID(rawValue: "prebuilt:" + id.uuidString) }
+    func commandID(_ name: String) -> String { module.rawValue + ":" + name }
+
+    static func label(_ text: String) -> String {
+        String(text.unicodeScalars.prefix(160).filter { !CharacterSet.controlCharacters.contains($0) })
+    }
+}
+
+extension ExtensionStoreController {
+    @MainActor func stopTrial() {
+        trial.session?.revoke()
+        trialTask?.cancel()
+        trialTask = nil
+        let previous = trial
+        trial = PrebuiltTrial()
+        guard previous.active, let model, let registry = model.launcherModules else { return }
+        let ids = Set(previous.session?.commands.map { previous.commandID($0.name) } ?? [])
+        model.forgetUninstalledCommands(ids)
+        do { try registry.uninstall(previous.module) }
+        catch {
+            // Reentrant catalog updates reject mutation. The revoked ID is already unavailable.
+            Task { @MainActor in try? registry.uninstall(previous.module) }
+        }
+    }
+
+    @MainActor func prepareTrial(_ item: RaycastPrebuiltImport.Item) {
+        guard trial.name == nil, developerMode, let backend, prebuiltInbox.packages.contains(item) else { return }
+        let source = prebuiltInbox.inbox.appendingPathComponent(item.name, isDirectory: true)
+        trial = PrebuiltTrial(name: item.name, busy: true, status: "正在检查可试用命令…")
+        let id = trial.id
+        trialTask = Task {
+            defer { if trial.id == id { trial.busy = false } }
+            do {
+                let session = try await backend.preparePrebuilt(source)
+                guard trial.id == id, self.backend === backend, developerMode else { session.revoke(); return }
+                guard !session.commands.isEmpty else { session.revoke(); trial.status = "没有符合条件的命令。"; return }
+                trial.session = session
+                trial.status = "可试用的无界面命令（\(session.commands.count)）"
+            } catch {
+                if trial.id == id { trial.status = "检查失败或没有符合条件的无界面命令。" }
+            }
+        }
+    }
+
+    @MainActor func confirmTrial(_ id: UUID) {
+        guard trial.id == id, developerMode, let backend, let registry = model?.launcherModules,
+              let session = trial.session, !trial.active, !trial.busy else { return }
+        trial.busy = true
+        trial.status = "正在复核扩展内容…"
+        trialTask = Task {
+            defer { if trial.id == id { trial.busy = false } }
+            do {
+                try await Task.detached(priority: .userInitiated) { try session.checkCurrent() }.value
+                guard trial.id == id, self.backend === backend, developerMode else { return }
+                let current = { [weak self] in self?.trial.id == id && self?.developerMode == true }
+                let commands = session.commands.map { command in
+                    LauncherModule.Command(declaration: .init(id: .init(rawValue: trial.commandID(command.name)),
+                        title: "本地试用 · " + PrebuiltTrial.label(command.title),
+                        detail: (trial.name ?? "") + " · " + command.name, symbol: "shippingbox",
+                        keywords: [command.name, command.title], destination: .action, settingsPage: ExtensionDeveloperModule.id),
+                        available: current, execute: { [weak self] _ in
+                            Task { @MainActor in self?.runTrial(id, command.name) }
+                        })
+                }
+                try registry.install(LauncherModule(id: trial.module, origin: .installedExtension,
+                    title: "本地试用 · " + (trial.name ?? ""), commands: commands,
+                    registration: .init(isPresent: current, updates: Empty<Void, Never>().eraseToAnyPublisher())))
+                trial.active = true
+                trial.status = "已加入搜索（\(commands.count) 个命令）"
+            } catch {
+                guard trial.id == id else { return }
+                session.revoke()
+                trial.session = nil
+                trial.status = "复核或注册失败，请取消后重新检查。"
+            }
+        }
+    }
+
+    @MainActor private func runTrial(_ id: UUID, _ name: String) {
+        guard developerMode, trial.id == id, trial.active, !trial.busy, let backend,
+              let session = trial.session, session.commands.contains(where: { $0.name == name }),
+              model?.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: trial.commandID(name))) == true else { return }
+        trial.busy = true
+        trialTask = Task {
+            defer { if trial.id == id { trial.busy = false } }
+            guard trial.id == id, !Task.isCancelled else { return }
+            do {
+                let message = try await backend.runPrebuilt(session, command: name)
+                guard trial.id == id else { return }
+                let feedback = message.map { "本地扩展消息 · " + PrebuiltTrial.label($0) } ?? "本地试用命令已完成。"
+                (NSApp.delegate as? Delegate)?.showLauncherFeedback(feedback, style: .neutral)
+            } catch {
+                guard trial.id == id else { return }
+                if session.isRevoked { stopTrial() }
+                (NSApp.delegate as? Delegate)?.showLauncherFeedback("本地试用运行失败，请重新检查扩展。", style: .failure)
+            }
+        }
+    }
+}
+#endif
