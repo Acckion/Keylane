@@ -16,7 +16,7 @@ extension Delegate {
         return { [weak self] interaction, current in
             guard let self, scope(), current(), !Task.isCancelled else { return nil }
             switch interaction {
-            case .creation: return nil
+            case .creation, .oauthAuthorize: return nil
             case .query(let query, let token):
                 if query == .clipboardText {
                     guard token == nil, textTransform.begin(.clipboard) else { return nil }

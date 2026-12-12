@@ -157,6 +157,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
         case browserTabs
         case browserText(MacOSReviewedBrowserSession.Read)
         case creation(Creation)
+        case oauthAuthorize(MacOSOAuthRequest)
 
         package static let noViewCapabilities: Set<String> = ["clipboard.write", "clipboard.paste", "clipboard.clear",
             "clipboard.read", MacOSClipboardTextTransform.capability, "desktop.web.open", "files.selection.open", "desktop.applications.read",
@@ -167,6 +168,9 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
         init?(method: String?, payload: String?) {
             guard let payload else { return nil }
             switch method {
+            case "oauthAuthorize":
+                guard let request = try? MacOSOAuthRequest(payload) else { return nil }
+                self = .oauthAuthorize(request)
             case "clipboardHistory":
                 guard payload.utf8.count == 1, let offset = Int(payload), (1...5).contains(offset) else { return nil }
                 self = .clipboardHistory(offset)
@@ -216,6 +220,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
             case .setWindowBounds: MacOSReviewedWindowChange.capability
             case .browserTabs: MacOSReviewedBrowserSession.tabsCapability
             case .browserText: MacOSReviewedBrowserSession.contentCapability
+            case .oauthAuthorize: "oauth.authorize"
             case .creation(let draft): draft.capability
             }
         }

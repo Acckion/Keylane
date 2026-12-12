@@ -385,7 +385,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             }
             guard let id = frame.id, id == sequence + 1, id <= 8,
                   let action = MacOSReviewedDesktopAction.Interaction(method: frame.method, payload: frame.payload),
-                  grants.contains(action.capability) else { throw Failure.rejected }
+                  action.capability != "oauth.authorize", grants.contains(action.capability) else { throw Failure.rejected }
             let transformSource = MacOSClipboardTextTransform.source(of: action)
             if transformsText {
                 if let transformSource {

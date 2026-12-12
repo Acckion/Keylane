@@ -199,6 +199,24 @@ package enum MacOSReviewedRaycastViewAdapter {
 
     private static let api = #"""
     import runtime from "@keylane/reviewed-view";
+    if (runtime.oauthAuthorize) {
+      PKCEClient.prototype.authorize = async function(request) {
+        const url = typeof request?.toURL === "function" ? request.toURL() : request?.url;
+        if (typeof url !== "string") throw new TypeError("Missing OAuth request URL");
+        const state = new URL(url).searchParams.getAll("state");
+        if (state.length !== 1 || !state[0]) throw new Error("Invalid OAuth request state");
+        if (request.state !== undefined && request.state !== state[0]) throw new Error("OAuth request state mismatch");
+        const callback = await runtime.oauthAuthorize(url);
+        if (typeof callback !== "string") throw new Error("Invalid OAuth response");
+        const params = new URL(callback).searchParams;
+        const returned = params.getAll("state");
+        if (returned.length !== 1 || returned[0] !== state[0]) throw new Error("OAuth response state mismatch");
+        if (params.has("error")) throw new Error("OAuth authorization denied");
+        const codes = params.getAll("code");
+        if (codes.length !== 1 || !codes[0]) throw new Error("Invalid OAuth authorization code");
+        return { authorizationCode: codes[0] };
+      };
+    }
     export { Cache, __keylaneReadCacheIndex } from "@keylane/reviewed-view/cache.js";
     export const { AI, captureException, __keylaneReadSelectedFile, __keylaneHasQueriedDatabase, __keylaneIsSelectedDirectory, getSelectedFinderItems, getSelectedText, getFrontmostApplication, getApplications, getDefaultApplication, WindowManagement, BrowserExtension, Clipboard, copyTextToClipboard, pasteText, clearClipboard, open, showInFinder, trash, Action, ActionPanel, Detail, List, Grid, Form, MenuBarExtra, environment, launchCommand, updateCommandMetadata, getPreferenceValues, openExtensionPreferences, openCommandPreferences, ListItem, ListSection, SubmitFormAction, ActionPanelItem, ActionPanelSection,
       ActionPanelSubmenu, PushAction, confirmAlert, Toast, ToastStyle, showToast, render,
@@ -1009,6 +1027,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       ActionPanelSubmenu: ActionPanel.Submenu, PushAction: Action.Push, confirmAlert, Toast, ToastStyle: Toast.Style, showToast, render,
       PopToRootType, showHUD, closeMainWindow, clearSearchBar, popToRoot,
       Navigation, useNavigation, useActionPanel, useId: React.useId, requestData, closeDataStream, virtualSQLiteEnabled,
+      oauthAuthorize: host.mode === "view" ? url => desktopRead("oauthAuthorize", "oauth.authorize", url, true) : undefined,
       useAIPage: () => React.useContext(Page), isAIAvailable: () => grants.has("ai.ask"),
       isAIAction: page => page !== undefined && page === userActionPage && page === stack.at(-1)?.id,
       start, onEvent };

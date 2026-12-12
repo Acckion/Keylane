@@ -1,6 +1,6 @@
 # Raycast 扩展兼容
 
-目标是在 macOS 版 Keylane 支持 Raycast 公开扩展的 `no-view`、`view` 和 `menu-bar` 命令。EXT-06 已纳入 Tinycast 兼容范围。已隔离验证离线 PKCE 请求与令牌存取，完整登录、OAuth Utilities 和依赖登录的命令仍待验证。同一扩展的其他命令仍按各自依赖验证。平台和服务依赖按命令记录，报告需区分 Keylane API 缺口、第三方服务或账户前提以及 OAuth 登录依赖。文档基线为 2026-11-12 核对的官方目录。 [Raycast API 文档索引](https://developers.raycast.com/llms.txt) · [Manifest](https://developers.raycast.com/information/manifest)
+目标是在 macOS 版 Keylane 支持 Raycast 公开扩展的 `no-view`、`view` 和 `menu-bar` 命令。EXT-06 已纳入 Tinycast 兼容范围。已隔离验证离线 PKCE 请求与令牌存取。View 的 authorize 需要独立的 oauth.authorize 授权、当次前台动作和用户确认。构建助手与 JavaScriptCore 验证了合成授权码回传，原生策略和会话取消另有单测。未向现有命令自动授予权限，完整登录、OAuth Utilities 和依赖登录的命令仍待验证。同一扩展的其他命令仍按各自依赖验证。平台和服务依赖按命令记录，报告需区分 Keylane API 缺口、第三方服务或账户前提以及 OAuth 登录依赖。文档基线为 2026-11-12 核对的官方目录。 [Raycast API 文档索引](https://developers.raycast.com/llms.txt) · [Manifest](https://developers.raycast.com/information/manifest)
 
 [API 逐项清单与缺口](RAYCAST-API-COVERAGE.md)
 
