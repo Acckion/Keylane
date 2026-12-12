@@ -157,6 +157,30 @@ final class RaycastStoreInstallCoordinatorTests: XCTestCase {
         XCTAssertEqual(lhs.contentDigest, rhs.contentDigest, file: file, line: line)
     }
 
+    func testRuntimeRetirementBlocksBothLaunchPathsWithoutChangingReceipts() async throws {
+        let (root, source, project, service) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = root.appendingPathComponent("registry")
+        let backend = try RaycastStoreInstallCoordinator(root: storage, service: service) { _, _ in project }
+        let record = try await backend.install(backend.prepare(source))
+        let command = try XCTUnwrap(record.manifest.commands.first).id
+        await service.configure()
+        await backend.retireRuntimeAndWait()
+        let state = try await backend.launchReadiness(installationID: record.id, commandID: command)
+        XCTAssertEqual(state, .runtimeUnavailable)
+        do { try await backend.launch(installationID: record.id, commandID: command); XCTFail("stale launch") }
+        catch MacOSExtensionRunAdmission.Failure.retired {}
+        do { try await backend.launch(record, commandID: command); XCTFail("stale declaration") }
+        catch MacOSExtensionRunAdmission.Failure.retired {}
+        let reopened = try RaycastStoreInstallCoordinator(root: storage, service: service) { _, _ in project }
+        let receipts = try await reopened.installations()
+        let restored = try XCTUnwrap(receipts.first)
+        XCTAssertEqual(restored.id, record.id)
+        XCTAssertEqual(restored.generation, record.generation)
+        XCTAssertEqual(restored.enabled, record.enabled)
+        try await reopened.launch(restored, commandID: command)
+    }
+
     func testAnchoredUninstallRemovesOnlyTargetSidecarsAfterDisable() async throws {
         let (root, source, project, service) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

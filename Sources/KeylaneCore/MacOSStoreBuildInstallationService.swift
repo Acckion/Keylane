@@ -114,6 +114,10 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
         try profile.verify()
     }
 
+    func retireRuntimeAndWait() async {
+        await runtimeSlot.retireAndWait()
+    }
+
     func revokeTool(installationID: UUID, authorization: UUID) async {
         await runtimeSlot.revokeTool(installation: installationID, authorization: authorization)
     }
@@ -145,6 +149,7 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
         let text = try await runtimeSlot.run(installation: installation.id, generation: installation.generation, authorization: authorization) { [seal] in
             let (current, reviewed, artifact) = try await registry.toolSnapshot(installationID: installation.id,
                 generation: installation.generation, name: tool.name, authorization: authorization)
+            try Task.checkCancellation()
             guard let currentTool = current.tools.first(where: { $0.name == tool.name }),
                   currentTool.definition.name == call.name else { throw AIToolContractError.unavailable }
             try currentTool.definition.validate(call.arguments)
@@ -166,6 +171,7 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
             let arguments = try ai?.packet(call.arguments) ?? call.arguments
             let phase: MacOSRestrictedNoViewDriver.ToolPhase? = confirmation ? .confirmation :
                 (reviewed.hasConfirmation ? .approvedExecution : nil)
+            try Task.checkCancellation()
             let text = try await driver.runToolPhase(bytes: bytes, entry: entry, arguments: arguments, phase: phase)
             try ai?.validateResult(text)
             try Task.checkCancellation()
