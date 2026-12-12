@@ -37,6 +37,8 @@ export default function batch01({ arguments: { grants } }) {
     extensionName: api.environment.extensionName,
     entryPointName: api.environment.entryPointName,
     commandName: api.environment.commandName,
+    entryPointType: api.environment.entryPointType,
+    launchType: api.environment.launchType,
     entryPointMode: api.environment.entryPointMode,
     commandMode: api.environment.commandMode,
     appearance: api.environment.appearance,
@@ -46,9 +48,13 @@ export default function batch01({ arguments: { grants } }) {
     raycastVersion: api.environment.raycastVersion,
   }, {
     ownerOrAuthorName: "fixture", extensionName: "batch-01", entryPointName: "main", commandName: "main",
+    entryPointType: "command", launchType: "userInitiated",
     entryPointMode: "no-view", commandMode: "no-view", appearance: "light", theme: "light", textSize: "large",
     isDevelopment: false, raycastVersion: "9.8.7",
   }, "Environment from signed host");
+  verify(api.environment.launchContext === undefined, "No implicit launch context");
+  verify(api.environment.assetsPath === undefined && api.environment.supportPath === undefined,
+    "No virtual paths without file bridges");
   for (const capability of [api.Clipboard.copy, api.copyTextToClipboard, api.Toast, api.showToast, api.showHUD,
     api.closeMainWindow, api.clearSearchBar, api.popToRoot]) {
     verify(api.environment.canAccess(capability) === (grants === "on"), "Current invocation grants");
