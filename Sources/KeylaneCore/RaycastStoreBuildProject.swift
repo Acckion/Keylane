@@ -140,8 +140,13 @@ public struct RaycastStoreBuildProject: Sendable {
                 try append(MacOSNodePath.file.path, body: MacOSNodePath.file.body)
                 try append(MacOSNodeUtil.file.path, body: MacOSNodeUtil.file.body)
                 try append(MacOSNodeUtil.typesFile.path, body: MacOSNodeUtil.typesFile.body)
-                try append(MacOSNodeAssert.file.path, body: MacOSNodeAssert.file.body)
-                try append(MacOSNodeAssert.strictFile.path, body: MacOSNodeAssert.strictFile.body)
+                #if KEYLANE_LOCAL_STORE_TEST
+                let semantics = MacOSNodeSemantics.select(local: !selection.localEntries.isEmpty,
+                                                         environment: ProcessInfo.processInfo.environment)
+                #else
+                let semantics = MacOSNodeSemantics.node
+                #endif
+                for file in semantics.assertionFiles { try append(file.path, body: file.body) }
                 try append(MacOSNodeStringDecoder.file.path, body: MacOSNodeStringDecoder.file.body)
                 try append(MacOSNodeDiagnostics.file.path, body: MacOSNodeDiagnostics.file.body)
                 try append(MacOSNodeEvents.file.path, body: MacOSNodeEvents.file.body)
@@ -151,7 +156,7 @@ public struct RaycastStoreBuildProject: Sendable {
                 try append(MacOSNodeBuffer.file.path, body: MacOSNodeBuffer.file.body)
                 for file in MacOSNodeTimers.stagedFiles(for: reviewed) { try append(file.path, body: file.body) }
                 try append(MacOSNodeAsyncHooks.file.path, body: MacOSNodeAsyncHooks.file.body)
-                try append(MacOSNodeQueryString.file.path, body: MacOSNodeQueryString.file.body)
+                try append(semantics.queryFile.path, body: semantics.queryFile.body)
                 try append(MacOSNodeOS.file.path, body: MacOSNodeOS.file.body)
                 try append(MacOSNodeHTTPHeaders.file.path, body: MacOSNodeHTTPHeaders.file.body)
                 for file in MacOSNodeHTTPClient.files { try append(file.path, body: file.body) }
