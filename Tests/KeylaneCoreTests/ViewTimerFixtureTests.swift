@@ -319,11 +319,24 @@ final class ViewTimerFixtureTests: XCTestCase {
         guard let helper=env["TIMER_HELPER"],let bundle=env["TIMER_BUNDLE"] else {throw XCTSkip("timer fixture required")}
         let source=try String(contentsOfFile:bundle,encoding:.utf8),frames=OSAllocatedUnfairLock(initialState:[String]())
         var launch=StoreGuestLaunchContext();launch.mode = .view
+        // The initial helper launch can exceed 300 ms under build load. Cross
+        // the deadline inside the poll, after the first frame has been delivered.
+        let sessionLimit = Duration.seconds(4)
+        let polled = OSAllocatedUnfairLock(initialState: false)
         do {
-            try MacOSReviewedViewSession.run(helper:URL(fileURLWithPath:helper),source:source,process:MacOSOwnedHelperProcess(),timeout:.milliseconds(300),capabilities:["view.render",MacOSNoViewCapabilities.timers],launch:launch,timerTicket:try ticket(),mailbox:.init(),isCurrent:{true},canAdvance:{_ in Thread.sleep(forTimeInterval:0.4);return true},publish:{detail,_ in frames.withLock { $0.append(detail.markdown) } })
+            try MacOSReviewedViewSession.run(
+                helper: URL(fileURLWithPath: helper), source: source, process: MacOSOwnedHelperProcess(),
+                timeout: sessionLimit, capabilities: ["view.render", MacOSNoViewCapabilities.timers],
+                launch: launch, timerTicket: try ticket(), mailbox: .init(), isCurrent: { true },
+                canAdvance: { _ in
+                    polled.withLock { $0 = true }
+                    Thread.sleep(forTimeInterval: Double(sessionLimit.components.seconds) + 0.1)
+                    return true
+                }, publish: { detail, _ in frames.withLock { $0.append(detail.markdown) } })
             XCTFail("expired pending frame was sent")
         } catch MacOSExtensionRunAdmission.Failure.retired { }
         catch { XCTFail("expected guarded-write retirement, got \(error)") }
+        XCTAssertTrue(polled.withLock { $0 })
         XCTAssertEqual(frames.withLock { $0 },["waiting"])
     }
     func testDriverSelectsOnlyConsumedLiveGrantedViewTicket() throws {
