@@ -32,7 +32,7 @@ package enum MacOSReviewedRaycastAssets {
     }
 
     package static let files: [RaycastStoreBuildProject.File] = [
-        .init(path: "node_modules/@keylane/reviewed-assets/index.js", body: Data(source.utf8)),
+        .init(path: "node_modules/@keylane/reviewed-assets/index.js", body: Data(("const tinycastFS = false;\n" + source).utf8)),
         .init(path: "node_modules/@keylane/reviewed-assets/promises.js", body: Data(
             #"export { constants, asyncReadFile as readFile, asyncWriteFile as writeFile, asyncAppendFile as appendFile, asyncAccess as access, asyncRealpath as realpath, asyncReaddir as readdir, asyncOpendir as opendir, asyncCopyFile as copyFile, asyncRename as rename, asyncUnlink as unlink, asyncChmod as chmod, asyncUtimes as utimes, asyncMkdir as mkdir, asyncMkdtemp as mkdtemp, asyncRm as rm, asyncRmdir as rmdir, asyncStat as stat, asyncLstat as lstat } from "./index.js"; import { constants, asyncReadFile as readFile, asyncWriteFile as writeFile, asyncAppendFile as appendFile, asyncAccess as access, asyncRealpath as realpath, asyncReaddir as readdir, asyncOpendir as opendir, asyncCopyFile as copyFile, asyncRename as rename, asyncUnlink as unlink, asyncChmod as chmod, asyncUtimes as utimes, asyncMkdir as mkdir, asyncMkdtemp as mkdtemp, asyncRm as rm, asyncRmdir as rmdir, asyncStat as stat, asyncLstat as lstat } from "./index.js"; export default Object.freeze({ constants, readFile, writeFile, appendFile, access, realpath, readdir, opendir, copyFile, rename, unlink, chmod, utimes, mkdir, mkdtemp, rm, rmdir, stat, lstat });"#.utf8))
     ]
@@ -44,6 +44,17 @@ package enum MacOSReviewedRaycastAssets {
         ("O_TRUNC", O_TRUNC), ("O_EXCL", O_EXCL)
     ]
     private static let jsConstants = constantValues.map { "\($0.0):\($0.1)" }.joined(separator: ",")
+    static func files(for semantics: MacOSNodeSemantics) -> [RaycastStoreBuildProject.File] {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if semantics == .tinycast {
+            var staged = files
+            staged[0] = .init(path: files[0].path, body: Data(("const tinycastFS = true;\n" + source).utf8))
+            return staged
+        }
+        #endif
+        return files
+    }
+
     private static let source = #"""
     import * as keylaneAPI from "@raycast/api";
     import { Buffer } from "@keylane/node-buffer/index.js";
@@ -142,6 +153,10 @@ package enum MacOSReviewedRaycastAssets {
 
     // Report current support write policy without attempting a write or predicting quota.
     export function accessSync(path, mode = 0) {
+      // Only the public existence probe ignores mode. Internal reads retain all checks.
+      return checkAccess(path, tinycastFS ? 0 : mode);
+    }
+    function checkAccess(path, mode) {
       if (!Number.isInteger(mode) || mode < 0 || mode > 7) throw new TypeError("Invalid access mode");
       const target = lookupTarget(path);
       if (!target) throw assetError("ENOENT");
@@ -367,7 +382,7 @@ package enum MacOSReviewedRaycastAssets {
       return encoding === "buffer" ? Buffer.from(path) : path;
     }
     export function rmSync(input, options) {
-      return directoryMutation("rm", input, options?.recursive === true, options?.force === true);
+      return directoryMutation("rm", input, options?.recursive === true, tinycastFS ? !!options?.force : options?.force === true);
     }
     export function rmdirSync(input, options) {
       return directoryMutation("rmdir", input, options?.recursive === true);
@@ -767,7 +782,7 @@ package enum MacOSReviewedRaycastAssets {
         if (writeSupportRange(path, Array.from(suffix), -1) < 0) throw assetError("EACCES");
         return;
       }
-      if (metadataAt(path)?.kind === "file") accessSync(path, 4);
+      if (metadataAt(path)?.kind === "file") checkAccess(path, 4);
       const current = readSupport(path, false), previous = current == null ? new Uint8Array() : Uint8Array.from(current);
       if (previous.length > 32768 - suffix.length) throw assetError("EACCES");
       const combined = new Uint8Array(previous.length + suffix.length); combined.set(previous); combined.set(suffix, previous.length);

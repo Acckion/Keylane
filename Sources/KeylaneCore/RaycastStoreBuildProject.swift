@@ -35,10 +35,11 @@ public struct RaycastStoreBuildProject: Sendable {
     #endif
 
     static func virtualFileModules(for reviewed: [MacOSReviewedRaycastCommand.Entry],
-                                   selection: RaycastStoreBuildDependencies) -> [File] {
+                                   selection: RaycastStoreBuildDependencies,
+                                   semantics: MacOSNodeSemantics = .node) -> [File] {
         #if KEYLANE_LOCAL_STORE_TEST
         // Resolve imports only. The host still binds each virtual root from the invocation grants.
-        if !selection.localEntries.isEmpty { return MacOSReviewedRaycastAssets.files }
+        if !selection.localEntries.isEmpty { return MacOSReviewedRaycastAssets.files(for: semantics) }
         #endif
         let capabilities = Set(reviewed.flatMap(\.capabilities))
         let fileGrants = [MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability,
@@ -131,27 +132,24 @@ public struct RaycastStoreBuildProject: Sendable {
                 let reviewed = try selection.localEntries.isEmpty
                     ? MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: version)
                     : selection.localEntries
-                #else
-                let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: version)
-                #endif
-                for file in Self.virtualFileModules(for: reviewed, selection: selection) {
-                    try append(file.path, body: file.body)
-                }
-                try append(MacOSNodePath.file.path, body: MacOSNodePath.file.body)
-                #if KEYLANE_LOCAL_STORE_TEST
                 let semantics = MacOSNodeSemantics.select(local: !selection.localEntries.isEmpty,
                                                          environment: ProcessInfo.processInfo.environment)
                 #else
+                let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: version)
                 let semantics = MacOSNodeSemantics.node
                 #endif
+                for file in Self.virtualFileModules(for: reviewed, selection: selection, semantics: semantics) {
+                    try append(file.path, body: file.body)
+                }
+                try append(MacOSNodePath.file.path, body: MacOSNodePath.file.body)
                 for file in MacOSNodeUtil.files(for: semantics) { try append(file.path, body: file.body) }
                 for file in semantics.assertionFiles { try append(file.path, body: file.body) }
                 try append(MacOSNodeStringDecoder.file.path, body: MacOSNodeStringDecoder.file.body)
                 try append(MacOSNodeDiagnostics.file.path, body: MacOSNodeDiagnostics.file.body)
                 try append(MacOSNodeEvents.file.path, body: MacOSNodeEvents.file.body)
                 for file in [MacOSNodeStream.indexFile(for: semantics), MacOSNodeStream.promisesFile, MacOSNodeReadableStream.file, MacOSNodeWritableStream.file] { try append(file.path, body: file.body) }
-                try append(MacOSNodeCrypto.file.path, body: MacOSNodeCrypto.file.body)
-                try append(MacOSNodeZlib.file.path, body: MacOSNodeZlib.file.body)
+                try append(MacOSNodeCrypto.file.path, body: MacOSNodeCrypto.file(for: semantics).body)
+                try append(MacOSNodeZlib.file.path, body: MacOSNodeZlib.file(for: semantics).body)
                 try append(MacOSNodeBuffer.file.path, body: MacOSNodeBuffer.file.body)
                 for file in MacOSNodeTimers.stagedFiles(for: reviewed) { try append(file.path, body: file.body) }
                 try append(MacOSNodeAsyncHooks.file.path, body: MacOSNodeAsyncHooks.file.body)

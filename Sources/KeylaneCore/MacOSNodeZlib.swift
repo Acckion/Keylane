@@ -4,7 +4,17 @@ import Foundation
 enum MacOSNodeZlib {
     static let root = "node_modules/@keylane/node-zlib"
     static let file = MacOSExtensionBuild.File(path: root + "/index.js", body: Data(source.utf8))
-    private static let source = #"""
+    static func file(for semantics: MacOSNodeSemantics) -> MacOSExtensionBuild.File {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if semantics == .tinycast {
+            return .init(path: file.path, body: Data(("const firstOnly = true;\n" + implementation).utf8))
+        }
+        #endif
+        return file
+    }
+
+    private static let source = "const firstOnly = false;\n" + implementation
+    private static let implementation = #"""
 import { Buffer } from '@keylane/node-buffer/index.js';
 import { Transform } from '@keylane/node-stream/writable.js';
 const inputLimit = 256 * 1024, outputLimit = 256 * 1024;
@@ -57,7 +67,13 @@ function perform(method, bytes) {
   catch { throw failure('ERR_ZLIB_INVALID_RESPONSE', 'Invalid zlib response'); }
   if (!reply || typeof reply !== 'object') throw failure('ERR_ZLIB_INVALID_RESPONSE', 'Invalid zlib response');
   if (typeof reply.code === 'string') throw failure(reply.code, 'zlib operation failed');
-  return decode64(reply.data);
+  // Validate the full response before projecting a single gzip member.
+  const output = decode64(reply.data);
+  if (!firstOnly || method !== 'gunzip' || reply.firstMemberSize === undefined) return output;
+  const end = reply.firstMemberSize;
+  if (!Number.isSafeInteger(end) || end < 0 || end > output.length)
+    throw failure('ERR_ZLIB_INVALID_RESPONSE', 'Invalid gzip member size');
+  return Buffer.from(output.subarray(0, end));
 }
 function synchronous(method) { return (input, options) => { validateOptions(options); return perform(method, inputBytes(input)); }; }
 function asynchronous(method) { return (input, options, callback) => {

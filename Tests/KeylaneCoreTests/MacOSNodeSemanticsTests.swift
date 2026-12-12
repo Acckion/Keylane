@@ -24,6 +24,12 @@ final class MacOSNodeSemanticsTests: XCTestCase {
         XCTAssertNotEqual(MacOSNodeProcess.files(for: profile), MacOSNodeProcess.files)
         XCTAssertNotEqual(MacOSNodeStream.indexFile(for: profile), MacOSNodeStream.indexFile)
         XCTAssertNotEqual(MacOSNodeLegacyURL.file(for: profile), MacOSNodeLegacyURL.file)
+        XCTAssertNotEqual(MacOSNodeZlib.file(for: profile), MacOSNodeZlib.file)
+        XCTAssertNotEqual(MacOSNodeCrypto.file(for: profile), MacOSNodeCrypto.file)
+        XCTAssertEqual(MacOSReviewedRaycastAssets.files(for: profile).map(\.path),
+                       MacOSReviewedRaycastAssets.files.map(\.path))
+        XCTAssertNotEqual(MacOSReviewedRaycastAssets.files(for: profile).first?.body,
+                          MacOSReviewedRaycastAssets.files.first?.body)
         XCTAssertNotEqual(profile.assertionFiles[0].body, MacOSNodeAssert.file.body)
         XCTAssertEqual(profile.queryFile.path, MacOSNodeQueryString.file.path)
         XCTAssertNotEqual(profile.queryFile.body, MacOSNodeQueryString.file.body)

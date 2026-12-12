@@ -4,7 +4,16 @@ import Foundation
 enum MacOSNodeCrypto {
     static let root = "node_modules/@keylane/node-crypto"
     static let file = MacOSExtensionBuild.File(path: root + "/index.js", body: Data(source.utf8))
-    private static let source = #"""
+    static func file(for semantics: MacOSNodeSemantics) -> MacOSExtensionBuild.File {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if semantics == .tinycast {
+            return .init(path: file.path, body: Data(("const tinycastCrypto = true;\n" + implementation).utf8))
+        }
+        #endif
+        return file
+    }
+    private static let source = "const tinycastCrypto = false;\n" + implementation
+    private static let implementation = #"""
 import { Buffer } from '@keylane/node-buffer/index.js';
 export function randomUUID() {
   const generate = globalThis.keylane?.randomUUID;
@@ -132,7 +141,7 @@ export function pbkdf2(password, salt, iterations, keylen, digest, callback) {
   queueMicrotask(() => callback(null, key));
 }
 
-function cryptoInput(value, encoding, limit) {
+function cryptoInput(value, encoding, limit, hmac = false) {
   if (typeof value === 'string' || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
     const bytes = asBytes(value, encoding);
     if (bytes.byteLength > limit) throw new RangeError('Crypto input exceeds budget');
@@ -140,6 +149,7 @@ function cryptoInput(value, encoding, limit) {
   }
   const array = Array.isArray(value) ? value : value?.type === "Buffer" ? value.data : null;
   if (!Array.isArray(array)) throw new TypeError("Expected text or bytes");
+  if (tinycastCrypto && hmac) return iterableBytes(array, limit);
   const size = array.length;
   if (!Number.isSafeInteger(size) || size < 0 || size > limit) throw new RangeError("Crypto input exceeds budget");
   const bytes = new Uint8Array(size);
@@ -152,7 +162,7 @@ function makeDigest(algorithm, key) {
   let size = 0;
   return {
     update(value, encoding) {
-      const bytes = cryptoInput(value, encoding, maxHashBytes - size);
+      const bytes = cryptoInput(value, encoding, maxHashBytes - size, key !== undefined);
       if (bytes.byteLength > maxHashBytes - size) throw new RangeError("Digest input exceeds budget");
       chunks.push(toHex(bytes));
       size += bytes.byteLength;
@@ -171,7 +181,7 @@ function makeDigest(algorithm, key) {
 }
 export function createHash(algorithm) { return makeDigest(algorithm, undefined); }
 export function createHmac(algorithm, key) {
-  const bytes = cryptoInput(key, undefined, 64 * 1024);
+  const bytes = cryptoInput(key, undefined, 64 * 1024, true);
   return makeDigest(algorithm, toHex(bytes));
 }
 const cipherStates = new WeakMap(), maxCipherBytes = 256 * 1024;
@@ -264,8 +274,8 @@ function comparisonView(value) {
 }
 const comparisonLimit = 256 * 1024;
 const leadByte = [0, 0, 0xc0, 0xe0, 0xf0];
-function checkComparisonSize(size) {
-  if (!Number.isSafeInteger(size) || size < 0 || size > comparisonLimit)
+function checkComparisonSize(size, limit = comparisonLimit) {
+  if (!Number.isSafeInteger(size) || size < 0 || size > limit)
     throw compareError('Comparison exceeds byte limit', 'ERR_OUT_OF_RANGE', RangeError);
 }
 function comparisonBytes(value) {
@@ -289,6 +299,8 @@ function comparisonBytes(value) {
     return bytes.subarray(0, end);
   }
   if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    if (tinycastCrypto && ArrayBuffer.isView(value) && !(value instanceof Uint8Array))
+      throw new TypeError('Unsupported comparison view');
     const view = comparisonView(value);
     checkComparisonSize(view.length);
     // Snapshot the selected bytes before evaluating getters on the other argument.
@@ -298,15 +310,18 @@ function comparisonBytes(value) {
     value && typeof value === 'object' && value.type === 'Buffer' ? value.data : null;
   if (!Array.isArray(items))
     throw compareError('Unsupported comparison input', 'ERR_INVALID_ARG_TYPE', TypeError);
+  return iterableBytes(items, comparisonLimit);
+}
+function iterableBytes(items, limit) {
   const count = items.length;
-  checkComparisonSize(count);
+  checkComparisonSize(count, limit);
   const iterator = items[Symbol.iterator];
   if (iterator != null) {
     // Typed-array construction collects iterable values before numeric conversion.
     // Check the yield count independently of the array's declared length.
     const values = [];
     for (const item of { [Symbol.iterator]() { return Reflect.apply(iterator, items, []); } }) {
-      checkComparisonSize(values.length + 1);
+      checkComparisonSize(values.length + 1, limit);
       values.push(item);
     }
     const bytes = new Uint8Array(values.length);

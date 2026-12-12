@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory(prefix='keylane-whatwg-') as tmp:
  assert len(constants) == 12
  assets = assets.replace(r'\#(jsConstants)', ','.join(name+':'+str(getattr(os,key)) for name,key in constants))
  assets = assets.replace('import * as keylaneAPI from "@raycast/api";', 'import * as keylaneAPI from "./mock.js";')
- (base/'assets.js').write_text(assets)
+ (base/'assets.js').write_text('const tinycastFS = false;\n' + assets)
  (base/'mock.js').write_text('export function __keylaneReadCacheIndex(){ return undefined; }')
  (base/'entry.js').write_text("""import {existsSync} from './assets.js';
 const u = s => new URL(s); const out = [existsSync('/assets/a b'),existsSync(u('file:///assets/a%20b')),existsSync(u('file:///assets/a%2520b')),existsSync(u('file:///assets/%2fprivate')),existsSync(u('file://example.test/assets/a')),existsSync(u('https://example.test/assets/a')),existsSync('/assets/../private'),existsSync('/private/a')]; globalThis.answer=JSON.stringify(out);

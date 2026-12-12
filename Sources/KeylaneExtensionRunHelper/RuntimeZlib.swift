@@ -33,6 +33,7 @@ enum RuntimeZlib {
         defer { if mode.compress { deflateEnd(&stream) } else { inflateEnd(&stream) } }
         let deadline = ContinuousClock.now + .milliseconds(250)
         var output = Data()
+        var firstMemberSize: Int?
         let code: String? = bytes.withUnsafeBytes { inputBytes in
             let base = inputBytes.bindMemory(to: Bytef.self).baseAddress
             var supplied = 0
@@ -76,6 +77,8 @@ enum RuntimeZlib {
                     // header. Keep the original output/time/iteration budgets.
                     guard method == "gunzip", inputBytes.count - consumed >= 2,
                           inputBytes[consumed] == 0x1f, inputBytes[consumed + 1] == 0x8b else { return "Z_DATA_ERROR" }
+                    // Report the boundary only after validating every member and its trailer.
+                    if firstMemberSize == nil { firstMemberSize = output.count }
                     let next = stream.next_in, remaining = stream.avail_in
                     guard inflateReset2(&stream, mode.window) == Z_OK else { return "Z_BUF_ERROR" }
                     stream.next_in = next
@@ -88,7 +91,8 @@ enum RuntimeZlib {
             return "Z_BUF_ERROR"
         }
         if let code { return failure(code) }
-        return "{\"data\":\"" + output.base64EncodedString() + "\"}"
+        let boundary = firstMemberSize.map { ",\"firstMemberSize\":\($0)" } ?? ""
+        return "{\"data\":\"" + output.base64EncodedString() + "\"" + boundary + "}"
     }
 
     private static func failure(_ code: String) -> String { "{\"code\":\"" + code + "\"}" }

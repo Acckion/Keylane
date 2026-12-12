@@ -1,0 +1,68 @@
+// Local trial guest; supply a synthetic /assets/sample containing one UTF-8 "x".
+import fs from 'node:fs';
+import { access } from 'fs/promises';
+import { Buffer } from 'node:buffer';
+import { gunzipSync, gunzip, createGunzip } from 'node:zlib';
+import { timingSafeEqual, createHmac } from 'crypto';
+import { parse, resolve, URL } from 'node:url';
+
+export async function check() {
+  function expect(value, label) { if (!value) throw new Error(label); }
+  async function rejects(fn, code) {
+    try { await fn(); } catch (error) {
+      if (error.code === code || error.name === code) return;
+      throw error;
+    }
+    throw new Error('Expected ' + code);
+  }
+  const path = '/assets/sample';
+  fs.accessSync(path, fs.constants.W_OK);
+  await access(path, fs.constants.X_OK);
+  let synchronous = true;
+  const checked = new Promise((resolve, reject) => fs.access(path, 7, error => {
+    if (synchronous || error) reject(error || Error('callback timing'));
+    else resolve();
+  }));
+  synchronous = false;
+  await checked;
+  await rejects(() => access('/assets/not-present'), 'ENOENT');
+  await rejects(() => fs.accessSync('/assets/../private'), 'ENOENT');
+  await rejects(() => fs.writeFileSync(path, 'y'), 'EACCES');
+  expect(fs.readFileSync(path, 'utf8') === 'x', 'asset unchanged');
+
+  const url = parse('https://bücher.example/a b?x=1#f');
+  expect(url instanceof URL && url.host === 'bücher.example' && url.path === '/a b?x=1', 'legacy URL');
+  url.href = 'https://new.example/z';
+  expect(url.host === 'new.example' && String(url) === 'https://new.example/z', 'URL edit');
+  expect(resolve('bad base', 'https://example.test') === 'https://example.test/', 'absolute');
+  expect(resolve('https://a.test/b/c?x#y', '') === 'https://a.test/b/', 'empty');
+  expect(resolve('https://a.test/b/c', './a b') === 'https://a.test/b/a b', 'spaces');
+  await rejects(() => resolve('/relative', 'x'), 'TypeError');
+
+  const first = '1f8b08000000000000134bcc29c84804006a39e0d005000000';
+  const second = '1f8b08000000000000134b4a2d4904006304918f04000000';
+  const bytes = Buffer.from(first + second, 'hex');
+  expect(gunzipSync(bytes).toString() === 'alpha', 'sync member');
+  const result = await new Promise((resolve, reject) =>
+    gunzip(bytes, (error, out) => error ? reject(error) : resolve(out)));
+  expect(result.toString() === 'alpha', 'callback member');
+  const streamed = await new Promise((resolve, reject) => {
+    const stream = createGunzip(), chunks = [];
+    stream.on('data', value => chunks.push(Buffer.from(value)));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(Buffer.concat(chunks)));
+    stream.write(bytes.subarray(0, 12));
+    stream.end(bytes.subarray(12));
+  });
+  expect(streamed.toString() === 'alpha', 'stream member');
+  bytes[bytes.length - 6] ^= 1;
+  await rejects(() => gunzipSync(bytes), 'Z_DATA_ERROR');
+
+  expect(timingSafeEqual([1, 2], Uint8Array.of(3, 1, 2).subarray(1)), 'byte window');
+  expect(!timingSafeEqual([1], [1, 2]), 'size mismatch');
+  await rejects(() => timingSafeEqual(new Uint16Array(1), [0, 0]), 'TypeError');
+  const key = [0];
+  key[Symbol.iterator] = function* () { yield 107; };
+  expect(createHmac('sha256', key).update('abc').digest('hex') ===
+    '342e519ce0ad6c03a36b98eeb3f1d130db4813b9df4d1160eda488d712dc78ee', 'iterated key');
+}
