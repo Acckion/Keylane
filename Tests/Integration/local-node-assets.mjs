@@ -108,6 +108,11 @@ export async function check() {
   const words = new Uint16Array(6).fill(900);
   const middle = words.subarray(1, 5);
   expect(randomFillSync(middle) === middle && words[0] === 900 && words[5] === 900, 'random window');
+  for (const absent of [null, false, 0, '']) {
+    const result = randomBytes('007', absent);
+    expect(Buffer.isBuffer(result) && result.length === 7, 'decimal random size and absent callback');
+  }
+  await rejects(() => randomBytes('262145'), 'RangeError');
   await rejects(() => randomBytes(262145), 'RangeError');
   await rejects(() => randomFillSync(middle, 3, 2), 'RangeError');
 

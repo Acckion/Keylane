@@ -47,10 +47,18 @@ function randomData(size) {
   return result;
 }
 export function randomBytes(size, callback) {
+  if (tinycastCrypto) {
+    // Accept decimal byte counts without truncating fractions or wrapping large requests.
+    if (typeof size === 'string' && size.length <= 16 && /^[0-9]+$/.test(size)) size = Number(size);
+    if (!callback) callback = undefined;
+  }
   size = integer(size, 'size'); if (size < 0 || size > maxRandomBytes) throw new RangeError('Invalid size');
   if (callback !== undefined && typeof callback !== 'function') throw new TypeError('Invalid callback');
   if (callback === undefined) return randomData(size);
-  let bytes, failure = null; try { bytes = randomData(size); } catch (error) { failure = error; }
+  let bytes, failure = null; try { bytes = randomData(size); } catch (error) {
+    if (tinycastCrypto) throw error;
+    failure = error;
+  }
   queueMicrotask(() => callback(failure, bytes));
 }
 export function randomFillSync(target, offset = 0, size) {
