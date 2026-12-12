@@ -115,6 +115,12 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
     public func prepare(_ source: RaycastStoreSource) async throws -> RaycastStorePreparedArtifact {
         try await prepare(source, replacing: nil)
     }
+    package func pendingUpdateSource(replacing expected: RaycastStoreInstallation) async throws -> RaycastStoreSource? {
+        guard let source = try await registry.pendingUpdateSource(replacing: expected) else { return nil }
+        try validateSource(source)
+        return source
+    }
+
     public func prepareUpdate(_ source: RaycastStoreSource, replacing expected: RaycastStoreInstallation) async throws -> RaycastStorePreparedArtifact {
         try await prepare(source, replacing: expected)
     }

@@ -28,14 +28,14 @@ final class ExtensionStoreController: ObservableObject {
     }
     @Published private(set) var query = ""
     @Published private(set) var category = "all" {
-        didSet { cancelUpdateCheck() }
+        didSet { leaveUpdateList() }
     }
     @Published private(set) var status: String?
     @Published private(set) var refresh = 0
     private var loadedDirectory = false
     private var installer = RaycastStoreInstaller()
     private(set) var backend: RaycastStoreInstallCoordinator? {
-        didSet { cancelUpdateCheck() }
+        didSet { leaveUpdateList() }
     }
     var backendReady: Bool { backend != nil }
     @Published var configuring = false
@@ -467,6 +467,25 @@ final class ExtensionStoreController: ObservableObject {
         }
     }
 
+    @MainActor private func reviewPendingUpdate(_ receipt: RaycastStoreInstallation) async {
+        let slug = receipt.source.slug
+        guard let backend, receipt.pendingOperation, isCurrent(receipt) else { return }
+        let target = try? await backend.pendingUpdateSource(replacing: receipt)
+        guard self.backend === backend, isCurrent(receipt), !pendingInstallations.contains(slug),
+              detail == slug || (detail == nil && selection == slug) else { return }
+        guard let target else {
+            presentation.installationMessages[slug] = "没有可安全继续的更新，请核对安装记录。"
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "继续更新“" + slug + "”？"
+        alert.informativeText = "仅完成上次中断的版本 " + target.revision.prefix(10) + "。不会下载其他版本。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "继续更新")
+        guard alert.runModal() == .alertSecondButtonReturn, self.backend === backend, isCurrent(receipt) else { return }
+        await mutate(target, operation: .reviewedUpdate(receipt))
+    }
+
     func installationActions(_ slug: String) -> [LauncherAction] {
         guard let source = source(slug) else { return [] }
         let available = backendReady && !configuring && !pendingInstallations.contains(slug)
@@ -499,7 +518,11 @@ final class ExtensionStoreController: ObservableObject {
                     } else { run([]) }
                 }
             }
-            let refresh: [LauncherAction] = MacOSReviewedStoreUpdates.additions(receipt).isEmpty ? [] : [
+            let refresh: [LauncherAction] = receipt.pendingOperation ? [
+                .init(id: "store-resume-update", title: "核对中断的更新", icon: "arrow.clockwise", enabled: available) {
+                    Task { @MainActor in await self.reviewPendingUpdate(receipt) }
+                }
+            ] : MacOSReviewedStoreUpdates.additions(receipt).isEmpty ? [] : [
                 .init(id: "store-refresh-reviewed-commands", title: "更新此版本的命令", icon: "arrow.trianglehead.clockwise", enabled: available) {
                     guard self.isCurrent(receipt) else { return }
                     let alert = NSAlert()
@@ -548,13 +571,14 @@ final class ExtensionStoreController: ObservableObject {
         let task = Task { @MainActor in
             defer { storeInstalls.removeValue(forKey: source.slug) }
             await StoreInstallPreparation.$current.withValue(preparation) {
-                await mutate(source, operation: .install)
+                _ = await mutate(source, operation: .install)
             }
         }
         storeInstalls[source.slug] = (preparation, task)
     }
 
     @MainActor func cancelStoreInstallPreparations() {
+        leaveUpdateList()
         for (preparation, task) in Array(storeInstalls.values) where preparation.requestCancellation() {
             task.cancel()
         }
@@ -565,8 +589,9 @@ final class ExtensionStoreController: ObservableObject {
         case toggleCommand(RaycastStoreInstallation, String, Bool)
     }
 
-    @MainActor private func mutate(_ source: RaycastStoreSource, operation: Mutation) async {
-        guard pendingInstallations.insert(source.slug).inserted else { return }
+    @discardableResult @MainActor private func mutate(_ source: RaycastStoreSource, operation: Mutation) async -> Bool {
+        guard pendingInstallations.insert(source.slug).inserted else { return false }
+        let installer = self.installer
         defer { pendingInstallations.remove(source.slug) }
         if source == MacOSReviewedDeveloperExamples.source { developerDiagnostic = nil }
         let previous = installed[source.slug]
@@ -592,7 +617,12 @@ final class ExtensionStoreController: ObservableObject {
             case .uninstall: try await installer.uninstall(slug: source.slug)
             case .reconcile: try await installer.reconcile(slug: source.slug)
             }
-            if case .installed(let receipt) = await installer.state(for: source.slug) { installed[source.slug] = receipt }
+            let state = await installer.state(for: source.slug)
+            guard self.installer === installer else { return false }
+            if case .installed(let receipt) = state {
+                if let previous, previous.source != receipt.source { details.invalidate(source.slug) }
+                installed[source.slug] = receipt
+            }
             else {
                 installed.removeValue(forKey: source.slug)
                 if let previousID { diagnosticsByInstallation.removeValue(forKey: previousID) }
@@ -608,7 +638,9 @@ final class ExtensionStoreController: ObservableObject {
             presentation.needsReconciliation.remove(source.slug)
             presentation.installationMessages.removeValue(forKey: source.slug)
             await refreshReadiness(source.slug)
+            return self.installer === installer
         } catch {
+            guard self.installer === installer else { return false }
             if let failure = error as? RaycastStoreInstaller.Failure,
                [.installationOutcomeUnknown, .operationOutcomeUnknown, .invalidReceipt, .existingDifferentRevision, .reconciliationFailed].contains(failure) {
                 presentation.needsReconciliation.insert(source.slug)
@@ -616,6 +648,7 @@ final class ExtensionStoreController: ObservableObject {
             // Do not display arbitrary build output, which may contain user secrets.
             presentation.installationMessages[source.slug] = (error as? RaycastStoreInstaller.Failure)?.errorDescription
                 ?? "操作未确认完成，请检查安装服务。"
+            return false
         }
     }
 
@@ -840,6 +873,7 @@ final class ExtensionStoreController: ObservableObject {
     func showDetails(_ slug: String) {
         focusedPreferences = nil
         guard let pinned = source(slug) else { return }
+        leaveUpdateList()
         selected = slug
         detailSource = pinned
         detailIcon = nil
@@ -927,21 +961,85 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     @Published fileprivate private(set) var updateMessage: String?
-    @Published fileprivate private(set) var upstreamChanges = Set<String>()
+    fileprivate struct UpdateReview: Identifiable {
+        let id: UUID
+        let items: [RaycastPublicCatalog.UpdatePlan.Item]
+        var message: String {
+            let targets = items.map {
+                "\($0.target.slug)  \($0.replacing.source.revision.prefix(10)) → \($0.target.revision.prefix(10))"
+            }.joined(separator: "\n")
+            return targets + "\n\n保留兼容的普通偏好和本地存储。已选文件、目录和应用在新版仍有相应权限时沿用，否则需重选。密码、工具与 AI 授权和默认关闭的命令需重新配置。各项独立更新，离开列表将停止后续更新。"
+        }
+    }
+
+    @Published private var discoveredUpdates: RaycastPublicCatalog.UpdatePlan?
+    private var discoveryID = UUID()
+    private var listSession = UUID()
+    @Published fileprivate private(set) var updating = false
+
+    fileprivate func leaveUpdateList() {
+        listSession = UUID()
+        cancelUpdateCheck()
+    }
+
+    fileprivate func reviewUpdates(for slug: String? = nil) -> UpdateReview? {
+        guard let plan = discoveredUpdates, canCheckUpdates else { return nil }
+        if let slug {
+            guard let receipt = installed[slug], let item = plan.one(receipt.id) else { return nil }
+            return UpdateReview(id: discoveryID, items: [item])
+        }
+        return plan.all.isEmpty ? nil : UpdateReview(id: discoveryID, items: plan.all)
+    }
+
+    @MainActor fileprivate func confirmUpdates(_ review: UpdateReview) {
+        guard review.id == discoveryID, canCheckUpdates, let backend else { return }
+        // Inventory writes invalidate discovery. Only this confirmed snapshot survives them.
+        let session = listSession
+        let items = review.items
+        cancelUpdateCheck()
+        updating = true
+        Task { @MainActor in
+            defer { updating = false }
+            var failures: [String] = []
+            let result = await RaycastPublicCatalog.UpdatePlan.run(items, whileCurrent: {
+                self.listSession == session && self.backend === backend
+            }) { item in
+                let slug = item.target.slug
+                let expected = item.replacing
+                guard self.inventoryStatus == nil, !self.configuring,
+                      self.savingToolAuthorization == nil, self.savingAIRequestAuthorization == nil,
+                      !self.presentation.needsReconciliation.contains(slug),
+                      let current = self.installed[slug], current.id == expected.id,
+                      current.generation == expected.generation, current.enabled == expected.enabled,
+                      current.source == expected.source, !current.pendingOperation,
+                      current.source != item.target,
+                      await self.mutate(item.target, operation: .reviewedUpdate(expected)),
+                      self.backend === backend, self.installed[slug]?.source == item.target else {
+                    failures.append(slug)
+                    return false
+                }
+                return true
+            }
+            guard session == listSession, self.backend === backend else { return }
+            let names = failures.isEmpty ? "" : "（" + failures.joined(separator: "、") + "）"
+            updateMessage = "更新成功 \(result.succeeded) 个，失败 \(result.failed) 个\(names)，跳过 \(result.skipped) 个。"
+        }
+    }
     @Published fileprivate private(set) var updateCheck: Task<Void, Never>?
 
     fileprivate var canCheckUpdates: Bool {
-        category == "__installed" && backendReady && inventoryStatus == nil && !configuring
+        category == "__installed" && !updating && detail == nil && backendReady && inventoryStatus == nil && !configuring
             && pendingInstallations.isEmpty && updateCheck == nil
             && installed.keys.contains { $0 != MacOSReviewedDeveloperExamples.slug }
     }
 
     fileprivate func cancelUpdateCheck() {
-        guard updateCheck != nil || updateMessage != nil || !upstreamChanges.isEmpty else { return }
+        guard updateCheck != nil || updateMessage != nil || discoveredUpdates != nil else { return }
         updateCheck?.cancel()
         updateCheck = nil
         updateMessage = nil
-        upstreamChanges = []
+        discoveryID = UUID()
+        discoveredUpdates = nil
     }
 
     @MainActor fileprivate func checkUpdates() {
@@ -959,7 +1057,7 @@ final class ExtensionStoreController: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 let incomplete = plan.unchecked
                 let count = plan.all.count
-                self.upstreamChanges = Set(plan.all.map { $0.target.slug })
+                self.discoveredUpdates = plan
                 if incomplete.isEmpty {
                     self.updateMessage = count == 0 ? "未发现上游变化。" : "\(count) 个扩展有上游变化。"
                 } else {
@@ -1188,6 +1286,7 @@ private struct ExtensionStoreView: View {
     @ObservedObject var store: ExtensionStoreController
     var showsDetail = false
     @State private var confirmsSetup = false
+    @State private var review: ExtensionStoreController.UpdateReview?
 
     var body: some View {
         Group {
@@ -1195,7 +1294,12 @@ private struct ExtensionStoreView: View {
             else { directory }
         }
         .task(id: store.refresh) { if !showsDetail { await store.restoreInstalled(); await store.loadDirectory() } }
-        .onDisappear { if !showsDetail { store.cancelUpdateCheck() } }
+        .onDisappear { if !showsDetail { store.leaveUpdateList() } }
+        .alert(item: $review) { request in
+            Alert(title: Text("确认更新 \(request.items.count) 个扩展？"), message: Text(request.message),
+                  primaryButton: .default(Text("更新")) { store.confirmUpdates(request) },
+                  secondaryButton: .cancel(Text("取消")))
+        }
         .extensionRuntimeSetupConfirmation(store: store, isPresented: $confirmsSetup)
     }
 
@@ -1226,14 +1330,19 @@ private struct ExtensionStoreView: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if store.category == "__installed" {
-                    if store.updateCheck != nil {
+                    if store.updating {
+                        ProgressView("正在更新…").controlSize(.small)
+                    } else if store.updateCheck != nil {
                         Button("取消检查", action: store.cancelUpdateCheck).controlSize(.small)
                     } else {
+                        if let all = store.reviewUpdates() {
+                            Button("全部更新（\(all.items.count)）") { review = all }.controlSize(.small)
+                        }
                         Button("检查扩展更新") { store.checkUpdates() }
                             .controlSize(.small).disabled(!store.canCheckUpdates)
                     }
                 }
-                Button("刷新目录", action: store.refreshDirectory).controlSize(.small)
+                Button("刷新目录", action: store.refreshDirectory).controlSize(.small).disabled(store.updating)
             }
             .padding(.horizontal, 9).padding(.top, 8).padding(.bottom, 7)
             if store.category == "__installed", let message = store.updateMessage {
@@ -1250,7 +1359,13 @@ private struct ExtensionStoreView: View {
                 Text(store.category == "__installed" ? "暂无匹配的已安装扩展" : (store.category == "all" && store.query.isEmpty ? "目录加载中或暂不可用" : "没有匹配的扩展")).foregroundStyle(.secondary).padding(9)
             }
             ForEach(results, id: \.self) { slug in
-                row(slug, selected: slug == selection)
+                HStack(spacing: 6) {
+                    row(slug, selected: slug == selection)
+                    if let item = store.reviewUpdates(for: slug) {
+                        Button("更新") { review = item }.controlSize(.small)
+                            .accessibilityLabel("更新 \(slug)")
+                    }
+                }
             }
         }
     }
@@ -1262,8 +1377,7 @@ private struct ExtensionStoreView: View {
                 ExtensionStoreIcon(store: store, slug: slug, name: info?.icon, revision: store.revision(slug))
             } content: {
                 StoreDirectoryRow(store: store, slug: slug, title: store.title(slug), info: info,
-                                  installed: store.isInstalled(slug), refresh: store.refresh,
-                                  changed: store.category == "__installed" && store.upstreamChanges.contains(slug))
+                                  installed: store.isInstalled(slug), refresh: store.refresh)
             }
         }
         .task(id: store.revision(slug) + "/\(store.refresh)") { await store.loadDetails(slug) }
@@ -1284,7 +1398,6 @@ private struct StoreDirectoryRow: View {
     let info: RaycastPublicCatalog.Details?
     let installed: Bool
     let refresh: Int
-    let changed: Bool
     @State private var listing: RaycastPublicCatalog.Listing?
 
     var body: some View {
@@ -1296,7 +1409,6 @@ private struct StoreDirectoryRow: View {
                 }
             }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 10) {
-                if changed { Text("上游有变化").font(.caption).foregroundStyle(.tint) }
                 if installed { Image(systemName: "checkmark.circle").foregroundStyle(.mint).accessibilityLabel("已安装") }
                 if listing?.tools?.isEmpty == false || store.hasTools(slug) { Image(systemName: "sparkles.rectangle.stack").help("提供 AI 工具") }
                 if listing?.has_mcp == true { Image(systemName: "cpu").help("提供 MCP 服务") }

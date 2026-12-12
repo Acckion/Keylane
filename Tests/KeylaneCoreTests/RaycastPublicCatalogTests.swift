@@ -30,7 +30,7 @@ final class RaycastPublicCatalogTests: XCTestCase {
     }
     override func setUp() { CatalogProtocol.responses = [:] }
 
-    func testUpdatePlanRequiresNewerChangedReviewedSubtreesAndUniqueReceipts() async throws {
+    @MainActor func testUpdatePlanRequiresNewerChangedReviewedSubtreesAndUniqueReceipts() async throws {
         let service = catalog()
         let head = try XCTUnwrap(MacOSReviewedRaycastCommand.entry(forSlug: "silent-mention")).revision
         let folder = String(repeating: "c", count: 40)
@@ -71,6 +71,25 @@ final class RaycastPublicCatalogTests: XCTestCase {
         XCTAssertEqual(plan.one(receipts[0].id)?.target.revision, head)
         XCTAssertEqual(plan.one(receipts[0].id)?.replacing.generation, 9)
         XCTAssertNil(plan.one(receipts[2].id))
+        typealias Plan = RaycastPublicCatalog.UpdatePlan
+        var order = [String]()
+        let batch = await Plan.run(plan.all, whileCurrent: { true }) { item in
+            order.append(item.target.slug)
+            await Task.yield()
+            XCTAssertEqual(order.last, item.target.slug)
+            return item.target.slug == names[0]
+        }
+        XCTAssertEqual(order, ["lorem-ipsum", "silent-mention"])
+        XCTAssertEqual(batch, .init(succeeded: 1, failed: 1, skipped: 0))
+        let single = try XCTUnwrap(plan.one(receipts[0].id))
+        let one = await Plan.run([single], whileCurrent: { true }) { $0.target.slug == names[0] }
+        XCTAssertEqual(one, .init(succeeded: 1, failed: 0, skipped: 0))
+        var current = true
+        let stopped = await Plan.run(plan.all, whileCurrent: { current }) { _ in
+            current = false
+            return true
+        }
+        XCTAssertEqual(stopped, .init(succeeded: 1, failed: 0, skipped: 1))
         let ambiguous = try await service.updatePlan(for: [receipts[0], try receipt(names[0]),
             try receipt(names[1], pending: true), try receipt("outside")], in: index)
         XCTAssertTrue(ambiguous.all.isEmpty)

@@ -124,13 +124,14 @@ private actor CoordinatorFixtureService: RaycastStoreInstallationService {
 }
 
 final class RaycastStoreInstallCoordinatorTests: XCTestCase {
-    private func fixture(revision: String = String(repeating: "a", count: 40)) throws -> (URL, RaycastStoreSource, RaycastStoreBuildProject, CoordinatorFixtureService) {
+    private func fixture(revision: String = String(repeating: "a", count: 40), withPreference: Bool = false) throws -> (URL, RaycastStoreSource, RaycastStoreBuildProject, CoordinatorFixtureService) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
             let manifestRoot = root.appendingPathComponent("manifest")
             try FileManager.default.createDirectory(at: manifestRoot.appendingPathComponent("src"), withIntermediateDirectories: true)
+            let preference = withPreference ? #""preferences":[{"name":"label","type":"textfield"}],"# : ""
             let files = [
-                "package.json": Data(#"{"name":"fixture","author":"tests","title":"Fixture","commands":[{"name":"hello","title":"Hello","mode":"no-view"}]}"#.utf8),
+                "package.json": Data(#"{"name":"fixture","author":"tests","title":"Fixture",\#(preference)"commands":[{"name":"hello","title":"Hello","mode":"no-view"}]}"#.utf8),
                 "src/hello.js": Data("// self-authored bytes; not run by these tests".utf8)
             ]
             for (path, content) in files { try content.write(to: manifestRoot.appendingPathComponent(path)) }
@@ -255,6 +256,72 @@ final class RaycastStoreInstallCoordinatorTests: XCTestCase {
         }
     }
 
+    func testCrossRevisionUpdatePersistsStateAndRejectsSupersededReceipt() async throws {
+        for enabled in [true, false] {
+            let (root, a, projectA, service) = try fixture(withPreference: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let (rootB, b, projectB, _) = try fixture(revision: String(repeating: "b", count: 40), withPreference: true)
+            defer { try? FileManager.default.removeItem(at: rootB) }
+            let storage = root.appendingPathComponent("registry")
+            let anchor = CoordinatorFixtureAnchor()
+            let backend = try RaycastStoreInstallCoordinator(root: storage, service: service, anchor: anchor) { source, _ in
+                source == a ? projectA : projectB
+            }
+            let installer = RaycastStoreInstaller(backend: backend)
+            let installed = try await installer.prepareAndInstall(a)
+            let key = RaycastStorePreferenceKey(scope: .extensionWide, name: "label")
+            var changes = RaycastStorePreferenceChanges()
+            changes.values[key] = .set(.string("synthetic"))
+            try await backend.save(installationID: installed.id, generation: installed.generation, changes: changes)
+
+            // Exercise the storage codec only, without running or authorizing a guest.
+            func ticket(_ receipt: RaycastStoreInstallation) throws -> StoreGuestRunTicket {
+                let command = try XCTUnwrap(receipt.manifest.commands.first)
+                let identity = StoreRuntimeBridge.Installation(id: receipt.id.uuidString, generation: receipt.generation)
+                return .init(id: UUID(), profileID: receipt.id, installation: identity,
+                    receipt: .init(provenance: .init(installation: identity, entry: command.entry,
+                        projectDigest: "", runtimeDigest: ""), artifactDigest: ""),
+                    commandID: command.id, capabilities: [], launchContext: .init(),
+                    macOSLease: .init(initialState: true), liveLease: { true })
+            }
+            let snapshot = #"[["006b","s0076"]]"#
+            try MacOSReviewedRaycastStorage(root: storage).write(cache: nil, localStorage: Data(snapshot.utf8),
+                                                                for: ticket(installed))
+            var base = installed
+            if !enabled { base = try await backend.setEnabled(installationID: installed.id, enabled: false) }
+            let updated = try await installer.prepareAndUpdate(b, replacing: base)
+            XCTAssertEqual(updated.id, installed.id)
+            XCTAssertEqual(updated.source, b)
+            XCTAssertEqual(updated.generation, base.generation + 1)
+            XCTAssertEqual(updated.enabled, enabled)
+            XCTAssertFalse(updated.pendingOperation)
+
+            do {
+                _ = try await installer.prepareAndUpdate(a, replacing: base)
+                XCTFail("A superseded receipt must not authorize rollback")
+            } catch RaycastStoreInstaller.Failure.invalidReceipt {}
+            let builds = await service.builds
+            XCTAssertEqual(builds, 2)
+
+            let reopened = try RaycastStoreDiskRegistry(root: storage, trust: service, anchor: anchor)
+            let receipts = try await reopened.installations()
+            XCTAssertEqual(receipts.count, 1)
+            var current = try XCTUnwrap(receipts.first)
+            XCTAssertEqual(current.id, installed.id)
+            XCTAssertEqual(current.source, b)
+            XCTAssertEqual(current.generation, updated.generation)
+            XCTAssertEqual(current.enabled, enabled)
+            XCTAssertFalse(current.pendingOperation)
+            if !enabled {
+                current = try await reopened.setEnabled(installationID: current.id, expectedGeneration: current.generation, enabled: true)
+            }
+            let saved = try await reopened.load(installationID: current.id, generation: current.generation)
+            XCTAssertEqual(saved.values[key], .string("synthetic"))
+            let restored = try MacOSReviewedRaycastStorage(root: storage).read(for: ticket(current), cache: false, localStorage: true)
+            XCTAssertEqual(restored.localStorage, snapshot)
+        }
+    }
+
     func testCoordinatorResumesExactPendingUpdateWithoutRebuildingOrReplacingIt() async throws {
         for initiallyEnabled in [true, false] {
             let (root, a, projectA, service) = try fixture()
@@ -289,6 +356,10 @@ final class RaycastStoreInstallCoordinatorTests: XCTestCase {
                     expectedDigest: String(repeating: "0", count: 64), source: c, grantedCapabilities: [])
                 XCTFail("Pending receipt must never authorize candidate replacement")
             } catch { XCTAssertEqual(error as? RaycastStoreDiskRegistry.Failure, .stale) }
+            let target = try await restarted.pendingUpdateSource(replacing: pending)
+            XCTAssertEqual(target, b)
+            let unconfirmed = try await restarted.pendingUpdateSource(replacing: installed)
+            XCTAssertNil(unconfirmed)
             let recovered = try await restarted.prepareUpdate(b, replacing: pending)
             assertSameArtifact(recovered, candidate)
             // Cancellation before activation must not consume the recoverable candidate.
@@ -302,7 +373,7 @@ final class RaycastStoreInstallCoordinatorTests: XCTestCase {
             XCTAssertEqual(stillPending?.generation, pending.generation); XCTAssertTrue(stillPending?.pendingOperation == true)
             let installer = RaycastStoreInstaller(backend: restarted)
             try await installer.reconcile(slug: a.slug)
-            let resumed = try await installer.prepareAndUpdate(b, replacing: pending)
+            let resumed = try await installer.prepareAndUpdate(XCTUnwrap(target), replacing: pending)
             XCTAssertEqual(resumed.id, installed.id); XCTAssertEqual(resumed.source, b)
             XCTAssertEqual(resumed.generation, pending.generation); XCTAssertFalse(resumed.pendingOperation)
             XCTAssertEqual(resumed.enabled, initiallyEnabled)
@@ -326,6 +397,8 @@ final class RaycastStoreInstallCoordinatorTests: XCTestCase {
         }
         let pendingValue = try await restarted.installation(for: a.slug)
         let pending = try XCTUnwrap(pendingValue)
+        let target = try await restarted.pendingUpdateSource(replacing: pending)
+        XCTAssertNil(target)
         do { _ = try await restarted.prepareUpdate(b, replacing: pending); XCTFail("Unrelated pending operation must not recover an update") }
         catch { XCTAssertEqual(error as? RaycastStoreDiskRegistry.Failure, .stale) }
         let current = try await restarted.installation(for: a.slug)

@@ -119,6 +119,24 @@ public struct RaycastPublicCatalog {
         package let all: [Item]
         package let unchecked: Set<String>
 
+        package struct Summary: Equatable {
+            package let succeeded, failed, skipped: Int
+        }
+
+        /// Finish an in-flight publication before observing cancellation. A failed
+        /// extension does not invalidate the user's other confirmed selections.
+        @MainActor package static func run(
+            _ items: [Item], whileCurrent: () -> Bool,
+            apply: (Item) async -> Bool
+        ) async -> Summary {
+            var succeeded = 0, failed = 0
+            for item in items {
+                guard !Task.isCancelled, whileCurrent() else { break }
+                if await apply(item) { succeeded += 1 } else { failed += 1 }
+            }
+            return Summary(succeeded: succeeded, failed: failed, skipped: items.count - succeeded - failed)
+        }
+
         package func one(_ id: UUID) -> Item? {
             all.first { $0.replacing.id == id }
         }

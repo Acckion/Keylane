@@ -444,13 +444,15 @@ public actor RaycastStoreDiskRegistry {
                 if let candidate = state.candidates?.first(where: { $0.id == existing.id }) {
                     guard try candidate.source == source, candidate.digest == expectedDigest, candidate.bytes == bytes,
                           candidate.grants == grantedCapabilities else { throw Failure.stale }
+                    _ = try verifiedUpdate(candidate, replacing: existing)
                     return .init(id: existing.id, source: source, contentDigest: expectedDigest)
                 }
                 guard existing.phase == .active, existing.generation < UInt64.max else { throw Failure.stale }
                 let record = Record(id: existing.id, slug: source.slug, revision: source.revision, digest: expectedDigest,
                     bytes: bytes, grants: grantedCapabilities, generation: 0, enabled: false, phase: .prepared,
                     baseGeneration: existing.generation, baseEnabled: existing.enabled)
-                _ = try verified(record); state.candidates = (state.candidates ?? []) + [record]; try write(state)
+                _ = try verifiedUpdate(record, replacing: existing)
+                state.candidates = (state.candidates ?? []) + [record]; try write(state)
                 return .init(id: record.id, source: source, contentDigest: expectedDigest)
             }
             // Reconcile a crash after durable staging without allocating another
@@ -498,6 +500,38 @@ public actor RaycastStoreDiskRegistry {
         return .init(id: record.id, source: source, contentDigest: expectedDigest)
     }
 
+    // Bind retained installation data to the verified artifacts, independently of catalog metadata.
+    private func verifiedUpdate(_ candidate: Record, replacing installed: Record) throws -> RaycastStoreTrustedDescription {
+        let next = try verified(candidate)
+        if candidate.revision != installed.revision {
+            let current = try verified(installed).manifest
+            guard next.manifest.author == current.author, next.manifest.name == current.name else { throw Failure.identity }
+            // A string can validate both as ordinary text and as a selected path.
+            // Compare the retained fields after activation has removed disallowed selections.
+            for item in candidate.preferences ?? [] {
+                let previous = try preferenceField(item.key, manifest: current)
+                let replacement = try preferenceField(item.key, manifest: next.manifest)
+                guard previous.type == replacement.type else { throw Failure.preference }
+            }
+        }
+        return next
+    }
+
+    /// Only an interrupted publication can expose a recovery target. Ordinary
+    /// staged builds must go through fresh discovery and confirmation.
+    func pendingUpdateSource(replacing expected: RaycastStoreInstallation) throws -> RaycastStoreSource? {
+        guard expected.pendingOperation else { return nil }
+        let fd = try lock(); defer { unlock(fd) }
+        let state = try read()
+        let installed = try confirmedInstallation(expected, in: state)
+        guard let candidate = state.candidates?.first(where: { $0.id == installed.id }) else { return nil }
+        guard candidate.phase == .prepared, candidate.slug == installed.slug,
+              let base = candidate.baseGeneration, base < UInt64.max,
+              installed.generation == base + 1, !installed.enabled else { throw Failure.stale }
+        _ = try verifiedUpdate(candidate, replacing: installed)
+        return try candidate.source
+    }
+
     /// Read-only recovery accepts only this exact candidate. A pending record
     /// names the already reserved target generation, not a new replacement base.
     func recoverUpdateCandidate(for source: RaycastStoreSource, replacing expected: RaycastStoreInstallation) throws -> RaycastStorePreparedArtifact? {
@@ -509,7 +543,7 @@ public actor RaycastStoreDiskRegistry {
         guard candidate.phase == .prepared, let base = candidate.baseGeneration, base < UInt64.max,
               (installed.phase == .active && installed.generation == base && candidate.baseEnabled == installed.enabled) ||
               (installed.phase == .pending && installed.generation == base + 1 && !installed.enabled) else { throw Failure.stale }
-        let verifiedCandidate = try verified(candidate)
+        let verifiedCandidate = try verifiedUpdate(candidate, replacing: installed)
         if expected.source == source {
             let existing = try verified(installed)
             if !MacOSReviewedStoreUpdates.accepts(expected, replacement: verifiedCandidate.manifest) ||
@@ -555,7 +589,7 @@ public actor RaycastStoreDiskRegistry {
         let record = Record(id: base.id, slug: source.slug, revision: source.revision, digest: expectedDigest,
             bytes: bytes, grants: grantedCapabilities, generation: 0, enabled: false, phase: .prepared,
             baseGeneration: base.generation, baseEnabled: base.enabled)
-        let verifiedRecord = try verified(record)
+        let verifiedRecord = try verifiedUpdate(record, replacing: base)
         if expected.source == source {
             let existing = try verified(base)
             guard MacOSReviewedStoreUpdates.accepts(expected, replacement: verifiedRecord.manifest),
@@ -625,7 +659,7 @@ public actor RaycastStoreDiskRegistry {
                 }
             }
              candidate.baseGeneration = nil; candidate.baseEnabled = nil
-            let next = try verified(candidate) // incompatible preference schema fails before old state is touched
+            let next = try verifiedUpdate(candidate, replacing: old) // incompatible preference schema fails before old state is touched
             if candidate.revision == old.revision, let ids = old.enabledDefaultOffCommands {
                 let allowed = Set(next.manifest.commands.map(\.id))
                 let surviving = ids.intersection(allowed)
