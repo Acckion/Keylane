@@ -74,6 +74,8 @@ export class DatabaseSync {
 export default Object.freeze({ DatabaseSync });
 """#
     private static let source = #"""
+import EventEmitter from '@keylane/node-events/index.js';
+import { Readable } from '@keylane/node-stream/index.js';
 import { scalarRows } from './sqlite.js';
 import { Buffer } from '@keylane/node-buffer/index.js';
 import { executeSQL } from '@raycast/utils';
@@ -117,6 +119,39 @@ export function execFile(file, args, options, callback) {
   run(file, args, options).then(result => callback(null, result.stdout, result.stderr), error => callback(error, '', ''));
 }
 execFile[custom] = run;
+// A virtual child for the same authorized, single-column query as execFile.
+// No stdin, process identifier, shell, environment or process control.
+export function spawn(file, args, options) {
+  const child = new EventEmitter();
+  const stdout = new Readable(), stderr = new Readable();
+  Object.assign(child, { pid: 0, killed: false, stdin: null, stdout, stderr, stdio: [null, stdout, stderr],
+    exitCode: null, signalCode: null });
+  const drained = [stdout, stderr].map(stream => new Promise(resolve => {
+    stream.once('end', () => stream.destroy());
+    stream.once('close', resolve);
+  }));
+  function finish(code) {
+    child.exitCode = code;
+    for (const stream of [stdout, stderr]) {
+      stream.push(null);
+      if (stream.readableFlowing === null && !stream.listenerCount('readable')) stream.resume();
+    }
+    Promise.all(drained).then(() => {
+      if (code === 0) child.emit('exit', code, null);
+      child.emit('close', code, null);
+    });
+  }
+  run(file, args, options).then(result => {
+    child.emit('spawn');
+    if (result.stdout) stdout.push(result.stdout);
+    finish(0);
+  }, error => {
+    finish(1);
+    child.emit('error', error);
+  });
+  return child;
+}
+
 export function execFileSync(file, args, options = {}) {
   if (file !== 'sqlite3' || !Array.isArray(args) || args.length !== 4 || args[0] !== '--init' ||
       args[1] !== '/dev/null' || !options || typeof options !== 'object' || Array.isArray(options) ||
@@ -126,6 +161,14 @@ export function execFileSync(file, args, options = {}) {
   const text = formatRows(scalarRows(args[2], args[3]));
   return encoding === null || encoding === 'buffer' ? Buffer.from(text) : text;
 }
-export default Object.freeze({ execFile, execFileSync });
+export function spawnSync(file, args, options) {
+  const stdout = execFileSync(file, args, options);
+  const stderr = typeof stdout === 'string' ? '' : Buffer.alloc(0);
+  return {
+    pid: 0, status: 0, signal: null, error: undefined,
+    stdout, stderr, output: [null, stdout, stderr]
+  };
+}
+export default Object.freeze({ execFile, execFileSync, spawn, spawnSync });
 """#
 }
