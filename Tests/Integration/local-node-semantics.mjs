@@ -42,6 +42,10 @@ export async function check() {
   assertion.throws(() => { calls++; throw undefined; }, /ignored/);
   if (calls !== 1) throw new Error("callback count");
   rejects(() => assertion.throws(() => {}), "Missing expected exception");
+  let constructorError;
+  try { new parse("key=value"); } catch (error) { constructorError = error; }
+  if (!(constructorError instanceof TypeError) || Object.hasOwn(parse, "prototype"))
+    throw new Error("parse must be non-constructible");
   const malformed = parse("??left=%20+%ZZ&right=a+b&k=%E0&k=%2B");
   if (malformed.left !== "%20+%ZZ" || malformed.right !== "a b" ||
       JSON.stringify(malformed.k) !== '["%E0","+"]') throw new Error("field decoding");

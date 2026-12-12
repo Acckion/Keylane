@@ -99,7 +99,7 @@ function decodeField(raw) {
     try { return decodeURIComponent(raw.replace(/\+/g, ' ')); }
     catch (_) { return raw; }
 }
-function parse(input) {
+const parse = input => {
     const fields = Object.create(null);
     const text = input ? String(input) : '';
     let start = text.startsWith('??') ? 2 : text.startsWith('?') ? 1 : 0;
@@ -119,7 +119,7 @@ function parse(input) {
         start = end + 1;
     }
     return fields;
-}
+};
 
 function stringify(input) {
     const pairs = new URLSearchParams();
