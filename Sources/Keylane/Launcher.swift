@@ -1420,7 +1420,7 @@ struct Launcher: View {
             guard ranksLocalSubmenu else { return items.first(where: \.enabled) }
             let needle = SearchRanker.Query(actionQuery)
             return items.lazy.filter(\.enabled).compactMap { item in
-                SearchRanker.score(SearchRanker.prepareName(item.title), query: needle).map { (item, $0) }
+                SearchRanker.submenuRank(SearchRanker.prepareName(item.title), query: needle).map { (item, $0) }
             }.max(by: { $0.1 < $1.1 })?.0
         }
         return items.first { $0.id == actionSelectionID && $0.enabled }

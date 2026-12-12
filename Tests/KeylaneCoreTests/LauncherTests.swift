@@ -1,6 +1,19 @@
 import XCTest
 @testable import KeylaneCore
 final class LauncherTests: XCTestCase {
+    func testSubmenuLiteralRankingKeepsFallbackMatches() throws {
+        let query = SearchRanker.Query("  AB  ")
+        func rank(_ title: String) throws -> (Int, Int) {
+            try XCTUnwrap(SearchRanker.submenuRank(SearchRanker.prepareName(title), query: query))
+        }
+        let titles = ["ab", "abc", "abacus", "cab", "Alpha Beta"]
+        let ranks = try titles.map(rank)
+        for (higher, lower) in zip(ranks, ranks.dropFirst()) { XCTAssertTrue(higher > lower) }
+        XCTAssertTrue(try rank("ＡＢ") == rank("ab"))
+        XCTAssertNil(SearchRanker.submenuRank(SearchRanker.prepareName("Exit"), query: query))
+        XCTAssertNotNil(SearchRanker.submenuRank(SearchRanker.prepareName("系统设置"), query: .init("xtsz")))
+    }
+
     func testPageEntryConsumesExplicitQueryOrPreservesRejectedDraft() {
         // Ordinary entry defaults (empty or stale) must not replace a fallback search.
         XCTAssertEqual(LauncherPagePresentation.entryQuery(explicit: "hello", pageResult: "", restored: nil), "hello")
