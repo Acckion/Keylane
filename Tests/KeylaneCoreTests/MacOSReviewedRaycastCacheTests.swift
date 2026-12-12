@@ -4,6 +4,34 @@ import XCTest
 @testable import KeylaneCore
 
 final class MacOSReviewedRaycastCacheTests: XCTestCase {
+    #if KEYLANE_LOCAL_STORE_TEST
+    func testLocalSubscriptionIdentityAndLiveIteration() throws {
+        for profile in [MacOSNodeSemantics.node, .tinycast] {
+            let context = try XCTUnwrap(JSContext())
+            let script = MacOSReviewedRaycastCache.source(for: profile)
+            let result = context.evaluateScript(#"""
+            const TextEncoder = class { encode(s) { return {length: s.length}; } };
+            globalThis.keylane = { cacheSnapshot: "[]", updateCache: () => true };
+            \#(script.replacingOccurrences(of: "export ", with: ""))
+            const first = new Cache(), peer = new Cache(), events = [];
+            const repeat = () => events.push("repeat"), late = () => events.push("late");
+            const { subscribe } = first;
+            const stop = subscribe(() => { cancel(); subscribe(late); });
+            const cancel = subscribe(() => events.push("cancelled"));
+            const one = subscribe(repeat), two = subscribe(repeat);
+            peer.subscribe(() => events.push("peer"));
+            first.set("key", "value");
+            stop(); one();
+            first.remove("key");
+            events.join(",");
+            """#)
+            XCTAssertNil(context.exception, context.exception?.toString() ?? "")
+            XCTAssertEqual(result?.toString(), profile == .tinycast
+                ? "repeat,late,late" : "repeat,repeat,peer,repeat,peer,late")
+        }
+    }
+    #endif
+
     func testOversizedCacheValueCannotEvictExistingEntries() throws {
         let context = try XCTUnwrap(JSContext())
         context.exceptionHandler = { _, error in XCTFail(error?.toString() ?? "Cache script failed") }

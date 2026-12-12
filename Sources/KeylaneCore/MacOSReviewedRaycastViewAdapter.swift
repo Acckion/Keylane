@@ -12,7 +12,7 @@ package enum MacOSReviewedRaycastViewAdapter {
             .init(path: modulePath, body: Data(source(for: profile).utf8)),
             .init(path: "node_modules/@keylane/reviewed-view/package.json",
                   body: Data(#"{"name":"@keylane/reviewed-view","main":"index.cjs"}"#.utf8)),
-            .init(path: "node_modules/@keylane/reviewed-view/cache.js", body: Data(MacOSReviewedRaycastCache.source.utf8)),
+            .init(path: "node_modules/@keylane/reviewed-view/cache.js", body: Data(MacOSReviewedRaycastCache.source(for: profile).utf8)),
             .init(path: "node_modules/@raycast/api/index.js", body: Data([MacOSReviewedRaycastValues.source(for: profile),
                               MacOSReviewedRaycastLocalStorage.source, api].joined(separator: "\n").utf8)),
             .init(path: "node_modules/@raycast/api/package.json",

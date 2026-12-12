@@ -61,7 +61,33 @@ struct MacOSReviewedRaycastCache: Sendable {
 }
 
 extension MacOSReviewedRaycastCache {
-    static let source = #"""
+    static let source = source(for: .node)
+
+    static func source(for profile: MacOSNodeSemantics) -> String {
+        // Only the subscription lifecycle differs. Persistence and grants remain scoped to the installation.
+        #if KEYLANE_LOCAL_STORE_TEST
+        if profile == .tinycast {
+            let delivery = #"""
+            function notify(cache, listeners, key, data) {
+              // Set iteration observes additions and cancellations made by earlier listeners.
+              for (const listener of listeners) {
+                try { listener(key, data); } catch { /* Already committed. */ }
+              }
+            }
+            """#
+            let identity = "    this.#subscriptionKey = new Set();"
+            let registration = #"""
+                const listeners = this.#subscriptionKey;
+                listeners.add(callback);
+                return () => { listeners.delete(callback); };
+            """#
+            return [prelude, delivery, accessors, identity, mutations, registration, closing].joined(separator: "\n")
+        }
+        #endif
+        return [prelude, sharedDelivery, accessors, sharedIdentity, mutations, sharedRegistration, closing].joined(separator: "\n")
+    }
+
+    private static let prelude = #"""
     const maximumSnapshotBytes = 32 * 1024;
     const maximumEntries = 64;
     const maximumNameBytes = 128;
@@ -145,6 +171,8 @@ extension MacOSReviewedRaycastCache {
       return wireKey(namespace, key, parent);
     }
 
+    """#
+    private static let sharedDelivery = #"""
     function notify(cache, namespace, key, data) {
       const subscribers = cache.subscribers.get(namespace);
       if (subscribers) for (const callback of [...subscribers]) {
@@ -155,6 +183,8 @@ extension MacOSReviewedRaycastCache {
     }
 
 
+    """#
+    private static let accessors = #"""
     export function __keylaneReadCacheIndex(path) {
       if (typeof nativeCacheRead !== "string" || !path.endsWith("/" + cacheName + "/entries.json")) return undefined;
       const parent = cacheParent(path.slice(0, -("/" + cacheName + "/entries.json").length));
@@ -181,7 +211,11 @@ extension MacOSReviewedRaycastCache {
             typeof nativeCacheWrite === "function" && !currentScope().separateDefaults.has(this.#parent)) {
           this.#namespace = "";
         }
+    """#
+    private static let sharedIdentity = #"""
         this.#subscriptionKey = JSON.stringify([this.#parent, this.#namespace]);
+    """#
+    private static let mutations = #"""
         this.#capacity = capacity;
         for (const method of ["has", "get", "set", "remove", "clear", "subscribe"]) {
           this[method] = this[method].bind(this);
@@ -281,6 +315,8 @@ extension MacOSReviewedRaycastCache {
       subscribe(callback) {
         const cache = currentScope();
         if (typeof callback !== "function") throw new TypeError("Invalid cache subscriber");
+    """#
+    private static let sharedRegistration = #"""
         const namespace = this.#subscriptionKey;
         let subscribers = cache.subscribers.get(namespace);
         if (!subscribers) {
@@ -294,6 +330,8 @@ extension MacOSReviewedRaycastCache {
             cache.subscribers.delete(namespace);
           }
         };
+    """#
+    private static let closing = #"""
       }
     }
     """#
