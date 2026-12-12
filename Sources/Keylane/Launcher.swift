@@ -524,6 +524,13 @@ struct Launcher: View {
             }
         }
         .onReceive(model.launcherPageSwipes, perform: handlePageSwipe)
+        .onReceive(page?.actionMenuRequests ?? Empty().eraseToAnyPublisher()) { requestedID in
+            guard menu == nil, presentation.page == model.pageID, !SearchField.isComposing,
+                  let page, page.id == model.pageID, page.actionMenuRequests != nil,
+                  let first = page.resolvedActions.first, first.id == requestedID,
+                  first.enabled, first.submenu != nil else { return }
+            toggleMenu(application: false)
+        }
         .onReceive(model.activePageUpdates) { _ in
             if launcherVisible { pageRevision &+= 1 }
         }

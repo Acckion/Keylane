@@ -180,6 +180,21 @@ final class LauncherTests: XCTestCase {
         XCTAssertNil(history.transition(from: detail, to: list, parentOfCurrent: nil, query: ""))
     }
 
+    func testMenuScrollFollowsBestMatchAcrossSearchAndReorder() {
+        typealias Request = LauncherActionSelection.ScrollRequest
+        let ids = (0..<50).map(String.init)
+        let best = Request(query: "ab", ids: ids, selectedID: "49")
+        XCTAssertEqual(best.target, "49")
+        XCTAssertEqual(best, Request(query: "ab", ids: ids, selectedID: "49"))
+        XCTAssertNotEqual(best, Request(query: "a", ids: ids, selectedID: "49"))
+        XCTAssertNotEqual(best, Request(query: "ab", ids: ids, selectedID: "48"))
+        let reordered = Request(query: "ab", ids: ids.reversed(), selectedID: "49")
+        XCTAssertNotEqual(best, reordered)
+        XCTAssertEqual(reordered.target, "49")
+        XCTAssertEqual(Request(query: "ab", ids: ids, selectedID: "gone").target, "0")
+        XCTAssertNil(Request(query: "", ids: [], selectedID: nil).target)
+    }
+
     func testMenuSelectionKeepsAvailableActionOrFallsBackWhenItDisappears() {
         XCTAssertEqual(LauncherActionSelection.reconcile("cancel-script", enabledIDs: ["other", "cancel-script"]), "cancel-script")
         XCTAssertEqual(LauncherActionSelection.reconcile("cancel-script", enabledIDs: ["copy-script-output", "other"]), "copy-script-output")

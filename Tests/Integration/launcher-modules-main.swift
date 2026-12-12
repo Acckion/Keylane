@@ -1282,6 +1282,24 @@ precondition(overlapSearch.displayResults(for: nextTextInput, registry: performa
     == LauncherCommandSearch().results(for: nextTextInput, registry: performanceRegistry).map(\.id))
 print("PASS display ordering, cancellation, module invalidation; submit_ms=\(submittedIn * 1000) snapshot_ms=\(snapshotSeconds * 1000)")
 
+do {
+    var requests: [String] = []
+    var runs = 0
+    let leaf = LauncherAction(id: "leaf", title: "Run", icon: "play", perform: { runs += 1 })
+    var group = LauncherAction(id: "group", title: "Choose", icon: "list.bullet",
+                               submenu: .init(title: "Choose", items: [leaf], open: { runs += 1 }),
+                               perform: { runs += 1 })
+    for items in [[group], [group, leaf]] {
+        items.first?.activatePrimary { requests.append($0) }
+    }
+    group.enabled = false
+    group.activatePrimary { requests.append($0) }
+    precondition(requests == ["group", "group"] && runs == 0)
+    leaf.activatePrimary { requests.append($0) }
+    precondition(requests.count == 2 && runs == 1)
+    print("PASS primary group requests menu without opening children or executing another action")
+}
+
 // Menu and primary invocation share one definition; refresh derives from live state.
 var actionReady = false
 var actionRuns = 0

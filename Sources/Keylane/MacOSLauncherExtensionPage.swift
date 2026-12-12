@@ -177,13 +177,14 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         result.updates = objectWillChange.merge(with: aiApproval.objectWillChange).map { _ in () }.eraseToAnyPublisher()
         result.actionShortcutsEnabled = true
         result.actions = { self.actions }
+        result.actionMenuRequests = actionMenuRequests.eraseToAnyPublisher()
         result.primaryTitle = { self.frame?.detail.confirmation?.acceptTitle ?? self.primary?.title ?? "操作" }
         result.primaryEnabled = { self.aiApproval.pending == nil && (self.frame?.detail.confirmation != nil || self.primary != nil) }
         result.submit = {
             guard self.aiApproval.pending == nil else { return }
             self.listPointerActivation.cancel()
             if let frame = self.frame, frame.detail.confirmation != nil { self.answerConfirmation(true, frame: frame) }
-            else { self.primary?.invoke() }
+            else { self.activatePrimary() }
         }
         result.returnBindings.primary = .plain
         result.returnBindings.alternates[.command] = .init { self.leafActions.dropFirst().first?.id ?? "" }
@@ -192,7 +193,14 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private var leafActions: [LauncherAction] { actions.filter { $0.submenu == nil } }
-    private var primary: LauncherAction? { leafActions.first }
+    private let actionMenuRequests = PassthroughSubject<String, Never>()
+    private var primary: LauncherAction? { actions.first }
+
+    private func activatePrimary() {
+        guard let frame, visit == frame.id, picking == nil, delegate?.model.pageID == id,
+              delegate?.window?.isVisible == true else { return }
+        primary?.activatePrimary { actionMenuRequests.send($0) }
+    }
 
     private func start(_ owner: LauncherPageSession) {
         failed = false
@@ -705,7 +713,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 && delegate?.model.pageID == id && delegate?.window?.isVisible == true
             if listPointerActivation.actionRow(acknowledgedRow: snapshot.selectedID, revision: frame.revision,
                                                ready: canActivate) != nil {
-                primary?.invoke()
+                activatePrimary()
                 return
             }
             guard next.queuedMore, snapshot.hasMore, frame.detail.isLoading != true,
@@ -1183,7 +1191,10 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                         MacOSLauncherExtensionForm(form: form, values: state.draft,
                             change: { state.editForm($0, value: $1) },
                             focusChanged: { state.formFocusChanged(from: $0, to: $1, frame: frame) },
-                            open: { _ = state.openLink($0, frame: frame) }, submit: { state.primary?.invoke() }, selectFiles: { state.chooseFiles($0, from: frame) },
+                            open: { _ = state.openLink($0, frame: frame) }, submit: {
+                                guard state.frame?.id == frame.id, state.frame?.revision == frame.revision else { return }
+                                state.activatePrimary()
+                            }, selectFiles: { state.chooseFiles($0, from: frame) },
                             clearFiles: { state.setFiles($0, urls: [], from: frame) }, selectedFiles: state.selectedFiles)
                         .id(frame.detail.pageID)
                     } else if let snapshot = frame.detail.list, let list = state.list {

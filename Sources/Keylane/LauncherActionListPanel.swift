@@ -1,3 +1,4 @@
+import KeylaneCore
 import SwiftUI
 
 /// Shared presentation for live Launcher actions and the isolated theme preview.
@@ -48,25 +49,31 @@ struct LauncherActionListPanel: View {
                     ScrollView {
                         VStack(spacing: 0) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                                if index == 0 || items[index - 1].group != item.group {
-                                    if let title = item.sectionTitle, !title.isEmpty {
-                                        Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).frame(height: 24)
-                                            .accessibilityAddTraits(.isHeader)
-                                    } else if index > 0 { Divider().padding(.horizontal, 16).frame(height: 9) }
-                                }
-                                LauncherMenuRow(title: item.title, symbol: item.icon, selected: item.id == selectedID,
-                                                enabled: item.enabled, destructive: item.destructive, artwork: item.artwork, artworkView: item.artworkView,
-                                                activate: { activate(item.id) }, highlight: { highlight(item.id) }) {
-                                    if let value = item.value { Text(value).font(VisualStyle.rowText).foregroundStyle(.secondary).lineLimit(1).help(value) }
-                                    if !item.displayedKeys.isEmpty { Keycaps(keys: item.displayedKeys) }
-                                    if item.submenu != nil && item.displayedKeys.isEmpty { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary) }
-                                }.padding(.horizontal, 8).id(item.id)
+                                // Keep a section heading and its first action in one scroll target.
+                                VStack(spacing: 0) {
+                                    if index == 0 || items[index - 1].group != item.group {
+                                        if let title = item.sectionTitle, !title.isEmpty {
+                                            Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).frame(height: 24)
+                                                .accessibilityAddTraits(.isHeader)
+                                        } else if index > 0 { Divider().padding(.horizontal, 16).frame(height: 9) }
+                                    }
+                                    LauncherMenuRow(title: item.title, symbol: item.icon, selected: item.id == selectedID,
+                                                    enabled: item.enabled, destructive: item.destructive, artwork: item.artwork, artworkView: item.artworkView,
+                                                    activate: { activate(item.id) }, highlight: { highlight(item.id) }) {
+                                        if let value = item.value { Text(value).font(VisualStyle.rowText).foregroundStyle(.secondary).lineLimit(1).help(value) }
+                                        if !item.displayedKeys.isEmpty { Keycaps(keys: item.displayedKeys) }
+                                        if item.submenu != nil && item.displayedKeys.isEmpty { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary) }
+                                    }.padding(.horizontal, 8)
+                                }.id(item.id)
                             }
                         }
                     }.scrollIndicators(.automatic).frame(height: Self.rowsHeight(items, limit: rowLimit))
-                        .onChange(of: selectedID) { _, id in if let id { proxy.scrollTo(id) } }
-                        .onChange(of: query) { _, _ in if let first = items.first { proxy.scrollTo(first.id, anchor: .top) } }
+                        .onChange(of: LauncherActionSelection.ScrollRequest(
+                            query: query, ids: items.map(\.id), selectedID: selectedID
+                        ), initial: true) { _, request in
+                            if let id = request.target { proxy.scrollTo(id) }
+                        }
                 }
             }
         } search: {

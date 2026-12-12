@@ -79,6 +79,19 @@ public struct LauncherResultSelection {
 }
 
 public enum LauncherActionSelection {
+    /// Observe only changes that can move the selection or start a new search.
+    package struct ScrollRequest: Equatable {
+        private let query: String
+        private let ids: [String]
+        package let target: String?
+
+        package init(query: String, ids: [String], selectedID: String?) {
+            self.query = query
+            self.ids = ids
+            target = selectedID.flatMap { ids.contains($0) ? $0 : nil } ?? ids.first
+        }
+    }
+
     public static func reconcile(_ selectedID: String?, enabledIDs: [String]) -> String? {
         if let selectedID, enabledIDs.contains(selectedID) { return selectedID }
         return enabledIDs.first

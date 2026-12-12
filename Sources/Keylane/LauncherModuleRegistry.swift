@@ -66,6 +66,15 @@ struct LauncherAction: Identifiable {
     }
 }
 
+extension LauncherAction {
+    /// A primary group opens the action picker. Only an explicit menu selection enters it.
+    func activatePrimary(showActions: (String) -> Void) {
+        guard enabled else { return }
+        if submenu != nil { showActions(id) }
+        else { invoke() }
+    }
+}
+
 extension KeyboardShortcut {
     var launcherKeycaps: [String] {
         let modifierLabels: [(EventModifiers, String)] = [(.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
@@ -201,6 +210,7 @@ struct LauncherPage {
     var badgeActions: (() -> [LauncherAction])?
     var releasePreview: (() -> Void)?
     var actionShortcutsEnabled = false
+    var actionMenuRequests: AnyPublisher<String, Never>?
     var actionMenuRowLimit: Int?
     var loading: AnyPublisher<Bool, Never>?
     var fullBleed = false
