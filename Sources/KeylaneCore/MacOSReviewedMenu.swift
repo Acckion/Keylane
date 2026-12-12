@@ -10,6 +10,9 @@ extension MacOSReviewedViewSession {
             package let subtitle: String?
             package let tooltip: String?
             package let icon: String?
+            package let iconArtwork: Artwork?
+            package var iconTint: String? { iconArtwork?.tintColor }
+            package var iconDarkTint: String? { iconArtwork?.darkTintColor }
             package let enabled: Bool?
             package let checked: Bool?
             package let shortcut: Detail.Action.Shortcut?
@@ -19,7 +22,8 @@ extension MacOSReviewedViewSession {
             func validate(_ ids: inout Set<String>, depth: Int) -> Bool {
                 guard depth <= 3, ids.count < 80, !id.isEmpty, id.utf8.count <= 96, ids.insert(id).inserted,
                       (title?.utf8.count ?? 0) <= 256, (icon?.utf8.count ?? 0) <= 256,
-                      (subtitle?.utf8.count ?? 0) <= 256, (tooltip?.utf8.count ?? 0) <= 256, shortcut?.isValid != false else { return false }
+                      (subtitle?.utf8.count ?? 0) <= 256, (tooltip?.utf8.count ?? 0) <= 256,
+                      iconArtwork?.valid != false, shortcut?.isValid != false else { return false }
                 switch kind {
                 case .item:
                     guard title?.isEmpty == false, children == nil else { return false }
@@ -71,7 +75,9 @@ enum MacOSReviewedMenuAdapter {
         const { title, subtitle, tooltip, icon, onAction, disabled, checked, shortcut } = props;
         const enabled = kind === "item" && !disabled && typeof onAction === "function";
         if (enabled) bind("menu:" + id, onAction);
-        return { id, kind, title, subtitle, tooltip, icon: artwork(icon)?.source, enabled, checked, shortcut: shortcut?.macOS ?? shortcut };
+        const iconArtwork = artwork(icon);
+        return { id, kind, title, subtitle, tooltip, icon: iconArtwork?.source, iconArtwork,
+          enabled, checked, shortcut: shortcut?.macOS ?? shortcut };
       }
       function items(parent, path, depth) {
         if (depth > 3 || parent.children.length > 80) throw new Error("Menu limit exceeded");

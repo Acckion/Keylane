@@ -17,6 +17,7 @@ struct MenuBarCommand {
     var keyEquivalent = ""
     var keyModifiers: NSEvent.ModifierFlags = .command
     var iconColor: NSColor? = nil
+    var image: NSImage? = nil
     var isSectionHeader = false
     var isSeparator = false
     var subtitle: String? = nil
@@ -41,7 +42,7 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
         var enabledChanged: ((Bool) -> Void)?
         var opened: (() -> Void)?
         var closed: (() -> Void)?
-        var tracking = false
+        weak var trackingMenu: NSMenu?
         var dropTypes: [NSPasteboard.PasteboardType] = []
         var dropHandler: ((NSPasteboard) -> Bool)?
         init(_ descriptor: Descriptor, defaultVisible: Bool, presentation: MenuBarPresentation, commands: @escaping () -> [MenuBarCommand]) {
@@ -132,23 +133,36 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
     }
     private func removeItem(_ entry: Registration) {
         guard let item = entry.item else { return }
+        clearMenuImages(id: entry.descriptor.id)
         item.menu?.cancelTracking(); item.menu?.delegate = nil; item.menu?.removeAllItems(); item.menu = nil
-        NSStatusBar.system.removeStatusItem(item); entry.item = nil; entry.tracking = false
+        NSStatusBar.system.removeStatusItem(item); entry.item = nil; entry.trackingMenu = nil
     }
     func menuWillOpen(_ menu: NSMenu) {
         guard let id = menu.identifier?.rawValue else { return }
-        registrations[id]?.tracking = true
+        registrations[id]?.trackingMenu = menu
         registrations[id]?.opened?()
     }
     func menuDidClose(_ menu: NSMenu) {
         guard let id = menu.identifier?.rawValue else { return }
-        guard let entry = registrations[id], entry.tracking else { return }
-        entry.tracking = false
+        guard let entry = registrations[id], entry.trackingMenu === menu else { return }
+        entry.trackingMenu = nil
         entry.closed?()
     }
     func refreshTrackingMenu(id: String) {
-        guard let entry = registrations[id], entry.tracking else { return }
-        entry.item?.menu?.update()
+        registrations[id]?.trackingMenu?.update()
+    }
+    func clearMenuImages(id: String) {
+        guard let entry = registrations[id], let menu = entry.trackingMenu ?? entry.item?.menu else { return }
+        Self.clearMenuImages(in: menu)
+    }
+    static func clearMenuImages(in menu: NSMenu) {
+        for item in menu.items {
+            if let submenu = item.submenu { clearMenuImages(in: submenu) }
+            if item.image != nil {
+                item.image = nil
+                item.view?.needsDisplay = true
+            }
+        }
     }
     func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
         highlightedContextRow?.highlighted = false
@@ -157,6 +171,7 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let id = menu.identifier?.rawValue, let entry = registrations[id] else { return }
+        Self.clearMenuImages(in: menu)
         menu.removeAllItems()
         populate(menu, with: entry.commands())
     }
@@ -171,13 +186,28 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
             item.subtitle = command.subtitle
             item.toolTip = command.tooltip
             item.isEnabled = command.enabled; item.state = command.checked ? .on : .off
-            if let symbol = command.symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
+            if let image = command.image, image.size.width > 0, image.size.height > 0 {
+                let scale = 16 / max(image.size.width, image.size.height)
+                let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+                item.image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { [color = command.iconColor] rect in
+                    let target = NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2,
+                                        width: size.width, height: size.height)
+                    image.draw(in: target)
+                    if let color {
+                        color.setFill()
+                        target.fill(using: .sourceIn)
+                    }
+                    return true
+                }
+            } else if let symbol = command.symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
                 if let color = command.iconColor {
                     item.image = image.withSymbolConfiguration(.init(paletteColors: [color])) ?? image
                     item.image?.isTemplate = false
                 } else {
                     item.image = image
                 }
+            }
+            if item.image != nil {
                 if #available(macOS 27.0, *),
                    item.responds(to: NSSelectorFromString("setPreferredImageVisibility:")) {
                     // NSMenuItemImageVisibilityVisible in the macOS 27 AppKit header.

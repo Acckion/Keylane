@@ -185,6 +185,34 @@ final class ExtensionStoreController: ObservableObject {
         return current?.id == receipt.id && current?.generation == receipt.generation && current?.enabled == receipt.enabled
     }
 
+    // Menu images outlive an invocation, so gate them on the current receipt
+    // and on any in-progress installation mutation, not the retired run ticket.
+    static func menuArtworkAllowed(_ receipt: RaycastStoreInstallation,
+                                   installed: [String: RaycastStoreInstallation], pending: Set<String>) -> Bool {
+        guard !pending.contains(receipt.source.slug), let current = installed[receipt.source.slug] else { return false }
+        return receipt.enabled && !receipt.pendingOperation && current.enabled && !current.pendingOperation &&
+            current.id == receipt.id && current.generation == receipt.generation
+    }
+
+    func menuArtworkAllowed(_ receipt: RaycastStoreInstallation) -> Bool {
+        inventoryStatus == nil && Self.menuArtworkAllowed(receipt, installed: installed, pending: pendingInstallations)
+    }
+
+    static func menuArtworkAvailability(_ receipt: RaycastStoreInstallation,
+                                       installed: AnyPublisher<[String: RaycastStoreInstallation], Never>,
+                                       pending: AnyPublisher<Set<String>, Never>,
+                                       inventory: AnyPublisher<String?, Never> = Just(nil).eraseToAnyPublisher()) -> AnyPublisher<Bool, Never> {
+        Publishers.CombineLatest3(installed, pending, inventory)
+            .map { installed, pending, status in status == nil && Self.menuArtworkAllowed(receipt, installed: installed, pending: pending) }
+            .removeDuplicates().eraseToAnyPublisher()
+    }
+
+    func menuArtworkAvailability(_ receipt: RaycastStoreInstallation) -> AnyPublisher<Bool, Never> {
+        Self.menuArtworkAvailability(receipt, installed: $installed.eraseToAnyPublisher(),
+                                     pending: $pendingInstallations.eraseToAnyPublisher(),
+                                     inventory: $inventoryStatus.eraseToAnyPublisher())
+    }
+
     @MainActor func settingsPage(for receipt: RaycastStoreInstallation, commands: [LauncherModule.Command],
                                  model: Model) -> LauncherSettingsPage {
         let id = Self.settingsID(receipt.id)

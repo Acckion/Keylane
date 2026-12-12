@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import KeylaneCore
+import SwiftUI
 
 /// Keep a bounded guest while tracking. A click that requires fresh admission
 /// must still match the rebuilt menu before dispatch.
@@ -23,6 +24,12 @@ final class MacOSExtensionMenuBarCommand {
     private var active = false
     private var sleeping = false
     private var snapshot: Menu?
+    private weak var currentMailbox: MacOSReviewedViewSession.Mailbox?
+    private var receiptAvailable = false
+    private var images = ExtensionPageImageCache()
+    private var loadedSources = Set<String>()
+    private var loadingImages: ExtensionPageImageCache?
+    private var imageTask: Task<Void, Never>?
     private var observers: Set<AnyCancellable> = []
 
     init(installation: RaycastStoreInstallation, command: RaycastExtensionManifest.Command,
@@ -59,6 +66,19 @@ final class MacOSExtensionMenuBarCommand {
             delegate.model.menuBar.observeEnabled(id: id) { [weak self] enabled in
                 if enabled { Task { @MainActor [weak self] in self?.resume() } } else { self?.suspend() }
             }
+            // Published emits before assignment. Invalidate synchronously using the
+            // emitted value, then recheck the stored receipt after assignment on resume.
+            let store = delegate.model.extensionStore
+            receiptAvailable = store.menuArtworkAllowed(installation)
+            store.menuArtworkAvailability(installation).dropFirst().sink { [weak self] allowed in
+                guard let self else { return }
+                self.receiptAvailable = allowed
+                if allowed {
+                    Task { @MainActor [weak self] in self?.resume() }
+                } else {
+                    self.suspend(keepTracking: true)
+                }
+            }.store(in: &observers)
             let notifications = NSWorkspace.shared.notificationCenter
             notifications.publisher(for: NSWorkspace.willSleepNotification).receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in self?.sleeping = true; self?.suspend() }.store(in: &observers)
@@ -78,7 +98,8 @@ final class MacOSExtensionMenuBarCommand {
 
     private var isCurrent: Bool {
         guard active, !sleeping, let delegate else { return false }
-        return delegate.model.menuBar.isEnabled(id)
+        return receiptAvailable && delegate.model.extensionStore.menuArtworkAllowed(installation)
+            && delegate.model.menuBar.isEnabled(id)
             && delegate.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: command.id)) == true
     }
 
@@ -116,8 +137,18 @@ final class MacOSExtensionMenuBarCommand {
         finishingFrame = frame.mailbox.submit(.finish, revision: frame.revision)
     }
 
-    private func suspend() {
-        tracking = false
+    private func cancelArtwork() {
+        imageTask?.cancel(); imageTask = nil
+        loadingImages?.reset(); loadingImages = nil
+    }
+
+    private func suspend(keepTracking: Bool = false) {
+        if !keepTracking { tracking = false }
+        currentMailbox = nil
+        cancelArtwork()
+        images.reset()
+        loadedSources.removeAll()
+        delegate?.model.menuBar.clearMenuImages(id: id)
         closeTask?.cancel(); closeTask = nil
         liveFrame = nil
         timer?.cancel(); timer = nil
@@ -161,7 +192,10 @@ final class MacOSExtensionMenuBarCommand {
         job = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                let reopen = self.finishingFrame && self.tracking && !Task.isCancelled
+                self.currentMailbox = nil
+                self.cancelArtwork()
+                // Reauthorization can race with the cancelled run winding down.
+                let reopen = Task.isCancelled ? self.isCurrent : self.finishingFrame && self.tracking
                 self.finishingFrame = false
                 self.job = nil
                 self.liveFrame = nil
@@ -176,27 +210,42 @@ final class MacOSExtensionMenuBarCommand {
             }
             guard !Task.isCancelled, self.isCurrent else { return }
             let mailbox = MacOSReviewedViewSession.Mailbox()
-            var next: Menu?
+            self.currentMailbox = mailbox
+            var next: (menu: Menu, images: ExtensionPageImageCache)?
+            var access: MacOSReviewedViewSession.ArtworkAccess?
             var delivered = false
             let presentation = MacOSReviewedViewSession.Presentation(mailbox: mailbox, isActive: { [weak self] in
-                self?.isCurrent == true && !Task.isCancelled
-            }) { [weak self] frame, revision in
-                guard let self, let menu = frame.menu, frame.isLoading != true else { return }
-                if let action, !delivered {
-                    guard expected?.items == menu.items else {
-                        self.finishingFrame = mailbox.submit(.finish, revision: revision) && !self.tracking
-                        next = menu
-                        return
-                    }
+                self?.currentMailbox === mailbox && self?.isCurrent == true && !Task.isCancelled
+            }, artwork: { access = $0 }) { [weak self] frame, revision in
+                guard let self, self.isCurrent, self.currentMailbox === mailbox else { return }
+                self.cancelArtwork()
+                self.liveFrame = nil
+                guard let menu = frame.menu, frame.isLoading != true else { return }
+                let checkingAction = action != nil && !delivered
+                if let action, checkingAction, expected?.items == menu.items {
                     delivered = mailbox.submit(.action(.menuAction(action, rightClick: rightClick)), revision: revision)
-                } else {
-                    next = menu
-                    if self.tracking && self.queued == nil && menu.visible == true {
+                    return
+                }
+
+                let staged = ExtensionPageImageCache()
+                @MainActor func ready() {
+                    next = (menu, staged)
+                    if !checkingAction && self.tracking && self.queued == nil && menu.visible {
                         self.liveFrame = (mailbox, revision)
-                        self.publish(menu)
+                        self.publish(menu, staged: staged)
                     } else {
                         self.finishingFrame = mailbox.submit(.finish, revision: revision) && !self.tracking
                     }
+                }
+                guard let access, !Self.artworkSources(menu).isEmpty else { ready(); return }
+                self.loadingImages = staged
+                self.imageTask = Task { @MainActor in
+                    await Self.preloadArtwork(menu, access: access, images: staged)
+                    guard !Task.isCancelled, self.loadingImages === staged, self.isCurrent else { return }
+                    self.loadingImages = nil
+                    self.imageTask = nil
+                    if !access.isCurrent { staged.reset() }
+                    ready()
                 }
             }
             do {
@@ -205,7 +254,7 @@ final class MacOSExtensionMenuBarCommand {
                 }
                 guard !Task.isCancelled, self.isCurrent else { return }
                 if action == nil { self.refreshSchedule?.record(success: next != nil) }
-                if let next { self.publish(next) }
+                if let next { self.publish(next.menu, staged: next.images) }
             } catch is CancellationError {
             } catch {
                 if action == nil, !Task.isCancelled, self.isCurrent { self.refreshSchedule?.record(success: false) }
@@ -213,8 +262,17 @@ final class MacOSExtensionMenuBarCommand {
         }
     }
 
-    private func publish(_ value: Menu?) {
-        let changed = snapshot?.items != value?.items
+    private func publish(_ value: Menu?, staged: ExtensionPageImageCache? = nil) {
+        var changed = snapshot?.items != value?.items
+        if let value, let staged, images !== staged {
+            // Packaged bytes are immutable for this installation generation.
+            // Avoid re-encoding every poster to TIFF on the main thread.
+            let available = Set(Self.artworkSources(value).filter { staged.contains($0) })
+            changed = changed || available != loadedSources
+            loadedSources = available
+            images.reset()
+            images = staged
+        }
         snapshot = value
         if tracking {
             // Update the menu while keeping the status item anchor stationary.
@@ -224,6 +282,45 @@ final class MacOSExtensionMenuBarCommand {
         let icon = ExtensionPageIcon.symbol(value?.icon) ?? (value?.title?.isEmpty != false ? "puzzlepiece.extension" : nil)
         delegate?.model.menuBar.update(id: id, presentation: .init(title: value?.title ?? "", symbol: icon,
             toolTip: value?.tooltip ?? command.title, isVisible: value?.visible == true))
+    }
+
+    // This cache is scoped to this menu command and populated only while the
+    // current guest ticket is live. Never start remote image requests here.
+    static func artworkSources(_ menu: Menu) -> [String] {
+        var sources: [String] = []
+        func collect(_ items: [Menu.Item]) {
+            for item in items {
+                if let icon = item.iconArtwork {
+                    for source in [icon.source, icon.darkSource].compactMap({ $0 }) {
+                        let local = source.hasPrefix("/assets/") || source.hasPrefix("file:///assets/") ||
+                            (!source.hasPrefix("/") && !source.contains(":"))
+                        if local, ExtensionPageIcon.symbol(source) == nil, !sources.contains(source), sources.count < 32 {
+                            sources.append(source)
+                        }
+                    }
+                }
+                collect(item.children ?? []); collect(item.alternates ?? [])
+            }
+        }
+        collect(menu.items)
+        return sources
+    }
+
+    static func preloadArtwork(_ menu: Menu, access: MacOSReviewedViewSession.ArtworkAccess,
+                               images: ExtensionPageImageCache) async {
+        for source in artworkSources(menu) {
+            guard !Task.isCancelled, access.isCurrent else { return }
+            _ = await images.artwork(source, access: access)
+        }
+    }
+
+    static func imageFor(_ item: Menu.Item, dark: Bool, allowed: Bool, images: ExtensionPageImageCache) -> (symbol: String?, image: NSImage?, color: NSColor?) {
+        let source = dark ? item.iconArtwork?.darkSource ?? item.iconArtwork?.source ?? item.icon : item.iconArtwork?.source ?? item.icon
+        let image = allowed ? source.flatMap { images.cached($0) } : nil
+        let symbol = ExtensionPageIcon.symbol(source) ?? ExtensionPageIcon.symbol(item.iconArtwork?.fallback)
+        let tint = dark ? item.iconDarkTint ?? item.iconTint : item.iconTint
+        let color = tint.flatMap { ExtensionPageIcon.color($0) }.map { NSColor($0) }
+        return (symbol, image, color)
     }
 
     // Sections flatten into the current menu level; submenus get their own level.
@@ -247,14 +344,17 @@ final class MacOSExtensionMenuBarCommand {
 
     static func submenuCommand(title: String, symbol: String?, children: [MenuBarCommand],
                                subtitle: String? = nil, tooltip: String? = nil,
-                               key: String = "", modifiers: NSEvent.ModifierFlags = []) -> MenuBarCommand {
+                               key: String = "", modifiers: NSEvent.ModifierFlags = [],
+                               image: NSImage? = nil, color: NSColor? = nil) -> MenuBarCommand {
         .init(title: title, symbol: symbol, enabled: !children.isEmpty, children: children,
-              keyEquivalent: key.count == 1 ? key : "", keyModifiers: modifiers,
+              keyEquivalent: key.count == 1 ? key : "", keyModifiers: modifiers, iconColor: color, image: image,
               subtitle: subtitle, tooltip: tooltip)
     }
 
     private func commands(_ items: [Menu.Item]) -> [MenuBarCommand] {
-        Self.sectionLayout(items) { item in
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let allowed = isCurrent
+        return Self.sectionLayout(items) { item in
             // AppKit distinguishes keypad Enter from Return and uses the modifier mask for Shift.
             let key = item.shortcut.flatMap { shortcut -> String? in
                 if shortcut.key == "enter" { return "\u{3}" }
@@ -268,9 +368,10 @@ final class MacOSExtensionMenuBarCommand {
             switch item.kind {
             case .submenu:
                 let children = commands(item.children ?? [])
-                return [Self.submenuCommand(title: item.title ?? "", symbol: ExtensionPageIcon.symbol(item.icon),
+                let icon = Self.imageFor(item, dark: dark, allowed: allowed, images: images)
+                return [Self.submenuCommand(title: item.title ?? "", symbol: icon.symbol,
                                             children: children, subtitle: item.subtitle, tooltip: item.tooltip,
-                                            key: key, modifiers: modifiers)]
+                                            key: key, modifiers: modifiers, image: icon.image, color: icon.color)]
             case .item:
                 let expected = snapshot
                 @MainActor func make(_ leaf: Menu.Item, alternate: Bool) -> MenuBarCommand {
@@ -280,10 +381,11 @@ final class MacOSExtensionMenuBarCommand {
                             self.fetch(input: .init(), action: leaf.id, expected: expected, rightClick: rightClick)
                         }
                     }
-                    return .init(title: leaf.title ?? "", symbol: ExtensionPageIcon.symbol(leaf.icon), enabled: leaf.enabled == true,
+                    let icon = Self.imageFor(leaf, dark: dark, allowed: allowed, images: images)
+                    return .init(title: leaf.title ?? "", symbol: icon.symbol, enabled: leaf.enabled == true,
                         checked: leaf.checked == true, keyEquivalent: key.count == 1 ? key : "",
                         keyModifiers: alternate ? modifiers.union(.option) : modifiers,
-                        subtitle: leaf.subtitle, tooltip: leaf.tooltip, isAlternate: alternate,
+                        iconColor: icon.color, image: icon.image, subtitle: leaf.subtitle, tooltip: leaf.tooltip, isAlternate: alternate,
                         rightAction: leaf.enabled == true ? { perform(true) } : nil, action: { perform(false) })
                 }
                 return [make(item, alternate: false)] + (item.alternates ?? []).map { make($0, alternate: true) }

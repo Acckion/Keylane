@@ -28,6 +28,18 @@ final class ExtensionPageImageCache {
 
     func image(_ source: String, access: MacOSReviewedViewSession.ArtworkAccess) async -> NSImage? {
         guard let raster = await artwork(source, access: access) else { return nil }
+        return posterImage(raster)
+    }
+
+    func contains(_ source: String) -> Bool { images.object(forKey: source as NSString) != nil }
+
+    // A menu can display a previously authorized poster without starting another read.
+    func cached(_ source: String) -> NSImage? {
+        guard let entry = images.object(forKey: source as NSString) else { return nil }
+        return posterImage(entry.artwork)
+    }
+
+    private func posterImage(_ raster: ExtensionArtworkRaster) -> NSImage {
         let thumbnail = raster.poster
         return NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width, height: thumbnail.height))
     }
