@@ -394,6 +394,34 @@ do {
 }
 
 do {
+    let prefs = ExtensionBackgroundPreferences(defaults: extensionPreferences)
+    let visibility = ExtensionSearchVisibility(defaults: extensionPreferences)
+    let id = "extension:raycast:fixture/refresh/periodic"
+    let legacy = id + "-old"
+    extensionPreferences.set(true, forKey: "store-background." + legacy)
+    var updates = [Bool]()
+    let subscription = prefs.changes.sink { changed in
+        precondition(changed == id)
+        updates.append(prefs.enabled(changed))
+    }
+    precondition(!prefs.enabled(id) && prefs.enabled(legacy))
+    prefs.userRunSucceeded(id)
+    visibility.setShown(false, ids: [id])
+    precondition(prefs.enabled(id) && !visibility.publishes(id))
+    prefs.setEnabled(false, for: id)
+    prefs.userRunSucceeded(id)
+    let reopened = ExtensionBackgroundPreferences(defaults: extensionPreferences)
+    reopened.userRunSucceeded(id)
+    precondition(!reopened.enabled(id) && reopened.enabled(legacy))
+    prefs.setEnabled(true, for: id)
+    prefs.setEnabled(true, for: id)
+    precondition(updates == [true, false, true] && !visibility.publishes(id))
+    visibility.setShown(true, ids: [id])
+    withExtendedLifetime(subscription) {}
+    print("PASS no-view refresh preferences, explicit opt-out, isolated visibility and change delivery")
+}
+
+do {
     let visibility = ExtensionSearchVisibility(defaults: extensionPreferences)
     let ids = ["recent", "open"].map { CommandID(rawValue: "extension:raycast:fixture/visibility/" + $0) }
     let owner = ModuleID(rawValue: "store:" + UUID().uuidString)

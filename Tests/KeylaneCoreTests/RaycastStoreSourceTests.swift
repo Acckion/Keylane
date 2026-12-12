@@ -21,6 +21,27 @@ final class RaycastStoreSourceTests: XCTestCase {
                        "https://raw.githubusercontent.com/raycast/extensions/\(revision)/extensions/unseen-community-extension/package.json")
     }
 
+    func testInstalledSearchDoesNotRequireVisibleRowOrCatalogDetails() throws {
+        let manifest = try RaycastExtensionManifest.readStoreManifest(Data("""
+            {"author":"SyntheticMaker","name":"demo","title":"Demo","description":"Offline notes",
+             "commands":[{"name":"show","title":"Show","mode":"view"}]}
+            """.utf8), files: ["src/show.ts"])
+        let catalog = try JSONDecoder().decode(RaycastPublicCatalog.Details.self, from: Data("""
+            {"title":"Demo","author":"CatalogMaker","description":"Online notes","keywords":["bookmark"],"commands":[]}
+            """.utf8))
+        func matches(_ query: String, _ details: RaycastPublicCatalog.Details?, _ local: RaycastExtensionManifest?) -> Bool {
+            RaycastStorePresentationState.matchesSearch(query, slug: "demo", title: "Demo", details: details, installed: local)
+        }
+        XCTAssertTrue(matches("syntheticmaker", nil, manifest))
+        XCTAssertTrue(matches("Offline", nil, manifest))
+        XCTAssertFalse(matches("SyntheticMaker", nil, nil))
+        XCTAssertFalse(matches("unrelated", nil, manifest))
+        XCTAssertTrue(matches("SyntheticMaker", catalog, manifest))
+        XCTAssertTrue(matches("CatalogMaker", catalog, manifest))
+        XCTAssertTrue(matches("Online", catalog, nil))
+        XCTAssertTrue(matches("bookmark", catalog, nil))
+    }
+
     func testCurrentBuildDoesNotClaimProductionInstallerReadiness() {
         guard case .unavailable(let reason) = RaycastStoreBackendAvailability.current else {
             return XCTFail("Production installer must not be claimed before integration")

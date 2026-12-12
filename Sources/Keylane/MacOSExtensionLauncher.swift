@@ -257,6 +257,7 @@ extension Delegate {
     private var running: Task<Void, Never>?
     private var queued: (String, [String: String], MacOSReviewedCommandLifecycle.Input)?
     private var runningBackgroundCommand: String?
+    private let background: ExtensionBackgroundPreferences
     private var schedules: [String: ExtensionRefreshSchedule] = [:]
     private var refreshTimers: [String: Task<Void, Never>] = [:]
     private var refreshObservers: Set<AnyCancellable> = []
@@ -267,6 +268,7 @@ extension Delegate {
         self.installation = installation
         self.backend = backend
         self.delegate = delegate
+        background = delegate.model.extensionStore.background
     }
 
     func module() async -> LauncherModule? {
@@ -369,16 +371,16 @@ extension Delegate {
     }
 
     private var periodicCommands: [RaycastExtensionManifest.Command] {
-        installation.manifest.commands.filter {
-            !$0.disabledByDefault && $0.mode == .noView && $0.backgroundIntervalSeconds != nil && $0.arguments.isEmpty
-        }
+        installation.manifest.commands.filter { $0.supportsNoViewRefresh }
     }
-
-    private func backgroundPreference(_ id: String) -> String { "store-background." + id }
 
     private func startRefresh() {
         stopped = false
-        guard !periodicCommands.isEmpty else { return }
+        let ids = Set(periodicCommands.map(\.id))
+        guard !ids.isEmpty else { return }
+        background.changes.filter { ids.contains($0) }.sink { [weak self] _ in
+            self?.reconcileRefresh()
+        }.store(in: &refreshObservers)
         let notifications = NSWorkspace.shared.notificationCenter
         notifications.publisher(for: NSWorkspace.willSleepNotification).receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -408,11 +410,11 @@ extension Delegate {
 
     private func reconcileRefresh() {
         if let command = runningBackgroundCommand,
-           stopped || sleeping || delegate?.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: command)) != true {
+           stopped || sleeping || !background.enabled(command) || delegate?.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: command)) != true {
             running?.cancel()
         }
         let enabled = stopped || sleeping ? [] : periodicCommands.filter {
-            UserDefaults.standard.bool(forKey: backgroundPreference($0.id)) &&
+            background.enabled($0.id) &&
                 delegate?.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: $0.id)) == true
         }
         let wanted = Set(enabled.map(\.id))
@@ -427,7 +429,7 @@ extension Delegate {
                 while !Task.isCancelled, let delay = self?.schedules[id]?.delaySeconds {
                     do { try await Task.sleep(for: .seconds(delay), tolerance: .seconds(10)) }
                     catch { return }
-                    guard let self, !Task.isCancelled,
+                    guard let self, !Task.isCancelled, self.background.enabled(id),
                           self.delegate?.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: id)) == true else { return }
                     guard self.running == nil else { continue }
                     self.run(id, input: .init(type: .background))
@@ -465,8 +467,7 @@ extension Delegate {
                 guard !Task.isCancelled, !self.stopped else { return }
                 self.schedules[commandID]?.record(success: true)
                 if input.type == .userInitiated, self.periodicCommands.contains(where: { $0.id == commandID }) {
-                    UserDefaults.standard.set(true, forKey: self.backgroundPreference(commandID))
-                    self.reconcileRefresh()
+                    self.background.userRunSucceeded(commandID)
                 }
                 if input.type == .userInitiated, MacOSReviewedRaycastCommand.entry(forCommandID: commandID) == nil {
                     self.delegate?.showLauncherFeedback("扩展命令已完成。", style: .success)

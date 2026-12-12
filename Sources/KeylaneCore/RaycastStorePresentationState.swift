@@ -26,6 +26,14 @@ public struct RaycastStorePresentationState: Sendable {
         readinessMessages.removeAll()
     }
 
+    // A filtered-out row cannot trigger the lazy catalog detail request.
+    package static func matchesSearch(_ query: String, slug: String, title: String,
+                                      details: RaycastPublicCatalog.Details?, installed: RaycastExtensionManifest?) -> Bool {
+        let fields = [slug, title, details?.description, details?.author, installed?.description, installed?.author]
+        return fields.contains { $0?.localizedStandardContains(query) == true }
+            || details?.keywords?.contains { $0.localizedStandardContains(query) } == true
+    }
+
     package enum CatalogAdmission: Equatable {
         case unsupportedPlatform
         case browseOnly

@@ -128,6 +128,10 @@ public struct RaycastExtensionManifest: Encodable, Sendable {
         public let preferences: [Field]
         public let disabledByDefault: Bool
         public let backgroundIntervalSeconds: Int?
+
+        package var supportsNoViewRefresh: Bool {
+            !disabledByDefault && mode == .noView && backgroundIntervalSeconds != nil && arguments.isEmpty
+        }
     }
 
     public let author: String

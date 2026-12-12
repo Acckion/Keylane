@@ -8,6 +8,7 @@ final class ExtensionStoreController: ObservableObject {
     private static let pageID = PageID(rawValue: "ExtensionStore")
     private static let symbol = "storefront"
 
+    let background = ExtensionBackgroundPreferences()
     let searchVisibility = ExtensionSearchVisibility()
     fileprivate let catalog = RaycastPublicCatalog()
     @Published private var index: RaycastPublicCatalog.Index?
@@ -202,7 +203,7 @@ final class ExtensionStoreController: ObservableObject {
                 .removeDuplicates().eraseToAnyPublisher()), sidebarGroup: .installedExtension) { [weak model] in
             guard let model else { return AnyView(EmptyView()) }
             return AnyView(InstalledExtensionSettings(store: self, model: model, slug: slug,
-                                                      commands: commands).settingsAnchor(item))
+                                                      commands: commands, receipt: receipt).settingsAnchor(item))
         }
     }
 
@@ -764,11 +765,10 @@ final class ExtensionStoreController: ObservableObject {
             : Set((index?.slugs ?? []) + installed.keys + reviewed).sorted()
         return names.filter { slug in
             guard slug != MacOSReviewedDeveloperExamples.slug else { return false }
-            let info = metadata[slug]
             guard matchesCategory(slug) else { return false }
             guard !query.isEmpty else { return true }
-            return ([slug, title(slug)] + [info?.description, info?.author].compactMap { $0 } + (info?.keywords ?? []))
-                .contains { $0.localizedStandardContains(query) }
+            return RaycastStorePresentationState.matchesSearch(query, slug: slug, title: title(slug),
+                details: metadata[slug], installed: installed[slug]?.manifest)
         }
     }
 
@@ -989,6 +989,8 @@ private struct ExtensionAIRequestSettings: View {
 }
 
 private struct InstalledExtensionSearchSettings: View {
+    @ObservedObject var background: ExtensionBackgroundPreferences
+    let refreshBinding: (String) -> Binding<Bool>?
     @ObservedObject var visibility: ExtensionSearchVisibility
     let model: Model
     let commands: [LauncherModule.Command]
@@ -1010,10 +1012,17 @@ private struct InstalledExtensionSearchSettings: View {
             return CommandSettingsDisclosure(isExpanded: Binding(get: { expanded.contains(id) }, set: {
                 if $0 { expanded.insert(id) } else { expanded.remove(id) }
             })) {
-                AnyView(SettingsRow("在主搜索中显示") {
-                    Toggle("显示" + command.declaration.title, isOn: Binding(
-                        get: { visibility.isShown(id) }, set: { visibility.setShown($0, ids: [id]) }
-                    )).labelsHidden().toggleStyle(SettingsSwitchStyle())
+                AnyView(VStack {
+                    SettingsRow("在主搜索中显示") {
+                        Toggle("显示" + command.declaration.title, isOn: Binding(
+                            get: { visibility.isShown(id) }, set: { visibility.setShown($0, ids: [id]) }
+                        )).labelsHidden().toggleStyle(SettingsSwitchStyle())
+                    }
+                    if let binding = refreshBinding(id) {
+                        SettingsRow("后台刷新", detail: "首次手动运行成功后自动开启。手动关闭后保持关闭。") {
+                            Toggle("后台刷新", isOn: binding).labelsHidden().toggleStyle(SettingsSwitchStyle())
+                        }
+                    }
                 })
             }
         }
@@ -1025,6 +1034,19 @@ private struct InstalledExtensionSettings: View {
     let model: Model
     let slug: String
     let commands: [LauncherModule.Command]
+
+    let receipt: RaycastStoreInstallation
+
+    private func refreshBinding(_ id: String) -> Binding<Bool>? {
+        guard commands.contains(where: { $0.declaration.id.rawValue == id }),
+              receipt.manifest.commands.contains(where: { $0.id == id && $0.supportsNoViewRefresh && receipt.allowsCommand($0) })
+        else { return nil }
+        return Binding(get: { store.background.enabled(id) }, set: { value in
+            guard receipt.enabled, store.isCurrent(receipt), store.inventoryStatus == nil,
+                  !store.pendingInstallations.contains(slug) else { return }
+            store.background.setEnabled(value, for: id)
+        })
+    }
 
     private var commandRows: [LauncherModule.Command] {
         guard let receipt = store.installed[slug] else { return commands }
@@ -1045,7 +1067,8 @@ private struct InstalledExtensionSettings: View {
             if let message = store.operationMessage(slug) { SettingsDescription(message) }
             let settingsCommands = commandRows
             if !settingsCommands.isEmpty {
-                InstalledExtensionSearchSettings(visibility: store.searchVisibility, model: model, commands: settingsCommands)
+                InstalledExtensionSearchSettings(background: store.background, refreshBinding: refreshBinding,
+                                                 visibility: store.searchVisibility, model: model, commands: settingsCommands)
                     .disabled(store.installed[slug]?.enabled != true || store.pendingInstallations.contains(slug))
             }
             if let preferences = store.preferencesView(slug) { preferences }
