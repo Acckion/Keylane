@@ -6,6 +6,10 @@ import SwiftUI
 enum ExtensionDeveloperModule {
     static let id = "extension-developer"
     static let symbol = "hammer"
+    #if KEYLANE_LOCAL_STORE_TEST
+    static let prebuiltItem = SettingsItem(id: id + "-prebuilt", page: id, title: "本地扩展",
+                                           keywords: "预构建 从 Raycast 导入 文件夹 预构建包 Import Folder")
+    #endif
     static let guide = MacOSReviewedDeveloperExamples.repository
 
     static func make(model: Model) -> LauncherModule {
@@ -36,8 +40,12 @@ enum ExtensionDeveloperModule {
                 else { model?.openSettings(page: id) }
             },
         ]
+        var items = [anchor]
+        #if KEYLANE_LOCAL_STORE_TEST
+        items.append(prebuiltItem)
+        #endif
         let settings = LauncherSettingsPage(id: id, title: "开发者", symbol: symbol,
-            subtitle: "导入、运行和管理扩展开发样例。", order: 125, items: [anchor], titlebar: mode,
+            subtitle: "导入、运行和管理扩展开发样例。", order: 125, items: items, titlebar: mode,
             centeredHeader: true, guideURL: guide, sidebarGroup: .builtInExtension, content: { [weak model] in
                 guard let model else { return AnyView(EmptyView()) }
                 return AnyView(ExtensionDeveloperPreferences(model: model, store: store, commands: commands).settingsAnchor(anchor))
@@ -110,6 +118,11 @@ private struct ExtensionDeveloperPreferences: View {
                     }
                 }
             }
+
+            #if KEYLANE_LOCAL_STORE_TEST
+            PrebuiltExtensionPreferences(controller: store.prebuiltInbox, store: store)
+                .settingsAnchor(ExtensionDeveloperModule.prebuiltItem)
+            #endif
 
             SettingsTitle("命令")
             ExtensionCommandPreferences(model: model, commands: commands)

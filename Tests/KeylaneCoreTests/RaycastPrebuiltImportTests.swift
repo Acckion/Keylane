@@ -116,4 +116,76 @@ final class RaycastPrebuiltImportTests: XCTestCase {
             XCTAssertTrue(try fm.contentsOfDirectory(atPath: output.path).isEmpty)
         }
     }
+    func testDiscoveryIsReadOnlyAndTracksBatchImportAndRemoval() throws {
+        let first = "raycast/extensions/"
+        let second = "raycast-x/extensions/"
+        try fixture(first + "one", "demo", platforms: ["macOS"])
+        let duplicate = try fixture(second + "two", "demo", command: "other", built: false)
+        try write(duplicate.appendingPathComponent("other.js"), "// second")
+        try fixture(first + "empty", "fallback", built: false)
+        try fixture(second + "valid", "fallback")
+        try fixture(first + "occupied", "existing")
+        let sentinel = output.appendingPathComponent("existing/show.js")
+        try write(sentinel, "original")
+
+        func discover() throws -> [RaycastPrebuiltImport.Item] {
+            try RaycastPrebuiltImport.discover(config: root, inbox: output)
+        }
+        func inventory() throws -> [String] {
+            try RaycastPrebuiltImport.inventory(inbox: output).map(\.name).sorted()
+        }
+        let before = try fm.subpathsOfDirectory(atPath: root.path).sorted()
+        let candidates = try discover()
+        XCTAssertEqual(candidates.map(\.name).sorted(), ["demo", "fallback"])
+        XCTAssertEqual(candidates.first { $0.name == "demo" }?.commands, ["show"])
+        XCTAssertEqual(try inventory(), [])
+        XCTAssertEqual(try fm.subpathsOfDirectory(atPath: root.path).sorted(), before)
+        XCTAssertEqual(try String(contentsOf: sentinel, encoding: .utf8), "original")
+
+        let imported = try RaycastPrebuiltImport.raycast(config: root, into: output)
+        XCTAssertEqual(imported.map(\.name).sorted(), ["demo", "fallback"])
+        XCTAssertEqual(try inventory(), ["demo", "fallback"])
+        XCTAssertTrue(try discover().isEmpty)
+        try fm.removeItem(at: output.appendingPathComponent("demo"))
+        XCTAssertEqual(try inventory(), ["fallback"])
+        XCTAssertEqual(try discover().map(\.name), ["demo"])
+        XCTAssertEqual(try String(contentsOf: sentinel, encoding: .utf8), "original")
+    }
+
+    func testCatalogSkipsLinksInvalidPackagesAndMisnamedImports() throws {
+        let missing = root.appendingPathComponent("missing")
+        XCTAssertTrue(try RaycastPrebuiltImport.discover(config: missing, inbox: output).isEmpty)
+        XCTAssertFalse(fm.fileExists(atPath: missing.path))
+        let outside = try fixture("outside", "linked")
+        for base in ["raycast/extensions/", "output/"] {
+            try fixture(base + ".hidden", "hidden")
+            try fixture(base + "windows", "windows", platforms: ["Windows"])
+            try fixture(base + "unsafe", "../escape")
+            try write(root.appendingPathComponent(base + "invalid/package.json"), "{")
+            try fm.createSymbolicLink(at: root.appendingPathComponent(base + "linked"), withDestinationURL: outside)
+            let entry = try fixture(base + "entry", "entry", built: false)
+            try fm.createSymbolicLink(at: entry.appendingPathComponent("show.js"),
+                                      withDestinationURL: outside.appendingPathComponent("show.js"))
+        }
+        try fixture("output/wrong", "available")
+        try fixture("output/installed", "installed")
+        try fixture("raycast/extensions/source", "available")
+        XCTAssertEqual(try RaycastPrebuiltImport.inventory(inbox: output).map(\.name), ["installed"])
+        XCTAssertEqual(try RaycastPrebuiltImport.discover(config: root, inbox: output).map(\.name), ["available"])
+    }
+
+
+    func testOnlySelectedUnchangedPackagesAreImported() throws {
+        let first = "raycast/extensions/"
+        try fixture(first + "one", "one")
+        try fixture(first + "two", "two")
+        try fixture(first + "three", "three")
+        let choices = try RaycastPrebuiltImport.discover(config: root, inbox: output)
+        let picked = Set(choices.filter { $0.name != "three" })
+        try write(root.appendingPathComponent(first + "two/missing.js"), "// command added after selection")
+        try fixture(first + "four", "four")
+        XCTAssertTrue(try RaycastPrebuiltImport.raycast(config: root, into: output, selected: []).isEmpty)
+        XCTAssertEqual(try RaycastPrebuiltImport.raycast(config: root, into: output, selected: picked).map(\.name), ["one"])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: output.path), ["one"])
+    }
 }

@@ -118,7 +118,11 @@ swift run keylane-extension import-raycast /path/to/config /path/to/inbox
 
 批量导入按顺序扫描指定目录下的 `raycast/extensions`、`raycast-x/extensions`，只看非隐藏直接子目录。输出 JSON 列出本次成功导入的包和命令。已有同名包保留，损坏、平台不符和没有已构建命令的包跳过，每个包独立提交。单包导入遇到冲突会报错。
 
-每包保留原清单、已声明且存在的根级命令 JS、assets 和 node_modules，忽略独立映射文件。拒绝链接、特殊文件、不安全名称和超限内容。单清单上限 1 MiB，单包 64 MiB，批量读取 512 MiB，单包复制项最多 8192 个，资源和依赖最多递归 32 层。不会执行安装脚本、登记商店收据或授予运行权限。设置页选择、更新和安装版运行接线仍待完成。
+每包保留原清单、已声明且存在的根级命令 JS、assets 和 node_modules，忽略独立映射文件。拒绝链接、特殊文件、不安全名称和超限内容。单清单上限 1 MiB，单包 64 MiB，批量读取 512 MiB，单包复制项最多 8192 个，资源和依赖最多递归 32 层。不会执行安装脚本、登记商店收据或授予运行权限。同名更新、启动器命令注册和安装版运行授权仍待完成。
+
+在本地试用构建的「设置 → 开发者 → 本地扩展」中，开启开发者工具后可选择文件夹，或点「检查扩展…」扫描当前用户的 `~/.config/raycast/extensions` 和 `~/.config/raycast-x/extensions`。只有主动检查才会读取这两个来源。选择表默认全选新包，可取消、只选部分或全部导入。确认时重新核对名称、标题和命令名列表，跳过新增或不再匹配的候选。文件内容仍按不可信输入处理。
+
+收件目录为 `~/Library/Application Support/Keylane/PrebuiltInbox`，与商店收据分开。重新打开开发者设置会刷新本地库存，列表可手动刷新或在访达中显示目录。「未启用」表示尚未接入 Launcher，不能自动运行。独立控制器夹具 `Tests/Integration/prebuilt-inbox-main.swift` 与生产 `PrebuiltExtensionInbox.swift` 一起编译，用临时目录覆盖取消、去重、选中导入、冲突、重新打开及生成构建计划。没有验证实际文件选择器和用户目录。
 
 本地试用构建（`-Xswiftc -DKEYLANE_LOCAL_STORE_TEST`）提供 `plan-prebuilt <已导入包目录> <渲染器归档目录>`。标准输出是包含包内容的 JSON 构建计划，仅供本地助手使用。它不产生安装收据，也不授予能力。构建时重新检查输入文件，拒绝宿主模块覆盖、原生代码和安装钩子。清单必须通过 Keylane 元数据校验，且包目录名须与清单一致。根级 JS 保持原位置，生成的入口同时接受 CommonJS 默认导出和直接函数导出。View 和菜单栏需要在独立目录提供 react.tgz、react-reconciler.tgz、scheduler.tgz，按仓库固定摘要、版本和依赖验证。无界面包可独立构建。
 

@@ -41,6 +41,12 @@ final class ExtensionStoreController: ObservableObject {
     @Published var configuring = false
     @Published var configurationError: String?
     @Published var canReplaceIncompatibleProfile = false
+    #if KEYLANE_LOCAL_STORE_TEST
+    @MainActor lazy var prebuiltInbox = PrebuiltExtensionInbox(
+        inbox: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Keylane/PrebuiltInbox", isDirectory: true),
+        config: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config", isDirectory: true))
+    #endif
     static let developerModeKey = "extensionStore.developerToolsEnabled"
     @Published private(set) var developerMode = UserDefaults.standard.bool(forKey: developerModeKey)
     @Published private(set) var developerDiagnostic: String?

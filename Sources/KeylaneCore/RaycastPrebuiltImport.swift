@@ -3,7 +3,7 @@ import Foundation
 
 /// Offline inbox only. Imported bytes are untrusted and never become store receipts.
 public enum RaycastPrebuiltImport {
-    public struct Item: Encodable, Sendable {
+    public struct Item: Encodable, Sendable, Hashable {
         public let name: String
         public let title: String
         public let commands: [String]
@@ -36,6 +36,11 @@ public enum RaycastPrebuiltImport {
     }
 
     public static func raycast(config: URL, into destination: URL) throws -> [Item] {
+        try raycast(config: config, into: destination, selected: nil)
+    }
+
+    package static func raycast(config: URL, into destination: URL, selected: Set<Item>?) throws -> [Item] {
+        if selected?.isEmpty == true { return [] }
         let root = try PrebuiltDirectory(url: config)
         _ = try PrebuiltDirectory(url: destination)
         var remaining = 512 << 20
@@ -47,7 +52,8 @@ public enum RaycastPrebuiltImport {
                 // A malformed sibling must not suppress a valid one in the other channel.
                 do {
                     let candidate = try extensions.directory(child)
-                    imported.append(try stage(candidate, into: destination, remaining: &remaining))
+                    imported.append(try stage(candidate, into: destination, remaining: &remaining, selected: selected))
+                    if imported.count == selected?.count { break }
                 } catch Failure.output {
                     throw Failure.output
                 } catch {
@@ -58,17 +64,22 @@ public enum RaycastPrebuiltImport {
         return imported.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    private static func stage(_ root: PrebuiltDirectory, into destination: URL, remaining: inout Int) throws -> Item {
+    private static func stage(_ root: PrebuiltDirectory, into destination: URL, remaining: inout Int,
+                              selected: Set<Item>? = nil) throws -> Item {
         let fm = FileManager.default
         func write(_ operation: () throws -> Void) throws {
             do { try operation() } catch { throw Failure.output }
         }
         let temporary = destination.appendingPathComponent(".import-" + UUID().uuidString, isDirectory: true)
-        try write { try fm.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
-        defer { try? fm.removeItem(at: temporary) }
+        var created = false
+        defer { if created { try? fm.removeItem(at: temporary) } }
         let item = try inspect(root, remaining: &remaining, checkName: { name in
             guard !fm.fileExists(atPath: destination.appendingPathComponent(name).path) else { throw Failure.conflict }
-        }) { path, payload in
+        }, selected: selected) { path, payload in
+            if !created {
+                try write { try fm.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+                created = true
+            }
             let url = temporary.appendingPathComponent(path)
             try write {
                 if let payload { try payload.write(to: url, options: .withoutOverwriting) }
@@ -79,13 +90,12 @@ public enum RaycastPrebuiltImport {
         guard renamex_np(temporary.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
             throw errno == EEXIST ? Failure.conflict : Failure.output
         }
+        created = false
         return item
     }
 
-    // Import and compilation inspect the same descriptor-relative tree. Recheck on every use.
-    static func inspect(_ root: PrebuiltDirectory, remaining: inout Int, strict: Bool = false,
-                        checkName: (String) throws -> Void,
-                        visit: (String, Data?) throws -> Void) throws -> Item {
+    static func metadata(_ root: PrebuiltDirectory, remaining: inout Int, strict: Bool = false,
+                         checkName: (String) throws -> Void) throws -> (item: Item, data: Data, names: Set<String>) {
         let data = try root.read("package.json", limit: min(remaining, 1 << 20))
         remaining -= data.count
         let manifest = try JSONDecoder().decode(Manifest.self, from: data)
@@ -106,6 +116,18 @@ public enum RaycastPrebuiltImport {
         }
         guard !commands.isEmpty else { throw Failure.invalid }
 
+        for command in commands {
+            guard try !root.isDirectory(command + ".js") else { throw Failure.invalid }
+        }
+        return (Item(name: name, title: manifest.title ?? name, commands: commands), data, names)
+    }
+
+    // Import and compilation inspect the same descriptor-relative tree. Recheck on every use.
+    static func inspect(_ root: PrebuiltDirectory, remaining: inout Int, strict: Bool = false,
+                        checkName: (String) throws -> Void,
+                        selected: Set<Item>? = nil, visit: (String, Data?) throws -> Void) throws -> Item {
+        let (item, data, names) = try metadata(root, remaining: &remaining, strict: strict, checkName: checkName)
+        guard selected?.contains(item) ?? true else { throw Failure.invalid }
         var bytes = min(remaining, (64 << 20) - data.count)
         var entries = 8192
         func copy(_ parent: PrebuiltDirectory, _ component: String, to output: String, depth: Int) throws {
@@ -128,10 +150,10 @@ public enum RaycastPrebuiltImport {
             }
         }
         try visit("package.json", data)
-        for command in commands { try copy(root, command + ".js", to: "", depth: 0) }
+        for command in item.commands { try copy(root, command + ".js", to: "", depth: 0) }
         for directory in ["assets", "node_modules"] where names.contains(directory) {
             try copy(root, directory, to: "", depth: 0)
         }
-        return Item(name: name, title: manifest.title ?? name, commands: commands)
+        return item
     }
 }
