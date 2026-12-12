@@ -48,6 +48,23 @@ public struct RaycastStoreBuildProject: Sendable {
         return capabilities.isDisjoint(with: fileGrants) ? [] : MacOSReviewedRaycastAssets.files
     }
 
+    static func sharedModules(_ semantics: MacOSNodeSemantics, reviewed: [MacOSReviewedRaycastCommand.Entry]) -> [MacOSExtensionBuild.File] {
+        var files = [MacOSNodePath.file]
+        files += MacOSNodeUtil.files(for: semantics)
+        files += semantics.assertionFiles
+        files += [MacOSNodeStringDecoder.file, MacOSNodeDiagnostics.file, MacOSNodeEvents.file,
+                  MacOSNodeStream.indexFile(for: semantics), MacOSNodeStream.promisesFile,
+                  MacOSNodeReadableStream.file, MacOSNodeWritableStream.file,
+                  MacOSNodeCrypto.file(for: semantics), MacOSNodeZlib.file(for: semantics), MacOSNodeBuffer.file(for: semantics)]
+        files += MacOSNodeTimers.stagedFiles(for: reviewed)
+        files += [MacOSNodeAsyncHooks.file, semantics.queryFile, MacOSNodeOS.file, MacOSNodeHTTPHeaders.file]
+        files += MacOSNodeHTTPClient.files
+        files += [MacOSNodeModule.file, MacOSNodeConsole.file]
+        files += MacOSAsyncReact.files
+        files += MacOSNodeProcess.files(for: semantics)
+        return files
+    }
+
     private static let maxFiles = 4_096
     private static let maxRawBytes = 32 * 1024 * 1024
 
@@ -142,26 +159,7 @@ public struct RaycastStoreBuildProject: Sendable {
                 for file in Self.virtualFileModules(for: reviewed, selection: selection, semantics: semantics) {
                     try append(file.path, body: file.body)
                 }
-                try append(MacOSNodePath.file.path, body: MacOSNodePath.file.body)
-                for file in MacOSNodeUtil.files(for: semantics) { try append(file.path, body: file.body) }
-                for file in semantics.assertionFiles { try append(file.path, body: file.body) }
-                try append(MacOSNodeStringDecoder.file.path, body: MacOSNodeStringDecoder.file.body)
-                try append(MacOSNodeDiagnostics.file.path, body: MacOSNodeDiagnostics.file.body)
-                try append(MacOSNodeEvents.file.path, body: MacOSNodeEvents.file.body)
-                for file in [MacOSNodeStream.indexFile(for: semantics), MacOSNodeStream.promisesFile, MacOSNodeReadableStream.file, MacOSNodeWritableStream.file] { try append(file.path, body: file.body) }
-                try append(MacOSNodeCrypto.file.path, body: MacOSNodeCrypto.file(for: semantics).body)
-                try append(MacOSNodeZlib.file.path, body: MacOSNodeZlib.file(for: semantics).body)
-                try append(MacOSNodeBuffer.file.path, body: MacOSNodeBuffer.file(for: semantics).body)
-                for file in MacOSNodeTimers.stagedFiles(for: reviewed) { try append(file.path, body: file.body) }
-                try append(MacOSNodeAsyncHooks.file.path, body: MacOSNodeAsyncHooks.file.body)
-                try append(semantics.queryFile.path, body: semantics.queryFile.body)
-                try append(MacOSNodeOS.file.path, body: MacOSNodeOS.file.body)
-                try append(MacOSNodeHTTPHeaders.file.path, body: MacOSNodeHTTPHeaders.file.body)
-                for file in MacOSNodeHTTPClient.files { try append(file.path, body: file.body) }
-                try append(MacOSNodeModule.file.path, body: MacOSNodeModule.file.body)
-                try append(MacOSNodeConsole.file.path, body: MacOSNodeConsole.file.body)
-                for file in MacOSAsyncReact.files { try append(file.path, body: file.body) }
-                for file in MacOSNodeProcess.files(for: semantics) { try append(file.path, body: file.body) }
+                for file in Self.sharedModules(semantics, reviewed: reviewed) { try append(file.path, body: file.body) }
                 let noticeNames = ["whatwg-url/LICENSE.txt", "tr46/LICENSE.md", "punycode/LICENSE-MIT.txt", "webidl-conversions/LICENSE.md"]
                 let notices = try noticeNames.map { name -> Data in
                     let path = MacOSNodeWebURL.root + "/node_modules/" + name

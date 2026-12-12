@@ -59,6 +59,33 @@ public enum RaycastPrebuiltImport {
     }
 
     private static func stage(_ root: PrebuiltDirectory, into destination: URL, remaining: inout Int) throws -> Item {
+        let fm = FileManager.default
+        func write(_ operation: () throws -> Void) throws {
+            do { try operation() } catch { throw Failure.output }
+        }
+        let temporary = destination.appendingPathComponent(".import-" + UUID().uuidString, isDirectory: true)
+        try write { try fm.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+        defer { try? fm.removeItem(at: temporary) }
+        let item = try inspect(root, remaining: &remaining, checkName: { name in
+            guard !fm.fileExists(atPath: destination.appendingPathComponent(name).path) else { throw Failure.conflict }
+        }) { path, payload in
+            let url = temporary.appendingPathComponent(path)
+            try write {
+                if let payload { try payload.write(to: url, options: .withoutOverwriting) }
+                else { try fm.createDirectory(at: url, withIntermediateDirectories: false) }
+            }
+        }
+        let target = destination.appendingPathComponent(item.name, isDirectory: true)
+        guard renamex_np(temporary.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw errno == EEXIST ? Failure.conflict : Failure.output
+        }
+        return item
+    }
+
+    // Import and compilation inspect the same descriptor-relative tree. Recheck on every use.
+    static func inspect(_ root: PrebuiltDirectory, remaining: inout Int, strict: Bool = false,
+                        checkName: (String) throws -> Void,
+                        visit: (String, Data?) throws -> Void) throws -> Item {
         let data = try root.read("package.json", limit: min(remaining, 1 << 20))
         remaining -= data.count
         let manifest = try JSONDecoder().decode(Manifest.self, from: data)
@@ -67,10 +94,9 @@ public enum RaycastPrebuiltImport {
               !name.contains("/"), !name.contains("\\"), !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
               manifest.commands.count <= 256,
               manifest.platforms?.contains(where: { $0.lowercased() == "macos" }) ?? true else { throw Failure.invalid }
-        let fm = FileManager.default
-        let target = destination.appendingPathComponent(name, isDirectory: true)
-        guard !fm.fileExists(atPath: target.path) else { throw Failure.conflict }
+        try checkName(name)
         let names = Set(try root.names(limit: 8192))
+        if strict && names.contains("src") { throw Failure.invalid }
         var seen = Set<String>()
         let commands = try manifest.commands.compactMap { command -> String? in
             let key = command.name
@@ -80,40 +106,31 @@ public enum RaycastPrebuiltImport {
         }
         guard !commands.isEmpty else { throw Failure.invalid }
 
-        func write(_ operation: () throws -> Void) throws {
-            do { try operation() } catch { throw Failure.output }
-        }
-        let temporary = destination.appendingPathComponent(".import-" + UUID().uuidString, isDirectory: true)
-        try write { try fm.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
-        defer { try? fm.removeItem(at: temporary) }
         var bytes = min(remaining, (64 << 20) - data.count)
         var entries = 8192
-        func copy(_ parent: PrebuiltDirectory, _ component: String, to output: URL, depth: Int) throws {
+        func copy(_ parent: PrebuiltDirectory, _ component: String, to output: String, depth: Int) throws {
             guard depth <= 32, entries > 0 else { throw Failure.budget }
             entries -= 1
-            let url = output.appendingPathComponent(component)
+            let path = output + component
             if try parent.isDirectory(component) {
                 guard depth > 0 || ["assets", "node_modules"].contains(component) else { throw Failure.invalid }
                 let child = try parent.directory(component)
-                try write { try fm.createDirectory(at: url, withIntermediateDirectories: false) }
+                try visit(path, nil)
                 for entry in try child.names(limit: entries) where !entry.lowercased().hasSuffix(".map") {
-                    try copy(child, entry, to: url, depth: depth + 1)
+                    try copy(child, entry, to: path + "/", depth: depth + 1)
                 }
             } else {
                 guard depth > 0 || component.hasSuffix(".js") else { throw Failure.invalid }
                 let payload = try parent.read(component, limit: bytes)
                 bytes -= payload.count
                 remaining -= payload.count
-                try write { try payload.write(to: url, options: .withoutOverwriting) }
+                try visit(path, payload)
             }
         }
-        try write { try data.write(to: temporary.appendingPathComponent("package.json"), options: .withoutOverwriting) }
-        for command in commands { try copy(root, command + ".js", to: temporary, depth: 0) }
+        try visit("package.json", data)
+        for command in commands { try copy(root, command + ".js", to: "", depth: 0) }
         for directory in ["assets", "node_modules"] where names.contains(directory) {
-            try copy(root, directory, to: temporary, depth: 0)
-        }
-        guard renamex_np(temporary.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
-            throw errno == EEXIST ? Failure.conflict : Failure.output
+            try copy(root, directory, to: "", depth: 0)
         }
         return Item(name: name, title: manifest.title ?? name, commands: commands)
     }
