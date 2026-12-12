@@ -4,6 +4,11 @@ import Foundation
 extension RaycastPrebuiltImport {
     /// A compilation input, never a receipt or a source of invocation grants.
     package static func buildPlan(_ source: URL, rendererArchives: URL? = nil) throws -> MacOSExtensionBuild.Plan {
+        try snapshot(source, rendererArchives: rendererArchives, noViewOnly: false).plan
+    }
+
+    fileprivate static func snapshot(_ source: URL, rendererArchives: URL?, noViewOnly: Bool) throws
+        -> (plan: MacOSExtensionBuild.Plan, commands: [RaycastExtensionManifest.Command]) {
         typealias File = MacOSExtensionBuild.File
         var remaining = 32 << 20
         var files = [File]()
@@ -36,7 +41,13 @@ extension RaycastPrebuiltImport {
         }
         let manifest = try RaycastExtensionManifest.readStoreManifest(JSONSerialization.data(withJSONObject: metadata),
                                                                       files: Set(files.map(\.path)))
-        let views = Set(manifest.commands.filter { $0.mode != .noView }.map(\.entry))
+        let eligible = manifest.commands.filter { command in
+            !noViewOnly || (command.mode == .noView && !command.disabledByDefault &&
+                command.arguments.isEmpty &&
+                !(manifest.preferences + command.preferences).contains { $0.required == true })
+        }
+        guard !eligible.isEmpty else { throw MacOSExtensionBuild.Failure.project }
+        let views = Set(eligible.filter { $0.mode != .noView }.map(\.entry))
         let semantics = MacOSNodeSemantics.select(local: true, environment: ProcessInfo.processInfo.environment)
         files += RaycastStoreBuildProject.sharedModules(semantics, reviewed: [])
         var adapters = MacOSReviewedRaycastAPI.files(for: semantics)
@@ -54,7 +65,26 @@ extension RaycastPrebuiltImport {
             adapters += try MacOSReviewedRaycastViewAdapter.stagedFiles(retainingLicense: license, profile: semantics)
         }
         files += adapters.map { File(path: $0.path, body: $0.body) }
-        return try .localViews(files: files, entries: manifest.commands.map(\.entry), views: views, timerViews: [])
+        let plan = try MacOSExtensionBuild.Plan.localViews(files: files, entries: eligible.map(\.entry),
+                                                            views: views, timerViews: [])
+        return (plan, eligible)
+    }
+}
+
+/// A snapshot for local trials. Eligibility alone never authorizes execution.
+package struct RaycastPrebuiltLaunch: Sendable {
+    package let plan: MacOSExtensionBuild.Plan
+    package let commands: [RaycastExtensionManifest.Command]
+    private let source: URL
+    private let digest: String
+
+    package static func prepare(_ source: URL) throws -> Self {
+        let snapshot = try RaycastPrebuiltImport.snapshot(source, rendererArchives: nil, noViewOnly: true)
+        return try Self(plan: snapshot.plan, commands: snapshot.commands, source: source, digest: snapshot.plan.digest)
+    }
+
+    package func checkCurrent() throws {
+        guard try Self.prepare(source).digest == digest else { throw MacOSExtensionBuild.Failure.stale }
     }
 }
 #endif
