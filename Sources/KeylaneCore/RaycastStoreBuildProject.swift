@@ -151,7 +151,7 @@ public struct RaycastStoreBuildProject: Sendable {
                 for file in [MacOSNodeStream.indexFile(for: semantics), MacOSNodeStream.promisesFile, MacOSNodeReadableStream.file, MacOSNodeWritableStream.file] { try append(file.path, body: file.body) }
                 try append(MacOSNodeCrypto.file.path, body: MacOSNodeCrypto.file(for: semantics).body)
                 try append(MacOSNodeZlib.file.path, body: MacOSNodeZlib.file(for: semantics).body)
-                try append(MacOSNodeBuffer.file.path, body: MacOSNodeBuffer.file.body)
+                try append(MacOSNodeBuffer.file.path, body: MacOSNodeBuffer.file(for: semantics).body)
                 for file in MacOSNodeTimers.stagedFiles(for: reviewed) { try append(file.path, body: file.body) }
                 try append(MacOSNodeAsyncHooks.file.path, body: MacOSNodeAsyncHooks.file.body)
                 try append(semantics.queryFile.path, body: semantics.queryFile.body)

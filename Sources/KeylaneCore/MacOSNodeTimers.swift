@@ -20,9 +20,9 @@ function invoke(name, args) {
   if (typeof fn !== 'function') throw new Error('Timers unavailable in this invocation');
   return fn(...args);
 }
-export const setTimeout = (...args) => invoke('setTimeout', args);
-export const setInterval = (...args) => invoke('setInterval', args);
-export const setImmediate = (...args) => invoke('setImmediate', args);
+export const setTimeout = (callback, delay, ...args) => invoke('setTimeout', [callback, delay, ...args]);
+export const setInterval = (callback, delay, ...args) => invoke('setInterval', [callback, delay, ...args]);
+export const setImmediate = (callback, ...args) => invoke('setImmediate', [callback, ...args]);
 export const clearTimeout = id => invoke('clearTimeout', [id]);
 export const clearInterval = clearTimeout;
 export const clearImmediate = clearTimeout;

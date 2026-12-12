@@ -1,7 +1,21 @@
 /// Mirror DesktopAction.valid and Interaction's wire bound before dispatch.
 /// Token ownership, revocation and permission checks remain host responsibilities.
 enum MacOSReviewedClipboard {
-    static let javascript = #"""
+    // Keep history results untouched and evaluate a guest offset getter only once.
+    static let tinycastReadText = #"""
+    async readText(options) {
+      const offset = typeof options === "number" ? options : options?.offset ?? 0;
+      const { text } = await Clipboard.read({ offset });
+      return offset === 0 && text === undefined ? "" : text;
+    }
+    """#
+
+    static func javascript(for profile: MacOSNodeSemantics) -> String {
+    #"""
+    const trialClipboard = \#(profile.usesTinycastClipboard);
+    function clipboardInput(content) {
+      return trialClipboard && content == null ? "" : content;
+    }
     function clipboardPayload(kind, content, options, copyAction) {
       function checkSize(value, limit) {
         if (typeof value !== "string") throw new TypeError("Invalid clipboard content");
@@ -14,11 +28,13 @@ enum MacOSReviewedClipboard {
           if (bytes > limit) throw new RangeError("Clipboard content too large");
         }
       }
+      if (!copyAction) content = clipboardInput(content);
       const plain = typeof content === "string" || typeof content === "number";
       const text = plain ? String(content) : content?.text;
       const html = plain ? undefined : content?.html;
       const target = plain ? undefined : content?.file;
-      const concealed = options?.concealed;
+      const concealed = trialClipboard && kind === "copy" && options?.transient === true
+        ? true : options?.concealed;
       if (concealed != null && typeof concealed !== "boolean") throw new TypeError("Invalid clipboard option");
       if (target != null) {
         if (text != null || html != null || typeof target !== "string" ||
@@ -34,4 +50,15 @@ enum MacOSReviewedClipboard {
       return payload;
     }
     """#
+    }
+}
+
+extension MacOSNodeSemantics {
+    var usesTinycastClipboard: Bool {
+        #if KEYLANE_LOCAL_STORE_TEST
+        return self == .tinycast
+        #else
+        return false
+        #endif
+    }
 }

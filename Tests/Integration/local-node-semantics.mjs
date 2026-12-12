@@ -1,11 +1,26 @@
 // Synthetic guest for all three local command modes with KEYLANE_LOCAL_NODE_SEMANTICS=tinycast.
 import assertion, { ok } from "node:assert";
+import { Buffer as Bytes } from "node:buffer";
+import { Buffer as AliasBytes } from "buffer";
 import ordinary from "assert";
 import strict from "assert/strict";
 import query from "querystring";
 import { parse, stringify, unescape } from "node:querystring";
 
 export async function check() {
+  const bytes = Bytes.alloc(4, "AB");
+  if (Bytes !== AliasBytes || bytes.toString("hex") !== "41414141" ||
+      bytes.write("é", 1, 1) !== 1 || bytes.write("a", 2, 2) !== 2 ||
+      bytes.toString("hex", -3) !== "c36141" || bytes.toString("ascii", 1, 2) !== "Ã" ||
+      Bytes.from("aZb1ca", "hex").toString("hex") !== "ab1c" ||
+      !Bytes.isBuffer(new Uint8Array(1)) || Bytes.byteLength(new Uint16Array(3)) !== 3 ||
+      Bytes.allocUnsafe(-1).length !== 0 || Bytes.allocUnsafeSlow(-1).length !== 0 ||
+      bytes.equals(Array.from(bytes))) throw new Error("Buffer profile");
+  for (const [input, expected] of [[new Uint16Array(1), TypeError], [new Uint8Array(262145), RangeError]]) {
+    let rejected = false;
+    try { Bytes.from(input); } catch (error) { rejected = error instanceof expected; }
+    if (!rejected) throw new Error("Buffer input");
+  }
   function rejects(operation, message) {
     try { operation(); } catch (error) {
       if (error.constructor === Error && error.message === message) return;

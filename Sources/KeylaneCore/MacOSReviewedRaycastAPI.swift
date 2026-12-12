@@ -9,7 +9,7 @@ package enum MacOSReviewedRaycastAPI {
         [
             .init(path: "node_modules/@raycast/api/package.json",
                   body: Data(#"{"name":"@raycast/api","type":"module","main":"index.js"}"#.utf8)),
-            .init(path: "node_modules/@raycast/api/index.js", body: Data(([MacOSReviewedRaycastValues.source(for: profile), MacOSReviewedRaycastCache.source, MacOSReviewedRaycastLocalStorage.source, source].joined(separator: "\n")).utf8)),
+            .init(path: "node_modules/@raycast/api/index.js", body: Data(([MacOSReviewedRaycastValues.source(for: profile), MacOSReviewedRaycastCache.source, MacOSReviewedRaycastLocalStorage.source, source(for: profile)].joined(separator: "\n")).utf8)),
             .init(path: "node_modules/@raycast/utils/package.json",
                   body: Data(#"{"name":"@raycast/utils","type":"module","main":"index.js"}"#.utf8)),
             .init(path: "node_modules/@raycast/utils/index.js", body: Data(([utilsSource, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataAPI.source].joined(separator: "\n")).utf8))
@@ -189,7 +189,8 @@ package enum MacOSReviewedRaycastAPI {
     }
     """#
 
-    private static let source = #"""
+    private static func source(for profile: MacOSNodeSemantics) -> String {
+    #"""
     export const ToastStyle = Object.freeze({ Success: "SUCCESS", Failure: "FAILURE", Animated: "ANIMATED" });
 
     const invocation = globalThis.keylane.environment;
@@ -308,12 +309,13 @@ package enum MacOSReviewedRaycastAPI {
     function desktopQuery(kind, capability, target) {
       return desktopRequest("query", capability, target === undefined ? kind : kind + ":" + target);
     }
-    \#(MacOSReviewedClipboard.javascript)
+    \#(MacOSReviewedClipboard.javascript(for: profile))
     export const Clipboard = Object.freeze({
       async copy(content, options) {
         if (globalThis.keylane.desktopGrants?.includes("clipboard.write")) {
           desktopRequest("operation", "clipboard.write", clipboardPayload("copy", content, options));
         } else {
+          content = clipboardInput(content);
           const text = typeof content === "string" || typeof content === "number" ? String(content)
             : content && typeof content.text === "string" && content.html == null && content.file == null ? content.text : undefined;
           if (text === undefined || options !== undefined || !globalThis.keylane.copy?.(text)) {
@@ -332,7 +334,7 @@ package enum MacOSReviewedRaycastAPI {
         }
         return desktopQuery("clipboard", "clipboard.read");
       },
-      async readText(options) { return (await Clipboard.read(options)).text; }
+      \#(profile.usesTinycastClipboard ? MacOSReviewedClipboard.tinycastReadText : "async readText(options) { return (await Clipboard.read(options)).text; }")
     });
     export const copyTextToClipboard = Clipboard.copy;
     export const pasteText = Clipboard.paste;
@@ -518,4 +520,5 @@ package enum MacOSReviewedRaycastAPI {
       visibleToast = undefined;
     }
     """#
+    }
 }

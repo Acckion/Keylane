@@ -9,7 +9,7 @@ package enum MacOSReviewedRaycastViewAdapter {
 
     static func files(for profile: MacOSNodeSemantics) -> [RaycastStoreBuildProject.File] {
         [
-            .init(path: modulePath, body: Data(source.utf8)),
+            .init(path: modulePath, body: Data(source(for: profile).utf8)),
             .init(path: "node_modules/@keylane/reviewed-view/package.json",
                   body: Data(#"{"name":"@keylane/reviewed-view","main":"index.cjs"}"#.utf8)),
             .init(path: "node_modules/@keylane/reviewed-view/cache.js", body: Data(MacOSReviewedRaycastCache.source.utf8)),
@@ -226,7 +226,8 @@ package enum MacOSReviewedRaycastViewAdapter {
     }
     """#
 
-    private static let source = #"""
+    private static func source(for profile: MacOSNodeSemantics) -> String {
+    #"""
     // App-owned Raycast view projection. No filesystem, network, or native-effect bridge.
     const grants = new Set(globalThis.__keylaneViewCapabilities ?? []);
     const diagnosticsAllowed = grants.has("diagnostics.capture");
@@ -493,7 +494,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       async getWindowsOnActiveDesktop() { return (await desktopRead("query", "desktop.windows.visible.read", "visibleWindows", true)).map(reviewedWindow); },
       async setWindowBounds(options) { await desktopRead("setWindowBounds", windowWrite, JSON.stringify(options), true); },
     });
-    \#(MacOSReviewedClipboard.javascript)
+    \#(MacOSReviewedClipboard.javascript(for: profile))
     const Clipboard = Object.freeze({
       async read(options) {
         const offset = typeof options === "number" ? options : options?.offset ?? 0;
@@ -501,7 +502,7 @@ package enum MacOSReviewedRaycastViewAdapter {
         if (offset !== 0) return desktopRead("clipboardHistory", "clipboard.history.read", String(offset), true);
         return desktopRead("clipboard", "clipboard.read");
       },
-      async readText(offset = 0) { return (await Clipboard.read(offset)).text; },
+      \#(profile.usesTinycastClipboard ? MacOSReviewedClipboard.tinycastReadText : "async readText(offset = 0) { return (await Clipboard.read(offset)).text; }"),
       async copy(content, options) { await desktopRead("operation", "clipboard.write", clipboardPayload("copy", content, options), true); },
       async paste(content, options) { await desktopRead("operation", "clipboard.paste", clipboardPayload("paste", content, options), true); },
       async clear() { await desktopOperation("clear", "clipboard.clear"); },
@@ -987,4 +988,5 @@ package enum MacOSReviewedRaycastViewAdapter {
       isAIAction: page => page !== undefined && page === userActionPage && page === stack.at(-1)?.id,
       start, onEvent };
     """#
+    }
 }

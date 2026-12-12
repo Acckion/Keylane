@@ -3,12 +3,53 @@ import XCTest
 @testable import KeylaneCore
 
 final class ClipboardInputTests: XCTestCase {
+    #if KEYLANE_LOCAL_STORE_TEST
+    func testTrialClipboardUsesEmptyTextOnlyForCurrentReadsAndNullWrites() throws {
+        for view in [false, true] {
+            let files = view ? MacOSReviewedRaycastViewAdapter.files(for: .tinycast) : MacOSReviewedRaycastAPI.files(for: .tinycast)
+            let path = view ? MacOSReviewedRaycastViewAdapter.modulePath : "node_modules/@raycast/api/index.js"
+            let source = String(decoding: try XCTUnwrap(files.first { $0.path == path }).body, as: UTF8.self)
+            let start = try XCTUnwrap(source.range(of: "const trialClipboard =")).lowerBound
+            let end = try XCTUnwrap(source.range(of: "const copyTextToClipboard =", range: start..<source.endIndex)).lowerBound
+            let context = try XCTUnwrap(JSContext())
+            context.evaluateScript(#"""
+            globalThis.keylane = { desktopGrants: ["clipboard.write", "clipboard.paste"] };
+            const writes = [];
+            function desktopRequest(kind, grant, payload) {
+              if (kind === "operation") writes.push(JSON.parse(payload));
+              return {};
+            }
+            const desktopRead = desktopRequest, desktopQuery = desktopRequest;
+            \#(String(source[start..<end]).replacingOccurrences(of: "export ", with: ""))
+            var result = "pending";
+            (async () => {
+              let calls = 0;
+              const text = await Clipboard.readText({ get offset() { calls++; return 0; } });
+              if (calls !== 1 || text !== "" || await Clipboard.readText(1) !== undefined) throw Error("read");
+              for (const offset of [6, -1, {}, {offset: 0}]) {
+                let rejected = false;
+                try { await Clipboard.readText({offset}); } catch (e) { rejected = e instanceof RangeError; }
+                if (!rejected) throw Error("offset");
+              }
+              await Clipboard.copy(null, {transient:true});
+              await Clipboard.paste(undefined);
+              if (writes.length !== 2 || writes[0].concealed !== true ||
+                  writes.some(v => v.text !== "")) throw Error("write");
+              result = "ok";
+            })().catch(e => result = String(e));
+            """#)
+            XCTAssertNil(context.exception)
+            XCTAssertEqual(context.objectForKeyedSubscript("result")?.toString(), "ok")
+        }
+    }
+    #endif
+
     func testReviewedClipboardRejectsBeforeDispatch() throws {
         for view in [false, true] {
             let files = view ? MacOSReviewedRaycastViewAdapter.files : MacOSReviewedRaycastAPI.files
             let path = view ? MacOSReviewedRaycastViewAdapter.modulePath : "node_modules/@raycast/api/index.js"
             let source = String(decoding: try XCTUnwrap(files.first { $0.path == path }).body, as: UTF8.self)
-            let start = try XCTUnwrap(source.range(of: "function clipboardPayload(")).lowerBound
+            let start = try XCTUnwrap(source.range(of: "const trialClipboard =")).lowerBound
             let end = try XCTUnwrap(source.range(of: "const copyTextToClipboard =", range: start..<source.endIndex)).lowerBound
             let clipboard = String(source[start..<end]).replacingOccurrences(of: "export ", with: "")
             let context = try XCTUnwrap(JSContext())
