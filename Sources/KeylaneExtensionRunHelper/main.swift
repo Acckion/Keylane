@@ -435,11 +435,7 @@ private func evaluate() throws -> Bool {
         guard CFGetTypeID(metrics as CFTypeRef) == CFBooleanGetTypeID(), let allowed = metrics as? Bool else { return false }
         installRuntimeOSMetrics(in: api, allowed: allowed)
     }
-    installRuntimeRandomID(in: api)
-    installRuntimeSecureRandom(in: api)
-    installRuntimeUUID(in: api)
-    installRuntimeHash(in: api)
-    installRuntimeTimingSafeEqual(in: api)
+    installRuntimeCrypto(in: api)
     installRuntimeZlib(in: api)
     var syntheticPump: RuntimeSyntheticDuplex?
     if syntheticDuplexMode {

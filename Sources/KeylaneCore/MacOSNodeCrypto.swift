@@ -104,16 +104,16 @@ function asBytes(value, encoding) {
     if (bytes.byteLength > maxHashBytes) throw new RangeError("Digest input exceeds budget");
     return bytes;
   }
-  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return comparisonView(value);
   throw new TypeError("Expected a string or byte view");
 }
 const toHex = bytes => Array.from(bytes, x => x.toString(16).padStart(2, "0")).join("");
 const pbkdfDigests = Object.freeze({ sha1: 20, sha224: 28, sha256: 32, sha384: 48, sha512: 64 });
 function cryptoFailure(Type, code, message) { const error = new Type(message); error.code = code; return error; }
 export function pbkdf2Sync(password, salt, iterations, keylen, digest) {
-  const pass = asBytes(password), seasoning = asBytes(salt);
-  if (pass.byteLength > 65536 || seasoning.byteLength > 65536) throw new RangeError('PBKDF2 input limit exceeded');
+  // Snapshot each input before inspecting the next one: array accessors may mutate views.
+  const pass = toHex(cryptoInput(password, undefined, 65536));
+  const seasoning = toHex(cryptoInput(salt, undefined, 65536));
   if (typeof iterations !== 'number' || typeof keylen !== 'number') throw cryptoFailure(TypeError, 'ERR_INVALID_ARG_TYPE', 'Expected numeric PBKDF2 arguments');
   if (!Number.isInteger(iterations) || iterations < 1 || iterations > 1000000 || !Number.isInteger(keylen) || keylen < 0 || keylen > 65536) throw cryptoFailure(RangeError, 'ERR_OUT_OF_RANGE', 'PBKDF2 arguments exceed limits');
   if (typeof digest !== 'string') throw cryptoFailure(TypeError, 'ERR_INVALID_ARG_TYPE', 'Expected digest string');
@@ -122,7 +122,7 @@ export function pbkdf2Sync(password, salt, iterations, keylen, digest) {
   if (Math.ceil(keylen / block) * iterations > 1000000) throw cryptoFailure(RangeError, 'ERR_OUT_OF_RANGE', 'PBKDF2 work limit exceeded');
   const derive = globalThis.keylane?.pbkdf2Hex;
   if (typeof derive !== 'function') throw new Error('PBKDF2 backend unavailable');
-  const hex = derive(name, toHex(pass), toHex(seasoning), iterations, keylen);
+  const hex = derive(name, pass, seasoning, iterations, keylen);
   if (typeof hex !== 'string' || hex.length !== keylen * 2 || !/^[0-9a-f]*$/.test(hex)) throw new Error('PBKDF2 failed');
   return Buffer.from(hex, 'hex');
 }
@@ -132,11 +132,16 @@ export function pbkdf2(password, salt, iterations, keylen, digest, callback) {
   queueMicrotask(() => callback(null, key));
 }
 
-function digestInput(value, encoding, limit) {
+function cryptoInput(value, encoding, limit) {
+  if (typeof value === 'string' || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    const bytes = asBytes(value, encoding);
+    if (bytes.byteLength > limit) throw new RangeError('Crypto input exceeds budget');
+    return bytes;
+  }
   const array = Array.isArray(value) ? value : value?.type === "Buffer" ? value.data : null;
-  if (!Array.isArray(array)) return asBytes(value, encoding);
+  if (!Array.isArray(array)) throw new TypeError("Expected text or bytes");
   const size = array.length;
-  if (!Number.isSafeInteger(size) || size < 0 || size > limit) throw new RangeError("Digest input exceeds budget");
+  if (!Number.isSafeInteger(size) || size < 0 || size > limit) throw new RangeError("Crypto input exceeds budget");
   const bytes = new Uint8Array(size);
   for (let i = 0; i < size; ++i) bytes[i] = array[i];
   return bytes;
@@ -147,7 +152,7 @@ function makeDigest(algorithm, key) {
   let size = 0;
   return {
     update(value, encoding) {
-      const bytes = digestInput(value, encoding, maxHashBytes - size);
+      const bytes = cryptoInput(value, encoding, maxHashBytes - size);
       if (bytes.byteLength > maxHashBytes - size) throw new RangeError("Digest input exceeds budget");
       chunks.push(toHex(bytes));
       size += bytes.byteLength;
@@ -166,16 +171,13 @@ function makeDigest(algorithm, key) {
 }
 export function createHash(algorithm) { return makeDigest(algorithm, undefined); }
 export function createHmac(algorithm, key) {
-  const bytes = digestInput(key, undefined, 64 * 1024);
-  if (bytes.byteLength > 64 * 1024) throw new RangeError("Digest key exceeds budget");
+  const bytes = cryptoInput(key, undefined, 64 * 1024);
   return makeDigest(algorithm, toHex(bytes));
 }
 const cipherStates = new WeakMap(), maxCipherBytes = 256 * 1024;
 function cipherState(value) { const state = cipherStates.get(value); if (!state) throw new TypeError('Invalid cipher receiver'); return state; }
 function cipherBytes(value, encoding) {
-  const view = asBytes(value, encoding);
-  if (view.byteLength > maxCipherBytes) throw new RangeError('Cipher input limit exceeded');
-  return Buffer.from(view);
+  return Buffer.from(cryptoInput(value, encoding, maxCipherBytes));
 }
 function cipherBase64(value) { return Buffer.from(value).toString('base64'); }
 function cipherDecode(text) {

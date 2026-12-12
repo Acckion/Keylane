@@ -3,6 +3,16 @@ import CryptoKit
 import CommonCrypto
 import JavaScriptCore
 
+/// Bind the same local primitives before freezing either kind of guest context.
+func installRuntimeCrypto(in api: JSValue) {
+    installRuntimeRandomID(in: api)
+    installRuntimeSecureRandom(in: api)
+    installRuntimeUUID(in: api)
+    installRuntimeHash(in: api)
+    installRuntimeCipher(in: api)
+    installRuntimeTimingSafeEqual(in: api)
+}
+
 /// Computes digests solely over bytes supplied by the invoking extension.
 func installRuntimeHash(in api: JSValue) {
     func decodeHex(_ input: String, limit: Int) -> Data? {

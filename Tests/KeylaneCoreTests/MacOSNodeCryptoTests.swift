@@ -4,6 +4,31 @@ import XCTest
 @testable import KeylaneCore
 
 final class MacOSNodeCryptoTests: XCTestCase {
+    func testNoViewCipherBridgeWithSyntheticBlock() throws {
+        guard let helper = ProcessInfo.processInfo.environment["KEYLANE_CRYPTO_HELPER"] else {
+            throw XCTSkip("Set KEYLANE_CRYPTO_HELPER to the built run helper")
+        }
+        let source = """
+          globalThis.__keylaneCommandExports = { default() {
+            const zero = 'AAAAAAAAAAAAAAAAAAAAAA==';
+            const request = {key: zero, data: zero, iv: '', aad: '', mode: 'ecb', decrypt: false, padding: false};
+            const run = () => JSON.parse(keylane.aesCipher(JSON.stringify(request))).data;
+            request.data = run();
+            if (request.data !== 'ZulL1O+KLDuITPpZyjQrLg==') throw Error('wrong ciphertext');
+            request.decrypt = true;
+            if (run() !== zero) throw Error('wrong plaintext');
+          }};
+          """
+        let input = try JSONSerialization.data(withJSONObject: [
+            "source": source, "preferences": [:], "toast": false, "clipboard": false,
+            "arguments": ["fixture": "required"]
+        ] as [String: Any])
+        let output = try MacOSOwnedHelperProcess().run(helper: URL(fileURLWithPath: helper),
+            input: input, timeout: .seconds(5), outputLimit: 4096)
+        let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: output) as? [String: Any])
+        XCTAssertEqual((reply["effects"] as? [Any])?.count, 0)
+    }
+
     func testMissingAndFailedSecureBridgeReject() throws {
         let context = try XCTUnwrap(JSContext())
         let buffer = try XCTUnwrap(String(data: MacOSNodeBuffer.file.body, encoding: .utf8))
@@ -63,6 +88,31 @@ final class MacOSNodeCryptoTests: XCTestCase {
           """)
         XCTAssertNil(context.exception, context.exception?.toString() ?? "")
         XCTAssertEqual(comparisons?.toBool(), true)
+        let inputs = context.evaluateScript("""
+          (() => {
+            let calls = 0;
+            globalThis.keylane.pbkdf2Hex = (algorithm, pass, salt, iterations, length) => {
+              calls++;
+              if (algorithm !== 'sha256' || pass !== '00ff' || salt !== '0102' ||
+                  iterations !== 2 || length !== 1) throw Error('invalid input window');
+              return 'ab';
+            };
+            const pass = new Uint8Array([3,0,255,4]).subarray(1,3);
+            Object.defineProperty(pass, 'byteOffset', {get() { throw Error('shadow offset'); }});
+            const salt = {type:'Buffer', get data() { pass[0] = 7; return [257,2]; }};
+            if (pbkdf2Sync(pass, salt, 2, 1, 'sha256')[0] !== 171) return false;
+            const oversized = new Array(65537);
+            Object.defineProperty(oversized, 0, {get() { throw Error('read before bound'); }});
+            try { pbkdf2Sync(oversized, [], 1, 1, 'sha256'); return false; }
+            catch (error) { if (!(error instanceof RangeError)) return false; }
+            if (calls !== 1) return false;
+            const cipher = createCipheriv('aes-128-gcm', new Array(16).fill(0),
+              {type:'Buffer', data:new Array(12).fill(0)});
+            return cipher.setAAD([1]).update({type:'Buffer', data:[2]}).length === 0;
+          })()
+          """)
+        XCTAssertNil(context.exception, context.exception?.toString() ?? "")
+        XCTAssertEqual(inputs?.toBool(), true)
         let digest = context.evaluateScript("""
           (() => {
             globalThis.keylane.digestHex = (_, bytes) => bytes;
