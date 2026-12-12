@@ -126,7 +126,7 @@ struct Launcher: View {
     @State private var argumentTarget: LauncherAction.ArgumentForm?
     @State private var argumentFocusRequest = 0
     @State private var editingArguments: InlineTarget?
-    @State private var inlineValues: [String] = []
+    @State private var inlineDraft = InlineArgumentDraft()
     @State private var argumentText = ""
     @State private var argumentPickerOpen = false
     @FocusState private var argumentsFocused: Bool
@@ -935,30 +935,51 @@ struct Launcher: View {
             if let row = argumentRow, row.id == item.id { model.perform(row) }
             return
         }
-        inlineValues = item.fields.map(\.initial)
+        inlineDraft = InlineArgumentDraft(values: item.fields.map(\.initial))
         editingArguments = item
     }
 
     private func endInline() {
         guard editingArguments != nil else { return }
+        inlineDraft = InlineArgumentDraft()
         editingArguments = nil
-        inlineValues = []
         focusToken += 1
     }
 
     private func submitInline(_ item: InlineTarget) {
         guard !SearchField.isComposing else { return }
         guard inlineCandidate == item else { endInline(); return }
-        var values = inlineValues
+        var values = inlineDraft.values
         guard item.fields.count == values.count, zip(item.fields, values).allSatisfy({ $0.accepts($1) }) else { return }
-        endInline()
+        guard editingArguments == item, let request = inlineDraft.begin() else { return }
+        let finish: InlineCompletion = { outcome in
+            guard inlineDraft.finish(request, success: outcome != .failure) else { return }
+            guard outcome != .failure else {
+                argumentFocusRequest += 1
+                return
+            }
+            endInline()
+            if outcome == .hideLauncher { (NSApp.delegate as? Delegate)?.hideLauncher() }
+        }
         if model.pageID == .root {
-            guard let row = argumentRow, row.id == item.id, target(for: row) == item else { return }
+            guard let row = argumentRow, row.id == item.id, target(for: row) == item else {
+                finish(.failure); return
+            }
             if model.launcherModules?.declaration(row.commandID) != nil {
                 while values.last == "" { values.removeLast() }
+                if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: row.commandID.rawValue),
+                   reviewed.namedArguments(values) == nil {
+                    model.error = "请检查参数内容和长度。"
+                    finish(.failure)
+                    return
+                }
+                let admitted = model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: values)
+                finish(admitted ? .success : .failure)
+            } else {
+                model.performInline(row.commandID, usageKey: row.id, values: values, completion: finish)
             }
-            model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: values)
-        } else { page?.inlineSubmit?(values) }
+        } else if let submit = page?.inlineSubmit { submit(values, finish) }
+        else { finish(.failure) }
     }
 
     // Only an explicit keystroke may force synchronous resolution of a pending search.
@@ -1034,9 +1055,9 @@ struct Launcher: View {
                 if let item = editingArguments {
                     inlineIcon(item)
                     InlineArgumentBar(focusRequest: argumentFocusRequest, returnToQuery: focusCommandQuery,
-                                      fields: item.fields, values: $inlineValues,
+                                      fields: item.fields, values: $inlineDraft.values,
                                       submit: { submitInline(item) }, cancel: endInline)
-                    Spacer(minLength: 0)
+                        .disabled(inlineDraft.pending != nil)
                 } else if let script = rootScriptArguments {
                     ScriptArtwork(script: script).frame(width: 22, height: 22)
                     RootScriptArgumentBar(script: script, controller: model.scripts, focusRequest: argumentFocusRequest,
@@ -1045,14 +1066,14 @@ struct Launcher: View {
                     Button { beginInline(candidate) } label: {
                         HStack(spacing: 8) {
                             inlineIcon(candidate)
-                            ForEach(candidate.fields.indices, id: \.self) { index in
+                            InlineFieldRow(fields: candidate.fields, values: candidate.fields.map(\.initial)) { index in
                                 Text(candidate.fields[index].title).font(.system(size: 18)).foregroundStyle(.secondary)
-                                    .lineLimit(1).frame(width: candidate.fields[index].displayWidth(candidate.fields[index].initial, count: candidate.fields.count), height: 31)
+                                    .lineLimit(1).padding(.horizontal, 8)
+                                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 31, maxHeight: 31)
                                     .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
                             }
                         }
                     }.buttonStyle(.plain).help("按 Tab 填写参数")
-                    Spacer(minLength: 0)
                 }
             case .none, .backOnly:
                 Spacer(minLength: 0)

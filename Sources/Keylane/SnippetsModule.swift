@@ -83,10 +83,10 @@ enum SnippetsModule {
                 guard let item = snippets.selected,
                       let plan = try? DynamicTemplate(item.text).plan(context: snippets.templateContext()) else { return nil }
                 return InlineTarget(id: item.id, symbol: symbol, fields: plan.arguments.map(InlineArgument.init))
-            }, inlineSubmit: { values in
-                if let item = snippets.selected {
-                    snippets.use(item, paste: snippets.options.primary == .paste, inline: values)
-                }
+            }, inlineSubmit: { values, finish in
+                guard let item = snippets.selected else { finish(.failure); return }
+                let success = snippets.use(item, paste: snippets.options.primary == .paste, inline: values)
+                finish(success ? .success : .failure)
             },
             actionSelectionID: { snippets.selected?.id },
             primaryTitle: {

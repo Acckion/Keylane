@@ -94,10 +94,8 @@ enum QuicklinksModule {
                 controller.links.first { $0.id == id.rawValue }.map(fields) ?? []
             }, resolveInline: { id, _, values in
                 guard let link = controller.links.first(where: { $0.id == id.rawValue }) else { return nil }
-                return {
-                    if controller.launch(link, inline: values, presentParameters: {}) {
-                        (NSApp.delegate as? Delegate)?.hideLauncher()
-                    }
+                return { finish in
+                    controller.launchInline(link, values: values) { finish($0 ? .hideLauncher : .failure) }
                 }
             }, primaryTitle: { _ in "打开链接" }, actions: { [weak model] entry in
                 guard let model, let link = controller.links.first(where: { $0.id == entry.commandID.rawValue }) else { return nil }
@@ -126,9 +124,11 @@ enum QuicklinksModule {
             inlineTarget: { [weak model] in
                 guard let model, let link = controller.selected(in: controller.rows(aliases: model.aliases)) else { return nil }
                 return InlineTarget(id: link.id, symbol: "link", fields: fields(link))
-            }, inlineSubmit: { [weak model] values in
-                guard let model, let link = controller.selected(in: controller.rows(aliases: model.aliases)) else { return }
-                model.runCommand(.init(rawValue: link.id), origin: .search, usageKey: link.id, arguments: values)
+            }, inlineSubmit: { [weak model] values, finish in
+                guard let model, let link = controller.selected(in: controller.rows(aliases: model.aliases)) else {
+                    finish(.failure); return
+                }
+                model.performInline(.init(rawValue: link.id), usageKey: link.id, values: values, completion: finish)
             },
             actionSelectionID: { [weak model] in
                 model.flatMap { controller.selected(in: controller.rows(aliases: $0.aliases))?.id }

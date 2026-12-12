@@ -6,6 +6,10 @@ import KeylaneCore
 
 enum LauncherCommandOrigin { case search, shortcut, menu }
 
+enum InlineOutcome { case failure, success, hideLauncher }
+typealias InlineCompletion = (InlineOutcome) -> Void
+typealias InlineExecution = (@escaping InlineCompletion) -> Void
+
 struct InlineTarget: Equatable {
     let id: String
     let symbol: String
@@ -169,7 +173,7 @@ struct LauncherPage {
     var submit: (() -> Void)?
     var returnBindings = ReturnBindings()
     var inlineTarget: (() -> InlineTarget?)?
-    var inlineSubmit: (([String]) -> Void)?
+    var inlineSubmit: (([String], @escaping InlineCompletion) -> Void)?
     var actionSelectionID: (() -> String?)?
     var actionContextTitle: (() -> String?)?
     var primaryTitle: (() -> String)?
@@ -330,7 +334,7 @@ struct LauncherModule {
         let entries: (LauncherCommandSearch.Input) -> [Entry]
         let resolve: (CommandID, LauncherCommandOrigin) -> (() -> Void)?
         var inlineFields: ((CommandID) -> [InlineArgument])?
-        var resolveInline: ((CommandID, LauncherCommandOrigin, [String]) -> (() -> Void)?)?
+        var resolveInline: ((CommandID, LauncherCommandOrigin, [String]) -> InlineExecution?)?
         var primaryTitle: ((Entry) -> String?)?
         var actions: ((Entry) -> [LauncherAction]?)?
         var displayDetail: ((Entry) -> String?)?
@@ -1262,6 +1266,19 @@ final class LauncherModuleRegistry {
         }
     }
 
+    // Admission is synchronous. A provider may finish later (e.g. NSWorkspace).
+    func invokeInline(_ id: CommandID, arguments: [String], completion: @escaping InlineCompletion) {
+        guard let owned = provider(owning: id), isCommandEnabled(id, in: owned.module),
+              owned.value.available(id), permissionAllowsExecution(owned.value.permission(id)),
+              let fields = owned.value.inlineFields?(id), (1...3).contains(fields.count),
+              fields.count == arguments.count, zip(fields, arguments).allSatisfy({ $0.accepts($1) }),
+              let run = owned.value.resolveInline?(id, .search, arguments) else {
+            completion(.failure)
+            return
+        }
+        run(completion)
+    }
+
     private func currentAction(for id: CommandID, origin: LauncherCommandOrigin, arguments: [String])
         -> (perform: () -> Void, destination: LauncherCommandDeclaration.Destination?)? {
         if let owned = byID[id] {
@@ -1280,12 +1297,7 @@ final class LauncherModuleRegistry {
         }
         guard let owned = provider(owning: id), isCommandEnabled(id, in: owned.module),
               owned.value.available(id), permissionAllowsExecution(owned.value.permission(id)) else { return nil }
-        if !arguments.isEmpty {
-            guard origin == .search, let fields = owned.value.inlineFields?(id),
-                  fields.count == arguments.count, zip(fields, arguments).allSatisfy({ $0.accepts($1) }),
-                  let run = owned.value.resolveInline?(id, origin, arguments) else { return nil }
-            return (run, nil)
-        }
+        guard arguments.isEmpty else { return nil }
         guard let action = owned.value.resolve(id, origin) else { return nil }
         return (action, nil)
     }

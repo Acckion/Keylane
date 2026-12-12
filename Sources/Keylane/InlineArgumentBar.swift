@@ -3,14 +3,33 @@ import KeylaneCore
 import SwiftUI
 
 extension InlineArgument {
-    func displayWidth(_ value: String, count: Int) -> CGFloat {
-        let limit: CGFloat = count >= 3 ? 142 : count == 2 ? 212 : 390
+    func displayWidth(_ value: String) -> CGFloat {
         let display = secure ? String(repeating: "•", count: min(value.count, 60))
             : choices.first { $0.value == value }?.title ?? value
         func measure(_ text: String) -> CGFloat {
             ceil((String(text.prefix(80)) as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 18)]).width)
         }
-        return min(limit, max(48, measure(title) + 16, measure(display) + 21) + (choices.isEmpty ? 0 : 18))
+        return min(390, max(48, measure(title) + 16, measure(display) + 21) + (choices.isEmpty ? 0 : 18))
+    }
+}
+
+struct InlineFieldRow<Content: View>: View {
+    let fields: [InlineArgument]
+    let values: [String]
+    @ViewBuilder let content: (Int) -> Content
+
+    var body: some View {
+        GeometryReader { geometry in
+            let preferred = fields.indices.map { fields[$0].displayWidth(values.indices.contains($0) ? values[$0] : "") }
+            let widths = InlineArgument.widths(preferred, available: geometry.size.width)
+            HStack(spacing: 7) {
+                ForEach(fields.indices, id: \.self) { index in
+                    content(index)
+                        .frame(width: widths[index], height: 31)
+                        .clipped()
+                }
+            }
+        }.frame(height: 31)
     }
 }
 
@@ -50,35 +69,34 @@ struct InlineArgumentBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 7) {
-            ForEach(fields.indices, id: \.self) { index in
-                let field = fields[index]
-                let value = Binding(get: { values.indices.contains(index) ? values[index] : "" },
-                                    set: { if values.indices.contains(index) { values[index] = $0; invalid = nil } })
-                Group {
-                    if !field.choices.isEmpty {
-                        Picker(field.title, selection: value) {
-                            Text(field.title).tag("")
-                            ForEach(field.choices.indices, id: \.self) { i in
-                                Text(field.choices[i].title).tag(field.choices[i].value)
-                            }
-                        }.labelsHidden().pickerStyle(.menu).buttonStyle(.plain)
-                    } else if field.secure {
-                        SecureField(field.title, text: value)
-                    } else {
-                        TextField(field.title, text: value)
-                    }
+        InlineFieldRow(fields: fields, values: values) { index in
+            let field = fields[index]
+            let value = Binding(get: { values.indices.contains(index) ? values[index] : "" },
+                                set: { if values.indices.contains(index) { values[index] = $0; invalid = nil } })
+            Group {
+                if !field.choices.isEmpty {
+                    Picker(field.title, selection: value) {
+                        Text(field.title).tag("")
+                        ForEach(field.choices.indices, id: \.self) { i in
+                            Text(field.choices[i].title).tag(field.choices[i].value)
+                        }
+                    }.labelsHidden().pickerStyle(.menu).buttonStyle(.plain)
+                } else if field.secure {
+                    SecureField(field.title, text: value)
+                } else {
+                    TextField(field.title, text: value)
                 }
-                .textFieldStyle(.plain)
-                .focused($focus, equals: index)
-                .accessibilityLabel(field.title)
-                .help(field.title + (field.required ? "（必填）" : "（可选）"))
-                .padding(.horizontal, 8)
-                .frame(width: field.displayWidth(value.wrappedValue, count: fields.count), height: 31)
-                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(
-                    invalid == index ? Color.red : Color.primary.opacity(focus == index ? 0.42 : 0)))
             }
+            .textFieldStyle(.plain)
+            .focused($focus, equals: index)
+            .accessibilityLabel(field.title)
+            .help(field.title + (field.required ? "（必填）" : "（可选）"))
+            .padding(.horizontal, 8)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 31, maxHeight: 31)
+            .clipped()
+            .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(
+                invalid == index ? Color.red : Color.primary.opacity(focus == index ? 0.42 : 0)))
         }
         .font(.system(size: 18))
         .onAppear {

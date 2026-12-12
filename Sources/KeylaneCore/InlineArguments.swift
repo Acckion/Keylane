@@ -30,6 +30,24 @@ package struct InlineArgument: Equatable {
                   choices: argument.options.map { Choice($0, $0) })
     }
 
+    // Keep short fields at intrinsic width and share the remainder among long ones.
+    package static func widths(_ preferred: [CGFloat], available: CGFloat, spacing: CGFloat = 7) -> [CGFloat] {
+        var result = preferred
+        var budget = max(0, available - CGFloat(max(0, preferred.count - 1)) * spacing)
+        for (offset, index) in preferred.indices.sorted(by: { preferred[$0] < preferred[$1] }).enumerated() {
+            let width = min(preferred[index], floor(budget / CGFloat(preferred.count - offset)))
+            result[index] = width
+            budget -= width
+        }
+        return result
+    }
+
+    package static func render(_ plan: DynamicTemplate.Plan, values: [String],
+                               deliver: (DynamicTemplate.Rendered) -> Bool) throws -> Bool {
+        guard let named = named(plan.arguments, values) else { return false }
+        return try deliver(plan.resolve(named))
+    }
+
     // -1 is the command query. Only Tab wraps beyond the final field.
     package static func destination(from index: Int, count: Int, left: Bool, tab: Bool) -> Int? {
         guard (0..<count).contains(index) else { return nil }
@@ -47,5 +65,28 @@ package struct InlineArgument: Equatable {
         guard fields.count == values.count,
               zip(fields, values).allSatisfy({ InlineArgument($0).accepts($1) }) else { return nil }
         return Dictionary(uniqueKeysWithValues: zip(fields.map(\.id), values))
+    }
+}
+
+/// Each submission owns one completion. Cancellation replaces the draft and
+/// invalidates pending callbacks, even if the same command is reopened.
+package struct InlineArgumentDraft {
+    package var values: [String]
+    package private(set) var pending: UUID?
+
+    package init(values: [String] = []) { self.values = values }
+
+    package mutating func begin() -> UUID? {
+        guard pending == nil, !values.isEmpty else { return nil }
+        let token = UUID()
+        pending = token
+        return token
+    }
+
+    package mutating func finish(_ token: UUID, success: Bool) -> Bool {
+        guard pending == token else { return false }
+        pending = nil
+        if success { values = [] }
+        return true
     }
 }

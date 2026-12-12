@@ -264,16 +264,21 @@ final class SnippetsController: ObservableObject {
         return context
     }
 
-    func use(_ snippet: Snippet, paste: Bool, inline: [String]? = nil) {
-        guard active else { return }
+    @discardableResult
+    func use(_ snippet: Snippet, paste: Bool, inline: [String]? = nil) -> Bool {
+        guard active else { return false }
         do {
             let plan = try DynamicTemplate(snippet.text).plan(context: templateContext())
             if let inline {
-                guard let named = InlineArgument.named(plan.arguments, inline) else { return }
-                use(try plan.resolve(named), snippet: snippet, paste: paste)
-            } else if plan.arguments.isEmpty { use(try plan.resolve(), snippet: snippet, paste: paste) }
-            else { requestInput(snippet, plan: plan, paste: paste) }
-        } catch { feedback(error.localizedDescription, style: .failure) }
+                return try InlineArgument.render(plan, values: inline) { use($0, snippet: snippet, paste: paste) }
+            }
+            if plan.arguments.isEmpty { return use(try plan.resolve(), snippet: snippet, paste: paste) }
+            requestInput(snippet, plan: plan, paste: paste)
+            return true
+        } catch {
+            feedback(error.localizedDescription, style: .failure)
+            return false
+        }
     }
 
     private func requestInput(_ snippet: Snippet, plan: DynamicTemplate.Plan, paste: Bool,
@@ -304,7 +309,7 @@ final class SnippetsController: ObservableObject {
                         self.feedback("目标文本已改变，片段未展开。", style: .failure)
                     }
                 }
-            } else { use(rendered, snippet: input.snippet, paste: input.paste) }
+            } else if !use(rendered, snippet: input.snippet, paste: input.paste) { return false }
             return true
         } catch {
             inputError = error.localizedDescription
@@ -312,15 +317,16 @@ final class SnippetsController: ObservableObject {
         }
     }
 
-    private func use(_ rendered: DynamicTemplate.Rendered, snippet: Snippet, paste: Bool) {
+    private func use(_ rendered: DynamicTemplate.Rendered, snippet: Snippet, paste: Bool) -> Bool {
         guard SnippetPasteboard.copy(rendered, richText: snippet.richText) else {
             feedback("无法将片段写入剪贴板。", style: .failure)
-            return
+            return false
         }
-        guard let delegate = NSApp.delegate as? Delegate else { return }
+        guard let delegate = NSApp.delegate as? Delegate else { return true }
         if paste, delegate.pasteTargetName != nil {
             delegate.pasteIntoPreviousApplication(placeCursor: rendered.cursorOffset.map { (rendered.text, $0) })
         } else { delegate.hideLauncher() }
+        return true
     }
 
     func importSnippets() {

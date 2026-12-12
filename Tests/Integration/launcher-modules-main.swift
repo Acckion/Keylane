@@ -485,7 +485,7 @@ let registered = try LauncherModuleRegistry(modules: [
             let version = resolvedVersion
             return { executions.append("dynamic:\(version)") }
         }, inlineFields: { _ in [InlineArgument("Query")] },
-           resolveInline: { _, _, args in { inlineDelivery = args } },
+           resolveInline: { _, _, args in { finish in inlineDelivery = args; finish(.success) } },
            permission: { _ in dynamicPermission })
     ], pages: [.init(id: registeredLauncherPageID, placeholder: "", leave: { pageLeaves += 1 })],
        settings: [registeredPage], registration: .init(isPresent: { isPresent },
@@ -560,9 +560,9 @@ for origin in origins {
 precondition(registered.candidates(for: registeredSearchInput).map(\.commandID) == [registeredCommandID])
 precondition(requests == 2)
 dynamicPermission = nil
-precondition(!registered.invoke(dynamicCommandID, origin: .search, arguments: [""]) { _ in })
+registered.invokeInline(dynamicCommandID, arguments: [""]) { precondition($0 == .failure) }
 precondition(!registered.invoke(dynamicCommandID, origin: .shortcut, arguments: ["hidden"]) { _ in })
-precondition(registered.invoke(dynamicCommandID, origin: .search, arguments: ["hello world"]) { _ in })
+registered.invokeInline(dynamicCommandID, arguments: ["hello world"]) { precondition($0 == .success) }
 precondition(inlineDelivery == ["hello world"])
 precondition(registered.invoke(registeredCommandID, origin: .menu, arguments: ["preserve original text"], navigate: { _ in }))
 precondition(!registered.invoke(registeredCommandID, origin: .menu, arguments: ["too", "many"], navigate: { _ in }))
@@ -570,7 +570,7 @@ isPresent = false
 registrationChanged.send()
 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 queuedDynamic()
-precondition(!registered.invoke(dynamicCommandID, origin: .search, arguments: ["stale"]) { _ in })
+registered.invokeInline(dynamicCommandID, arguments: ["stale"]) { precondition($0 == .failure) }
 precondition(inlineDelivery == ["hello world"])
 precondition(registrationUpdates == 5 && registered.settingsCatalog.pages.isEmpty)
 precondition(registered.shortcutCommandGroups.isEmpty && executions == ["dynamic:1", "preserve original text"])
