@@ -28,6 +28,18 @@ final class MacOSNodeStreamContractTests: XCTestCase {
           globalThis.completion = 'waiting';
           Base.finished(pending, error => { globalThis.completion = error?.message ?? 'early'; });
           Promise.resolve().then(() => pending.emit('error', new Error('delayed')));
+          const closing = new EventEmitter();
+          closing.destroyed = true;
+          closing.closed = false;
+          Base.finished(closing, error => { globalThis.closingCallback = error?.message ?? 'early'; });
+          Base.promises.finished(closing).then(
+            () => { globalThis.closingPromise = 'early'; },
+            error => { globalThis.closingPromise = error.message; }
+          );
+          Promise.resolve().then(() => {
+            closing.emit('error', new Error('destroy failure'));
+            closing.emit('close');
+          });
           const source = new Base.Readable({objectMode:true, read() {}});
           const a = new Base(), b = new Base();
           a.write = b.write = () => false;
@@ -52,5 +64,7 @@ final class MacOSNodeStreamContractTests: XCTestCase {
         XCTAssertNil(js.exception, js.exception?.toString() ?? "")
         XCTAssertEqual(result?.toBool(), true)
         XCTAssertEqual(js.evaluateScript("globalThis.completion")?.toString(), "delayed")
+        XCTAssertEqual(js.evaluateScript("globalThis.closingCallback")?.toString(), "destroy failure")
+        XCTAssertEqual(js.evaluateScript("globalThis.closingPromise")?.toString(), "destroy failure")
     }
 }

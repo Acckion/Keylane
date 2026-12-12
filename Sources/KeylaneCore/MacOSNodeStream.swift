@@ -168,7 +168,7 @@ function finished(stream, options, callback) {
   removes.push(listen(stream, "close", () => { if (!readDone || !writeDone) settle(premature()); else settle(null); }));
   if (stream.destroyed && (!readDone || !writeDone)) Promise.resolve().then(() => settle(premature()));
   // An event-only source has no side flags to indicate completion.
-  else if (readDone && writeDone && (reading || writing || stream.destroyed ||
+  else if (readDone && writeDone && (reading || writing || stream.closed === true ||
            options.readable === false || options.writable === false)) Promise.resolve().then(check);
   return cleanup;
 }

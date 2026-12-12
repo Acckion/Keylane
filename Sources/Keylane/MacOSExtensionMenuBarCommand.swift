@@ -249,7 +249,12 @@ final class MacOSExtensionMenuBarCommand {
 
     private func commands(_ items: [Menu.Item]) -> [MenuBarCommand] {
         Self.sectionLayout(items) { item in
-            let key = item.shortcut.flatMap(MacOSLauncherExtensionPage.keyboardShortcut).map { String($0.key.character) } ?? ""
+            // AppKit distinguishes keypad Enter from Return and uses the modifier mask for Shift.
+            let key = item.shortcut.flatMap { shortcut -> String? in
+                if shortcut.key == "enter" { return "\u{3}" }
+                if shortcut.key.count == 1 { return shortcut.key.lowercased() }
+                return MacOSLauncherExtensionPage.keyboardShortcut(shortcut).map { String($0.key.character) }
+            } ?? ""
             let masks: [String: NSEvent.ModifierFlags] = ["cmd": .command, "ctrl": .control, "opt": .option, "shift": .shift]
             let modifiers: NSEvent.ModifierFlags = (item.shortcut?.modifiers ?? []).reduce(into: []) {
                 if let flag = masks[$1] { $0.insert(flag) }
