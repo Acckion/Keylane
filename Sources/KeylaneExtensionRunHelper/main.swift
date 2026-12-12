@@ -25,8 +25,10 @@ private func evaluate() throws -> Bool {
         return try ReviewedAITool.run()
     }
     #if DEBUG
-    let syntheticDuplexMode = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-synthetic-duplex"]
+    let syntheticFetchMode = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-synthetic-fetch"]
+    let syntheticDuplexMode = syntheticFetchMode || CommandLine.arguments.dropFirst() == ["--reviewed-no-view-synthetic-duplex"]
     #else
+    let syntheticFetchMode = false
     let syntheticDuplexMode = false
     #endif
     let bootstrapMode = syntheticDuplexMode || CommandLine.arguments.dropFirst() == ["--reviewed-no-view-bootstrap"]
@@ -491,7 +493,9 @@ private func evaluate() throws -> Bool {
     if let syntheticPump {
         guard syntheticPump.finish() else { return false }
         while syntheticPump.hasOutput { guard syntheticPump.step(keepGoing: { false }) else { return false } }
-        return true
+        if !syntheticFetchMode { return true }
+        let flags = fcntl(STDOUT_FILENO, F_GETFL)
+        guard flags >= 0, fcntl(STDOUT_FILENO, F_SETFL, flags & ~O_NONBLOCK) == 0 else { return false }
     }
     var response: [String: Any] = ["effects": effects]
     if !diagnosticSamples.isEmpty { response["diagnostics"] = diagnosticSamples }

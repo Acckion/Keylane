@@ -17,17 +17,26 @@ struct MacOSNoViewDuplexSession {
         }
     }
     enum Failure: Error { case cancelledDuringFragments, publicationRetired }
+    @discardableResult
     static func run(helper: URL, bootstrap: Data, session: UUID, ticket: StoreGuestRunTicket,
                     capability: String, process: MacOSOwnedHelperProcess, timeout: Duration, ownership: Int32? = nil,
                     arguments: [String] = [], bootstrapPayload: Data? = nil, fragmentReplies: Bool = false, requireBufferedHTTPProof: Bool = false,
-                    onEvent: @escaping (MacOSNoViewDuplexHost.Event) throws -> Void,
-                    pollCompletion: @escaping () throws -> Completion?, onStop: () -> Void) throws {
+                    expectsResult: Bool = false, onEvent: @escaping (MacOSNoViewDuplexHost.Event) throws -> Void,
+                    pollCompletion: @escaping () throws -> Completion?, onStop: () -> Void) throws -> Data? {
         var host = MacOSNoViewDuplexHost(session: session)
         defer { host.retire(); onStop() }
+        guard !expectsResult || (requireBufferedHTTPProof && bootstrapPayload != nil) else { throw Failure.publicationRetired }
+        var awaitingResult = false
+        var result: Data?
         var startup = try bootstrapPayload.map { try BootstrapFrames.Sender($0) }
         let initial = startup?.next() ?? bootstrap
         var fragmented: (id: Int, sender: FragmentedReply.Sender, publication: @Sendable () -> Bool, proof: StoreGuestRunTicket.BufferedHTTPProof?)?
         let duplex = MacOSOwnedHelperProcess.Duplex(ticket: ticket, capability: capability, receive: { data in
+            if awaitingResult {
+                guard result == nil else { throw Failure.publicationRetired }
+                result = try MacOSRestrictedNoViewDriver.decodeResultFrame(data)
+                return .finish
+            }
             let event = try host.receive(data)
             try onEvent(event)
             if let current = fragmented {
@@ -37,9 +46,13 @@ struct MacOSNoViewDuplexSession {
                 default: break
                 }
             }
-            if event == .finish { return .finish }
+            if event == .finish {
+                if !expectsResult { return .finish }
+                awaitingResult = true
+            }
             return .wait
         }, poll: {
+            if awaitingResult { return .wait }
             if let frame = startup?.next() { return .send(frame) }
             if var current = fragmented {
                 #if DEBUG
@@ -66,8 +79,13 @@ struct MacOSNoViewDuplexSession {
             return .send(reply)
         })
         _ = try process.run(helper: helper, input: initial, timeout: timeout,
-                            outputLimit: MacOSNoViewDuplexCodec.maxFrame,
+                            outputLimit: expectsResult ? 192 * 1024 + 32 : MacOSNoViewDuplexCodec.maxFrame,
                             ownership: ownership, frameInputLimit: fragmentReplies || bootstrapPayload != nil ? 512 : MacOSNoViewDuplexCodec.maxFrame,
                             arguments: arguments, duplex: duplex)
+        guard expectsResult else { return nil }
+        guard let result, ticket.allowsEffect(capability) else { throw Failure.publicationRetired }
+        let response = try JSONDecoder().decode(MacOSNoViewCapabilities.Response.self, from: result)
+        _ = try MacOSNoViewCapabilities.validate(response, ticket: ticket)
+        return result
     }
 }

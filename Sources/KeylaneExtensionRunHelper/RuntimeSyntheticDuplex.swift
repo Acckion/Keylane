@@ -27,13 +27,32 @@ final class RuntimeSyntheticDuplex {
         guard let bytes = try? candidate.encode(frame), bytes.count <= bound else { return false }
         codec = candidate; outbound.append(bytes); return true
     }
+    private func fetchPayload(_ bytes: Data, id: Int) -> Data? {
+        guard bytes.count <= 256,
+              var request = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              Set(request.keys) == ["url", "method", "headers"],
+              request["url"] is String, request["method"] as? String == "GET",
+              request["headers"] is [String: String] else { return nil }
+        request["kind"] = "fetch"
+        request["id"] = id
+        guard let payload = try? JSONSerialization.data(withJSONObject: request, options: [.withoutEscapingSlashes]),
+              payload.count <= 256 else { return nil }
+        return payload
+    }
+
     func install(in context: JSContext, api: JSValue) -> Bool {
+        let fetch = CommandLine.arguments.dropFirst() == ["--reviewed-no-view-synthetic-fetch"]
         let start: @convention(block) (JSValue, JSValue, JSValue) -> Int = { [weak self] value, resolve, reject in
-            guard let self, !self.stopAfterOutput, value.isString, let text = value.toString(), let bytes = text.data(using:.utf8),
-                  !bytes.isEmpty, self.pending == nil, self.nextID < 64 else { return 0 }
+            guard let self, !self.stopAfterOutput, value.isString, let text = value.toString(),
+                  let bytes = text.data(using: .utf8), !bytes.isEmpty,
+                  self.pending == nil, self.nextID < 64 else { return 0 }
             let id = self.nextID + 1
-            guard self.enqueue(.init(kind: .request, id: id, payload: bytes)) else { return 0 }
-            self.nextID = id; self.pending = .init(id:id,resolve:resolve,reject:reject); return id
+            // Only the synthetic fetch path wraps a request. Raw codec fixtures keep their original payload.
+            guard let payload = fetch ? self.fetchPayload(bytes, id: id) : Optional(bytes),
+                  self.enqueue(.init(kind: .request, id: id, payload: payload)) else { return 0 }
+            self.nextID = id
+            self.pending = .init(id: id, resolve: resolve, reject: reject)
+            return id
         }
         let cancel: @convention(block) (Int) -> Bool = { [weak self] id in
             guard let self, let item=self.pending, item.id==id,
@@ -49,10 +68,12 @@ final class RuntimeSyntheticDuplex {
         (start,cancel) => function(value) {
           let id=0;
           const promise=new Promise((resolve,reject)=>{id=start(value,resolve,reject);if(!id)reject(new Error('request rejected'));});
-          return {promise,cancel:()=>cancel(id)};
+          return {id,promise,cancel:()=>cancel(id)};
         }
         """#), let function = bind.call(withArguments:[start,cancel]), !function.isUndefined else {return false}
-        api.setObject(function,forKeyedSubscript:"syntheticRead" as NSString);return true
+        let key = fetch ? "syntheticFetchRead" : "syntheticRead"
+        api.setObject(function, forKeyedSubscript: key as NSString)
+        return true
     }
     var hasPending: Bool { pending != nil }
     var hasOutput: Bool { !outbound.isEmpty }

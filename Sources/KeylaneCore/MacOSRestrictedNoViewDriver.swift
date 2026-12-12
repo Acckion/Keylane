@@ -521,6 +521,17 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         try await runCommand(bytes: bytes, ticket: ticket, liveFeedback: false, bootstrapCapability: capability)
     }
 
+    static func decodeResultFrame(_ frame: Data) throws -> Data {
+        guard frame.count <= 192 * 1024 + 32,
+              let object = try JSONSerialization.jsonObject(with: frame) as? [String: Any],
+              Set(object.keys) == ["result"], let value = object["result"] as? [String: Any] else {
+            throw Failure.rejected
+        }
+        let decoded = try JSONSerialization.data(withJSONObject: value, options: [.withoutEscapingSlashes])
+        guard decoded.count <= 192 * 1024 else { throw Failure.rejected }
+        return decoded
+    }
+
     /// Receives only the helper's final bounded result frame; all bootstrap frames are ticket-guarded.
     static func runBootstrapProcess(process: MacOSOwnedHelperProcess, helper: URL, request: Data,
                                     ticket: StoreGuestRunTicket, capability: String, ownership: Int32?) throws -> Data {
@@ -528,11 +539,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         guard let first = sender.next() else { throw Failure.rejected }
         var result: Data?, queuedCommit = false
         let callbacks = MacOSOwnedHelperProcess.Duplex(ticket: ticket, capability: capability, receive: { frame in
-            guard queuedCommit, result == nil, let object = try JSONSerialization.jsonObject(with: frame) as? [String: Any],
-                  Set(object.keys) == ["result"], let value = object["result"] else { throw Failure.rejected }
-            let decoded = try JSONSerialization.data(withJSONObject: value)
-            guard decoded.count <= 192 * 1024 else { throw Failure.rejected }
-            result = decoded
+            guard queuedCommit, result == nil else { throw Failure.rejected }
+            result = try decodeResultFrame(frame)
             return .finish
         }, poll: {
             guard let frame = sender.next() else { return .wait }
