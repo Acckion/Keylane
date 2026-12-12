@@ -353,11 +353,13 @@ package enum MacOSReviewedRaycastViewAdapter {
     if (timersEnabled) {
       const guestSchedule = (callback, delay, repeat, args) => {
         if (typeof callback !== "function") return 0;
-        const delayMS = Number(delay);
+        const delayMS = delay === undefined ? 0 : Number(delay);
         if (!Number.isFinite(delayMS) || guestTimers.size >= 32 || timerOps.length >= 64 || nextGuestTimer >= 65535) throw new Error("Invalid view timer");
         const id = ++nextGuestTimer, ms = Math.max(10, Math.trunc(delayMS));
         if (ms > 60000) throw new Error("Invalid view timer delay");
-        guestTimers.set(id, {callback, args, repeat, ms}); timerOps.push({id, delay: ms}); return id;
+        // Keep guest-visible callback state separate from host scheduling policy.
+        const receiver = { callback, args, repeats: repeat };
+        guestTimers.set(id, {receiver, repeat, ms}); timerOps.push({id, delay: ms}); return id;
       };
       const guestCancel = value => {
         const id = Number(value);
@@ -366,8 +368,8 @@ package enum MacOSReviewedRaycastViewAdapter {
         guestTimers.delete(id);
         timerOps.push({id, cancel:true});
       };
-      globalThis.setTimeout = (callback, delay = 0, ...args) => guestSchedule(callback, delay, false, args);
-      globalThis.setInterval = (callback, delay = 0, ...args) => guestSchedule(callback, delay, true, args);
+      globalThis.setTimeout = (callback, delay, ...args) => guestSchedule(callback, delay, false, args);
+      globalThis.setInterval = (callback, delay, ...args) => guestSchedule(callback, delay, true, args);
       globalThis.setImmediate = (callback, ...args) => guestSchedule(callback, 0, false, args);
       globalThis.clearTimeout = globalThis.clearInterval = globalThis.clearImmediate = guestCancel;
       Object.defineProperty(globalThis, "__keylaneViewTimerReady", {value:true, writable:false, configurable:false});
@@ -940,7 +942,7 @@ package enum MacOSReviewedRaycastViewAdapter {
           if (!timersEnabled || !guestTimers.has(Number(event.actionID))) throw new Error("Invalid timer event");
           const id = Number(event.actionID), item = guestTimers.get(id);
           if (!item.repeat) guestTimers.delete(id);
-          try { observe(item.callback(...item.args)); }
+          try { observe(item.receiver.callback(...item.receiver.args)); }
           finally { if (item.repeat && guestTimers.has(id)) { if (timerOps.length >= 64) throw new Error("Timer queue full"); timerOps.push({id, delay:item.ms}); } }
         }
         else if (event.kind === "data") receiveData(event.data);
