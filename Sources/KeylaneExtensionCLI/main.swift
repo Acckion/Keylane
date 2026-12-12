@@ -7,13 +7,34 @@ Usage:
   keylane-extension validate <local-source-directory>
   keylane-extension commands <local-source-directory>
 
-Inspects Raycast source metadata without executing extension code.
+  keylane-extension import-folder <built-directory> <existing-inbox>
+  keylane-extension import-raycast <config-directory> <existing-inbox>
+
+Inspect source metadata or stage offline packages without executing extension code.
+Imports never overwrite an existing package or enable it in Keylane.
 """
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments == ["--help"] || arguments == ["-h"] {
     print(usage)
     exit(0)
+}
+
+if arguments.count == 3, ["import-folder", "import-raycast"].contains(arguments[0]) {
+    do {
+        let source = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let inbox = URL(fileURLWithPath: arguments[2], isDirectory: true)
+        let items = try arguments[0] == "import-folder"
+            ? [RaycastPrebuiltImport.folder(source, into: inbox)]
+            : RaycastPrebuiltImport.raycast(config: source, into: inbox)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        FileHandle.standardOutput.write(try encoder.encode(items) + Data([10]))
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data(("keylane-extension: " + error.localizedDescription + "\n").utf8))
+        exit(1)
+    }
 }
 
 guard arguments.count == 2, ["validate", "commands"].contains(arguments[0]) else {

@@ -107,6 +107,19 @@ swift run keylane-extension commands /path/to/extension
 
 在固定提交的 UUID Generator 本地源码上，CLI 校验成功并列出 9 条命令，其中 8 条 `no-view`、1 条 `view`。该验证只读取 manifest 和入口、资源文件的元数据。还用合成样本验证恶意路径、歧义入口、FIFO，以及入口代码与安装脚本均未被触发。 [固定提交的 UUID Generator](https://github.com/raycast/extensions/tree/c33bf4cb4b9ad70c2b93432ee713ffb7486ed331/extensions/uuid-generator)
 
+### 预构建包离线导入（EXT-01，#307 待合并）
+
+SwiftPM 工具可以将本地包导入一个已存在的独立收件目录。输入和输出请使用不经过符号链接的实际路径，收件目录应位于来源之外。以下示例分别导入单个文件夹和两个渠道的已有包。
+
+```sh
+swift run keylane-extension import-folder /path/to/built-extension /path/to/inbox
+swift run keylane-extension import-raycast /path/to/config /path/to/inbox
+```
+
+批量导入按顺序扫描指定目录下的 `raycast/extensions`、`raycast-x/extensions`，只看非隐藏直接子目录。输出 JSON 列出本次成功导入的包和命令。已有同名包保留，损坏、平台不符和没有已构建命令的包跳过，每个包独立提交。单包导入遇到冲突会报错。
+
+每包保留原清单、已声明且存在的根级命令 JS、assets 和 node_modules，忽略独立映射文件。拒绝链接、特殊文件、不安全名称和超限内容。单清单上限 1 MiB，单包 64 MiB，批量读取 512 MiB，单包复制项最多 8192 个，资源和依赖最多递归 32 层。不会执行安装脚本、登记商店收据或授予运行权限。设置页选择、更新和运行接线仍待完成。
+
 ## 首个可运行的 no-view 样本
 
 固定使用 UUID Generator 提交 `c33bf4cb4b9ad70c2b93432ee713ffb7486ed331` 中的 `src/formatUuid.ts`。构建来宾检查源码 SHA-256，并用固定 esbuild 产出 CommonJS。宿主从构建会话收回制品，校验产物 SHA-256，再为全新的运行来宾准备镜像。样本源码与生成物均留在本地临时目录。 [上游命令源码](https://github.com/raycast/extensions/blob/c33bf4cb4b9ad70c2b93432ee713ffb7486ed331/extensions/uuid-generator/src/formatUuid.ts)
