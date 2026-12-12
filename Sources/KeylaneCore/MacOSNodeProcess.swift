@@ -8,7 +8,7 @@ enum MacOSNodeProcess {
     static func files(for semantics: MacOSNodeSemantics) -> [MacOSExtensionBuild.File] {
         #if KEYLANE_LOCAL_STORE_TEST
         if semantics == .tinycast {
-            return makeFiles(uptime: "Date.now() / 1000", events: trialEvents,
+            return makeFiles(uptime: "Date.now() / 1000", events: trialEvents + "\n" + trialWait,
                              controls: "import { kill } from './children.js'; export { kill }; virtualProcess.kill = kill;")
                 + [childRegistry]
         }
@@ -206,6 +206,37 @@ export function emit(event, ...args) {
 """#
 
     #if KEYLANE_LOCAL_STORE_TEST
+    // Only the local profile may compose bounded waits. Keep the native
+    // bridge private and the ordinary process module byte-for-byte unchanged.
+    private static let trialWait = #"""
+if (globalThis.SharedArrayBuffer === ArrayBuffer && typeof globalThis.Atomics?.wait === 'function') {
+  const boundedWait = Atomics.wait;
+  const sleeper = new Int32Array(1);
+  Atomics.wait = (view, index, expected, timeout) => {
+    // Let the runtime validate the view, coerce arguments once in order,
+    // then reload the value. Conversion may itself invoke another wait.
+    let duration = 0;
+    const result = boundedWait(view, index, expected, {
+      __proto__: null,
+      valueOf() {
+        duration = +timeout;
+        return duration > 250 && duration < Infinity ? 0 : duration;
+      }
+    });
+    if (result !== 'timed-out' || !(duration > 250)) return result;
+    // Count slices exactly even when subtracting 250 would round back
+    // to the original double. The host still owns the session deadline.
+    let slices = BigInt(Math.trunc(duration)) / 250n;
+    while (slices > 0n) {
+      boundedWait(sleeper, 0, 0, 250);
+      slices -= 1n;
+    }
+    const remainder = duration % 250;
+    return remainder ? boundedWait(sleeper, 0, 0, remainder) : result;
+  };
+}
+"""#
+
     // This profile treats once as a persistent subscription. Keep guest limits
     // even when a listener removes and re-adds itself during live iteration.
     private static let trialEvents = #"""

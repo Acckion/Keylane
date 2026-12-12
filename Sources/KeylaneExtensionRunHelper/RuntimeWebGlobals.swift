@@ -86,16 +86,29 @@ private func installRuntimeWasmPromises(in context: JSContext) {
       const viewLength = getter(DataView.prototype);
       const isView = ArrayBuffer.isView;
       const apply = Reflect.apply;
-      function boundedBytes(value) {
+      const Bytes = Uint8Array;
+      function boundedBytes(value, streaming = false) {
+        let dataView = false;
         let length;
         if (isView(value)) {
           try { length = apply(typedArrayLength, value, []); }
-          catch (_) { length = apply(viewLength, value, []); }
+          catch (_) {
+            length = apply(viewLength, value, []);
+            dataView = true;
+          }
         } else {
           length = apply(bufferLength, value, []);
         }
         if (length > maxBytes) throw new RangeError('WebAssembly input limit exceeded');
-        return value;
+        if (!streaming) return value;
+        // Convert typed arrays by element only after checking the original byte span.
+        // Ordinary DataViews have no indexed elements. Ignore forged lengths and iterators.
+        return dataView ? new Bytes(0) : new Bytes(value);
+      }
+      async function streamBytes(source) {
+        const response = await source;
+        const body = await response.arrayBuffer();
+        return boundedBytes(body, true);
       }
       async function compile(bytes) {
         return new Module(boundedBytes(bytes));
@@ -108,12 +121,10 @@ private func installRuntimeWasmPromises(in context: JSContext) {
       wasm.compile = compile;
       wasm.instantiate = instantiate;
       wasm.compileStreaming = async function(source) {
-        const response = await source;
-        return compile(await response.arrayBuffer());
+        return compile(await streamBytes(source));
       };
       wasm.instantiateStreaming = async function(source, imports) {
-        const response = await source;
-        return instantiate(await response.arrayBuffer(), imports);
+        return instantiate(await streamBytes(source), imports);
       };
     })()
     """#)
