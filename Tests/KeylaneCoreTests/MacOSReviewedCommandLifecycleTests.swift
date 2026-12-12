@@ -112,6 +112,23 @@ final class MacOSReviewedCommandLifecycleTests: XCTestCase {
         let valid = try JSONDecoder().decode(MacOSNoViewCapabilities.Response.self, from: Data(
             #"{"effects":[{"kind":"launchCommand","value":"{\"command\":\"allowed\",\"type\":\"background\",\"context\":\"{\\\"value\\\":123}\",\"fallbackText\":\"search\"}"}]}"#.utf8))
         let grant: Set<String> = [MacOSNoViewCapabilities.commandLaunch]
+        func effect(_ args: [String: Any]) throws -> MacOSNoViewCapabilities.Response {
+            let json = try JSONSerialization.data(withJSONObject: [
+                "command": "allowed", "type": "userInitiated", "arguments": args
+            ])
+            let wire = ["effects": [["kind": "launchCommand", "value": String(decoding: json, as: UTF8.self)]]]
+            return try JSONDecoder().decode(MacOSNoViewCapabilities.Response.self,
+                                            from: JSONSerialization.data(withJSONObject: wire))
+        }
+        let scalars = try effect(["strict": 0, "flag": false, "enabled": true, "ratio": 1.5, "text": "000"])
+        let scalarOutputs = try MacOSNoViewCapabilities.validate(scalars, ticket: ticket(grant)).0
+        guard case let .launchCommand(_, _, _, scalarLaunch)? = scalarOutputs.first else { return XCTFail("Missing launch") }
+        XCTAssertEqual(scalarLaunch.arguments,
+                       ["strict": "0", "flag": "false", "enabled": "true", "ratio": "1.5", "text": "000"])
+        XCTAssertThrowsError(try MacOSNoViewCapabilities.validate(scalars, ticket: ticket([])))
+        for value: Any in [NSNull(), [0], ["nested": true], String(repeating: "x", count: 257)] {
+            XCTAssertThrowsError(try MacOSNoViewCapabilities.validate(effect(["arg": value]), ticket: ticket(grant)))
+        }
         let outputs = try MacOSNoViewCapabilities.validate(valid, ticket: ticket(grant)).0
         guard case let .launchCommand(_, generation, source, launch)? = outputs.first else { return XCTFail("No launch") }
         XCTAssertEqual(generation, 9)

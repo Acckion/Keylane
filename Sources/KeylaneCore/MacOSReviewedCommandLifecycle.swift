@@ -50,6 +50,39 @@ package enum MacOSReviewedCommandLifecycle {
         package let context: String?
         package let arguments: [String: String]?
         package let fallbackText: String?
+        // Only guest launch effects accept scalar values. URL arguments keep their string-only contract.
+        private struct Argument: Decodable {
+            let text: String
+            init(from decoder: Decoder) throws {
+                let value = try decoder.singleValueContainer()
+                if let string = try? value.decode(String.self) {
+                    text = string
+                } else if let flag = try? value.decode(Bool.self) {
+                    text = String(flag)
+                } else {
+                    let number = try value.decode(Double.self)
+                    guard number.isFinite else {
+                        throw DecodingError.dataCorruptedError(in: value, debugDescription: "Invalid launch argument")
+                    }
+                    if abs(number) < 1e15, let integer = Int(exactly: number) {
+                        text = String(integer)
+                    } else {
+                        text = String(number)
+                    }
+                }
+            }
+        }
+
+        private enum CodingKeys: CodingKey { case command, type, context, arguments, fallbackText }
+        package init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            command = try values.decode(String.self, forKey: .command)
+            type = try values.decode(LaunchType.self, forKey: .type)
+            context = try values.decodeIfPresent(String.self, forKey: .context)
+            fallbackText = try values.decodeIfPresent(String.self, forKey: .fallbackText)
+            arguments = try values.decodeIfPresent([String: Argument].self, forKey: .arguments)?.mapValues(\.text)
+        }
+
         package var input: Input { .init(type: type, context: context, fallbackText: fallbackText, forwarded: true) }
         var valid: Bool {
             Self.identifier(command) && input.valid && (arguments?.count ?? 0) <= 16
