@@ -300,6 +300,19 @@ function comparisonBytes(value) {
     throw compareError('Unsupported comparison input', 'ERR_INVALID_ARG_TYPE', TypeError);
   const count = items.length;
   checkComparisonSize(count);
+  const iterator = items[Symbol.iterator];
+  if (iterator != null) {
+    // Typed-array construction collects iterable values before numeric conversion.
+    // Check the yield count independently of the array's declared length.
+    const values = [];
+    for (const item of { [Symbol.iterator]() { return Reflect.apply(iterator, items, []); } }) {
+      checkComparisonSize(values.length + 1);
+      values.push(item);
+    }
+    const bytes = new Uint8Array(values.length);
+    for (let i = 0; i < values.length; ++i) bytes[i] = values[i];
+    return bytes;
+  }
   const bytes = new Uint8Array(count);
   for (let i = 0; i < count; ++i) bytes[i] = items[i];
   return bytes;

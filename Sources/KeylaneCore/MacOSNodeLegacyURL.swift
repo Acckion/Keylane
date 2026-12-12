@@ -9,12 +9,12 @@ import { parse as parseQuery } from '@keylane/node-querystring/index.js';
 const { URL, URLSearchParams } = core;
 export function parse(input, parseQueryString = false) {
   const value = new URL(input);
-  value.path = value.pathname + value.search;
   const href = value.href;
   const marker = href.indexOf('?');
   const fragment = href.indexOf('#');
   const hasQuery = marker >= 0 && (fragment < 0 || marker < fragment);
   const query = hasQuery ? href.slice(marker + 1, fragment < 0 ? undefined : fragment) : null;
+  value.path = value.pathname + (hasQuery ? "?" + query : "");
   value.query = parseQueryString ? parseQuery(query ?? '') : query;
   return value;
 }

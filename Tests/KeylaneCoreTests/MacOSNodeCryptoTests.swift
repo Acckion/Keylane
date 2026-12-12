@@ -82,8 +82,19 @@ final class MacOSNodeCryptoTests: XCTestCase {
               try { timingSafeEqual([], input); return false; }
               catch (error) { if (error.code !== 'ERR_OUT_OF_RANGE') return false; }
             }
+            const custom = [0];
+            custom[Symbol.iterator] = function* () { yield 228; yield -72; yield 429; };
+            const ordered = [{valueOf() { ordered[1] = 0; return 228; }}, 184, 173];
+            if (!timingSafeEqual({type:'Buffer', data:custom}, ordered)) return false;
+            let closed = false;
+            custom[Symbol.iterator] = function* () {
+              try { for (let i = 0; i < 262146; i++) yield i; }
+              finally { closed = true; }
+            };
+            try { timingSafeEqual([], custom); return false; }
+            catch (error) { if (!closed || error.code !== 'ERR_OUT_OF_RANGE') return false; }
             delete globalThis.keylane.timingSafeEqualBytes;
-            return calls === 2;
+            return calls === 3;
           })()
           """)
         XCTAssertNil(context.exception, context.exception?.toString() ?? "")
