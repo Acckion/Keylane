@@ -41,6 +41,28 @@ final class MacOSNodeCryptoTests: XCTestCase {
           """)
         XCTAssertNil(context.exception, context.exception?.toString() ?? "")
         XCTAssertEqual(windows?.toBool(), true)
+        let comparisons = context.evaluateScript("""
+          (() => {
+            let calls = 0;
+            globalThis.keylane.timingSafeEqualBytes = (a, b) => {
+              calls++;
+              if (a.join() !== '228,184,173' || b.join() !== a.join()) throw Error('wrong bytes');
+              return 1;
+            };
+            const bytes = [228, -72, 429];
+            if (!timingSafeEqual('中', {type:'Buffer', data:bytes})) return false;
+            if (!timingSafeEqual(bytes, new Uint8Array([1,228,184,173,2]).subarray(1,4))) return false;
+            if (timingSafeEqual('中', [])) return false;
+            for (const input of [new Array(262145), '中'.repeat(87382)]) {
+              try { timingSafeEqual([], input); return false; }
+              catch (error) { if (error.code !== 'ERR_OUT_OF_RANGE') return false; }
+            }
+            delete globalThis.keylane.timingSafeEqualBytes;
+            return calls === 2;
+          })()
+          """)
+        XCTAssertNil(context.exception, context.exception?.toString() ?? "")
+        XCTAssertEqual(comparisons?.toBool(), true)
         let digest = context.evaluateScript("""
           (() => {
             globalThis.keylane.digestHex = (_, bytes) => bytes;

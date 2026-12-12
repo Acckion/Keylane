@@ -345,23 +345,37 @@ brandChecks.isBoxedPrimitive = value => {
   for (const operation of boxedMethods) if (checkBrand(operation, value)) return true;
   return false;
 };
-// Function source is requested through the captured intrinsic, never a guest's
-// own toString or toStringTag. These recognize common syntactic forms only.
+// In this realm the immediate prototype tells us the function kind without
+// parsing parameter lists, computed names or bodies. Check the intrinsic
+// source prefix as well: bound functions and callable proxies can share the
+// prototype but expose native source. This is not a security boundary.
 const functionSource = Function.prototype.toString;
 const objectTag = Object.prototype.toString;
 const argumentTag = Symbol.toStringTag;
-function functionKind(value) {
-  if (typeof value !== 'function') return { async: false, generator: false };
-  let source;
-  try { source = applyBrand(functionSource, value, []); } catch (_) { return { async: false, generator: false }; }
-  if (source.length > 65536) return { async: false, generator: false };
-  const generator = /^(?:async\s+)?function\s*\*/.test(source) || /^(?:async\s*)?\*/.test(source);
-  const async = /^async\s+function\b/.test(source) || /^async\s*\*/.test(source) ||
-    /^async\s+[\w$]+\s*\(/.test(source) || /^async\s*(?:\([^()]*\)|[\w$]+)\s*=>/.test(source);
-  return { async, generator };
+const asyncPrototype = brandPrototype(async () => {});
+const generatorPrototype = brandPrototype(function* () {});
+const asyncGeneratorPrototype = brandPrototype(async function* () {});
+function matchesFunctionKind(value, expected) {
+  if (typeof value !== 'function') return false;
+  try {
+    const source = applyBrand(functionSource, value, []).slice(0, 65536);
+    const isAsync = source.startsWith('async');
+    if (!isAsync && !source.startsWith('*')) {
+      if (expected !== generatorPrototype || !source.startsWith('function')) return false;
+      // Skip trivia one token at a time, without backtracking across comments.
+      const trivia = /\s+|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*/y;
+      let offset = 'function'.length;
+      trivia.lastIndex = offset;
+      while (trivia.test(source)) offset = trivia.lastIndex;
+      if (source[offset] !== '*') return false;
+    }
+    const prototype = brandPrototype(value);
+    if (isAsync && prototype === asyncGeneratorPrototype) return true;
+    return isAsync === (expected === asyncPrototype) && prototype === expected;
+  } catch (_) { return false; }
 }
-brandChecks.isAsyncFunction = value => functionKind(value).async;
-brandChecks.isGeneratorFunction = value => functionKind(value).generator;
+brandChecks.isAsyncFunction = value => matchesFunctionKind(value, asyncPrototype);
+brandChecks.isGeneratorFunction = value => matchesFunctionKind(value, generatorPrototype);
 // A visible tag is never trusted; proxy traps may still imitate built-in tags.
 brandChecks.isArgumentsObject = value => {
   if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return false;

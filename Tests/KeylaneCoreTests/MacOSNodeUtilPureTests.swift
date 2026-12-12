@@ -59,6 +59,25 @@ final class MacOSNodeUtilPureTests: XCTestCase {
         XCTAssertEqual(thenable, #"[true,[true,[null,9],"returned"]]"#)
     }
 
+    func testFunctionKindsWithNestedParametersAndComputedNames() throws {
+        let c = try utilityContext()
+        let result = c.evaluateScript(#"""
+            (() => {
+              const arrow = async /* gap */ (x = (() => (1))()) => x;
+              const methods = { async ["方法"]() {}, *["iter"]() {}, async *both() {}, async() {} };
+              const generator = function /* gap */ *values() {};
+              const spoof = function () {};
+              Object.setPrototypeOf(spoof, Object.getPrototypeOf(arrow));
+              const values = [arrow, methods["方法"], methods.iter, generator, methods.both,
+                methods.async, spoof, arrow.bind(null), new Proxy(generator, {})];
+              return values.map(value => Number(types.isAsyncFunction(value)) +
+                2 * Number(types.isGeneratorFunction(value))).join(",");
+            })()
+            """#)
+        XCTAssertNil(c.exception)
+        XCTAssertEqual(result?.toString(), "1,1,2,2,3,0,0,0,0")
+    }
+
     func testPromiseLikeAndGeneratorDoNotConsumeValues() throws {
         let c = try utilityContext()
         let result = c.evaluateScript(#"""

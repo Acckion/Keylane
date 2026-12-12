@@ -232,6 +232,8 @@ extension MacOSReviewedRaycastCache {
         const cache = currentScope(true);
         const encoded = wireKey(this.#namespace, key, this.#parent);
         validateString(data, maximumValueBytes, "cache value");
+        // A value that cannot fit on its own must not evict existing entries.
+        if (byteLength(data) > this.#capacity) throw new RangeError("Value exceeds cache capacity");
         const entries = new Map(cache.entries);
         entries.delete(encoded);
         entries.set(encoded, data);

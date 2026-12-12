@@ -260,10 +260,50 @@ function comparisonView(value) {
   try { arrayBufferLength.call(value); return new Uint8Array(value); }
   catch (_) { throw compareError('Expected byte array or ArrayBuffer', 'ERR_INVALID_ARG_TYPE', TypeError); }
 }
-export function timingSafeEqual(left, right) {
-  const a = comparisonView(left), b = comparisonView(right);
-  if (a.length > 256 * 1024 || b.length > 256 * 1024)
+const comparisonLimit = 256 * 1024;
+const leadByte = [0, 0, 0xc0, 0xe0, 0xf0];
+function checkComparisonSize(size) {
+  if (!Number.isSafeInteger(size) || size < 0 || size > comparisonLimit)
     throw compareError('Comparison exceeds byte limit', 'ERR_OUT_OF_RANGE', RangeError);
+}
+function comparisonBytes(value) {
+  if (typeof value === 'string') {
+    checkComparisonSize(value.length);
+    // Preserve isolated surrogate code units instead of folding them into U+FFFD.
+    const bytes = new Uint8Array(Math.min(value.length * 3, comparisonLimit));
+    let end = 0;
+    for (const character of value) {
+      const point = character.codePointAt(0);
+      const width = point <= 127 ? 1 : point <= 2047 ? 2 : point <= 65535 ? 3 : 4;
+      end += width;
+      checkComparisonSize(end);
+      let rest = point;
+      for (let i = 1; i < width; ++i) {
+        bytes[end - i] = 128 | (rest & 63);
+        rest >>>= 6;
+      }
+      bytes[end - width] = leadByte[width] | rest;
+    }
+    return bytes.subarray(0, end);
+  }
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    const view = comparisonView(value);
+    checkComparisonSize(view.length);
+    // Snapshot the selected bytes before evaluating getters on the other argument.
+    return new Uint8Array(view);
+  }
+  const items = Array.isArray(value) ? value :
+    value && typeof value === 'object' && value.type === 'Buffer' ? value.data : null;
+  if (!Array.isArray(items))
+    throw compareError('Unsupported comparison input', 'ERR_INVALID_ARG_TYPE', TypeError);
+  const count = items.length;
+  checkComparisonSize(count);
+  const bytes = new Uint8Array(count);
+  for (let i = 0; i < count; ++i) bytes[i] = items[i];
+  return bytes;
+}
+export function timingSafeEqual(left, right) {
+  const a = comparisonBytes(left), b = comparisonBytes(right);
   if (a.length !== b.length) return false;
   const equal = globalThis.keylane?.timingSafeEqualBytes;
   if (typeof equal !== 'function') throw new Error('Secure comparison unavailable');
