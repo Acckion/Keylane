@@ -16,6 +16,8 @@ final class MacOSExtensionMenuBarCommand {
     private var timer: Task<Void, Never>?
     private var queued: (action: String, menu: Menu, rightClick: Bool)?
     private var tracking = false
+    // A reopen can arrive after .finish was sent but before the job returns.
+    private var finishingFrame = false
     private var liveFrame: (mailbox: MacOSReviewedViewSession.Mailbox, revision: Int)?
     private var closeTask: Task<Void, Never>?
     private var active = false
@@ -111,7 +113,7 @@ final class MacOSExtensionMenuBarCommand {
     private func finishTrackingFrame() {
         guard let frame = liveFrame else { return }
         liveFrame = nil
-        frame.mailbox.submit(.finish, revision: frame.revision)
+        finishingFrame = frame.mailbox.submit(.finish, revision: frame.revision)
     }
 
     private func suspend() {
@@ -159,6 +161,8 @@ final class MacOSExtensionMenuBarCommand {
         job = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
+                let reopen = self.finishingFrame && self.tracking && !Task.isCancelled
+                self.finishingFrame = false
                 self.job = nil
                 self.liveFrame = nil
                 if let queued = self.queued {
@@ -166,6 +170,8 @@ final class MacOSExtensionMenuBarCommand {
                     if self.snapshot?.items == queued.menu.items {
                         self.fetch(input: .init(), action: queued.action, expected: queued.menu, rightClick: queued.rightClick)
                     }
+                } else if reopen {
+                    self.fetch(input: .init(type: .background))
                 }
             }
             guard !Task.isCancelled, self.isCurrent else { return }
@@ -178,7 +184,7 @@ final class MacOSExtensionMenuBarCommand {
                 guard let self, let menu = frame.menu, frame.isLoading != true else { return }
                 if let action, !delivered {
                     guard expected?.items == menu.items else {
-                        mailbox.submit(.finish, revision: revision)
+                        self.finishingFrame = mailbox.submit(.finish, revision: revision) && !self.tracking
                         next = menu
                         return
                     }
@@ -189,7 +195,7 @@ final class MacOSExtensionMenuBarCommand {
                         self.liveFrame = (mailbox, revision)
                         self.publish(menu)
                     } else {
-                        mailbox.submit(.finish, revision: revision)
+                        self.finishingFrame = mailbox.submit(.finish, revision: revision) && !self.tracking
                     }
                 }
             }
