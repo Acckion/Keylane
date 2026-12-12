@@ -78,6 +78,31 @@ final class MacOSNodeUtilPureTests: XCTestCase {
         XCTAssertEqual(result?.toString(), "1,1,2,2,3,0,0,0,0")
     }
 
+    func testFunctionKindsWithIntermediatePrototypes() throws {
+        let c = try utilityContext()
+        let result = c.evaluateScript(#"""
+            (() => {
+              let effects = 0;
+              const a = async () => { effects++; };
+              const g = function* () { effects++; };
+              const both = async function* () { effects++; };
+              for (const fn of [a, g, both]) {
+                const parent = Object.create(Object.getPrototypeOf(fn));
+                Object.defineProperty(parent, Symbol.toStringTag, {get() { effects++; }});
+                Object.setPrototypeOf(fn, parent);
+              }
+              const cyclic = async () => {};
+              const loop = new Proxy({}, {getPrototypeOf() { return loop; }});
+              Object.setPrototypeOf(cyclic, loop);
+              const kinds = [a, g, both, cyclic, a.bind(null), new Proxy(g, {})].map(fn =>
+                Number(types.isAsyncFunction(fn)) + 2 * Number(types.isGeneratorFunction(fn)));
+              return kinds.concat(effects).join(",");
+            })()
+            """#)
+        XCTAssertNil(c.exception)
+        XCTAssertEqual(result?.toString(), "1,2,3,0,0,0,0")
+    }
+
     func testPromiseLikeAndGeneratorDoNotConsumeValues() throws {
         let c = try utilityContext()
         let result = c.evaluateScript(#"""

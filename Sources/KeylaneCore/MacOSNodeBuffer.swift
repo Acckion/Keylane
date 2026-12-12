@@ -63,9 +63,42 @@ export class Buffer extends Uint8Array {
  toJSON(){return {type:'Buffer',data:Array.from(this)};}
  equals(b){return Buffer.compare(this,b)===0;}
  compare(b,ts=0,te=b.length,ss=0,se=this.length){return Buffer.compare(this.subarray(ss,se),b.subarray(ts,te));}
- copy(target,ts=0,ss=0,se=this.length){if(!(target instanceof Uint8Array))throw new TypeError('Invalid target');const bytes=Uint8Array.from(this.subarray(ss,se));const n=Math.min(bytes.length,target.length-ts);target.set(bytes.subarray(0,n),ts);return n;}
- fill(value,start=0,end=this.length,e){if(typeof value==='number')return super.fill(value,start,end);const p=typeof value==='string'?decodeText(value,e):value;if(!p || !Number.isInteger(p.length) || p.length>MAX || p.length<0)throw new RangeError('Buffer budget');if(!p.length)return super.fill(0,start,end);for(let i=start;i<Math.min(end,this.length);i++)this[i]=p[(i-start)%p.length];return this;}
+ copy(target,ts=0,ss=0,se){
+  const size=length(bufferViewLength.call(this));
+  if(se===undefined)se=size;
+  if(!(target instanceof Uint8Array))throw new TypeError('Invalid target');
+  if(!Number.isInteger(ts)||ts<0||!Number.isInteger(ss)||ss<0||ss>size||!Number.isInteger(se)||se<0)throw new RangeError('Invalid range');
+  const n=Math.min(Math.min(se,size)-ss,bufferViewLength.call(target)-ts);
+  if(n<=0)return 0;
+  const bytes=new Uint8Array(n);
+  for(let i=0;i<n;i++)bytes[i]=this[ss+i];
+  Uint8Array.prototype.set.call(target,bytes,ts);
+  return n;
+ }
+ fill(value,start=0,end,e){
+  const sizeOfView=length(bufferViewLength.call(this));
+  if(end===undefined)end=sizeOfView;
+  if(typeof value==='string'){
+   if(typeof start==='string'){e=start;start=0;end=sizeOfView;}
+   else if(typeof end==='string'){e=end;end=sizeOfView;}
+  }
+  if(!Number.isInteger(start)||start<0||!Number.isInteger(end)||end<0||end>sizeOfView)throw new RangeError('Invalid range');
+  if(start>=end)return this;
+  if(value==null||typeof value==='number'||typeof value==='boolean')return super.fill(Number(value),start,end);
+  const pattern=typeof value==='string'?decodeText(value,e):value;
+  const size=length(pattern.length);
+  if(!size){
+   if(value==='')return super.fill(0,start,end);
+   throw new TypeError('Invalid fill pattern');
+  }
+  // Freeze the active prefix before mutating a possibly overlapping view.
+  const bytes=new Uint8Array(Math.min(size,end-start));
+  for(let i=0;i<bytes.length;i++)bytes[i]=pattern[i];
+  for(let i=start;i<end;i++)this[i]=bytes[(i-start)%bytes.length];
+  return this;
+ }
 }
+const bufferViewLength=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),'length').get;
 function range(b, offset, width) { if (!Number.isInteger(offset) || offset < 0 || offset + width > b.length) { const error=new RangeError('Offset out of bounds');error.code='ERR_OUT_OF_RANGE';throw error; } return new DataView(b.buffer,b.byteOffset,b.byteLength); }
 for (const [suffix,width,getter,setter] of [['UInt8',1,'getUint8','setUint8'],['Int8',1,'getInt8','setInt8'],['UInt16',2,'getUint16','setUint16'],['Int16',2,'getInt16','setInt16'],['UInt32',4,'getUint32','setUint32'],['Int32',4,'getInt32','setInt32'],['Float',4,'getFloat32','setFloat32'],['Double',8,'getFloat64','setFloat64'],['BigUInt64',8,'getBigUint64','setBigUint64'],['BigInt64',8,'getBigInt64','setBigInt64']]) {
  for (const order of width===1?['']:['LE','BE']) {
@@ -83,6 +116,13 @@ for(const sign of ['UInt','Int'])for(const order of ['LE','BE']){
  Buffer.prototype['write'+sign+order]=function(value,offset,width){if(!Number.isInteger(width)||width<1||width>6)throw new RangeError('Invalid width');range(this,offset,width);let lo=sign==='Int'?-(2**(width*8-1)):0,hi=sign==='Int'?2**(width*8-1)-1:2**(width*8)-1;if(value<lo||value>hi)throw new RangeError('Invalid value');let n=value<0?value+2**(width*8):value;for(let i=0;i<width;i++){this[offset+(order==='LE'?i:width-1-i)]=n%256;n=Math.floor(n/256);}return offset+width;};
 }
 for(const width of [2,4,8])Buffer.prototype['swap'+(width*8)]=function(){if(this.length%width)throw new RangeError('Invalid buffer size');for(let i=0;i<this.length;i+=width)for(let j=0;j<width/2;j++){const a=this[i+j];this[i+j]=this[i+width-j-1];this[i+width-j-1]=a;}return this;};
+// CommonJS wrappers discover the supported factories through enumeration.
+for(const key of ['alloc','allocUnsafe','allocUnsafeSlow','byteLength','compare','concat','from','isBuffer','isEncoding']){
+ Object.defineProperty(Buffer,key,{enumerable:true});
+}
+for(const key of Object.keys(Buffer.prototype)){
+ if(/^(read|write)UInt/.test(key))Buffer.prototype[key.replace('UInt','Uint')]=Buffer.prototype[key];
+}
 export default {Buffer};
 """#
 }

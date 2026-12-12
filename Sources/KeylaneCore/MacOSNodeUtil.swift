@@ -345,7 +345,7 @@ brandChecks.isBoxedPrimitive = value => {
   for (const operation of boxedMethods) if (checkBrand(operation, value)) return true;
   return false;
 };
-// In this realm the immediate prototype tells us the function kind without
+// In this realm the prototype chain tells us the function kind without
 // parsing parameter lists, computed names or bodies. Check the intrinsic
 // source prefix as well: bound functions and callable proxies can share the
 // prototype but expose native source. This is not a security boundary.
@@ -369,9 +369,16 @@ function matchesFunctionKind(value, expected) {
       while (trivia.test(source)) offset = trivia.lastIndex;
       if (source[offset] !== '*') return false;
     }
-    const prototype = brandPrototype(value);
-    if (isAsync && prototype === asyncGeneratorPrototype) return true;
-    return isAsync === (expected === asyncPrototype) && prototype === expected;
+    // Subclasses may insert intermediate prototypes. Stop at the nearest
+    // recognized kind and bound traversal even for cyclic proxy traps.
+    for (let depth = 0; depth < 64 && value !== null; depth++) {
+      value = brandPrototype(value);
+      if (value === asyncGeneratorPrototype) return isAsync;
+      if (value === asyncPrototype || value === generatorPrototype) {
+        return isAsync === (expected === asyncPrototype) && value === expected;
+      }
+    }
+    return false;
   } catch (_) { return false; }
 }
 brandChecks.isAsyncFunction = value => matchesFunctionKind(value, asyncPrototype);
