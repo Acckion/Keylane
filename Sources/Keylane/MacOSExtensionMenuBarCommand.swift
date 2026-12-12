@@ -279,29 +279,52 @@ final class MacOSExtensionMenuBarCommand {
             if changed { delegate?.model.menuBar.refreshTrackingMenu(id: id) }
             return
         }
-        let icon = ExtensionPageIcon.symbol(value?.icon) ?? (value?.title?.isEmpty != false ? "puzzlepiece.extension" : nil)
-        delegate?.model.menuBar.update(id: id, presentation: .init(title: value?.title ?? "", symbol: icon,
-            toolTip: value?.tooltip ?? command.title, isVisible: value?.visible == true))
+        let presentation = Self.statusPresentation(value, title: command.title, allowed: isCurrent, images: images)
+        delegate?.model.menuBar.update(id: id, presentation: presentation)
+    }
+
+    static func statusPresentation(_ menu: Menu?, title: String, allowed: Bool,
+                                   images: ExtensionPageImageCache) -> MenuBarPresentation {
+        let light = menu?.iconArtwork?.source ?? menu?.icon
+        let dark = menu?.iconArtwork?.darkSource ?? light
+        let fallback = ExtensionPageIcon.symbol(menu?.iconArtwork?.fallback)
+            ?? (menu?.title?.isEmpty != false ? "puzzlepiece.extension" : nil)
+        let visible = menu?.visible == true
+        func cached(_ source: String?) -> NSImage? {
+            guard allowed, visible, let source else { return nil }
+            return images.cached(source)
+        }
+        return .init(title: menu?.title ?? "", symbol: ExtensionPageIcon.symbol(light) ?? fallback,
+                     toolTip: menu?.tooltip ?? title, isVisible: visible,
+                     lightImage: cached(light), darkImage: cached(dark),
+                     darkSymbol: ExtensionPageIcon.symbol(dark) ?? fallback,
+                     hasMenu: menu?.items.isEmpty == false,
+                     lightTint: ExtensionPageIcon.color(menu?.iconArtwork?.tintColor).map { NSColor($0) },
+                     darkTint: ExtensionPageIcon.color(menu?.iconArtwork?.darkTintColor).map { NSColor($0) },
+                     mask: menu?.iconArtwork?.mask)
     }
 
     // This cache is scoped to this menu command and populated only while the
     // current guest ticket is live. Never start remote image requests here.
     static func artworkSources(_ menu: Menu) -> [String] {
         var sources: [String] = []
+        func appendIcon(_ icon: MacOSReviewedViewSession.Artwork?) {
+            guard let icon else { return }
+            for source in [icon.source, icon.darkSource].compactMap({ $0 }) {
+                let local = source.hasPrefix("/assets/") || source.hasPrefix("file:///assets/") ||
+                    (!source.hasPrefix("/") && !source.contains(":"))
+                if local, ExtensionPageIcon.symbol(source) == nil, !sources.contains(source), sources.count < 32 {
+                    sources.append(source)
+                }
+            }
+        }
         func collect(_ items: [Menu.Item]) {
             for item in items {
-                if let icon = item.iconArtwork {
-                    for source in [icon.source, icon.darkSource].compactMap({ $0 }) {
-                        let local = source.hasPrefix("/assets/") || source.hasPrefix("file:///assets/") ||
-                            (!source.hasPrefix("/") && !source.contains(":"))
-                        if local, ExtensionPageIcon.symbol(source) == nil, !sources.contains(source), sources.count < 32 {
-                            sources.append(source)
-                        }
-                    }
-                }
+                appendIcon(item.iconArtwork)
                 collect(item.children ?? []); collect(item.alternates ?? [])
             }
         }
+        if menu.visible { appendIcon(menu.iconArtwork) }
         collect(menu.items)
         return sources
     }

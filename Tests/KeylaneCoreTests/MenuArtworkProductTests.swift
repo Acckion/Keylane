@@ -5,6 +5,24 @@ import XCTest
 final class MenuArtworkProductTests: XCTestCase {
     private typealias S = MacOSReviewedViewSession
 
+    func testStatusArtworkBoundsAndLegacyIcon() throws {
+        func decode(_ artwork: String) throws -> S.Menu {
+            let json = #"{"visible":true,"items":[],"icon":"star","iconArtwork":\#(artwork)}"#
+            return try JSONDecoder().decode(S.Menu.self, from: Data(json.utf8))
+        }
+        let legacy = try decode("null")
+        XCTAssertTrue(legacy.valid)
+        XCTAssertEqual(legacy.icon, "star")
+        XCTAssertNil(legacy.iconArtwork)
+        let menu = try decode(#"{"source":"day.png","darkSource":"night.png","fallback":"star"}"#)
+        XCTAssertTrue(menu.valid)
+        XCTAssertEqual(menu.iconArtwork?.darkSource, "night.png")
+        XCTAssertFalse(try decode(#"{"source":""}"#).valid)
+        XCTAssertFalse(try decode(#"{"source":"day.png","darkSource":""}"#).valid)
+        let long = String(repeating: "界", count: 86)
+        XCTAssertFalse(try decode(#"{"source":"day.png","fallback":"\#(long)"}"#).valid)
+    }
+
     func testAlternateArtworkBoundsAndLegacyIcon() throws {
         func decode(_ dark: String) throws -> S.Menu {
             let json = #"""
@@ -39,6 +57,12 @@ final class MenuArtworkProductTests: XCTestCase {
             XCTAssertEqual(revision, 0)
             XCTAssertTrue((frame.effects ?? []).isEmpty && (frame.dataRequests ?? []).isEmpty)
             let menu = try XCTUnwrap(frame.menu)
+            if env["MENU_STATUS_ARTWORK"] == "1" {
+                XCTAssertEqual(menu.icon, "/assets/day.png")
+                XCTAssertEqual(menu.iconArtwork?.source, "/assets/day.png")
+                XCTAssertEqual(menu.iconArtwork?.darkSource, "/assets/night.png")
+                XCTAssertEqual(menu.iconArtwork?.fallback, "star")
+            }
             let row = try XCTUnwrap(menu.items.first)
             let child = try XCTUnwrap(row.children?.first)
             let alternate = try XCTUnwrap(child.alternates?.first)

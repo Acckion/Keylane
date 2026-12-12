@@ -6,6 +6,13 @@ struct MenuBarPresentation: Equatable {
     var symbol: String?
     var toolTip: String
     var isVisible = true
+    var lightImage: NSImage? = nil
+    var darkImage: NSImage? = nil
+    var darkSymbol: String? = nil
+    var hasMenu = true
+    var lightTint: NSColor?
+    var darkTint: NSColor?
+    var mask: String?
 }
 
 struct MenuBarCommand {
@@ -39,6 +46,7 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
         var presentation: MenuBarPresentation
         var commands: () -> [MenuBarCommand]
         var item: NSStatusItem?
+        var appearanceObservation: NSKeyValueObservation?
         var enabledChanged: ((Bool) -> Void)?
         var opened: (() -> Void)?
         var closed: (() -> Void)?
@@ -116,24 +124,89 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
         if entry.item == nil {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
             item.autosaveName = "Keylane." + id
-            let menu = NSMenu(); menu.identifier = NSUserInterfaceItemIdentifier(id); menu.delegate = self
-            item.menu = menu; item.isVisible = true; entry.item = item
+            entry.item = item
+            entry.appearanceObservation = item.button?.observe(\.effectiveAppearance) { [weak entry] button, _ in
+                guard let entry, entry.item?.button === button else { return }
+                Self.apply(entry.presentation, to: button, title: entry.descriptor.title, dark: Self.isDark(button))
+            }
+            item.isVisible = true
         }
         apply(entry)
+    }
+    static func menu(for value: MenuBarPresentation, id: String, existing: NSMenu?) -> NSMenu? {
+        guard value.hasMenu else {
+            if let existing {
+                clearMenuImages(in: existing)
+                existing.delegate = nil
+                existing.cancelTracking()
+                existing.removeAllItems()
+            }
+            return nil
+        }
+        if let existing { return existing }
+        let menu = NSMenu()
+        menu.identifier = NSUserInterfaceItemIdentifier(id)
+        return menu
+    }
+    private static func isDark(_ button: NSButton) -> Bool {
+        button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
     private func apply(_ entry: Registration) {
         guard let item = entry.item, let button = item.button else { return }
         let value = entry.presentation
+        let menu = Self.menu(for: value, id: entry.descriptor.id, existing: item.menu)
+        if item.menu !== menu {
+            entry.trackingMenu = nil
+            menu?.delegate = self
+            item.menu = menu
+        }
         item.length = value.title.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
-        button.title = value.title.isEmpty || value.symbol == nil ? value.title : " " + value.title
-        button.image = value.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: entry.descriptor.title) }
-        button.image?.isTemplate = true; button.imagePosition = .imageLeading; button.toolTip = value.toolTip
-        button.setAccessibilityLabel(entry.descriptor.title + (value.title.isEmpty ? "" : "，" + value.title))
+        Self.apply(value, to: button, title: entry.descriptor.title, dark: Self.isDark(button))
         installDropTarget(entry, button: button)
     }
+    private static func artwork(_ source: NSImage, side: CGFloat, tint: NSColor?, mask: String? = nil) -> NSImage {
+        let scale = side / max(source.size.width, source.size.height)
+        let size = NSSize(width: source.size.width * scale, height: source.size.height * scale)
+        return NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            if mask == "circle" { NSBezierPath(ovalIn: rect).addClip() }
+            if mask == "roundedRectangle" { NSBezierPath(roundedRect: rect, xRadius: side / 5, yRadius: side / 5).addClip() }
+            let target = NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2,
+                                width: size.width, height: size.height)
+            source.draw(in: target)
+            if let tint {
+                tint.setFill()
+                target.fill(using: .sourceIn)
+            }
+            return true
+        }
+    }
+
+    static func apply(_ value: MenuBarPresentation, to button: NSButton, title: String, dark: Bool) {
+        let source = dark ? value.darkImage : value.lightImage
+        let symbol = dark ? value.darkSymbol ?? value.symbol : value.symbol
+        let tint = dark ? value.darkTint ?? value.lightTint : value.lightTint
+        let image: NSImage?
+        if let source, source.size.width > 0, source.size.height > 0 {
+            image = artwork(source, side: 18, tint: tint, mask: value.mask)
+        } else if let symbol, let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
+            image = tint.map { artwork(icon, side: 18, tint: $0, mask: value.mask) } ?? icon
+            image?.isTemplate = tint == nil
+        } else {
+            image = nil
+        }
+        button.image = image
+        button.title = value.title.isEmpty || image == nil ? value.title : " " + value.title
+        button.imagePosition = .imageLeading
+        button.toolTip = value.toolTip
+        button.setAccessibilityLabel(title + (value.title.isEmpty ? "" : "，" + value.title))
+    }
     private func removeItem(_ entry: Registration) {
-        guard let item = entry.item else { return }
+        entry.appearanceObservation = nil
         clearMenuImages(id: entry.descriptor.id)
+        guard let item = entry.item else { return }
+        item.button?.image = nil
         item.menu?.cancelTracking(); item.menu?.delegate = nil; item.menu?.removeAllItems(); item.menu = nil
         NSStatusBar.system.removeStatusItem(item); entry.item = nil; entry.trackingMenu = nil
     }
@@ -152,8 +225,13 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
         registrations[id]?.trackingMenu?.update()
     }
     func clearMenuImages(id: String) {
-        guard let entry = registrations[id], let menu = entry.trackingMenu ?? entry.item?.menu else { return }
-        Self.clearMenuImages(in: menu)
+        guard let entry = registrations[id] else { return }
+        entry.presentation.lightImage = nil
+        entry.presentation.darkImage = nil
+        if let button = entry.item?.button {
+            Self.apply(entry.presentation, to: button, title: entry.descriptor.title, dark: Self.isDark(button))
+        }
+        if let menu = entry.trackingMenu ?? entry.item?.menu { Self.clearMenuImages(in: menu) }
     }
     static func clearMenuImages(in menu: NSMenu) {
         for item in menu.items {
@@ -187,18 +265,7 @@ final class MenuBarRegistry: NSObject, ObservableObject, NSMenuDelegate {
             item.toolTip = command.tooltip
             item.isEnabled = command.enabled; item.state = command.checked ? .on : .off
             if let image = command.image, image.size.width > 0, image.size.height > 0 {
-                let scale = 16 / max(image.size.width, image.size.height)
-                let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
-                item.image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { [color = command.iconColor] rect in
-                    let target = NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2,
-                                        width: size.width, height: size.height)
-                    image.draw(in: target)
-                    if let color {
-                        color.setFill()
-                        target.fill(using: .sourceIn)
-                    }
-                    return true
-                }
+                item.image = Self.artwork(image, side: 16, tint: command.iconColor)
             } else if let symbol = command.symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
                 if let color = command.iconColor {
                     item.image = image.withSymbolConfiguration(.init(paletteColors: [color])) ?? image

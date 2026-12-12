@@ -43,13 +43,14 @@ extension MacOSReviewedViewSession {
         package let title: String?
         package let tooltip: String?
         package let icon: String?
+        package let iconArtwork: Artwork?
         package let visible: Bool
         package let items: [Item]
 
         var valid: Bool {
             var ids = Set<String>()
             return (title?.utf8.count ?? 0) <= 256 && (tooltip?.utf8.count ?? 0) <= 256 && (icon?.utf8.count ?? 0) <= 256
-                && (visible || items.isEmpty) && items.allSatisfy { $0.validate(&ids, depth: 0) }
+                && iconArtwork?.valid != false && (visible || items.isEmpty) && items.allSatisfy { $0.validate(&ids, depth: 0) }
         }
         func contains(_ id: String) -> Bool {
             func find(_ items: [Item]) -> Bool {
@@ -98,7 +99,8 @@ enum MacOSReviewedMenuAdapter {
         });
       }
       const { title, tooltip, icon } = node.props;
-      return { visible: true, title, tooltip, icon: artwork(icon)?.source, items: items(node, "m", 0) };
+      const iconArtwork = artwork(icon);
+      return { visible: true, title, tooltip, icon: iconArtwork?.source, iconArtwork, items: items(node, "m", 0) };
     }
     """#
 }

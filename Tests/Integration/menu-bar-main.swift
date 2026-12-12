@@ -3,6 +3,41 @@ import EventKit
 import KeylaneCore
 
 let app = NSApplication.shared; app.setActivationPolicy(.prohibited)
+// Exercise the status button without registering a system status item.
+func verifyMenuArtwork() {
+    func solid(_ color: NSColor) -> NSImage {
+        NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
+            color.setFill()
+            rect.fill()
+            return true
+        }
+    }
+    let button = NSButton(frame: .zero)
+    var presentation = MenuBarPresentation(title: "Status", symbol: "star", toolTip: "Fixture",
+                                           lightImage: solid(.red), darkImage: solid(.blue))
+    for dark in [false, true] {
+        MenuBarRegistry.apply(presentation, to: button, title: "Fixture", dark: dark)
+        let image = button.image!
+        precondition(!image.isTemplate && image.size == NSSize(width: 18, height: 18))
+        let pixels = NSBitmapImageRep(data: image.tiffRepresentation!)!
+        let color = pixels.colorAt(x: pixels.pixelsWide / 2, y: pixels.pixelsHigh / 2)!.usingColorSpace(.deviceRGB)!
+        precondition(dark ? color.blueComponent > 0.9 : color.redComponent > 0.9)
+    }
+    let menu = MenuBarRegistry.menu(for: presentation, id: "fixture.status", existing: nil)!
+    let row = menu.addItem(withTitle: "Item", action: nil, keyEquivalent: "")
+    row.image = presentation.lightImage
+    presentation.hasMenu = false
+    presentation.lightImage = nil
+    presentation.darkImage = nil
+    precondition(MenuBarRegistry.menu(for: presentation, id: "fixture.status", existing: menu) == nil)
+    precondition(menu.items.isEmpty && row.image == nil)
+    MenuBarRegistry.apply(presentation, to: button, title: "Fixture", dark: true)
+    precondition(button.image?.isTemplate == true && button.title == " Status")
+    presentation.hasMenu = true
+    precondition(MenuBarRegistry.menu(for: presentation, id: "fixture.status", existing: nil) != nil)
+}
+verifyMenuArtwork()
+
 let suite = "org.keylane.menu.fixture." + UUID().uuidString
 let preferences = UserDefaults(suiteName: suite)!
 let registry = MenuBarRegistry(preferences: preferences)
