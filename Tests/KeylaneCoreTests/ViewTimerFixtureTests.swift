@@ -63,6 +63,26 @@ final class ViewTimerFixtureTests: XCTestCase {
             }))
         XCTAssertEqual(frames.withLock { $0 }, ["waiting"])
     }
+    func testImmediateTimersShareOneCutoffPerPoll() throws {
+        var clock: UInt64 = 0
+        var gate = ViewTimerGate(enabled: true, now: {
+            defer { if clock > 0 { clock += 1 } }
+            return clock
+        })
+        for id in UInt32(1)...2 { try gate.schedule(id: id, delayNanoseconds: 0) }
+        // Both become due at 10 ms. Reading once per dictionary entry
+        // would admit the second visited timer during the first poll.
+        clock = 9_999_999
+        XCTAssertNil(try gate.peekDue(isCurrent: true, canAdvance: true, hostBusy: false))
+        XCTAssertEqual(clock, 10_000_000)
+        for id in UInt32(1)...2 {
+            let due = try XCTUnwrap(gate.peekDue(isCurrent: true, canAdvance: true, hostBusy: false))
+            XCTAssertEqual(due.id, id)
+            XCTAssertTrue(gate.consume(due))
+        }
+        XCTAssertEqual(gate.pendingCount, 0)
+    }
+
     func testGateLimitsAndPriority() throws {
         var now: UInt64 = 1_000_000_000
         var gate = ViewTimerGate(enabled: true, now: { now })

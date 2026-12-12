@@ -33,7 +33,9 @@ struct ViewTimerGate {
     mutating func peekDue(isCurrent: Bool, canAdvance: Bool, hostBusy: Bool) throws -> Timer? {
         guard isCurrent else { retire(); return nil }
         guard enabled, canAdvance, !hostBusy else { return nil }
-        guard let candidate = timers.values.filter({ $0.deadline <= now() }).min(by: {
+        // A scan crossing a deadline must not skip an earlier immediate.
+        let cutoff = now()
+        guard let candidate = timers.values.filter({ $0.deadline <= cutoff }).min(by: {
             ($0.deadline, $0.id) < ($1.deadline, $1.id)
         }) else { return nil }
         guard issued < maxDeliveries else { timers.removeAll(); throw Failure.exhausted }
