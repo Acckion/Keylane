@@ -1,6 +1,6 @@
 import Foundation
 
-/// Buffered HTTP clients. All transport and endpoint authorization stay with reviewed Fetch.
+/// Buffered HTTP clients. Transport and endpoint authorization stay with the reviewed host.
 enum MacOSNodeHTTPClient {
     private static let root = MacOSNodeHTTPHeaders.root
     static let files: [MacOSExtensionBuild.File] = [
@@ -63,6 +63,7 @@ function target(input, options, scheme) {
 
 class ClientRequest extends EventEmitter {
   #targetError;
+  #socketPath;
   #headers = new Map();
   #chunks = [];
   #size = 0;
@@ -92,7 +93,9 @@ class ClientRequest extends EventEmitter {
       this.#targetError = error;
     }
     this.method = String(options.method ?? 'GET').toUpperCase();
-    this.socketPath = options.socketPath;
+    this.socketPath = this.#socketPath = options.socketPath;
+    if (this.#socketPath != null && (scheme !== 'http:' || this.protocol !== 'http:'))
+      this.#targetError = new Error('Unix socket requests require HTTP');
     this.writable = true;
     this.aborted = false;
     for (const [key, value] of Object.entries(options.headers ?? {})) this.setHeader(key, value);
@@ -221,20 +224,32 @@ class ClientRequest extends EventEmitter {
     if (this.#targetError) throw this.#targetError;
     this.emit('finish');
     if (this.#closed) return;
-    if (this.socketPath != null || this.method === 'CONNECT')
+    const socketPath = this.#socketPath;
+    const unix = socketPath != null;
+    if (this.method === 'CONNECT' || (unix && (typeof socketPath !== 'string' ||
+        !socketPath.startsWith('/') || socketPath.includes('\0') || this.#headers.has('upgrade') ||
+        typeof globalThis.__keylaneUnixHTTP !== 'function')))
       throw new Error('HTTP sockets and protocol upgrades unavailable');
+    // Reject oversized request fields locally so one invalid call cannot invalidate a view frame.
+    if (unix && (Buffer.byteLength(socketPath) >= 104 || Buffer.byteLength(this.url) > 2048 ||
+        this.method.length > 8 || this.#size > 4096 || this.#headers.size > 8 ||
+        [...this.#headers].some(([name, value]) => Buffer.byteLength(name) > 32 || Buffer.byteLength(value) > 512)))
+      throw new RangeError('Unix HTTP request limit exceeded');
     if (this.#headers.has('upgrade')) return this.#upgrade();
-    if (typeof globalThis.fetch !== 'function') throw new Error('Reviewed fetch unavailable');
+    if (!unix && typeof globalThis.fetch !== 'function') throw new Error('Reviewed fetch unavailable');
     this.removeHeader('accept-encoding');
     const headers = this.getHeaders();
     const body = this.#size ? Buffer.concat(this.#chunks) : undefined;
     this.#chunks = [];
     if (typeof AbortController === 'function') this.#controller = new AbortController();
-    const reply = await globalThis.fetch(this.url, {
-      method: this.method, headers, body, signal: this.#controller?.signal
-    });
+    const signal = this.#controller?.signal;
+    const reply = unix
+      ? await globalThis.__keylaneUnixHTTP({
+          socketPath, url: this.url, method: this.method, headers, body: body?.toString('base64')
+        }, signal)
+      : await globalThis.fetch(this.url, { method: this.method, headers, body, signal });
     if (this.#closed) return;
-    const bytes = await reply.arrayBuffer();
+    const bytes = unix ? Buffer.from(reply.body ?? '', 'base64') : await reply.arrayBuffer();
     if (this.#closed) return;
     this.#controller = undefined;
     this.#clearTimer();

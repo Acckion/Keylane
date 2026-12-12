@@ -857,6 +857,8 @@ package enum MacOSReviewedRaycastViewAdapter {
     """# + MacOSReviewedFetchInstaller.source + #"""
     if ((host.mode === "view" || host.mode === "menu-bar") && typeof globalThis.fetch === "undefined") installReviewedFetch();
     if (grants.has("data.http.read") && grants.has("data.http.write")) {
+      globalThis.__keylaneUnixHTTP = ({ socketPath, url, method, headers, body }, signal) =>
+        requestData({ socketPath, url, method, headers, body }, [signal], undefined, "unixHTTP");
       globalThis.__keylaneResolveLocal = async name => {
         const reply = await requestData({ url: name }, [], undefined, "localName");
         return JSON.parse(new TextDecoder().decode(decodeFetchBytes(reply.body)));

@@ -15,6 +15,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
     private let storage: MacOSReviewedRaycastStorage?
     // Only a trusted host may supply a single-name grant for this specific run.
     typealias LocalApproval = @Sendable (StoreGuestRunTicket) -> MacOSReviewedLocalName?
+    typealias UnixApproval = @Sendable (StoreGuestRunTicket) -> MacOSReviewedUnixHTTP?
+    private let unixApproval: UnixApproval
     private let localApproval: LocalApproval
     private let network: MacOSReviewedHTTP?
 
@@ -22,7 +24,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
     /// and a signing requirement scoped to this helper's publisher and role.
     init(application: Bundle, expectedDigest: String, signingRequirement: String, ownership: MacOSStoreOwnership? = nil,
          deliver: MacOSNoViewCapabilities.Presenter? = nil, storage: MacOSReviewedRaycastStorage? = nil,
-         network: MacOSReviewedHTTP? = nil, localApproval: @escaping LocalApproval = { _ in nil }) {
+         network: MacOSReviewedHTTP? = nil, localApproval: @escaping LocalApproval = { _ in nil },
+         unixApproval: @escaping UnixApproval = { _ in nil }) {
         runtime = application.bundleURL.resolvingSymlinksInPath()
             .appendingPathComponent("Contents/Helpers/KeylaneExtensionRun.app")
         let version = application.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
@@ -33,6 +36,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         self.deliver = deliver
         self.storage = storage
         self.network = network
+        self.unixApproval = unixApproval
         self.localApproval = localApproval
     }
 
@@ -149,7 +153,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         let artwork = MacOSReviewedViewSession.ArtworkAccess(ticket: ticket, network: transport)
         let broker = MacOSReviewedDataBroker(transport: transport,
             allowVirtualSQLiteNames: virtualScope != nil, fileAuthorized: { ticket.allowsEffect("files.selection.read") },
-            localName: localApproval(ticket),
+            localName: localApproval(ticket), unixHTTP: unixApproval(ticket),
             socketOpen: { destination, address, protocols, allowed in
                 try await MacOSReviewedSocketTransport.open(destination: destination, address: address,
                                                             protocols: protocols, authorized: allowed)

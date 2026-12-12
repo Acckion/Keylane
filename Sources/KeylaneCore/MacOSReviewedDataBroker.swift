@@ -4,7 +4,7 @@ import Foundation
 /// grants and the active ticket are checked again before network I/O.
 final class MacOSReviewedDataBroker: @unchecked Sendable {
     struct Command: Decodable, Equatable, Sendable {
-        enum Kind: String, Decodable, Sendable { case fetch, cancel, desktop, interaction, streamOpen, streamRead, streamClose, sqlite, aiAsk, socket, localName }
+        enum Kind: String, Decodable, Sendable { case fetch, cancel, desktop, interaction, streamOpen, streamRead, streamClose, sqlite, aiAsk, socket, localName, unixHTTP }
         let kind: Kind
         let id: Int
         let url: String?
@@ -16,6 +16,7 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
         let statement: String?
         var prompt: String? = nil
         var modelSelector: String? = nil
+        var socketPath: String? = nil
         var socket: MacOSReviewedSockets.Packet? = nil
     }
 
@@ -53,16 +54,18 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
     private let writeAuthorized: @Sendable () -> Bool
     private let fileAuthorized: @Sendable () -> Bool
     private let transport: MacOSReviewedHTTP?
+    private let unixHTTP: MacOSReviewedUnixHTTP?
     private let localName: MacOSReviewedLocalName?
     private let sockets: MacOSReviewedSockets?
     private let allowVirtualSQLiteNames: Bool
 
     init(transport: MacOSReviewedHTTP?, allowVirtualSQLiteNames: Bool = false, fileAuthorized: @escaping @Sendable () -> Bool = { false },
-         localName: MacOSReviewedLocalName? = nil,
+         localName: MacOSReviewedLocalName? = nil, unixHTTP: MacOSReviewedUnixHTTP? = nil,
          socketOpen: MacOSReviewedSockets.Open? = nil,
          writeAuthorized: @escaping @Sendable () -> Bool = { false },
          authenticationAuthorized: @escaping @Sendable () -> Bool = { false },
          authorized: @escaping @Sendable () -> Bool) {
+        self.unixHTTP = unixHTTP
         self.localName = localName
         if let transport, let socketOpen {
             sockets = MacOSReviewedSockets(transport: transport, allowed: { authorized() && writeAuthorized() }, open: socketOpen)
@@ -84,7 +87,9 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
             for command in commands {
                 guard (1...64).contains(command.id) else { throw MacOSReviewedViewSession.Failure.invalidReply }
                 if (command.kind != .socket && command.socket != nil) ||
-                    (command.kind != .fetch && command.kind != .streamOpen && (command.body != nil || command.redirect != nil)) ||
+                    (command.kind != .unixHTTP && command.socketPath != nil) ||
+                    (command.kind != .fetch && command.kind != .streamOpen &&
+                        (command.redirect != nil || (command.kind != .unixHTTP && command.body != nil))) ||
                     (command.kind != .streamRead && command.stream != nil) ||
                     (command.kind != .sqlite && command.statement != nil) ||
                     (command.kind != .aiAsk && (command.prompt != nil || command.modelSelector != nil)) {
@@ -149,7 +154,11 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     else { throw MacOSReviewedViewSession.Failure.invalidReply }
                     occupied.insert(command.id)
                     issued = command.id
-                case .fetch, .streamOpen:
+                case .fetch, .streamOpen, .unixHTTP:
+                    if command.kind == .unixHTTP {
+                        guard let path = command.socketPath, path.hasPrefix("/"), path.utf8.count < 104,
+                              !path.utf8.contains(0) else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                    }
                     guard command.id > issued, let url = command.url, url.utf8.count <= 2048,
                           let method = command.method, method.count <= 8,
                           let headers = command.headers, headers.count <= MacOSReviewedHTTP.requestHeaderLimit,
@@ -176,6 +185,28 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     tasks.removeValue(forKey: command.id)?.cancel()
                     streams.removeValue(forKey: command.id)?.close()
                     completed.removeAll { $0.id == command.id }
+                }
+            case .unixHTTP:
+                try lock.withLock {
+                    guard !closed, command.id > lastID, tasks.count + completed.count < 8,
+                          let path = command.socketPath, let url = command.url, let method = command.method,
+                          let headers = command.headers else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                    lastID = command.id
+                    guard let unixHTTP, tasks.count < 4 else {
+                        completed.append(.init(id: command.id, error: "denied"))
+                        return
+                    }
+                    tasks[command.id] = Task.detached { [weak self, authorized, writeAuthorized] in
+                        do {
+                            guard authorized(), writeAuthorized() else { throw CancellationError() }
+                            let reply = try await unixHTTP.perform(path: path, url: url, method: method,
+                                headers: headers, body: command.body ?? Data())
+                            self?.complete(.init(id: command.id, status: reply.status, headers: reply.headers,
+                                body: reply.body, url: url, publication: { authorized() && writeAuthorized() && unixHTTP.allowed }))
+                        } catch {
+                            self?.complete(.init(id: command.id, error: "unavailable"))
+                        }
+                    }
                 }
             case .localName:
                 try lock.withLock {
