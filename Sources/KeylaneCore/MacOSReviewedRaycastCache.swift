@@ -64,7 +64,7 @@ extension MacOSReviewedRaycastCache {
     static let source = source(for: .node)
 
     static func source(for profile: MacOSNodeSemantics) -> String {
-        // Only the subscription lifecycle differs. Persistence and grants remain scoped to the installation.
+        // Both profiles use the same installation grants, wire format and hard snapshot limits.
         #if KEYLANE_LOCAL_STORE_TEST
         if profile == .tinycast {
             let delivery = #"""
@@ -81,10 +81,10 @@ extension MacOSReviewedRaycastCache {
                 listeners.add(callback);
                 return () => { listeners.delete(callback); };
             """#
-            return [prelude, delivery, accessors, identity, mutations, registration, closing].joined(separator: "\n")
+            return [prelude, delivery, accessors, identity, commonMethods, trialMethods, subscription, registration, closing].joined(separator: "\n")
         }
         #endif
-        return [prelude, sharedDelivery, accessors, sharedIdentity, mutations, sharedRegistration, closing].joined(separator: "\n")
+        return [prelude, sharedDelivery, accessors, sharedIdentity, commonMethods, sharedMethods, subscription, sharedRegistration, closing].joined(separator: "\n")
     }
 
     private static let prelude = #"""
@@ -215,7 +215,7 @@ extension MacOSReviewedRaycastCache {
     private static let sharedIdentity = #"""
         this.#subscriptionKey = JSON.stringify([this.#parent, this.#namespace]);
     """#
-    private static let mutations = #"""
+    private static let commonMethods = #"""
         this.#capacity = capacity;
         for (const method of ["has", "get", "set", "remove", "clear", "subscribe"]) {
           this[method] = this[method].bind(this);
@@ -233,6 +233,78 @@ extension MacOSReviewedRaycastCache {
         return this.#parent + "/" + cacheName;
       }
 
+    """#
+    #if KEYLANE_LOCAL_STORE_TEST
+    // The instance sees its own edits. Merge each mutation into the latest installation
+    // snapshot so another instance's unrelated writes survive. Capacity is advisory here.
+    private static let trialMethods = #"""
+      #local;
+
+      #snapshot() {
+        currentScope();
+        if (!this.#local) {
+          const boot = new Map(JSON.parse(nativeCacheRead));
+          this.#local = new Map(namespaceEntries(boot, this.#namespace, this.#parent));
+        }
+        return this.#local;
+      }
+
+      __keylanePeek(key) { return this.get(key); }
+
+      get(key) {
+        return this.#snapshot().get(lookupKey(this.#namespace, String(key), this.#parent));
+      }
+
+      has(key) {
+        return this.#snapshot().has(lookupKey(this.#namespace, String(key), this.#parent));
+      }
+
+      get isEmpty() { return this.#snapshot().size === 0; }
+
+      set(key, data) {
+        const cache = currentScope();
+        const name = String(key);
+        const encoded = wireKey(this.#namespace, name, this.#parent);
+        const value = validateString(String(data), maximumValueBytes, "cache value");
+        const local = new Map(this.#snapshot());
+        local.set(encoded, value);
+        validateSize(local);
+        const next = new Map(cache.entries);
+        next.set(encoded, value);
+        save(next);
+        cache.entries = next;
+        this.#local = local;
+        notify(cache, this.#subscriptionKey, name, value);
+      }
+
+      remove(key) {
+        const cache = currentScope();
+        const name = String(key);
+        const encoded = lookupKey(this.#namespace, name, this.#parent);
+        const local = this.#snapshot();
+        if (!local.has(encoded)) return false;
+        const next = new Map(cache.entries);
+        next.delete(encoded);
+        save(next);
+        cache.entries = next;
+        local.delete(encoded);
+        notify(cache, this.#subscriptionKey, name, undefined);
+        return true;
+      }
+
+      clear({ notifySubscribers = true } = {}) {
+        const cache = currentScope();
+        const next = new Map(cache.entries);
+        for (const [encoded] of namespaceEntries(next, this.#namespace, this.#parent)) next.delete(encoded);
+        save(next);
+        cache.entries = next;
+        this.#local = new Map();
+        if (notifySubscribers !== false) notify(cache, this.#subscriptionKey, undefined, undefined);
+      }
+
+    """#
+    #endif
+    private static let sharedMethods = #"""
       // Hooks must read without restaging the storage snapshot on render.
       __keylanePeek(key) {
         return currentScope().entries.get(lookupKey(this.#namespace, key, this.#parent));
@@ -312,6 +384,8 @@ extension MacOSReviewedRaycastCache {
         if (notifySubscribers) notify(cache, this.#subscriptionKey, undefined, undefined);
       }
 
+    """#
+    private static let subscription = #"""
       subscribe(callback) {
         const cache = currentScope();
         if (typeof callback !== "function") throw new TypeError("Invalid cache subscriber");

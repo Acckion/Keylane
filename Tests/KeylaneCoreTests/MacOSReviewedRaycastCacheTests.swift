@@ -5,6 +5,38 @@ import XCTest
 
 final class MacOSReviewedRaycastCacheTests: XCTestCase {
     #if KEYLANE_LOCAL_STORE_TEST
+    func testTrialCacheMergesOnlyCommittedEditsAndRejectsOversizedSnapshots() throws {
+        let context = try XCTUnwrap(JSContext())
+        let script = MacOSReviewedRaycastCache.source(for: .tinycast)
+        let result = context.evaluateScript(#"""
+        const TextEncoder = class { encode(s) { return {length: unescape(encodeURIComponent(s)).length}; } };
+        let stored = "[]", accept = true, calls = 0;
+        globalThis.keylane = {cacheSnapshot: stored, updateCache: text => {
+          if (!accept) return false;
+          stored = text;
+          return true;
+        }};
+        \#(script.replacingOccurrences(of: "export ", with: ""))
+        const a = new Cache({capacity: 0}), b = new Cache();
+        a.subscribe(() => calls++);
+        a.set(0, false);
+        b.set("peer", 42);
+        a.set("next", "abc");
+        const previous = stored;
+        function refused(fn) { try { fn(); return false; } catch { return true; } }
+        accept = false;
+        const denied = refused(() => a.remove(0)) && refused(() => a.clear()) &&
+          refused(() => a.set(0, "changed"));
+        accept = true;
+        const bounded = refused(() => a.set("large", "a".repeat(16385))) &&
+          refused(() => a.set("wire", String.fromCharCode(0).repeat(6000)));
+        denied && bounded && calls === 2 && a.get(0) === "false" && !a.has("peer") &&
+          b.get("peer") === "42" && stored === previous && JSON.parse(stored).length === 3;
+        """#)
+        XCTAssertNil(context.exception, context.exception?.toString() ?? "")
+        XCTAssertEqual(result?.toBool(), true)
+    }
+
     func testLocalSubscriptionIdentityAndLiveIteration() throws {
         for profile in [MacOSNodeSemantics.node, .tinycast] {
             let context = try XCTUnwrap(JSContext())
