@@ -335,11 +335,18 @@ private func evaluate() throws -> Bool {
         guard let grants = request["desktopGrants"] as? [String], (1...32).contains(grants.count),
               Set(grants).count == grants.count, grants.allSatisfy({ (1...96).contains($0.utf8.count) }),
               let grantObject = try frozenRecord(grants) else { return false }
+        var methods = ["operation", "query", "clipboardHistory", "trash", "setWindowBounds", "browserTabs", "browserText"]
+        #if KEYLANE_LOCAL_STORE_TEST
+        if grants.contains("oauth.authorize") {
+            methods.append("oauthAuthorize")
+            alarm(181)
+        }
+        #endif
         api.setObject(grantObject, forKeyedSubscript: "desktopGrants" as NSString)
         var sequence = 0
         let desktop: @convention(block) (JSValue, JSValue) -> String? = { methodValue, payloadValue in
             guard !failed, sequence < 8, methodValue.isString, payloadValue.isString,
-                  let method = methodValue.toString(), ["operation", "query", "clipboardHistory", "trash", "setWindowBounds", "browserTabs", "browserText"].contains(method),
+                  let method = methodValue.toString(), methods.contains(method),
                   let payload = payloadValue.toString(), payload.utf8.count <= 16 * 1024 else { return nil }
             do {
                 sequence += 1

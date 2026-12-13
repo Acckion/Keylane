@@ -4,6 +4,36 @@ import KeylaneCore
 import os
 
 extension Delegate {
+    @MainActor func authorizeExtension(_ request: MacOSOAuthRequest, title: String,
+                                       current: () -> Bool, confirm: (NSAlert) async -> Bool) async -> Data? {
+        guard current(), let window, !authorizingExtension, window.isKeyWindow, let host = request.url.host(percentEncoded: true) else { return nil }
+        authorizingExtension = true
+        defer { authorizingExtension = false }
+        let alert = NSAlert()
+        alert.messageText = "允许扩展打开浏览器登录？"
+        let origin = "https://" + host + (request.url.port.map { ":\($0)" } ?? "")
+        alert.informativeText = "登录网站：\(origin)\n来源：\(title)\n登录成功后，此扩展会收到授权码。"
+        alert.addButton(withTitle: "继续").keyEquivalent = ""
+        let cancel = alert.addButton(withTitle: "取消")
+        cancel.keyEquivalent = "\u{1b}"
+        alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+        guard await confirm(alert), current() else { return nil }
+        extensionDesktopFocusHolds += 1
+        defer {
+            extensionDesktopFocusHolds -= 1
+            if current(), window.isVisible {
+                NSApp.activate()
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
+        do {
+            let callback = try await MacOSOAuthBrowser.authorize(url: request.url,
+                callbackScheme: request.callbackScheme, anchor: window)
+            guard current() else { return nil }
+            return try JSONEncoder().encode(request.validate(callback))
+        } catch { return nil }
+    }
+
     @MainActor func noViewDesktopScope(title: String) -> MacOSNoViewCapabilities.Desktop {
         let scope = extensionNavigationScope()
         let target = previousApplication
@@ -16,7 +46,12 @@ extension Delegate {
         return { [weak self] interaction, current in
             guard let self, scope(), current(), !Task.isCancelled else { return nil }
             switch interaction {
-            case .creation, .oauthAuthorize: return nil
+            case .creation: return nil
+            case .oauthAuthorize(let request):
+                guard let window = self.window else { return nil }
+                return await self.authorizeExtension(request, title: title,
+                    current: { scope() && current() && !Task.isCancelled },
+                    confirm: { await self.confirmNoViewDesktop($0, window: window) })
             case .query(let query, let token):
                 if query == .clipboardText {
                     guard token == nil, textTransform.begin(.clipboard) else { return nil }

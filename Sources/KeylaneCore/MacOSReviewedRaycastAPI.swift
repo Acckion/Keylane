@@ -303,6 +303,9 @@ package enum MacOSReviewedRaycastAPI {
       if (typeof value !== "string") throw new Error("Desktop operation did not complete");
       return JSON.parse(value);
     }
+    if (globalThis.keylane.desktopGrants?.includes("oauth.authorize")) {
+      installAuthorization(url => desktopRequest("oauthAuthorize", "oauth.authorize", url));
+    }
     function desktopOperation(kind, capability, values) {
       return desktopRequest("operation", capability, JSON.stringify({ kind, ...values }));
     }

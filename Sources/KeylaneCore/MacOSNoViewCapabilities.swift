@@ -43,7 +43,12 @@ package enum MacOSNoViewCapabilities {
     @TaskLocal package static var displayPreferences: DisplayPreferences?
     package typealias Desktop = @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data?
     @TaskLocal package static var desktop: Desktop?
-    static let supported = navigation.union(lifecycle).union(MacOSReviewedDesktopAction.Interaction.noViewCapabilities).union([preferences, selectedPreferences, secretPreferences, toast, liveToast, timers, clipboard, openPreferences, diagnostics, osMetrics, osProfile, osCPU, osInterfaces, processIdentity, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
+    #if KEYLANE_LOCAL_STORE_TEST
+    static let signIn: Set<String> = ["oauth.authorize"]
+    #else
+    static let signIn: Set<String> = []
+    #endif
+    static let supported = signIn.union(navigation).union(lifecycle).union(MacOSReviewedDesktopAction.Interaction.noViewCapabilities).union([preferences, selectedPreferences, secretPreferences, toast, liveToast, timers, clipboard, openPreferences, diagnostics, osMetrics, osProfile, osCPU, osInterfaces, processIdentity, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
                                              MacOSReviewedRaycastLocalStorage.capability, sqlite])
 
     struct Request: Encodable {

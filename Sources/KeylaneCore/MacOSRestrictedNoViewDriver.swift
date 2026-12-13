@@ -265,10 +265,14 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                         }
                                                     }
                                                 }, interaction: { request in
-                                                    guard !scheduledInteraction, desktop.isEmpty, snapshot.allowsDesktopAction,
+                                                    guard !scheduledInteraction, desktop.isEmpty,
                                                           ticket.launchContext.mode == .view,
                                                           let interaction = MacOSReviewedDesktopAction.Interaction(method: request.method, payload: request.url),
                                                           ticket.capabilities.contains(interaction.capability) else { return nil }
+                                                    if case .oauthAuthorize = interaction {
+                                                        // A view may request login on mount, before the first action.
+                                                        guard Self.canSignIn(ticket.launchContext.invocation) else { return nil }
+                                                    } else if !snapshot.allowsDesktopAction { return nil }
                                                     let id = request.id
                                                     if case .operation(let operation) = interaction,
                                                        operation.copyAction == true && !snapshot.allowsCopyAction { return nil }
@@ -385,7 +389,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         var attemptedSources = Set<MacOSClipboardTextTransform.Source>()
         var attemptedWrite = false
         var final: Data?
-        _ = try process.run(helper: helper, input: request + Data([10]), timeout: .seconds(45), outputLimit: 384 * 1024,
+        _ = try process.run(helper: helper, input: request + Data([10]), timeout: .seconds(grants.contains("oauth.authorize") ? 180 : 45), outputLimit: 384 * 1024,
                             ownership: ownership?.descriptor, frameInputLimit: 32 * 1024,
                             arguments: ["--reviewed-no-view-desktop"], nextFrame: { data in
             guard ticket.isCurrent(), final == nil else { throw Failure.rejected }
@@ -399,7 +403,11 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             }
             guard let id = frame.id, id == sequence + 1, id <= 8,
                   let action = MacOSReviewedDesktopAction.Interaction(method: frame.method, payload: frame.payload),
-                  action.capability != "oauth.authorize", grants.contains(action.capability) else { throw Failure.rejected }
+                  grants.contains(action.capability) else { throw Failure.rejected }
+            if case .oauthAuthorize = action {
+                guard Self.canSignIn(ticket.launchContext.invocation),
+                      MacOSNoViewCapabilities.signIn.contains(action.capability) else { throw Failure.rejected }
+            }
             let transformSource = MacOSClipboardTextTransform.source(of: action)
             if transformsText {
                 if let transformSource {
@@ -435,8 +443,13 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         return final
     }
 
+    static func canSignIn(_ input: MacOSReviewedCommandLifecycle.Input) -> Bool {
+        input.type == .userInitiated && !input.forwarded
+    }
+
     static func desktopGrants(commandID: String, capabilities: Set<String>, foreground: Bool) throws -> Set<String> {
-        let available = capabilities.intersection(MacOSReviewedDesktopAction.Interaction.noViewCapabilities)
+        let available = capabilities.intersection(MacOSReviewedDesktopAction.Interaction.noViewCapabilities
+            .union(MacOSNoViewCapabilities.signIn))
         if commandID == MacOSReviewedUnixTimestamp.currentCommandID {
             // This reviewed command promises a copy receipt. Do not silently
             // fall back to the historical fire-and-forget presentation.
@@ -598,7 +611,9 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             snapshots = (nil, nil, nil, nil)
         }
         let foregroundDesktop = ticket.launchContext.invocation.type == .userInitiated ? MacOSNoViewCapabilities.desktop : nil
-        let desktopGrants = try Self.desktopGrants(commandID: ticket.commandID, capabilities: ticket.capabilities,
+        let interactiveGrants = Self.canSignIn(ticket.launchContext.invocation)
+            ? ticket.capabilities : ticket.capabilities.subtracting(MacOSNoViewCapabilities.signIn)
+        let desktopGrants = try Self.desktopGrants(commandID: ticket.commandID, capabilities: interactiveGrants,
                                                    foreground: foregroundDesktop != nil)
         guard !liveFeedback || (desktopGrants.isEmpty && Self.feedbackGrants.isSubset(of: ticket.capabilities) && deliver != nil)
         else { throw Failure.rejected }

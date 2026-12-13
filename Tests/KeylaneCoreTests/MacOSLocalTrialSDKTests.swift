@@ -41,7 +41,7 @@ final class MacOSLocalTrialSDKTests: XCTestCase {
         XCTAssertTrue(MacOSBuildProfile.previousQualifiedRuntimeSDKVersions.contains(production))
         let selected = try entries(api)
         XCTAssertEqual(selected.map(\.mode), [.view, .noView])
-        XCTAssertEqual(selected.map(\.capabilities), [[MacOSReviewedViewSession.capability], []])
+        XCTAssertEqual(selected.map(\.capabilities), [[MacOSReviewedViewSession.capability, "oauth.authorize", "storage.request"], ["oauth.authorize", "storage.request"]])
         XCTAssertTrue(selected.allSatisfy { $0.apiVersion == api && $0.networkHosts.isEmpty })
         #else
         XCTAssertEqual(MacOSBuildProfile.qualifiedRuntimeSDKVersions, production)

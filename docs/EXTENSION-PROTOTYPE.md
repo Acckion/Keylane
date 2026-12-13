@@ -189,3 +189,11 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 仅在 macOS 为该 URL 首选本机 HTTPS 代理（127.0.0.1、localhost 或 ::1）时，试用版通过该端口发送 CONNECT，保留原域名和 TLS 验证，禁用代理失败后的直连回退。每次重定向重新检查系统代理选择和解析结果。域名必须有 IPv4 结果，全部为公网地址或全部属于 198.18.0.0/15。检查同时返回的 IPv6 地址，拒绝回环、本地和链路本地等地址。最终解析和路由由用户信任的本机代理负责，Keylane 无法核实代理实际连接的 IP。未配置本机 HTTPS 代理、仅 SOCKS 或仅 TUN 时不放开 Fake-IP 直连。
 
 另设 KEYLANE_TEST_LOCAL_PROXY=1 和 TEST_RUN_HELPER，执行上述试用构建的 TrialFetchTests.testOptionalLocalProxy。已在 Fake-IP 环境验证宿主和无界面 JavaScript fetch 均收到 example.com 的 200 和预期正文，无凭据。未测试真实写入、安装版或长期后台任务。
+
+### 商店试用版 OAuth（EXT-06，#307 待合并）
+
+新构建的名单外试用商店命令登记 oauth.authorize 与 storage.request，已有安装保留原签名权限，需重新构建才能使用新增入口。使用扩展自带的令牌交换逻辑时，先在开发者设置开启「允许扩展联网」。不要求启用系统命令。试用命令可以使用本安装的 LocalStorage，含令牌的快照按安装加密。
+
+用户直接启动的视图（含首次加载）和无界面命令可请求登录。系统确认框展示来源、登录站点，取消为默认动作。系统登录会话只允许一个，回调回到仍有效的原命令。沿用 HTTPS、S256、指定回调地址、state 和授权码检查。后台、转发以及菜单栏不弹登录窗口。令牌交换和刷新由扩展实现，仍受 fetch 授权、请求大小和目标服务回调地址注册限制。
+
+隔离验收用 node --test Tests/ExtensionPrototype/MacOSRuntimeM2/oauth-authorize.test.mjs，Swift 测试用 TEST_RUN_HELPER 指向试用调试助手，swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter 'OAuth|LocalTrial|LocalStore|MacOSReviewedRaycastLocalStorage'。覆盖合成登录回调与令牌读写，未验证真实服务。安装后可先取消一次，再允许登录并重开命令检查令牌复用。

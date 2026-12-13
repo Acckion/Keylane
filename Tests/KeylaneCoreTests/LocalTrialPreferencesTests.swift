@@ -24,7 +24,7 @@ final class LocalTrialPreferencesTests: XCTestCase {
         for mode in ["view", "no-view"] {
             let (manifest, entry) = try selected(choice, commandFields: toggle, mode: mode)
             let id = entry.commandID
-            let grants: Set<String> = mode == "view" ? ["view.render", "preferences.read"] : ["preferences.read"]
+            let grants: Set<String> = mode == "view" ? ["view.render", "preferences.read", "oauth.authorize", "storage.request"] : ["preferences.read", "oauth.authorize", "storage.request"]
             XCTAssertEqual(entry.capabilities, grants)
             XCTAssertFalse(entry.promptsForLocalText)
             func trusted(_ permissions: Set<String>) -> RaycastStoreTrustedDescription {
@@ -32,7 +32,9 @@ final class LocalTrialPreferencesTests: XCTestCase {
                       localArguments: [id: entry])
             }
             XCTAssertTrue(MacOSExtensionRunAdmission.supports(commandID: id, trusted: trusted(grants)))
-            for wrong in [grants.subtracting(["preferences.read"]), grants.union(["preferences.open"]),
+            let legacy = grants.subtracting(["oauth.authorize", "storage.request"])
+            XCTAssertTrue(MacOSExtensionRunAdmission.supports(commandID: id, trusted: trusted(legacy)))
+            for wrong in [grants.subtracting(["storage.request"]), grants.subtracting(["preferences.read"]), grants.union(["preferences.open"]),
                           grants.union(["files.select"]), grants.union(["clipboard.write"])] {
                 XCTAssertFalse(MacOSExtensionRunAdmission.supports(commandID: id, trusted: trusted(wrong)))
             }
@@ -121,7 +123,7 @@ final class LocalTrialPreferencesTests: XCTestCase {
         let app = try XCTUnwrap(RaycastApplicationValue(indexedURL: URL(fileURLWithPath: "/Synthetic/Mock.app"),
                                                         localizedName: nil, bundleId: "example.mock"))
         for mode in ["view", "no-view"] {
-            let ordinary: Set<String> = mode == "view" ? ["view.render", "preferences.read"] : ["preferences.read"]
+            let ordinary: Set<String> = mode == "view" ? ["view.render", "preferences.read", "oauth.authorize", "storage.request"] : ["preferences.read", "oauth.authorize", "storage.request"]
             XCTAssertEqual(try selected(text, mode: mode).1.capabilities, ordinary)
             let (manifest, entry) = try selected(text + "," + picker, mode: mode)
             let id = entry.commandID

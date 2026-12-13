@@ -996,6 +996,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var launcherPaste = LauncherPaste()
     var extensionPastePending: Bool { launcherPaste.isPending }
     var extensionDesktopFocusHolds = 0
+    var authorizingExtension = false
 
     private var pasteCompletion: (() -> Void)?
 

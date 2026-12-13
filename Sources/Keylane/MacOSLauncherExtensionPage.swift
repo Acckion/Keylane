@@ -81,7 +81,6 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     private let aiApproval = AIToolApprovalBroker()
     private var aiRequest: AIReviewedExtensionRequest?
     private weak var delegate: Delegate?
-    private var authorizing = false
     private var visit: UUID?
     private struct SubmenuRequest: Equatable {
         let actionID: String
@@ -901,26 +900,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         guard active() else { return nil }
         switch action {
         case .oauthAuthorize(let request):
-            guard !authorizing, window.isKeyWindow, let host = request.url.host(percentEncoded: true) else { return nil }
-            authorizing = true
-            defer { authorizing = false }
-            let alert = NSAlert()
-            alert.messageText = "允许扩展打开浏览器登录？"
-            let origin = "https://" + host + (request.url.port.map { ":\($0)" } ?? "")
-            alert.informativeText = "登录网站：\(origin)\n来源：\(installation.manifest.title) · \(command.title)\n登录成功后，此扩展会收到授权码。"
-            alert.addButton(withTitle: "继续").keyEquivalent = ""
-            let cancel = alert.addButton(withTitle: "取消")
-            cancel.keyEquivalent = "\u{1b}"
-            alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
-            guard await confirmDesktop(alert, in: window), active() else { return nil }
-            delegate.extensionDesktopFocusHolds += 1
-            defer { delegate.extensionDesktopFocusHolds -= 1 }
-            do {
-                let callback = try await MacOSOAuthBrowser.authorize(url: request.url,
-                    callbackScheme: request.callbackScheme, anchor: window)
-                guard active() else { return nil }
-                return try JSONEncoder().encode(request.validate(callback))
-            } catch { return nil }
+            return await delegate.authorizeExtension(request, title: "\(installation.manifest.title) · \(command.title)",
+                current: active, confirm: { await self.confirmDesktop($0, in: window) })
         case .creation(let draft):
             let model = delegate.model
             let opened: Bool

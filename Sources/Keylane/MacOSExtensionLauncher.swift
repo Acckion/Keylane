@@ -465,7 +465,7 @@ extension Delegate {
             // A module can stop after this task is queued but before its first turn.
             guard !Task.isCancelled, !self.stopped else { return }
             do {
-                try await withMacOSExtensionPresentation(self.delegate, title: self.installation.manifest.commands.first(where: { $0.id == commandID })?.title ?? self.installation.manifest.title) {
+                try await withMacOSExtensionPresentation(self.delegate, title: self.installation.manifest.title + " · " + (self.installation.manifest.commands.first(where: { $0.id == commandID })?.title ?? commandID)) {
                     try await MacOSExtensionInvocation.run(self.backend, installation: self.installation, commandID: commandID, arguments: arguments, input: input)
                 }
                 guard !Task.isCancelled, !self.stopped else { return }

@@ -111,3 +111,54 @@ final class MacOSOAuthRequestTests: XCTestCase {
         XCTAssertEqual(result, callback)
     }
 }
+
+#if KEYLANE_LOCAL_STORE_TEST
+extension MacOSOAuthRequestTests {
+    func testTrialNoViewSignInAdmission() throws {
+        typealias Driver = MacOSRestrictedNoViewDriver
+        XCTAssertTrue(Driver.canSignIn(.init()))
+        XCTAssertFalse(Driver.canSignIn(.init(type: .background)))
+        XCTAssertFalse(Driver.canSignIn(.init(forwarded: true)))
+        let grants: Set<String> = ["oauth.authorize", "storage.request"]
+        XCTAssertEqual(try Driver.desktopGrants(commandID: "test", capabilities: grants, foreground: true), ["oauth.authorize"])
+        XCTAssertEqual(try Driver.desktopGrants(commandID: "test", capabilities: grants, foreground: false), [])
+    }
+
+    func testTrialDesktopHelperCallback() throws {
+        guard let path = ProcessInfo.processInfo.environment["TEST_RUN_HELPER"] else {
+            throw XCTSkip("Set TEST_RUN_HELPER to a trial helper")
+        }
+        let script = """
+        globalThis.__keylaneCommandExports = {default: () => {
+          const result = keylane.desktop("oauthAuthorize", "\(request(app))");
+          if (JSON.parse(result) !== "raycast://oauth?state=nonce&code=fixture") throw Error();
+          keylane.toast("ok");
+        }};
+        """
+        let data = try MacOSRestrictedNoViewDriver.prebuiltRequest(source: script)
+        var input = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        input["desktopGrants"] = ["oauth.authorize"]
+        var calls = 0
+        var finished = false
+        _ = try MacOSOwnedHelperProcess().run(helper: URL(fileURLWithPath: path),
+            input: JSONSerialization.data(withJSONObject: input) + Data([10]), timeout: .seconds(5),
+            outputLimit: 192 * 1024, arguments: ["--reviewed-no-view-desktop"], nextFrame: { data in
+                let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                if let result = frame["result"] as? [String: Any] {
+                    XCTAssertEqual((result["effects"] as? [[String: String]])?.first?["value"], "ok")
+                    finished = true
+                    return .finish
+                }
+                calls += 1
+                let interaction = MacOSReviewedDesktopAction.Interaction(method: frame["method"] as? String,
+                                                                         payload: frame["payload"] as? String)
+                guard case .oauthAuthorize(let oauth) = interaction else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+                let callback = try oauth.validate(URL(string: "raycast://oauth?state=nonce&code=fixture")!)
+                let json = try JSONEncoder().encode(callback)
+                return .send(try JSONEncoder().encode(String(decoding: json, as: UTF8.self)) + Data([10]))
+            })
+        XCTAssertEqual(calls, 1)
+        XCTAssertTrue(finished)
+    }
+}
+#endif

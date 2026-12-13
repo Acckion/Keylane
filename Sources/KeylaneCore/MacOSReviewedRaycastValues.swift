@@ -89,6 +89,25 @@ enum MacOSReviewedRaycastValues {
       }
     }
 
+    function installAuthorization(authorize) {
+      PKCEClient.prototype.authorize = async function(request) {
+        const url = typeof request?.toURL === "function" ? request.toURL() : request?.url;
+        if (typeof url !== "string") throw new TypeError("Missing OAuth request URL");
+        const state = new URL(url).searchParams.getAll("state");
+        if (state.length !== 1 || !state[0]) throw new Error("Invalid OAuth request state");
+        if (request.state !== undefined && request.state !== state[0]) throw new Error("OAuth request state mismatch");
+        const callback = await authorize(url);
+        if (typeof callback !== "string") throw new Error("Invalid OAuth response");
+        const params = new URL(callback).searchParams;
+        const returned = params.getAll("state");
+        if (returned.length !== 1 || returned[0] !== state[0]) throw new Error("OAuth response state mismatch");
+        if (params.has("error")) throw new Error("OAuth authorization denied");
+        const codes = params.getAll("code");
+        if (codes.length !== 1 || !codes[0]) throw new Error("Invalid OAuth authorization code");
+        return { authorizationCode: codes[0] };
+      };
+    }
+
     export const OAuth = Object.freeze({
       PKCEClient,
       RedirectMethod: Object.freeze({ Web: "web", App: "app", AppURI: "appURI", ClientIdMetadataDocument: "clientIdMetadataDocument" }),

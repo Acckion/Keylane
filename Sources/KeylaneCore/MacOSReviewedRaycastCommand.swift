@@ -187,6 +187,8 @@ package enum MacOSReviewedRaycastCommand {
                             manifest: RaycastExtensionManifest) -> Set<String>? {
         guard let schema = try? RaycastStorePreferenceSchema(manifest: manifest, commandID: command.id) else { return nil }
         var grants: Set<String> = command.mode == .view ? [MacOSReviewedViewSession.capability] : []
+        // Signed at build time. Browser presentation still requires a foreground confirmation.
+        grants.formUnion(["oauth.authorize", MacOSReviewedRaycastLocalStorage.capability])
         guard !schema.entries.isEmpty else { return grants }
         let fields = schema.entries.map(\.field)
         guard fields.allSatisfy({ field in

@@ -24,7 +24,7 @@ final class LocalStoreTextArgumentsTests: XCTestCase {
         for mode in ["view", "no-view"] {
             let (source, manifest, entry) = try sample(required + "," + optional, mode: mode)
             let id = entry.commandID
-            XCTAssertEqual(entry.capabilities, mode == "view" ? [MacOSReviewedViewSession.capability] : [])
+            XCTAssertEqual(entry.capabilities, mode == "view" ? [MacOSReviewedViewSession.capability, "oauth.authorize", "storage.request"] : ["oauth.authorize", "storage.request"])
             XCTAssertNil(MacOSReviewedRaycastCommand.entry(forCommandID: id))
             let trusted = RaycastStoreTrustedDescription(extensionID: source.slug, manifest: manifest,
                 requiredCapabilities: entry.capabilities, localArguments: [id: entry])

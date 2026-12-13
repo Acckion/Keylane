@@ -105,7 +105,9 @@ package final class MacOSExtensionRunAdmission: Sendable {
                   MacOSReviewedRaycastCommand.entry(forCommandID: command.id) == nil,
                   !command.disabledByDefault, command.backgroundIntervalSeconds == nil, command.mode != .menuBar,
                   let grants = MacOSReviewedRaycastCommand.localGrants(for: command, manifest: manifest),
-                  capabilities == grants, entry.capabilities == grants,
+                  entry.capabilities == grants,
+                  // Retain the exact pre-OAuth contract for already sealed installations.
+                  capabilities == grants || capabilities == grants.subtracting(["oauth.authorize", "storage.request"]),
                   let contract = MacOSReviewedRaycastCommand.localTextContract(command.arguments),
                   entry.argumentNames == contract.names, entry.argumentCount == contract.count else { return false }
             localContract = true

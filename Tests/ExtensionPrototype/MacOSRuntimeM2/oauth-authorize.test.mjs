@@ -73,3 +73,40 @@ test("host denial and retired page cannot complete authorization", async () => {
   reply(f, "state=a&code=x");
   await assert.rejects(stale, /retired/);
 });
+
+test("no-view PKCE authorization and stored token reuse without background login", async () => {
+  let snapshot = "[]", calls = 0;
+  function client(grants) {
+    const build = new Function("oauthRandom", "oauthHash", "OAuthBuffer", "globalThis", [
+      section("function oauthRedirect(", "export const AlertActionStyle", source("Values")).replace("export const OAuth", "const OAuth"),
+      section("const nativeStorageRead =", "export const LocalStorage", source("LocalStorage")),
+      section("function desktopRequest(", "function desktopOperation(", source("API")),
+      'return new PKCEClient({providerName:"Test", redirectMethod:"app"});'
+    ].join("\n"));
+    return build(randomBytes, createHash, Buffer, { keylane: {
+      desktopGrants: grants,
+      localStorageSnapshot: snapshot,
+      updateLocalStorage(value) { snapshot = value; return true; },
+      desktop(method, url) {
+        calls++;
+        assert.equal(method, "oauthAuthorize");
+        const params = new URL(url).searchParams;
+        assert.equal(params.get("code_challenge_method"), "S256");
+        return JSON.stringify("raycast://oauth?code=test%2Bcode&state=" + params.get("state"));
+      }
+    }});
+  }
+  const foreground = client(["oauth.authorize"]);
+  const request = await foreground.authorizationRequest({endpoint:"https://example.invalid/login", clientId:"test"});
+  const { authorizationCode } = await foreground.authorize(request);
+  assert.equal(authorizationCode, "test+code");
+  assert.equal(createHash("sha256").update(request.codeVerifier).digest("base64url"), request.codeChallenge);
+  await foreground.setTokens({access_token:"fixture", refresh_token:"synthetic", expires_in:3600});
+  const background = client([]);
+  assert.equal(background.authorize, undefined);
+  assert.equal((await background.getTokens()).accessToken, "fixture");
+  assert.equal((await background.getTokens()).isExpired(), false);
+  await background.removeTokens();
+  assert.equal(await client([]).getTokens(), undefined);
+  assert.equal(calls, 1);
+});
