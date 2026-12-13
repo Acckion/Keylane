@@ -2,24 +2,18 @@
 import Darwin
 import Foundation
 
-// A separate socket per invocation; no PID supplied by JS is ever passed to kill().
 package enum TrialProcesses {
-    private static let key = "extensions.trial.allowHostProcesses.v1"
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var generation = 0
+    private static let permission = TrialPermission(key: "extensions.trial.allowHostProcesses.v1")
     package static var enabled: Bool {
-        get { UserDefaults.standard.bool(forKey: key) }
-        set { lock.withLock { generation &+= 1; UserDefaults.standard.set(newValue, forKey: key) } }
+        get { permission.enabled }
+        set { permission.enabled = newValue }
     }
     static func lease(_ ticket: StoreGuestRunTicket) -> (@Sendable () -> Bool)? {
-        lock.withLock {
-            guard enabled else { return nil }
-            let epoch = generation
-            return { @Sendable in ticket.isCurrent() && lock.withLock { epoch == generation && enabled } }
-        }
+        permission.lease(ticket)
     }
 }
 
+// A separate socket per invocation; no PID supplied by JS is ever passed to kill().
 final class TrialProcessSession {
     struct Request: Decodable {
         let op: String

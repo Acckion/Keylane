@@ -175,3 +175,11 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 对照 Tinycast fc3eb71a 的 node-shims.js 和 ExtensionNodeShims.swift 行为独立实现。Tinycast 模式的 child_process 六个入口共用单次运行独立的本地通道。exec 走 /bin/sh，execFile、spawn 默认直接传参；虚拟 SQLite 引用沿用原查询。默认环境仅提供路径、用户目录、临时目录和语言，支持调用方传入环境与绝对工作目录。process.kill 只识别本次注册的子进程编号，不直接接受宿主 PID；这不限制已授权 Shell 自行调用系统工具。每个子进程最多 4 秒，单次输出上限 256 KiB，启动请求小于 64 KiB，最多 8 个并发、累计 64 个。既有助手时限仍适用。无持久后台进程、持续 stdin、完整 Node 事件循环或全部 stdio 选项。
 
 隔离回归：试用构建的 TEST_RUN_HELPER 指向调试版 keylane-extension-run，TEST_ESBUILD 指向本地 esbuild，运行 swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter TrialProcessTests。只在测试进程注入授权，未修改本机设置。
+
+### 试用版公网 HTTPS（EXT-04，#307 待合并）
+
+仅 KEYLANE_LOCAL_STORE_TEST 构建。设置 → 开发者 → 允许扩展联网，默认关闭。确认一次后，当前和后续安装的商店扩展都可在前台、后台通过 fetch 读写公网 HTTPS。关闭联网或开发者模式会撤销此授权，重新开启需再次确认并重新运行命令。旧视图和菜单栏产物若缺少新版适配器需重新构建。此授权与系统命令独立，无法限制已有 Shell 权限的程序。独立导入的预编译脚本不在此次授权范围内。
+
+仅标准 443 端口，DNS 返回的 IPv4 必须全部为公网地址，连接固定到已检查的地址并校验原域名的 TLS 证书。仅同源重定向。支持 GET、HEAD、OPTIONS、POST、PUT、PATCH、DELETE，允许扩展提供 Authorization、X-API-Key 和 Api-Key，不读取系统凭据或自动附加 Cookie。沿用请求体 4 KiB、8 个请求头、响应体 64 KiB、4 个并发、每次运行 64 个请求的限制。无界面命令仍有运行时限。取消可中止等待和传输，已发送的写入无法撤回。
+
+隔离验证使用调试版 keylane-extension-run，设置 TEST_RUN_HELPER 和 GUEST_PUMP_DEBUG_HELPER 指向该文件，TEST_ESBUILD 指向本地 esbuild。运行 swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter 'TrialProcess|TrialFetch|MacOSReviewedHTTP|MacOSNoViewSharedFetch|MacOSReviewedDataBroker'。模拟解析和传输，视图和菜单栏仅加载适配器对应片段，无界面命令运行实际助手。另设 KEYLANE_TEST_PUBLIC_HTTP=1 实测 example.com 时，当前网络返回 198.18.0.194，公网策略按预期拒绝，真实请求未通过。使用 Fake-IP 的网络可能遇到同样问题。尚未进行安装版交互验收。

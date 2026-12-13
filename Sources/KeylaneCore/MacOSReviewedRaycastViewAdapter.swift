@@ -829,8 +829,8 @@ package enum MacOSReviewedRaycastViewAdapter {
     function requestData(request, signals, desktop, streamKind) {
       const kind = streamKind ?? (desktop?.interactive ? "interaction" : desktop ? "desktop" : "fetch");
       const capability = desktop?.capability ?? (kind === "streamRead" || ["GET", "HEAD", "OPTIONS"].includes(request.method) ? "data.http.read" : "data.http.write");
-      if (!grants.has(capability) || (!desktop && Object.hasOwn(request.headers ?? {}, "authorization") &&
-          !grants.has("data.http.authenticate"))) return Promise.reject(new Error("Reviewed request access was not granted"));
+      if (!(kind === "fetch" && globalThis.keylane?.trialFetch === true) && (!grants.has(capability) || (!desktop && Object.hasOwn(request.headers ?? {}, "authorization") &&
+          !grants.has("data.http.authenticate")))) return Promise.reject(new Error("Reviewed request access was not granted"));
       const active = [...new Set(signals.filter(Boolean))];
       const aborted = active.find(signal => signal.aborted);
       if (aborted) return Promise.reject(aborted.reason ?? new Error("Operation aborted"));
@@ -858,6 +858,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     }
     """# + MacOSReviewedRaycastDataAPI.httpPrimitives + #"""
     """# + MacOSReviewedFetchInstaller.source + #"""
+    if (globalThis.keylane?.trialFetch === true) HTTPHeaders.push("x-api-key", "api-key");
     if ((host.mode === "view" || host.mode === "menu-bar") && typeof globalThis.fetch === "undefined") installReviewedFetch();
     if (grants.has("data.http.read") && grants.has("data.http.write")) {
       globalThis.__keylaneUnixHTTP = ({ socketPath, url, method, headers, body }, signal) =>

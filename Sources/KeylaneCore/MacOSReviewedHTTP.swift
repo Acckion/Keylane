@@ -81,6 +81,9 @@ struct MacOSReviewedHTTP: Sendable {
     typealias Resolve = @Sendable (String) async throws -> [IPv4Address]
     typealias OpenStream = @Sendable (Destination, IPv4Address, Data) async throws -> MacOSReviewedHTTPBodyStream.Source
     typealias ExchangeBytes = @Sendable (Destination, IPv4Address, Data) async throws -> Data
+    #if KEYLANE_LOCAL_STORE_TEST
+    var trialAuthentication = false
+    #endif
     private let hosts: Set<String>
     private let resolve: Resolve
     private let exchange: ExchangeBytes
@@ -129,7 +132,7 @@ struct MacOSReviewedHTTP: Sendable {
               input.body == nil || input.writes,
               input.redirect == nil || input.redirect == "follow" || input.redirect == "error" else { throw Failure.denied }
         guard (input.body?.count ?? 0) <= Self.requestBodyLimit else { throw Failure.limit }
-        var headers = try Self.checkedHeaders(input, allowAuthentication: allowAuthentication)
+        var headers = try checkedHeaders(input, allowAuthentication: allowAuthentication)
         var destination = try Destination(input.url, allowing: hosts)
         let origin = destination.host
         guard !(input.writes || input.authenticated) || destination.scheme == "https" else { throw Failure.denied }
@@ -163,13 +166,22 @@ struct MacOSReviewedHTTP: Sendable {
         throw Failure.denied
     }
 
-    private static func checkedHeaders(_ input: Request, allowAuthentication: Bool) throws -> [String: String] {
-        guard input.headers.count <= requestHeaderLimit else { throw Failure.denied }
+    private func checkedHeaders(_ input: Request, allowAuthentication: Bool) throws -> [String: String] {
+        guard input.headers.count <= Self.requestHeaderLimit else { throw Failure.denied }
         var headers: [String: String] = [:]
         for (name, value) in input.headers {
             let lower = name.lowercased()
             guard headers[lower] == nil, value.utf8.count <= 512,
                   value.utf8.allSatisfy({ (32...126).contains($0) }) else { throw Failure.denied }
+            #if KEYLANE_LOCAL_STORE_TEST
+            if trialAuthentication && ["authorization", "x-api-key", "api-key"].contains(lower) {
+                guard !value.isEmpty, URLComponents(string: input.url)?.scheme?.lowercased() == "https" else {
+                    throw Failure.denied
+                }
+                headers[lower] = value
+                continue
+            }
+            #endif
             if lower == "authorization" {
                 guard allowAuthentication, Self.validAuthorization(value) else { throw Failure.denied }
             } else if !Self.requestHeaders.contains(lower) { throw Failure.denied }
@@ -182,7 +194,7 @@ struct MacOSReviewedHTTP: Sendable {
                   authorized: @escaping @Sendable () -> Bool) async throws -> MacOSReviewedHTTPBodyStream {
         guard input.method == "GET", input.body == nil,
               input.redirect == nil || input.redirect == "follow" || input.redirect == "error" else { throw Failure.denied }
-        let headers = try Self.checkedHeaders(input, allowAuthentication: allowAuthentication)
+        let headers = try checkedHeaders(input, allowAuthentication: allowAuthentication)
         var destination = try Destination(input.url, allowing: hosts)
         let host = destination.host
         guard !input.authenticated || destination.scheme == "https" else { throw Failure.denied }

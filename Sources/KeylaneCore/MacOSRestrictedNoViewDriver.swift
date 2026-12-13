@@ -166,6 +166,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         let process = MacOSOwnedHelperProcess()
         #if KEYLANE_LOCAL_STORE_TEST
         process.processLease = TrialProcesses.lease(ticket)
+        broker.trialFetch = TrialFetch.lease(ticket)
+        process.viewFetchEnabled = broker.trialFetch != nil
         #endif
         let committedFrame = OSAllocatedUnfairLock(initialState: -1)
         do {
@@ -601,9 +603,15 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         guard !liveFeedback || (desktopGrants.isEmpty && Self.feedbackGrants.isSubset(of: ticket.capabilities) && deliver != nil)
         else { throw Failure.rejected }
         guard bootstrapCapability == nil || desktopGrants.isEmpty else { throw Failure.rejected }
+        #if KEYLANE_LOCAL_STORE_TEST
+        let fetch = TrialFetch.lease(ticket)
+        let commandSource = fetch == nil ? source : TrialFetch.source + source
+        #else
+        let commandSource = source
+        #endif
         let request = try JSONEncoder().encode(MacOSNoViewCapabilities.Request(
             cacheSnapshot: snapshots.cache, localStorageSnapshot: snapshots.localStorage,
-            source: source, environment: environment, arguments: ticket.launchContext.arguments,
+            source: commandSource, environment: environment, arguments: ticket.launchContext.arguments,
             preferences: values.filter { !restricted.contains($0.key) },
             preferenceFields: fields.filter { !restricted.contains($0.name) },
             packagedAssets: ticket.capabilities.contains(MacOSReviewedRaycastAssets.capability) ? ticket.launchContext.packagedAssets : nil,
@@ -632,6 +640,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         guard request.count <= 8 * 1024 * 1024 else { throw Failure.rejected }
         let process = MacOSOwnedHelperProcess()
         #if KEYLANE_LOCAL_STORE_TEST
+        process.trialFetch = fetch
         process.processLease = TrialProcesses.lease(ticket)
         #endif
         let output = try await withTaskCancellationHandler {

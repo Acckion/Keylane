@@ -53,6 +53,9 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
     private let authenticationAuthorized: @Sendable () -> Bool
     private let writeAuthorized: @Sendable () -> Bool
     private let fileAuthorized: @Sendable () -> Bool
+    #if KEYLANE_LOCAL_STORE_TEST
+    var trialFetch: TrialFetch?
+    #endif
     private let transport: MacOSReviewedHTTP?
     private let unixHTTP: MacOSReviewedUnixHTTP?
     private let localName: MacOSReviewedLocalName?
@@ -330,6 +333,10 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     guard !closed, command.id > lastID,
                           tasks.count + completed.count < 8 else { throw MacOSReviewedViewSession.Failure.invalidReply }
                     lastID = command.id
+                    #if KEYLANE_LOCAL_STORE_TEST
+                    let trial = command.kind == .fetch ? trialFetch : nil
+                    let transport = trial == nil ? self.transport : trial?.transport(for: url)
+                    #endif
                     guard tasks.count < 4, let transport else {
                         completed.append(.init(id: command.id, error: transport == nil ? "denied" : "limit"))
                         return
@@ -338,7 +345,10 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     let methodAuthorized = request.writes ? writeAuthorized : authorized
                     let authenticationAuthorized = self.authenticationAuthorized
                     let permitted: @Sendable () -> Bool = {
-                        methodAuthorized() && (!request.authenticated || authenticationAuthorized())
+                        #if KEYLANE_LOCAL_STORE_TEST
+                        if let trial { return trial.allowed() }
+                        #endif
+                        return methodAuthorized() && (!request.authenticated || authenticationAuthorized())
                     }
                     tasks[command.id] = Task.detached(priority: .utility) { [weak self, permitted] in
                         let result: Reply
@@ -350,6 +360,20 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                                 self?.completeStream(command.id, stream)
                                 return
                             }
+                            #if KEYLANE_LOCAL_STORE_TEST
+                            let watcher = trial.map { lease in
+                                Task.detached { [weak self] in
+                                    while !Task.isCancelled {
+                                        guard lease.allowed() else {
+                                            self?.revokeFetch(command.id)
+                                            return
+                                        }
+                                        try await Task.sleep(for: .milliseconds(50))
+                                    }
+                                }
+                            }
+                            defer { watcher?.cancel() }
+                            #endif
                             let value = try await transport.fetch(request, allowAuthentication: request.authenticated, authorized: permitted)
                             try Task.checkCancellation()
                             guard permitted() else { throw MacOSReviewedHTTP.Failure.denied }
@@ -367,6 +391,17 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
             }
         }
     }
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    private func revokeFetch(_ id: Int) {
+        lock.withLock {
+            if let task = tasks.removeValue(forKey: id) {
+                task.cancel()
+                completed.append(.init(id: id, error: "denied"))
+            }
+        }
+    }
+    #endif
 
     private func completeStream(_ id: Int, _ stream: MacOSReviewedHTTPBodyStream) {
         lock.withLock {

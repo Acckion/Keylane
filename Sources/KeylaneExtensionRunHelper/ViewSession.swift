@@ -270,6 +270,9 @@ enum ViewSession {
                 installRuntimeZlib(in: api)
                 #if KEYLANE_LOCAL_STORE_TEST
                 installTrialProcessBridge(api)
+                if getenv("KEYLANE_TRIAL_VIEW_FETCH") != nil {
+                    api.setObject(true, forKeyedSubscript: "trialFetch" as NSString)
+                }
                 #endif
                 context.setObject(api, forKeyedSubscript: "keylane" as NSString)
                 context.evaluateScript("Object.freeze(globalThis.keylane)")

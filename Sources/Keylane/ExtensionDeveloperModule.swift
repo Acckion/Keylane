@@ -62,6 +62,8 @@ private struct ExtensionDeveloperPreferences: View {
     let commands: [LauncherModule.Command]
     @State private var confirmRemoval = false
     #if KEYLANE_LOCAL_STORE_TEST
+    @State private var confirmNetwork = false
+    @State private var networkEnabled = TrialFetch.enabled
     @State private var confirmProcesses = false
     @State private var processesEnabled = TrialProcesses.enabled
     #endif
@@ -72,6 +74,23 @@ private struct ExtensionDeveloperPreferences: View {
         SettingsPageSections {
             #if KEYLANE_LOCAL_STORE_TEST
             SettingsGroup {
+                SettingsRow("允许扩展联网", detail: "允许试用扩展在前台和后台读写公网 HTTPS 服务。更改后请重新运行命令。") {
+                    Toggle("", isOn: Binding(get: { networkEnabled }, set: { enabled in
+                        if enabled { confirmNetwork = true }
+                        else { TrialFetch.enabled = false; networkEnabled = false }
+                    })).labelsHidden().toggleStyle(.switch)
+                    .disabled(!store.developerMode)
+                    .onChange(of: store.developerMode) { _, _ in networkEnabled = TrialFetch.enabled }
+                    .alert("允许所有扩展联网？", isPresented: $confirmNetwork) {
+                        Button("取消", role: .cancel) {}
+                        Button("允许", role: .destructive) {
+                            TrialFetch.enabled = true
+                            networkEnabled = true
+                        }
+                    } message: {
+                        Text("当前和今后安装的试用扩展都能在前台和后台发送数据、使用自带的认证头并修改远端内容，无需逐次确认。此设置不授权系统命令，也不限制已授权的 Shell 联网。")
+                    }
+                }
                 SettingsRow("允许扩展运行系统命令", detail: "适用于所有试用扩展，包括后续安装的扩展。更改后请重新运行命令。") {
                     Toggle("", isOn: Binding(get: { processesEnabled }, set: { enabled in
                         if enabled { confirmProcesses = true }

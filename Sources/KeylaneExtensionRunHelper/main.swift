@@ -448,6 +448,7 @@ private func evaluate() throws -> Bool {
     }
     #if KEYLANE_LOCAL_STORE_TEST
     installTrialProcessBridge(api)
+    let fetchPump = TrialFetchPump(api)
     #endif
     context.setObject(api, forKeyedSubscript: "keylane" as NSString)
     context.evaluateScript("Object.freeze(globalThis.keylane)")
@@ -486,6 +487,13 @@ private func evaluate() throws -> Bool {
     guard let callback = JSValue(object: finish, in: context) else { return false }
     invokeCommand.call(withArguments: [namespace, argumentObject, invocationObject, !arguments.isEmpty, callback])
     while !failed && completed == nil {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if let fetchPump, fetchPump.pending {
+            _ = timers?.fireReady()
+            if !failed && completed == nil && fetchPump.pending { fetchPump.step() }
+            continue
+        }
+        #endif
         if let syntheticPump {
             _ = timers?.fireReady()
             if completed == nil && !failed { guard syntheticPump.step(keepGoing: { !failed && completed == nil }) else { return false } }

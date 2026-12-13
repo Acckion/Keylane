@@ -18,6 +18,8 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
     var beforeGuardedPoll: ((Int32, Int32) -> Void)?
     #endif
     #if KEYLANE_LOCAL_STORE_TEST
+    var trialFetch: TrialFetch?
+    var viewFetchEnabled = false
     var processLease: (@Sendable () -> Bool)?
     #endif
     private let lock = NSLock()
@@ -77,8 +79,8 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
         var environment = [strdup("PATH=/usr/bin:/bin")]
         defer { for item in environment { free(item) } }
         #if KEYLANE_LOCAL_STORE_TEST
-        var guestFD: Int32?
-        if let lease = processLease, lease() {
+        var guestFDs = [Int32]()
+        func channel(_ target: Int32, _ name: String) throws -> Int32 {
             var pair: [Int32] = [-1,-1]
             guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw Failure.transport }
             descriptors.formUnion(pair)
@@ -88,9 +90,18 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
             let host = pair[0]
             guard fcntl(host, F_SETFL, O_NONBLOCK) == 0 else { throw Failure.transport }
             descriptors.remove(host)
-            guestFD = pair[1]
-            mappings.append((pair[1], 5))
-            environment.append(strdup("KEYLANE_TRIAL_PROCESS_FD=5"))
+            guestFDs.append(pair[1])
+            mappings.append((pair[1], target))
+            environment.append(strdup("KEYLANE_TRIAL_\(name)_FD=\(target)"))
+            return host
+        }
+        if viewFetchEnabled { environment.append(strdup("KEYLANE_TRIAL_VIEW_FETCH=1")) }
+        if let trialFetch, trialFetch.allowed() {
+            let host = try channel(6, "FETCH")
+            DispatchQueue.global(qos: .utility).async { trialFetch.serve(host) }
+        }
+        if let lease = processLease, lease() {
+            let host = try channel(5, "PROCESS")
             DispatchQueue.global(qos: .utility).async {
                 TrialProcessSession(allowed: { [weak self] in lease() && self?.isCancelled == false }).serve(host)
             }
@@ -108,7 +119,7 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
         } }
         guard error == 0, pid > 0 else { throw Failure.transport }
         #if KEYLANE_LOCAL_STORE_TEST
-        if let guestFD { release(guestFD) }
+        for fd in guestFDs { release(fd) }
         #endif
         didStart?(pid)
         release(incoming[0]); release(outgoing[1]); release(diagnostics[1]); release(lifetime[0])
