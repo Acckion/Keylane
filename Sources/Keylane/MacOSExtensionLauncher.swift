@@ -42,6 +42,7 @@ extension Delegate {
         guard !store.configuring, !store.backendReady, selector != nil || createIfMissing else { return }
         guard !replaceIncompatibleProfile || (createIfMissing && store.canReplaceIncompatibleProfile) else { return }
         let creating = selector == nil || replaceIncompatibleProfile
+        if !creating { store.canReplaceIncompatibleProfile = false }
         store.configuring = true
         Task { @MainActor [weak self] in
             defer { store.configuring = false }
@@ -84,6 +85,9 @@ extension Delegate {
             } catch MacOSBuildProfile.Failure.buildRecipeChanged {
                 store.canReplaceIncompatibleProfile = true
                 store.configurationError = "此预览版的扩展运行工具已更新。请重新配置运行环境。"
+            } catch let error where store.canReplaceMissingPreview(error, creating: creating) {
+                store.canReplaceIncompatibleProfile = true
+                store.configurationError = "旧的扩展预览配置缺少必要记录。可重新配置扩展运行，原有数据会保留。"
             } catch RaycastStoreDiskRegistry.Failure.busy {
                 store.configurationError = "另一实例正在使用此扩展配置。请退出另一实例后重试。"
             } catch {

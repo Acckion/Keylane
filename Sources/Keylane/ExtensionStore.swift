@@ -96,6 +96,10 @@ final class ExtensionStoreController: ObservableObject {
     ).flatMap { try? Data(contentsOf: $0) }.flatMap {
         try? JSONDecoder().decode(MacOSBuildProfile.Configuration.self, from: $0)
     }
+    func canReplaceMissingPreview(_ error: Error, creating: Bool) -> Bool {
+        MacOSBuildProfile.canReplaceMissingPreview(error, storage: runtimeConfiguration?.storage, creating: creating)
+    }
+
     var profilePreferenceKey: String {
         #if KEYLANE_LOCAL_STORE_TEST
         // Keep trial receipts separate from the enrolled daily helper recipe.

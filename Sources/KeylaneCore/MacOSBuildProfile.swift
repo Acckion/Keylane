@@ -8,6 +8,12 @@ import MachO
 /// repair, Keychain enumeration or credential forwarding to a child process.
 package final class MacOSBuildProfile: @unchecked Sendable {
     package enum Failure: Error { case unavailable, signature, identity, buildRecipeChanged, missing, pending, store(OSStatus), unsafeRoot }
+    package static func canReplaceMissingPreview(_ error: Error, storage: String?, creating: Bool) -> Bool {
+        guard !creating, storage == "legacy-login-keychain-preview-v1",
+              case Failure.missing = error else { return false }
+        return true
+    }
+
     package struct Configuration: Codable, Sendable {
         package let schema: Int
         package let mode: String

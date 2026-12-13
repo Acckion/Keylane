@@ -953,6 +953,19 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         let staged = try await registry.stagedArtifact(for:source); XCTAssertEqual(staged?.id,id)
         XCTAssertFalse(FileManager.default.fileExists(atPath:root.appendingPathComponent("registry.pending").path))
     }
+    func testMissingPreviewRecoveryOnlyWhenOpeningLegacyStorage() {
+        let preview = "legacy-login-keychain-preview-v1"
+        let recover = MacOSBuildProfile.canReplaceMissingPreview
+        typealias Failure = MacOSBuildProfile.Failure
+        XCTAssertTrue(recover(Failure.missing, preview, false))
+        XCTAssertFalse(recover(Failure.missing, preview, true))
+        XCTAssertFalse(recover(Failure.missing, "data-protection-keychain-v2", false))
+        XCTAssertFalse(recover(Failure.missing, nil, false))
+        for failure: Failure in [.store(-25308), .identity, .signature, .pending, .unsafeRoot] {
+            XCTAssertFalse(recover(failure, preview, false))
+        }
+    }
+
     func testNoImplicitSetupApproval() { XCTAssertThrowsError(try MacOSBuildProfile.Approval(userConfirmed:false)) }
     func testProtectedStorageRequiresExactSignedApplicationIdentity() throws {
         let team = "TESTTEAM01", identifier = "org.keylane.synthetic"
