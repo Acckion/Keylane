@@ -34,7 +34,7 @@ package struct TrialFetch: Sendable {
         permission.lease(ticket).map { Self(allowed: $0) }
     }
     let allowed: @Sendable () -> Bool
-    var makeTransport: @Sendable (String) -> MacOSReviewedHTTP = { .init(hosts: [$0]) }
+    var makeTransport: @Sendable (String) -> MacOSReviewedHTTP = { .trialTransport(host: $0) }
 
     func transport(for url: String) -> MacOSReviewedHTTP? {
         guard let parts = URLComponents(string: url), parts.scheme?.lowercased() == "https",

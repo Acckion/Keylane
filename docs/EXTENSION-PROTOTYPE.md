@@ -180,6 +180,12 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 
 仅 KEYLANE_LOCAL_STORE_TEST 构建。设置 → 开发者 → 允许扩展联网，默认关闭。确认一次后，当前和后续安装的商店扩展都可在前台、后台通过 fetch 读写公网 HTTPS。关闭联网或开发者模式会撤销此授权，重新开启需再次确认并重新运行命令。旧视图和菜单栏产物若缺少新版适配器需重新构建。此授权与系统命令独立，无法限制已有 Shell 权限的程序。独立导入的预编译脚本不在此次授权范围内。
 
-仅标准 443 端口，DNS 返回的 IPv4 必须全部为公网地址，连接固定到已检查的地址并校验原域名的 TLS 证书。仅同源重定向。支持 GET、HEAD、OPTIONS、POST、PUT、PATCH、DELETE，允许扩展提供 Authorization、X-API-Key 和 Api-Key，不读取系统凭据或自动附加 Cookie。沿用请求体 4 KiB、8 个请求头、响应体 64 KiB、4 个并发、每次运行 64 个请求的限制。无界面命令仍有运行时限。取消可中止等待和传输，已发送的写入无法撤回。
+仅标准 443 端口，直连时 DNS 返回的 IPv4 必须全部为公网地址，连接固定到已检查的地址并校验原域名的 TLS 证书。仅同源重定向。支持 GET、HEAD、OPTIONS、POST、PUT、PATCH、DELETE，允许扩展提供 Authorization、X-API-Key 和 Api-Key，不读取系统凭据或自动附加 Cookie。沿用请求体 4 KiB、8 个请求头、响应体 64 KiB、4 个并发、每次运行 64 个请求的限制。无界面命令仍有运行时限。取消可中止等待和传输，已发送的写入无法撤回。
 
-隔离验证使用调试版 keylane-extension-run，设置 TEST_RUN_HELPER 和 GUEST_PUMP_DEBUG_HELPER 指向该文件，TEST_ESBUILD 指向本地 esbuild。运行 swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter 'TrialProcess|TrialFetch|MacOSReviewedHTTP|MacOSNoViewSharedFetch|MacOSReviewedDataBroker'。模拟解析和传输，视图和菜单栏仅加载适配器对应片段，无界面命令运行实际助手。另设 KEYLANE_TEST_PUBLIC_HTTP=1 实测 example.com 时，当前网络返回 198.18.0.194，公网策略按预期拒绝，真实请求未通过。使用 Fake-IP 的网络可能遇到同样问题。尚未进行安装版交互验收。
+隔离验证使用调试版 keylane-extension-run，设置 TEST_RUN_HELPER 和 GUEST_PUMP_DEBUG_HELPER 指向该文件，TEST_ESBUILD 指向本地 esbuild。运行 swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter 'TrialProcess|TrialFetch|MacOSReviewedHTTP|MacOSNoViewSharedFetch|MacOSReviewedDataBroker'。模拟解析和传输，视图和菜单栏仅加载适配器对应片段，无界面命令运行实际助手。另设 KEYLANE_TEST_PUBLIC_HTTP=1 实测 example.com 时，当前网络返回 198.18.0.194，公网策略按预期拒绝，真实请求未通过。该用例只测直连，代理路径见下文。
+
+#### 系统 HTTPS 代理与 Fake-IP
+
+仅在 macOS 为该 URL 首选本机 HTTPS 代理（127.0.0.1、localhost 或 ::1）时，试用版通过该端口发送 CONNECT，保留原域名和 TLS 验证，禁用代理失败后的直连回退。每次重定向重新检查系统代理选择和解析结果。域名必须有 IPv4 结果，全部为公网地址或全部属于 198.18.0.0/15。检查同时返回的 IPv6 地址，拒绝回环、本地和链路本地等地址。最终解析和路由由用户信任的本机代理负责，Keylane 无法核实代理实际连接的 IP。未配置本机 HTTPS 代理、仅 SOCKS 或仅 TUN 时不放开 Fake-IP 直连。
+
+另设 KEYLANE_TEST_LOCAL_PROXY=1 和 TEST_RUN_HELPER，执行上述试用构建的 TrialFetchTests.testOptionalLocalProxy。已在 Fake-IP 环境验证宿主和无界面 JavaScript fetch 均收到 example.com 的 200 和预期正文，无凭据。未测试真实写入、安装版或长期后台任务。

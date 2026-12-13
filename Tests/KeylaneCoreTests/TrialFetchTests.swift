@@ -6,6 +6,60 @@ import os
 @testable import KeylaneCore
 
 final class TrialFetchTests: XCTestCase {
+    func testProxyRequiresUniformPublicOrFakeAnswers() throws {
+        let fake = try XCTUnwrap(IPv4Address("198.18.0.194"))
+        let other = try XCTUnwrap(IPv4Address("198.19.1.1"))
+        let real = try XCTUnwrap(IPv4Address("93.184.216.34"))
+        XCTAssertTrue(MacOSReviewedHTTP.proxyAnswersAllowed([fake, other]))
+        XCTAssertTrue(MacOSReviewedHTTP.proxyAnswersAllowed([real]))
+        XCTAssertFalse(MacOSReviewedHTTP.proxyAnswersAllowed([fake, real]))
+        XCTAssertFalse(MacOSReviewedHTTP.proxyAnswersAllowed([]))
+        for raw in ["127.0.0.1", "10.0.0.2", "192.168.1.1", "169.254.169.254", "100.64.0.1"] {
+            let ip = try XCTUnwrap(IPv4Address(raw))
+            XCTAssertFalse(MacOSReviewedHTTP.proxyAnswersAllowed([fake, ip]))
+            XCTAssertFalse(MacOSReviewedHTTP.proxyAnswersAllowed([real, ip]))
+        }
+        XCTAssertFalse(MacOSReviewedHTTP.isPublic(fake))
+        for raw in ["::1", "fc00::1", "fe80::1", "::ffff:127.0.0.1", "2002:7f00:1::"] {
+            XCTAssertFalse(MacOSReviewedHTTP.permitsIPv6Answer(try XCTUnwrap(IPv6Address(raw))))
+        }
+        XCTAssertTrue(MacOSReviewedHTTP.permitsIPv6Answer(try XCTUnwrap(IPv6Address("2001:2::ad"))))
+    }
+
+    func testFakeIPCannotDialDirectly() async throws {
+        let client = MacOSReviewedHTTP(hosts: ["example.com"], resolve: { _ in [IPv4Address("198.18.0.194")!] },
+            exchange: { _, _, _ in XCTFail("Unexpected direct connection"); return Data() })
+        do {
+            _ = try await client.fetch(.init(url: "https://example.com/", method: "GET", headers: [:]))
+            XCTFail("Expected denial")
+        } catch MacOSReviewedHTTP.Failure.denied {}
+    }
+
+    func testOptionalLocalProxy() async throws {
+        guard ProcessInfo.processInfo.environment["KEYLANE_TEST_LOCAL_PROXY"] == "1" else {
+            throw XCTSkip("Requires a configured local HTTPS proxy")
+        }
+        let url = "https://example.com/"
+        let trial = TrialFetch(allowed: { true })
+        let client = try XCTUnwrap(trial.transport(for: url))
+        XCTAssertNotNil(client.localProxy?(URL(string: url)!))
+        let reply = try await client.fetch(.init(url: url, method: "GET", headers: [:]))
+        XCTAssertEqual(reply.status, 200)
+        XCTAssertTrue(String(decoding: reply.body, as: UTF8.self).contains("Example Domain"))
+
+        let process = MacOSOwnedHelperProcess()
+        process.trialFetch = trial
+        let request = try MacOSRestrictedNoViewDriver.prebuiltRequest(source: TrialFetch.source + #"""
+        globalThis.__keylaneCommandExports = { default: async () => {
+          const response = await fetch("https://example.com/");
+          if (response.status === 200 && (await response.text()).includes("Example Domain")) keylane.toast("PASS");
+        }};
+        """#)
+        let output = try process.run(helper: helper(), input: request, timeout: .seconds(5), outputLimit: 192 * 1024)
+        let result = try XCTUnwrap(JSONSerialization.jsonObject(with: output) as? [String: Any])
+        XCTAssertEqual((result["effects"] as? [[String:String]])?.first?["value"], "PASS")
+    }
+
     private func helper() throws -> URL {
         guard let path = ProcessInfo.processInfo.environment["TEST_RUN_HELPER"] else {
             throw XCTSkip("Set TEST_RUN_HELPER to the trial helper")
