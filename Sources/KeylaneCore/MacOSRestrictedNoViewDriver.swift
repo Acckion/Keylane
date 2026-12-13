@@ -269,8 +269,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                           let interaction = MacOSReviewedDesktopAction.Interaction(method: request.method, payload: request.url),
                                                           ticket.capabilities.contains(interaction.capability) else { return nil }
                                                     if case .oauthAuthorize = interaction {
-                                                        // A view may request login on mount, before the first action.
-                                                        guard Self.canSignIn(ticket.launchContext.invocation) else { return nil }
+                                                        guard Self.canSignInFromView(ticket.launchContext.invocation,
+                                                                                     explicitAction: snapshot.allowsDesktopAction) else { return nil }
                                                     } else if !snapshot.allowsDesktopAction { return nil }
                                                     let id = request.id
                                                     if case .operation(let operation) = interaction,
@@ -440,6 +440,10 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         })
         guard let final else { throw Failure.rejected }
         return final
+    }
+
+    static func canSignInFromView(_ input: MacOSReviewedCommandLifecycle.Input, explicitAction: Bool) -> Bool {
+        explicitAction && canSignIn(input)
     }
 
     static func canSignIn(_ input: MacOSReviewedCommandLifecycle.Input) -> Bool {

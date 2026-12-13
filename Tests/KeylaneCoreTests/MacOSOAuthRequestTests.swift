@@ -114,6 +114,14 @@ final class MacOSOAuthRequestTests: XCTestCase {
 
 #if KEYLANE_LOCAL_STORE_TEST
 extension MacOSOAuthRequestTests {
+    func testViewLoginRequiresForegroundAction() {
+        typealias Driver = MacOSRestrictedNoViewDriver
+        XCTAssertFalse(Driver.canSignInFromView(.init(), explicitAction: false))
+        XCTAssertTrue(Driver.canSignInFromView(.init(), explicitAction: true))
+        XCTAssertFalse(Driver.canSignInFromView(.init(type: .background), explicitAction: true))
+        XCTAssertFalse(Driver.canSignInFromView(.init(forwarded: true), explicitAction: true))
+    }
+
     func testTrialNoViewSignInAdmission() throws {
         typealias Driver = MacOSRestrictedNoViewDriver
         XCTAssertTrue(Driver.canSignIn(.init()))

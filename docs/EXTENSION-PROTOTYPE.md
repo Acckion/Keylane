@@ -182,6 +182,6 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 
 新构建的名单外试用商店命令登记 oauth.authorize 与 storage.request，已有安装保留原签名权限，需重新构建才能使用新增入口。使用扩展自带的令牌交换逻辑时，先在开发者设置为该扩展单独授权令牌服务域名。试用命令可以使用本安装的 LocalStorage，含令牌的快照按安装加密。
 
-用户直接启动的视图（含首次加载）和无界面命令可请求登录。系统确认框展示来源、登录站点，取消为默认动作。系统登录会话只允许一个，回调回到仍有效的原命令。沿用 HTTPS、S256、指定回调地址、state 和授权码检查。后台、转发以及菜单栏不弹登录窗口。令牌交换和刷新由扩展实现，仍受 fetch 授权、请求大小和目标服务回调地址注册限制。
+用户直接启动的无界面命令可请求登录。视图还须由显式操作触发，首次加载不能发起登录。系统确认框展示来源、登录站点，取消为默认动作。系统登录会话只允许一个，回调回到仍有效的原命令。沿用 HTTPS、S256、指定回调地址、state 和授权码检查。后台、转发以及菜单栏不弹登录窗口。令牌交换和刷新由扩展实现，仍受 fetch 授权、请求大小和目标服务回调地址注册限制。
 
 隔离验收用 node --test Tests/ExtensionPrototype/MacOSRuntimeM2/oauth-authorize.test.mjs，Swift 测试用 TEST_RUN_HELPER 指向试用调试助手，swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter 'OAuth|LocalTrial|LocalStore|MacOSReviewedRaycastLocalStorage'。覆盖合成登录回调与令牌读写，未验证真实服务。安装后可先取消一次，再允许登录并重开命令检查令牌复用。
