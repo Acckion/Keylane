@@ -2,64 +2,43 @@
 import Darwin
 import Foundation
 
-// Session only. A fresh grant never revives a previously issued lease.
-package final class TrialNetworkGrants: @unchecked Sendable {
-    package static let shared = TrialNetworkGrants()
+final class TrialPermission: @unchecked Sendable {
+    private let key: String
+    init(key: String) { self.key = key }
     private let lock = NSLock()
-    private struct Grant {
-        let generation: UInt64
-        let hosts: Set<String>
-        let id = UUID()
+    private var generation = 0
+    var enabled: Bool {
+        get { UserDefaults.standard.bool(forKey: key) }
+        set { lock.withLock { generation &+= 1; UserDefaults.standard.set(newValue, forKey: key) } }
     }
-    private var grants: [String: Grant] = [:]
-
-    package static func validated(_ value: String) -> Set<String>? {
-        let names = value.split(separator: ",", omittingEmptySubsequences: false)
-        guard (1...8).contains(names.count) else { return nil }
-        var hosts = Set<String>()
-        for name in names {
-            let host = name.trimmingCharacters(in: .whitespaces).lowercased()
-            guard let destination = try? MacOSReviewedHTTP.Destination("https://" + host + "/", allowing: [host]),
-                  destination.host == host else { return nil }
-            hosts.insert(host)
-        }
-        return hosts
+    func lease(_ ticket: StoreGuestRunTicket) -> (@Sendable () -> Bool)? {
+        lease(whileCurrent: { ticket.isCurrent() })
     }
 
-    package func set(_ installation: StoreRuntimeBridge.Installation, domains: String) {
+    func lease(whileCurrent current: @escaping @Sendable () -> Bool) -> (@Sendable () -> Bool)? {
         lock.withLock {
-            grants[installation.id] = Self.validated(domains).map { Grant(generation: installation.generation, hosts: $0) }
+            guard enabled else { return nil }
+            let epoch = generation
+            return { @Sendable [self] in current() && lock.withLock { epoch == generation && enabled } }
         }
-    }
-    package func clear() { lock.withLock { grants.removeAll() } }
-    package func domains(_ installation: StoreRuntimeBridge.Installation) -> [String] {
-        lock.withLock {
-            guard let grant = grants[installation.id], grant.generation == installation.generation else { return [] }
-            return grant.hosts.sorted()
-        }
-    }
-    func lease(_ installation: StoreRuntimeBridge.Installation, mode: RaycastExtensionManifest.Mode,
-               input: MacOSReviewedCommandLifecycle.Input, current: @escaping @Sendable () -> Bool) -> TrialFetch? {
-        guard mode == .view || mode == .noView, input.type == .userInitiated, !input.forwarded, current(),
-              let grant = lock.withLock({ grants[installation.id] }), grant.generation == installation.generation else { return nil }
-        return TrialFetch(hosts: grant.hosts, allowed: { [self] in
-            current() && lock.withLock { grants[installation.id]?.id == grant.id }
-        })
     }
 }
 
 package struct TrialFetch: Sendable {
-    static func lease(_ ticket: StoreGuestRunTicket) -> Self? {
-        TrialNetworkGrants.shared.lease(ticket.installation, mode: ticket.launchContext.mode,
-                                       input: ticket.launchContext.invocation, current: { ticket.isCurrent() })
+    private static let permission = TrialPermission(key: "extensions.trial.publicHTTPS.v1")
+    package static var enabled: Bool {
+        get { permission.enabled }
+        set { permission.enabled = newValue }
     }
-    let hosts: Set<String>
+    static func lease(_ ticket: StoreGuestRunTicket) -> Self? {
+        permission.lease(ticket).map { Self(allowed: $0) }
+    }
     let allowed: @Sendable () -> Bool
-    var makeTransport: @Sendable (String) -> MacOSReviewedHTTP = { .init(hosts: [$0]) }
+    var makeTransport: @Sendable (String) -> MacOSReviewedHTTP = { .trialTransport(host: $0) }
 
     func transport(for url: String) -> MacOSReviewedHTTP? {
         guard let parts = URLComponents(string: url), parts.scheme?.lowercased() == "https",
-              let host = parts.host?.lowercased(), hosts.contains(host), allowed() else { return nil }
+              let host = parts.host?.lowercased() else { return nil }
         var result = makeTransport(host)
         result.trialAuthentication = true
         return result

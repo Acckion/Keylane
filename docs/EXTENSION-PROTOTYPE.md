@@ -170,18 +170,30 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 
 ### 试用版宿主进程（EXT-04，#307）
 
-不提供任意宿主进程执行通道。保留受限 SQLite 查询及虚拟任务取消，不接受旧全局授权。
+仅在本地商店试用构建的「设置 → 开发者 → 允许扩展运行系统命令」确认一次。**这是对所有当前及未来商店扩展的信任**，包含后台执行；Shell 具有当前用户的文件、网络和进程权限，不受原有逐项资源授权约束。关闭开关或停用开发者工具会撤销通道，已发生的副作用和脱离进程组的后代不能撤回。开启后重新运行命令，旧包如未包含新版适配器需要重建。
+
+对照 Tinycast fc3eb71a 的 node-shims.js 和 ExtensionNodeShims.swift 行为独立实现。Tinycast 模式的 child_process 六个入口共用单次运行独立的本地通道。exec 走 /bin/sh，execFile、spawn 默认直接传参；虚拟 SQLite 引用沿用原查询。默认环境仅提供路径、用户目录、临时目录和语言，支持调用方传入环境与绝对工作目录。process.kill 只识别本次注册的子进程编号，不直接接受宿主 PID；这不限制已授权 Shell 自行调用系统工具。每个子进程最多 4 秒，单次输出上限 256 KiB，启动请求小于 64 KiB，最多 8 个并发、累计 64 个。既有助手时限仍适用。无持久后台进程、持续 stdin、完整 Node 事件循环或全部 stdio 选项。
+
+隔离回归：试用构建的 TEST_RUN_HELPER 指向调试版 keylane-extension-run，TEST_ESBUILD 指向本地 esbuild，运行 swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter TrialProcessTests。只在测试进程注入授权，未修改本机设置。
 
 ### 试用版公网 HTTPS（EXT-04，#307 待合并）
 
-设置 → 开发者，按已启用扩展输入最多八个完整域名，确认前展示来源、用途、读写及认证头范围。只允许本次应用运行内该安装和代次的主动前台命令，后台、菜单栏、转发调用不发放试用授权。默认拒绝，不继承全局设置。替换范围或撤销立即使旧授权失效，关闭开发者模式清空授权。重开命令获取新授权。
+仅 KEYLANE_LOCAL_STORE_TEST 构建。设置 → 开发者 → 允许扩展联网，默认关闭。确认一次后，当前和后续安装的商店扩展都可在前台、后台通过 fetch 读写公网 HTTPS。关闭联网或开发者模式会撤销此授权，重新开启需再次确认并重新运行命令。旧视图和菜单栏产物若缺少新版适配器需重新构建。此授权与系统命令独立，无法限制已有 Shell 权限的程序。独立导入的预编译脚本不在此次授权范围内。
 
-仅允许指定域名 HTTPS 443。每跳校验全部 IPv4 解析结果，连接固定到已检查的公网地址，按原域名校验证书，仅允许同源重定向。不再经代理代解析，Fake-IP 和混合内网地址拒绝。合成回归见 TrialFetchTests 与 MacOSReviewedHTTPTests。
+仅标准 443 端口，直连时 DNS 返回的 IPv4 必须全部为公网地址，连接固定到已检查的地址并校验原域名的 TLS 证书。仅同源重定向。支持 GET、HEAD、OPTIONS、POST、PUT、PATCH、DELETE，允许扩展提供 Authorization、X-API-Key 和 Api-Key，不读取系统凭据或自动附加 Cookie。沿用请求体 4 KiB、8 个请求头、响应体 64 KiB、4 个并发、每次运行 64 个请求的限制。无界面命令仍有运行时限。取消可中止等待和传输，已发送的写入无法撤回。
+
+隔离验证使用调试版 keylane-extension-run，设置 TEST_RUN_HELPER 和 GUEST_PUMP_DEBUG_HELPER 指向该文件，TEST_ESBUILD 指向本地 esbuild。运行 swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter 'TrialProcess|TrialFetch|MacOSReviewedHTTP|MacOSNoViewSharedFetch|MacOSReviewedDataBroker'。模拟解析和传输，视图和菜单栏仅加载适配器对应片段，无界面命令运行实际助手。另设 KEYLANE_TEST_PUBLIC_HTTP=1 实测 example.com 时，当前网络返回 198.18.0.194，公网策略按预期拒绝，真实请求未通过。该用例只测直连，代理路径见下文。
+
+#### 系统 HTTPS 代理与 Fake-IP
+
+仅在 macOS 为该 URL 首选本机 HTTPS 代理（127.0.0.1、localhost 或 ::1）时，试用版通过该端口发送 CONNECT，保留原域名和 TLS 验证，禁用代理失败后的直连回退。每次重定向重新检查系统代理选择和解析结果。域名必须有 IPv4 结果，全部为公网地址或全部属于 198.18.0.0/15。检查同时返回的 IPv6 地址，拒绝回环、本地和链路本地等地址。最终解析和路由由用户信任的本机代理负责，Keylane 无法核实代理实际连接的 IP。未配置本机 HTTPS 代理、仅 SOCKS 或仅 TUN 时不放开 Fake-IP 直连。
+
+另设 KEYLANE_TEST_LOCAL_PROXY=1 和 TEST_RUN_HELPER，执行上述试用构建的 TrialFetchTests.testOptionalLocalProxy。已在 Fake-IP 环境验证宿主和无界面 JavaScript fetch 均收到 example.com 的 200 和预期正文，无凭据。未测试真实写入、安装版或长期后台任务。
 
 ### 商店试用版 OAuth（EXT-06，#307 待合并）
 
-新构建的名单外试用商店命令登记 oauth.authorize 与 storage.request，已有安装保留原签名权限，需重新构建才能使用新增入口。使用扩展自带的令牌交换逻辑时，先在开发者设置为该扩展单独授权令牌服务域名。试用命令可以使用本安装的 LocalStorage，含令牌的快照按安装加密。
+新构建的名单外试用商店命令登记 oauth.authorize 与 storage.request，已有安装保留原签名权限，需重新构建才能使用新增入口。使用扩展自带的令牌交换逻辑时，先在开发者设置开启「允许扩展联网」。不要求启用系统命令。试用命令可以使用本安装的 LocalStorage，含令牌的快照按安装加密。
 
-用户直接启动的无界面命令可请求登录。视图还须由显式操作触发，首次加载不能发起登录。系统确认框展示来源、登录站点，取消为默认动作。系统登录会话只允许一个，回调回到仍有效的原命令。沿用 HTTPS、S256、指定回调地址、state 和授权码检查。后台、转发以及菜单栏不弹登录窗口。令牌交换和刷新由扩展实现，仍受 fetch 授权、请求大小和目标服务回调地址注册限制。
+用户直接启动的视图（含首次加载）和无界面命令可请求登录。系统确认框展示来源、登录站点，取消为默认动作。系统登录会话只允许一个，回调回到仍有效的原命令。沿用 HTTPS、S256、指定回调地址、state 和授权码检查。后台、转发以及菜单栏不弹登录窗口。令牌交换和刷新由扩展实现，仍受 fetch 授权、请求大小和目标服务回调地址注册限制。
 
 隔离验收用 node --test Tests/ExtensionPrototype/MacOSRuntimeM2/oauth-authorize.test.mjs，Swift 测试用 TEST_RUN_HELPER 指向试用调试助手，swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter 'OAuth|LocalTrial|LocalStore|MacOSReviewedRaycastLocalStorage'。覆盖合成登录回调与令牌读写，未验证真实服务。安装后可先取消一次，再允许登录并重开命令检查令牌复用。

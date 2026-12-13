@@ -20,6 +20,7 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
     #if KEYLANE_LOCAL_STORE_TEST
     var trialFetch: TrialFetch?
     var viewFetchEnabled = false
+    var processLease: (@Sendable () -> Bool)?
     #endif
     private let lock = NSLock()
     private var cancelled = false
@@ -98,6 +99,12 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
         if let trialFetch, trialFetch.allowed() {
             let host = try channel(6, "FETCH")
             DispatchQueue.global(qos: .utility).async { trialFetch.serve(host) }
+        }
+        if let lease = processLease, lease() {
+            let host = try channel(5, "PROCESS")
+            DispatchQueue.global(qos: .utility).async {
+                TrialProcessSession(allowed: { [weak self] in lease() && self?.isCancelled == false }).serve(host)
+            }
         }
         #endif
         environment.append(nil)

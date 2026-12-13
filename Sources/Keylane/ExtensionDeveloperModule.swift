@@ -61,18 +61,51 @@ private struct ExtensionDeveloperPreferences: View {
     @ObservedObject var store: ExtensionStoreController
     let commands: [LauncherModule.Command]
     @State private var confirmRemoval = false
+    #if KEYLANE_LOCAL_STORE_TEST
+    @State private var confirmNetwork = false
+    @State private var networkEnabled = TrialFetch.enabled
+    @State private var confirmProcesses = false
+    @State private var processesEnabled = TrialProcesses.enabled
+    #endif
     @State private var confirmsSetup = false
     private let source = MacOSReviewedDeveloperExamples.source
 
     var body: some View {
         SettingsPageSections {
             #if KEYLANE_LOCAL_STORE_TEST
-            if store.developerMode {
-                ForEach(store.trialNetworkItems.keys.sorted(), id: \.self) { slug in
-                    if let item = store.trialNetworkItems[slug], item.enabled {
-                        TrialNetworkSettings(title: item.manifest.title + " (" + slug + ")",
-                            installation: .init(id: item.id.uuidString, generation: item.generation))
-                            .id(item.id.uuidString + "-" + String(item.generation))
+            SettingsGroup {
+                SettingsRow("允许扩展联网", detail: "允许试用扩展在前台和后台读写公网 HTTPS 服务。更改后请重新运行命令。") {
+                    Toggle("", isOn: Binding(get: { networkEnabled }, set: { enabled in
+                        if enabled { confirmNetwork = true }
+                        else { TrialFetch.enabled = false; networkEnabled = false }
+                    })).labelsHidden().toggleStyle(.switch)
+                    .disabled(!store.developerMode)
+                    .onChange(of: store.developerMode) { _, _ in networkEnabled = TrialFetch.enabled }
+                    .alert("允许所有扩展联网？", isPresented: $confirmNetwork) {
+                        Button("取消", role: .cancel) {}
+                        Button("允许", role: .destructive) {
+                            TrialFetch.enabled = true
+                            networkEnabled = true
+                        }
+                    } message: {
+                        Text("当前和今后安装的试用扩展都能在前台和后台发送数据、使用自带的认证头并修改远端内容，无需逐次确认。此设置不授权系统命令，也不限制已授权的 Shell 联网。")
+                    }
+                }
+                SettingsRow("允许扩展运行系统命令", detail: "适用于所有试用扩展，包括后续安装的扩展。更改后请重新运行命令。") {
+                    Toggle("", isOn: Binding(get: { processesEnabled }, set: { enabled in
+                        if enabled { confirmProcesses = true }
+                        else { TrialProcesses.enabled = false; processesEnabled = false }
+                    })).labelsHidden().toggleStyle(.switch)
+                    .disabled(!store.developerMode)
+                    .onChange(of: store.developerMode) { _, _ in processesEnabled = TrialProcesses.enabled }
+                    .alert("允许所有扩展运行系统命令？", isPresented: $confirmProcesses) {
+                        Button("取消", role: .cancel) {}
+                        Button("允许", role: .destructive) {
+                            TrialProcesses.enabled = true
+                            processesEnabled = true
+                        }
+                    } message: {
+                        Text("当前和今后安装的扩展都可以通过 Shell 以你的身份运行程序、读写文件和访问网络，无需逐次确认。仅在信任全部扩展时开启。")
                     }
                 }
             }
@@ -146,41 +179,3 @@ private struct ExtensionDeveloperPreferences: View {
         }
     }
 }
-
-#if KEYLANE_LOCAL_STORE_TEST
-private struct TrialNetworkSettings: View {
-    let title: String
-    let installation: StoreRuntimeBridge.Installation
-    @State private var domains = ""
-    @State private var confirming = false
-    @State private var active: [String] = []
-
-    var body: some View {
-        SettingsGroup {
-            SettingsRow(title, detail: active.isEmpty ? "前台联网：未授权" : "允许读写 HTTPS（含认证头）：" + active.joined(separator: ", ")) {
-                if !active.isEmpty {
-                    Button("撤销") {
-                        TrialNetworkGrants.shared.set(installation, domains: "")
-                        active = []
-                    }
-                }
-            }
-            SettingsRow("前台 HTTPS", detail: "用于登录换取令牌或访问 API。仅本次应用运行有效，多个域名用英文逗号分隔。") {
-                TextField("api.example.com", text: $domains)
-                Button("授权…") { confirming = true }
-                    .disabled(TrialNetworkGrants.validated(domains) == nil)
-                    .alert("允许此前台扩展联网？", isPresented: $confirming) {
-                        Button("取消", role: .cancel) {}
-                        Button("允许", role: .destructive) {
-                            TrialNetworkGrants.shared.set(installation, domains: domains)
-                            active = TrialNetworkGrants.shared.domains(installation)
-                            domains = ""
-                        }
-                    } message: {
-                        Text(title + "\n仅限以下域名的 HTTPS 443 端口，可发送数据和认证头、读取或修改远端内容。新授权替换原范围，重新运行命令生效。\n" + domains)
-                    }
-            }
-        }.onAppear { active = TrialNetworkGrants.shared.domains(installation) }
-    }
-}
-#endif

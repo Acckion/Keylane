@@ -52,9 +52,6 @@ final class ExtensionStoreController: ObservableObject {
     static let developerModeKey = "extensionStore.developerToolsEnabled"
     @Published private(set) var developerMode = UserDefaults.standard.bool(forKey: developerModeKey)
     @Published private(set) var developerDiagnostic: String?
-    #if KEYLANE_LOCAL_STORE_TEST
-    var trialNetworkItems: [String: RaycastStoreInstallation] { installed.filter { $0.value.enabled } }
-    #endif
     var developerExamples: RaycastStoreInstallation? { installed[MacOSReviewedDeveloperExamples.slug] }
     var developerBusy: Bool { pendingInstallations.contains(MacOSReviewedDeveloperExamples.slug) }
 
@@ -65,7 +62,7 @@ final class ExtensionStoreController: ObservableObject {
             guard developerExamples?.enabled == enabled else { return }
         }
         #if KEYLANE_LOCAL_STORE_TEST
-        if !enabled { TrialNetworkGrants.shared.clear(); stopTrial() }
+        if !enabled { TrialProcesses.enabled = false; TrialFetch.enabled = false; stopTrial() }
         #endif
         developerMode = enabled
         UserDefaults.standard.set(enabled, forKey: Self.developerModeKey)
