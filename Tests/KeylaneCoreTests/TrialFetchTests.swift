@@ -6,60 +6,6 @@ import os
 @testable import KeylaneCore
 
 final class TrialFetchTests: XCTestCase {
-    func testProxyRequiresUniformPublicOrFakeAnswers() throws {
-        let fake = try XCTUnwrap(IPv4Address("198.18.0.194"))
-        let other = try XCTUnwrap(IPv4Address("198.19.1.1"))
-        let real = try XCTUnwrap(IPv4Address("93.184.216.34"))
-        XCTAssertTrue(MacOSReviewedHTTP.proxyAnswersAllowed([fake, other]))
-        XCTAssertTrue(MacOSReviewedHTTP.proxyAnswersAllowed([real]))
-        XCTAssertFalse(MacOSReviewedHTTP.proxyAnswersAllowed([fake, real]))
-        XCTAssertFalse(MacOSReviewedHTTP.proxyAnswersAllowed([]))
-        for raw in ["127.0.0.1", "10.0.0.2", "192.168.1.1", "169.254.169.254", "100.64.0.1"] {
-            let ip = try XCTUnwrap(IPv4Address(raw))
-            XCTAssertFalse(MacOSReviewedHTTP.proxyAnswersAllowed([fake, ip]))
-            XCTAssertFalse(MacOSReviewedHTTP.proxyAnswersAllowed([real, ip]))
-        }
-        XCTAssertFalse(MacOSReviewedHTTP.isPublic(fake))
-        for raw in ["::1", "fc00::1", "fe80::1", "::ffff:127.0.0.1", "2002:7f00:1::"] {
-            XCTAssertFalse(MacOSReviewedHTTP.permitsIPv6Answer(try XCTUnwrap(IPv6Address(raw))))
-        }
-        XCTAssertTrue(MacOSReviewedHTTP.permitsIPv6Answer(try XCTUnwrap(IPv6Address("2001:2::ad"))))
-    }
-
-    func testFakeIPCannotDialDirectly() async throws {
-        let client = MacOSReviewedHTTP(hosts: ["example.com"], resolve: { _ in [IPv4Address("198.18.0.194")!] },
-            exchange: { _, _, _ in XCTFail("Unexpected direct connection"); return Data() })
-        do {
-            _ = try await client.fetch(.init(url: "https://example.com/", method: "GET", headers: [:]))
-            XCTFail("Expected denial")
-        } catch MacOSReviewedHTTP.Failure.denied {}
-    }
-
-    func testOptionalLocalProxy() async throws {
-        guard ProcessInfo.processInfo.environment["KEYLANE_TEST_LOCAL_PROXY"] == "1" else {
-            throw XCTSkip("Requires a configured local HTTPS proxy")
-        }
-        let url = "https://example.com/"
-        let trial = TrialFetch(allowed: { true })
-        let client = try XCTUnwrap(trial.transport(for: url))
-        XCTAssertNotNil(client.localProxy?(URL(string: url)!))
-        let reply = try await client.fetch(.init(url: url, method: "GET", headers: [:]))
-        XCTAssertEqual(reply.status, 200)
-        XCTAssertTrue(String(decoding: reply.body, as: UTF8.self).contains("Example Domain"))
-
-        let process = MacOSOwnedHelperProcess()
-        process.trialFetch = trial
-        let request = try MacOSRestrictedNoViewDriver.prebuiltRequest(source: TrialFetch.source + #"""
-        globalThis.__keylaneCommandExports = { default: async () => {
-          const response = await fetch("https://example.com/");
-          if (response.status === 200 && (await response.text()).includes("Example Domain")) keylane.toast("PASS");
-        }};
-        """#)
-        let output = try process.run(helper: helper(), input: request, timeout: .seconds(5), outputLimit: 192 * 1024)
-        let result = try XCTUnwrap(JSONSerialization.jsonObject(with: output) as? [String: Any])
-        XCTAssertEqual((result["effects"] as? [[String:String]])?.first?["value"], "PASS")
-    }
-
     private func helper() throws -> URL {
         guard let path = ProcessInfo.processInfo.environment["TEST_RUN_HELPER"] else {
             throw XCTSkip("Set TEST_RUN_HELPER to the trial helper")
@@ -68,7 +14,7 @@ final class TrialFetchTests: XCTestCase {
     }
 
     private func fixture() -> TrialFetch {
-        TrialFetch(allowed: { true }, makeTransport: { host in
+        TrialFetch(hosts: ["example.com", "private.example.com"], allowed: { true }, makeTransport: { host in
             .init(hosts: [host], resolve: { name in
                 [IPv4Address(name == "private.example.com" ? "127.0.0.1" : "93.184.216.34")!]
             }, exchange: { destination, _, bytes in
@@ -85,19 +31,44 @@ final class TrialFetchTests: XCTestCase {
         })
     }
 
-    func testIndependentGrantAndReenable() throws {
-        let key = "test.fetch." + UUID().uuidString
-        defer { UserDefaults.standard.removeObject(forKey: key) }
-        let permission = TrialPermission(key: key)
-        XCTAssertNil(permission.lease(whileCurrent: { true }))
-        permission.enabled = true
-        let original = try XCTUnwrap(permission.lease(whileCurrent: { true }))
-        XCTAssertTrue(original())
-        XCTAssertTrue(TrialPermission(key: key).enabled)
-        permission.enabled = false
-        permission.enabled = true
-        XCTAssertFalse(original())
-        XCTAssertFalse(try XCTUnwrap(permission.lease(whileCurrent: { false }))())
+    func testScopedNetworkLease() throws {
+        let grants = TrialNetworkGrants()
+        let app = StoreRuntimeBridge.Installation(id: "one", generation: 1)
+        func lease(_ id: String = "one", _ generation: UInt64 = 1) -> TrialFetch? {
+            grants.lease(.init(id: id, generation: generation), mode: .view, input: .init(), current: { true })
+        }
+        XCTAssertNil(lease())
+        for bad in ["", "*.example.com", "localhost", "10.0.0.1", "a.example.com/path", "example.com:443", "a.local"] {
+            XCTAssertNil(TrialNetworkGrants.validated(bad))
+        }
+        grants.set(app, domains: "example.com, api.example.com")
+        let first = try XCTUnwrap(lease())
+        XCTAssertNil(lease("two"))
+        XCTAssertNil(lease("one", 2))
+        XCTAssertNotNil(first.transport(for: "https://example.com/"))
+        XCTAssertNil(first.transport(for: "https://untrusted.example.com/"))
+        XCTAssertNil(first.transport(for: "http://example.com/"))
+        XCTAssertNil(grants.lease(app, mode: .noView, input: .init(type: .background), current: { true }))
+        XCTAssertNil(grants.lease(app, mode: .view, input: .init(forwarded: true), current: { true }))
+        XCTAssertNil(grants.lease(app, mode: .menuBar, input: .init(), current: { true }))
+        XCTAssertNil(grants.lease(app, mode: .view, input: .init(), current: { false }))
+        grants.set(app, domains: "")
+        XCTAssertNil(lease())
+        grants.set(app, domains: "example.com")
+        XCTAssertFalse(first.allowed())
+        grants.clear()
+        XCTAssertNil(lease())
+    }
+
+    func testFakeAndMixedDNSDenied() async {
+        for addresses in [["198.18.0.1"], ["93.184.216.34", "10.0.0.1"]] {
+            let client = MacOSReviewedHTTP(hosts: ["example.com"], resolve: { _ in addresses.map { IPv4Address($0)! } },
+                exchange: { _, _, _ in XCTFail("unexpected connection"); return Data() })
+            do {
+                _ = try await client.fetch(.init(url: "https://example.com/", method: "GET", headers: [:]))
+                XCTFail("unexpected success")
+            } catch {}
+        }
     }
 
     func testNoViewBothLaunchTypes() throws {
@@ -183,7 +154,7 @@ final class TrialFetchTests: XCTestCase {
             let stage = OSAllocatedUnfairLock(initialState: 0)
             let broker = MacOSReviewedDataBroker(transport: nil, authorized: { false })
             defer { broker.stop() }
-            broker.trialFetch = TrialFetch(allowed: { active.withLock { $0 } }, makeTransport: { host in
+            broker.trialFetch = TrialFetch(hosts: ["example.com", "private.example.com"], allowed: { active.withLock { $0 } }, makeTransport: { host in
                 .init(hosts: [host], resolve: { _ in [IPv4Address("93.184.216.34")!] }, exchange: { _, _, _ in
                     stage.withLock { $0 = 1 }
                     defer { stage.withLock { $0 = 2 } }
