@@ -161,3 +161,9 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 ## 应用接入范围
 
 此分支交付 CLI、隔离来宾与宿主 helper、Raycast 适配及验证。Store、扩展设置、应用内渲染、安装生命周期与安装版验收将在后续应用接入分支交付。兼容清单记录整个原型的接口状态，涉及应用界面的记录来自独立原型，不能用于证明本分支的应用集成已验收。
+
+### 本地商店试用打包（EXT-01-a）
+
+在 Apple Silicon Mac 上用 Apple Development 签名执行 `bash scripts/package.sh --local-store-test`。脚本使用独立的 `.build/local-store-test`、登录钥匙串预览运行助手和 `dist/local-store-test/` 输出目录。不能同时指定发行模式或运行配置描述文件。无参数打包仍使用原有流程。
+
+试用版允许尝试安装目录内名单外的 macOS 扩展，仍检查来源、依赖、命令和权限。此类商店条目新建或重新构建时默认使用 Tinycast 语义；启动宿主前指定 `KEYLANE_LOCAL_NODE_SEMANTICS=node` 可对照原行为。已审核命令不切换；离线预构建导入仍需显式指定 tinycast。已有安装不会自动重建。

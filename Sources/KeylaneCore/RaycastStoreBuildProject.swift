@@ -150,7 +150,7 @@ public struct RaycastStoreBuildProject: Sendable {
                 let reviewed = try selection.localEntries.isEmpty
                     ? MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: version)
                     : selection.localEntries
-                let semantics = MacOSNodeSemantics.select(local: !selection.localEntries.isEmpty,
+                let semantics = MacOSNodeSemantics.storeProfile(local: !selection.localEntries.isEmpty,
                                                          environment: ProcessInfo.processInfo.environment)
                 #else
                 let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: version)

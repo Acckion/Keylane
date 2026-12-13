@@ -48,7 +48,15 @@ final class MacOSNodeSemanticsTests: XCTestCase {
         XCTAssertNil(noGrant.localSQLiteImports)
     }
 
-    func testOnlyExplicitLocalBuildSelectsAlternateSemantics() {
+    func testStoreDefaultIsRestrictedToTrialEntries() {
+        let key = "KEYLANE_LOCAL_NODE_SEMANTICS"
+        XCTAssertEqual(MacOSNodeSemantics.storeProfile(local: true, environment: [:]), .tinycast)
+        XCTAssertEqual(MacOSNodeSemantics.storeProfile(local: true, environment: [key: "node"]), .node)
+        XCTAssertEqual(MacOSNodeSemantics.storeProfile(local: false, environment: [:]), .node)
+        XCTAssertEqual(MacOSNodeSemantics.storeProfile(local: false, environment: [key: "tinycast"]), .node)
+    }
+
+    func testOfflineImportRequiresExplicitOptIn() {
         let optIn = ["KEYLANE_LOCAL_NODE_SEMANTICS": "tinycast"]
         XCTAssertEqual(MacOSNodeSemantics.select(local: false, environment: optIn), .node)
         XCTAssertEqual(MacOSNodeSemantics.select(local: true, environment: [:]), .node)

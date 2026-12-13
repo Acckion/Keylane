@@ -7,6 +7,13 @@ enum MacOSNodeSemantics {
     #if KEYLANE_LOCAL_STORE_TEST
     case tinycast
 
+    // Only catalog trials default to Tinycast. Offline imports keep explicit opt-in.
+    static func storeProfile(local: Bool, environment: [String: String]) -> Self {
+        guard local else { return .node }
+        guard environment["KEYLANE_LOCAL_NODE_SEMANTICS"] != nil else { return .tinycast }
+        return select(local: true, environment: environment)
+    }
+
     static func select(local: Bool, environment: [String: String]) -> Self {
         local && environment["KEYLANE_LOCAL_NODE_SEMANTICS"] == "tinycast" ? .tinycast : .node
     }
