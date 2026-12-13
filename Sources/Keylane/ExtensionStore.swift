@@ -62,7 +62,7 @@ final class ExtensionStoreController: ObservableObject {
             guard developerExamples?.enabled == enabled else { return }
         }
         #if KEYLANE_LOCAL_STORE_TEST
-        if !enabled { TrialProcesses.enabled = false; TrialFetch.enabled = false; stopTrial() }
+        if !enabled { TrialFetch.enabled = false; stopTrial() }
         #endif
         developerMode = enabled
         UserDefaults.standard.set(enabled, forKey: Self.developerModeKey)

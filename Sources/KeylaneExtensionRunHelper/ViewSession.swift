@@ -269,7 +269,6 @@ enum ViewSession {
                 installRuntimeCrypto(in: api)
                 installRuntimeZlib(in: api)
                 #if KEYLANE_LOCAL_STORE_TEST
-                installTrialProcessBridge(api)
                 if getenv("KEYLANE_TRIAL_VIEW_FETCH") != nil {
                     api.setObject(true, forKeyedSubscript: "trialFetch" as NSString)
                 }

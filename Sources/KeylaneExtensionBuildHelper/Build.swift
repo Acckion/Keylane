@@ -163,8 +163,8 @@ private final class Supervisor: @unchecked Sendable {
                               "--alias:@raycast/utils=./" + Build.viewUtilsAdapterPath]
             }
             #if KEYLANE_LOCAL_STORE_TEST
-            // The Tinycast adapter uses host processes only with a separate runtime lease.
-            // Without it these aliases retain the restricted SQLite projection.
+            // These aliases only project the existing, ticket-bound SQLite bridge.
+            // No command line, process launch or filesystem access is provided.
             let sql = MacOSNodeSQLiteExec.databaseFile
             let cli = MacOSNodeSQLiteExec.file
             if request.plan.localSQLiteImports == true {

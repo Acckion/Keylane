@@ -454,7 +454,6 @@ private func evaluate() throws -> Bool {
         syntheticPump = pump
     }
     #if KEYLANE_LOCAL_STORE_TEST
-    installTrialProcessBridge(api)
     let fetchPump = TrialFetchPump(api)
     #endif
     context.setObject(api, forKeyedSubscript: "keylane" as NSString)

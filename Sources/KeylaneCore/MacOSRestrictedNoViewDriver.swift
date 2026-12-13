@@ -165,7 +165,6 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         defer { broker.stop() }
         let process = MacOSOwnedHelperProcess()
         #if KEYLANE_LOCAL_STORE_TEST
-        process.processLease = TrialProcesses.lease(ticket)
         broker.trialFetch = TrialFetch.lease(ticket)
         process.viewFetchEnabled = broker.trialFetch != nil
         #endif
@@ -656,7 +655,6 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         let process = MacOSOwnedHelperProcess()
         #if KEYLANE_LOCAL_STORE_TEST
         process.trialFetch = fetch
-        process.processLease = TrialProcesses.lease(ticket)
         #endif
         let output = try await withTaskCancellationHandler {
             try Task.checkCancellation()

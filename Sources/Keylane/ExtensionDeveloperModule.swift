@@ -64,8 +64,6 @@ private struct ExtensionDeveloperPreferences: View {
     #if KEYLANE_LOCAL_STORE_TEST
     @State private var confirmNetwork = false
     @State private var networkEnabled = TrialFetch.enabled
-    @State private var confirmProcesses = false
-    @State private var processesEnabled = TrialProcesses.enabled
     #endif
     @State private var confirmsSetup = false
     private let source = MacOSReviewedDeveloperExamples.source
@@ -89,23 +87,6 @@ private struct ExtensionDeveloperPreferences: View {
                         }
                     } message: {
                         Text("当前和今后安装的试用扩展都能在前台和后台发送数据、使用自带的认证头并修改远端内容，无需逐次确认。此设置不授权系统命令，也不限制已授权的 Shell 联网。")
-                    }
-                }
-                SettingsRow("允许扩展运行系统命令", detail: "适用于所有试用扩展，包括后续安装的扩展。更改后请重新运行命令。") {
-                    Toggle("", isOn: Binding(get: { processesEnabled }, set: { enabled in
-                        if enabled { confirmProcesses = true }
-                        else { TrialProcesses.enabled = false; processesEnabled = false }
-                    })).labelsHidden().toggleStyle(.switch)
-                    .disabled(!store.developerMode)
-                    .onChange(of: store.developerMode) { _, _ in processesEnabled = TrialProcesses.enabled }
-                    .alert("允许所有扩展运行系统命令？", isPresented: $confirmProcesses) {
-                        Button("取消", role: .cancel) {}
-                        Button("允许", role: .destructive) {
-                            TrialProcesses.enabled = true
-                            processesEnabled = true
-                        }
-                    } message: {
-                        Text("当前和今后安装的扩展都可以通过 Shell 以你的身份运行程序、读写文件和访问网络，无需逐次确认。仅在信任全部扩展时开启。")
                     }
                 }
             }

@@ -3,25 +3,6 @@ import XCTest
 @testable import KeylaneCore
 
 final class TrialProcessTests: XCTestCase {
-    func testLeaseAndChildIsolation() throws {
-        var active = false
-        let host = TrialProcessSession { active }
-        func send(_ request: [String:Any]) throws -> [String:Any] {
-            host.reply(try JSONSerialization.data(withJSONObject: request))
-        }
-        let start: [String:Any] = ["op":"start","file":"/bin/sleep","args":["2"]]
-        XCTAssertEqual(try send(start)["error"] as? String, "EACCES")
-        active = true
-        let id = try XCTUnwrap(send(start)["id"] as? Int)
-        XCTAssertEqual(try send(["op":"kill","id":999,"signal":15])["error"] as? String, "ESRCH")
-        XCTAssertEqual(try send(["op":"kill","id":id,"signal":9]).count, 0)
-        var result: [String:Any] = [:]
-        for _ in 0..<100 where result["status"] == nil { result = try send(["op":"read","id":id]) }
-        XCTAssertEqual(result["signal"] as? Int32, 9)
-        active = false
-        XCTAssertEqual(try send(start)["error"] as? String, "EACCES")
-    }
-
     func testTrialHelper() throws {
         let env = ProcessInfo.processInfo.environment
         guard let compiler = env["TEST_ESBUILD"], let helper = env["TEST_RUN_HELPER"] else {
@@ -51,24 +32,22 @@ final class TrialProcessTests: XCTestCase {
         build.waitUntilExit()
         XCTAssertEqual(build.terminationStatus,0)
         let source = try String(contentsOf:dir.appendingPathComponent("result.js"),encoding:.utf8)
-        for enabled in [false,true] {
+        do {
             let process = MacOSOwnedHelperProcess()
-            process.processLease = { enabled }
             let request = try MacOSRestrictedNoViewDriver.prebuiltRequest(source:source)
             let reply = try process.run(helper:URL(fileURLWithPath:helper),input:request,timeout:.seconds(5),outputLimit:192*1024)
             let effects = try XCTUnwrap((JSONSerialization.jsonObject(with:reply) as? [String:Any])?["effects"] as? [[String:String]])
-            XCTAssertEqual(effects.first?["value"],enabled ? "PASS" : "DENIED")
+            XCTAssertEqual(effects.first?["value"],"DENIED")
             for menu in [false,true] {
                 var launch = StoreGuestLaunchContext()
                 launch.mode = menu ? .menuBar : .view
                 let mailbox = MacOSReviewedViewSession.Mailbox()
                 let runtime = MacOSOwnedHelperProcess()
-                runtime.processLease = { enabled }
                 try MacOSReviewedViewSession.run(helper: URL(fileURLWithPath:helper),
                     source: "globalThis.menuTest = \(menu);\n" + source, process: runtime,
                     timeout: .seconds(6), capabilities: ["view.render"], launch: launch,
                     mailbox: mailbox, isCurrent: {true}, publish: { detail, revision in
-                        XCTAssertEqual(detail.menu?.title ?? detail.markdown, enabled ? "PASS" : "DENIED")
+                        XCTAssertEqual(detail.menu?.title ?? detail.markdown, "DENIED")
                         XCTAssertTrue(mailbox.submit(.finish,revision:revision))
                     })
             }

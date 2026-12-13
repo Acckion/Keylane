@@ -170,11 +170,7 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 
 ### 试用版宿主进程（EXT-04，#307）
 
-仅在本地商店试用构建的「设置 → 开发者 → 允许扩展运行系统命令」确认一次。**这是对所有当前及未来商店扩展的信任**，包含后台执行；Shell 具有当前用户的文件、网络和进程权限，不受原有逐项资源授权约束。关闭开关或停用开发者工具会撤销通道，已发生的副作用和脱离进程组的后代不能撤回。开启后重新运行命令，旧包如未包含新版适配器需要重建。
-
-对照 Tinycast fc3eb71a 的 node-shims.js 和 ExtensionNodeShims.swift 行为独立实现。Tinycast 模式的 child_process 六个入口共用单次运行独立的本地通道。exec 走 /bin/sh，execFile、spawn 默认直接传参；虚拟 SQLite 引用沿用原查询。默认环境仅提供路径、用户目录、临时目录和语言，支持调用方传入环境与绝对工作目录。process.kill 只识别本次注册的子进程编号，不直接接受宿主 PID；这不限制已授权 Shell 自行调用系统工具。每个子进程最多 4 秒，单次输出上限 256 KiB，启动请求小于 64 KiB，最多 8 个并发、累计 64 个。既有助手时限仍适用。无持久后台进程、持续 stdin、完整 Node 事件循环或全部 stdio 选项。
-
-隔离回归：试用构建的 TEST_RUN_HELPER 指向调试版 keylane-extension-run，TEST_ESBUILD 指向本地 esbuild，运行 swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter TrialProcessTests。只在测试进程注入授权，未修改本机设置。
+不提供任意宿主进程执行通道。保留受限 SQLite 查询及虚拟任务取消，不接受旧全局授权。
 
 ### 试用版公网 HTTPS（EXT-04，#307 待合并）
 
