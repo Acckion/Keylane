@@ -61,11 +61,36 @@ private struct ExtensionDeveloperPreferences: View {
     @ObservedObject var store: ExtensionStoreController
     let commands: [LauncherModule.Command]
     @State private var confirmRemoval = false
+    #if KEYLANE_LOCAL_STORE_TEST
+    @State private var confirmProcesses = false
+    @State private var processesEnabled = TrialProcesses.enabled
+    #endif
     @State private var confirmsSetup = false
     private let source = MacOSReviewedDeveloperExamples.source
 
     var body: some View {
         SettingsPageSections {
+            #if KEYLANE_LOCAL_STORE_TEST
+            SettingsGroup {
+                SettingsRow("允许扩展运行系统命令", detail: "适用于所有试用扩展，包括后续安装的扩展。更改后请重新运行命令。") {
+                    Toggle("", isOn: Binding(get: { processesEnabled }, set: { enabled in
+                        if enabled { confirmProcesses = true }
+                        else { TrialProcesses.enabled = false; processesEnabled = false }
+                    })).labelsHidden().toggleStyle(.switch)
+                    .disabled(!store.developerMode)
+                    .onChange(of: store.developerMode) { _, _ in processesEnabled = TrialProcesses.enabled }
+                    .alert("允许所有扩展运行系统命令？", isPresented: $confirmProcesses) {
+                        Button("取消", role: .cancel) {}
+                        Button("允许", role: .destructive) {
+                            TrialProcesses.enabled = true
+                            processesEnabled = true
+                        }
+                    } message: {
+                        Text("当前和今后安装的扩展都可以通过 Shell 以你的身份运行程序、读写文件和访问网络，无需逐次确认。仅在信任全部扩展时开启。")
+                    }
+                }
+            }
+            #endif
             SettingsGroup {
                 SettingsRow("API Examples", detail: "导入 Raycast 固定版本的 \(MacOSReviewedDeveloperExamples.commandCount) 条示例，使用 Keylane 的隔离运行环境。") {
                     if store.developerBusy || store.configuring {

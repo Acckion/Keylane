@@ -446,6 +446,9 @@ private func evaluate() throws -> Bool {
               pump.install(in:context,api:api) else { return false }
         syntheticPump = pump
     }
+    #if KEYLANE_LOCAL_STORE_TEST
+    installTrialProcessBridge(api)
+    #endif
     context.setObject(api, forKeyedSubscript: "keylane" as NSString)
     context.evaluateScript("Object.freeze(globalThis.keylane)")
     installRuntimeWebPlatform(in: context) { failed = true }

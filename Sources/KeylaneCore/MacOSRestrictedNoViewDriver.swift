@@ -164,6 +164,9 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         }
         defer { broker.stop() }
         let process = MacOSOwnedHelperProcess()
+        #if KEYLANE_LOCAL_STORE_TEST
+        process.processLease = TrialProcesses.lease(ticket)
+        #endif
         let committedFrame = OSAllocatedUnfairLock(initialState: -1)
         do {
         try await withTaskCancellationHandler {
@@ -628,6 +631,9 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             desktopGrants: desktopGrants.isEmpty ? nil : desktopGrants.sorted()))
         guard request.count <= 8 * 1024 * 1024 else { throw Failure.rejected }
         let process = MacOSOwnedHelperProcess()
+        #if KEYLANE_LOCAL_STORE_TEST
+        process.processLease = TrialProcesses.lease(ticket)
+        #endif
         let output = try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in

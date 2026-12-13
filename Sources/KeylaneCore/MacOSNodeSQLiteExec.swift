@@ -1,6 +1,6 @@
 import Foundation
 
-/// No process launch. Synchronous queries use only the sealed SQLite asset bridge.
+/// Restricted SQLite adapter. Trial builds also stage a separately gated process client.
 package enum MacOSNodeSQLiteExec {
     package static let root = "node_modules/@keylane/sqlite-select-exec"
     package static let file = MacOSExtensionBuild.File(path: root + "/index.js", body: Data(source.utf8))
@@ -13,7 +13,8 @@ package enum MacOSNodeSQLiteExec {
                   let end = trial.range(of: "execFile[custom] = run;", range: start.upperBound..<trial.endIndex)
             else { return file }
             trial.replaceSubrange(start.lowerBound..<end.upperBound, with: trialCommands)
-            trial = trial.replacingOccurrences(of: "Object.freeze({ execFile,", with: "Object.freeze({ exec, execSync, execFile,")
+            guard let exports = trial.range(of: "export default Object.freeze(") else { return file }
+            trial = trial[..<exports.lowerBound].replacingOccurrences(of: "export function ", with: "function ") + processExports
             return .init(path: file.path, body: Data(trial.utf8))
         }
         #endif

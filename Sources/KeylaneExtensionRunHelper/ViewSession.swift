@@ -268,6 +268,9 @@ enum ViewSession {
                 installRuntimeOSMetrics(in: api, allowed: capabilities.contains("runtime.os.metrics"))
                 installRuntimeCrypto(in: api)
                 installRuntimeZlib(in: api)
+                #if KEYLANE_LOCAL_STORE_TEST
+                installTrialProcessBridge(api)
+                #endif
                 context.setObject(api, forKeyedSubscript: "keylane" as NSString)
                 context.evaluateScript("Object.freeze(globalThis.keylane)")
                 context.setObject(capabilities, forKeyedSubscript: "__keylaneViewCapabilities" as NSString)

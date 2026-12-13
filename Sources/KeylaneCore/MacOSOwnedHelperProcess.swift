@@ -17,6 +17,9 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
     var fragmentReady: (() -> Bool)?
     var beforeGuardedPoll: ((Int32, Int32) -> Void)?
     #endif
+    #if KEYLANE_LOCAL_STORE_TEST
+    var processLease: (@Sendable () -> Bool)?
+    #endif
     private let lock = NSLock()
     private var cancelled = false
     private var cancellationFailure: (any Error)?
@@ -71,16 +74,42 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
             descriptors.insert(inherited)
             mappings.append((inherited, 4))
         }
+        var environment = [strdup("PATH=/usr/bin:/bin")]
+        defer { for item in environment { free(item) } }
+        #if KEYLANE_LOCAL_STORE_TEST
+        var guestFD: Int32?
+        if let lease = processLease, lease() {
+            var pair: [Int32] = [-1,-1]
+            guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw Failure.transport }
+            descriptors.formUnion(pair)
+            for fd in pair {
+                guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0, fcntl(fd, F_SETNOSIGPIPE, 1) == 0 else { throw Failure.transport }
+            }
+            let host = pair[0]
+            guard fcntl(host, F_SETFL, O_NONBLOCK) == 0 else { throw Failure.transport }
+            descriptors.remove(host)
+            guestFD = pair[1]
+            mappings.append((pair[1], 5))
+            environment.append(strdup("KEYLANE_TRIAL_PROCESS_FD=5"))
+            DispatchQueue.global(qos: .utility).async {
+                TrialProcessSession(allowed: { [weak self] in lease() && self?.isCancelled == false }).serve(host)
+            }
+        }
+        #endif
+        environment.append(nil)
         for (source, target) in mappings {
             guard posix_spawn_file_actions_adddup2(&actions, source, target) == 0 else { throw Failure.transport }
         }
-        let argv = ([helper.path] + arguments).map { strdup($0) } + [nil], environment = [strdup("PATH=/usr/bin:/bin"),nil]
-        defer { for item in argv + environment { free(item) } }
+        let argv = ([helper.path] + arguments).map { strdup($0) } + [nil]
+        defer { for item in argv { free(item) } }
         var pid: pid_t = 0
         let error = argv.withUnsafeBufferPointer { a in environment.withUnsafeBufferPointer { e in
             posix_spawn(&pid,helper.path,&actions,&attributes,a.baseAddress!,e.baseAddress!)
         } }
         guard error == 0, pid > 0 else { throw Failure.transport }
+        #if KEYLANE_LOCAL_STORE_TEST
+        if let guestFD { release(guestFD) }
+        #endif
         didStart?(pid)
         release(incoming[0]); release(outgoing[1]); release(diagnostics[1]); release(lifetime[0])
         for fd in [incoming[1],outgoing[0],diagnostics[0]] { _ = fcntl(fd,F_SETFL,O_NONBLOCK) }
