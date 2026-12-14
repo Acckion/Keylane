@@ -34,25 +34,32 @@ enum MacOSExtensionInvocation {
 }
 
 extension Delegate {
-    @MainActor func connectInstalledMacOSExtensions(createIfMissing: Bool = false, replaceIncompatibleProfile: Bool = false) {
+    @MainActor func connectInstalledMacOSExtensions(createIfMissing: Bool = false, replaceIncompatibleProfile: Bool = false,
+        onReady: (@MainActor () -> Void)? = nil) {
         let store = model.extensionStore
         let defaults = UserDefaults.standard
         let preferenceKey = store.profilePreferenceKey
         let selector = defaults.string(forKey: preferenceKey)
-        guard !store.configuring, !store.backendReady, store.runtimePreference.shouldConnect || createIfMissing else { return }
+        guard !store.configuring, !store.backendReady else { return }
         guard !replaceIncompatibleProfile || (createIfMissing && store.canReplaceIncompatibleProfile) else { return }
-        let creating = selector == nil || replaceIncompatibleProfile
+        let plan = store.runtimePreference.connection(confirmed: createIfMissing, replacing: replaceIncompatibleProfile)
+        guard plan != .idle else { return }
+        let creating = plan == .enroll
         if !creating { store.canReplaceIncompatibleProfile = false }
         store.configuring = true
         Task { @MainActor [weak self] in
-            defer { store.configuring = false }
+            defer {
+                store.configuring = false
+                if store.backendReady { onReady?() }
+            }
             guard let self else { return }
             do {
                 let profileID: UUID
-                if !creating, let selector {
-                    guard let id = UUID(uuidString: selector) else { throw MacOSBuildProfile.Failure.identity }
-                    profileID = id
-                } else {
+                switch plan {
+                case .idle: return
+                case .invalid: throw MacOSBuildProfile.Failure.identity
+                case .reopen(let id): profileID = id
+                case .enroll:
                     try MacOSBuildProfile.verifyRuntimeConfiguration(application: .main)
                     let approval = try MacOSBuildProfile.Approval(userConfirmed: createIfMissing)
                     let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -89,16 +96,18 @@ extension Delegate {
                 for installation in installations {
                     await self.updateMacOSExtensionModule(installation, replacing: nil)
                 }
-            } catch MacOSBuildProfile.Failure.buildRecipeChanged {
+            } catch MacOSBuildProfile.Failure.buildRecipeChanged,
+                    RaycastStoreProtectedReceiptState.Failure.review(.migrationRequired),
+                    RaycastStoreDiskRegistry.Failure.protectedStateRecovery(.migrationRequired) {
                 store.canReplaceIncompatibleProfile = true
-                store.configurationError = "此预览版的扩展运行工具已更新。请重新配置运行环境。"
+                store.configurationError = "旧版扩展无法安全迁移，已保留原有数据。"
             } catch let error where store.canReplaceMissingPreview(error, creating: creating) {
                 store.canReplaceIncompatibleProfile = true
-                store.configurationError = "旧的扩展预览配置缺少必要记录。可重新配置扩展运行，原有数据会保留。"
+                store.configurationError = "旧版扩展缺少必要记录，已保留原有数据。"
             } catch RaycastStoreDiskRegistry.Failure.busy {
                 store.configurationError = "另一实例正在使用此扩展配置。请退出另一实例后重试。"
             } catch {
-                store.configurationError = "无法打开扩展运行配置。请确认已登录 macOS 并解锁钥匙串后重试。"
+                store.configurationError = "无法启动扩展。请确认已登录 macOS 并解锁钥匙串后重试。"
             }
         }
     }

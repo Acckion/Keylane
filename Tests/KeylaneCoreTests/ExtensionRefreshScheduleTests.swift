@@ -26,6 +26,25 @@ final class ExtensionRefreshScheduleTests: XCTestCase {
         XCTAssertNil(queue.take())
     }
 
+    func testRuntimeOnlyEnrollsWithConsentAndNeverReplacesOnRestart() throws {
+        let name = "test.startup." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let prefs = ExtensionRuntimePreference(defaults: defaults, selector: "trial")
+        XCTAssertEqual(prefs.connection(confirmed: false), .idle)
+        XCTAssertEqual(prefs.connection(confirmed: true), .enroll)
+        let id = UUID()
+        defaults.set(id.uuidString, forKey: "trial")
+        XCTAssertEqual(prefs.connection(confirmed: false), .reopen(id))
+        XCTAssertEqual(prefs.connection(confirmed: false, replacing: true), .idle)
+        prefs.setPaused(true)
+        XCTAssertEqual(prefs.connection(confirmed: false), .idle)
+        XCTAssertEqual(prefs.connection(confirmed: true), .reopen(id))
+        defaults.set("corrupt", forKey: "trial")
+        XCTAssertEqual(prefs.connection(confirmed: true), .invalid)
+        XCTAssertEqual(defaults.string(forKey: "trial"), "corrupt")
+    }
+
     func testPauseSurvivesRecreationAndPreservesOtherProfiles() throws {
         let name = "test.runtime." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

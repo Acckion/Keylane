@@ -100,9 +100,10 @@ public struct RaycastStoreProtectedReceiptState: RaycastStoreRegistryAnchor, Sen
 
     package init(storage: any RaycastStoreProtectedReceiptStorage, registryID: UUID,
                  publicKey: P256.Signing.PublicKey, recipe: RaycastStoreArtifactSeal.Recipe,
-                 owner: OwnerBinding?, previousQualifiedAPIVersions: Set<Set<String>> = []) throws {
+                 owner: OwnerBinding?, previousQualifiedAPIVersions: Set<Set<String>> = [],
+                 previousToolchain: RaycastStoreArtifactSeal.Recipe? = nil) throws {
         _ = try RaycastStoreArtifactSeal(publicKey: publicKey, recipe: recipe)
-        func digest(for versions: Set<String>) throws -> String {
+        func digest(_ recipe: RaycastStoreArtifactSeal.Recipe, for versions: Set<String>) throws -> String {
             let binding = Binding(registryID: registryID, publicKeyDigest: Self.digest(publicKey.x963Representation),
                                   recipeID: recipe.identifier, runtimeDigest: recipe.runtimeDigest,
                                   versions: versions.sorted(), buildRecipe: recipe.buildRecipe, owner: owner)
@@ -111,8 +112,20 @@ public struct RaycastStoreProtectedReceiptState: RaycastStoreRegistryAnchor, Sen
         guard previousQualifiedAPIVersions.allSatisfy({ $0.isStrictSubset(of: recipe.qualifiedAPIVersions) }) else {
             throw Failure.review(.migrationRequired)
         }
-        self.init(storage: storage, registryID: registryID, bindingDigest: try digest(for: recipe.qualifiedAPIVersions),
-                  predecessorBindingDigests: try Set(previousQualifiedAPIVersions.map { try digest(for: $0) }))
+        var known = try Set(previousQualifiedAPIVersions.map { try digest(recipe, for: $0) })
+        if let prior = previousToolchain, prior != recipe {
+            guard prior.qualifiedAPIVersions == recipe.qualifiedAPIVersions,
+                  let build = prior.buildRecipe, recipe.buildRecipe != nil,
+                  prior.identifier == "macos-build-v1-" + (try build.digest) else {
+                throw Failure.review(.migrationRequired)
+            }
+            _ = try RaycastStoreArtifactSeal(publicKey: publicKey, recipe: prior)
+            for versions in previousQualifiedAPIVersions.union([recipe.qualifiedAPIVersions]) {
+                known.insert(try digest(prior, for: versions))
+            }
+        }
+        self.init(storage: storage, registryID: registryID, bindingDigest: try digest(recipe, for: recipe.qualifiedAPIVersions),
+                  predecessorBindingDigests: known)
     }
 
     private init(storage: any RaycastStoreProtectedReceiptStorage, registryID: UUID,
@@ -123,7 +136,7 @@ public struct RaycastStoreProtectedReceiptState: RaycastStoreRegistryAnchor, Sen
         self.predecessorBindingDigests = predecessorBindingDigests
     }
 
-    /// Only app-declared predecessor bindings can migrate. Other binding inputs
+    /// Only app-declared SDKs and a protected previous toolchain can migrate. Other inputs
     /// come from the current profile, never from editable registry data.
     var hasSDKMigration: Bool { !predecessorBindingDigests.isEmpty }
 

@@ -30,7 +30,7 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
         self.policyToolReviews = driver == nil ? [] : toolReviews
         let builder = try MacOSSignedBuildService(profile: profile)
         coordinator = try .init(expected: profile.configuration.recipe, service: builder)
-        seal = try .init(publicKey: profile.publicKey, recipe: profile.sealRecipe, toolReviews: driver == nil ? [] : toolReviews)
+        seal = try .init(publicKey: profile.publicKey, recipe: profile.sealRecipe, toolReviews: driver == nil ? [] : toolReviews, priorToolchains: profile.priorToolchains)
     }
     private func seal(for source: RaycastStoreSource) throws -> RaycastStoreArtifactSeal {
         let identity = rendererInstallPolicy.identity(for: source)
@@ -41,7 +41,7 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
         let policy = RaycastStoreArtifactSeal.Recipe(identifier: legacy.identifier, runtimeDigest: legacy.runtimeDigest,
             qualifiedAPIVersions: legacy.qualifiedAPIVersions, buildRecipe: legacy.buildRecipe,
             rendererIdentity: identity, manifestIdentity: manifestBinding)
-        return try .init(publicKey: profile.publicKey, recipe: policy, toolReviews: policyToolReviews)
+        return try .init(publicKey: profile.publicKey, recipe: policy, toolReviews: policyToolReviews, priorToolchains: profile.priorToolchains)
     }
     package static func acceptsManifestIdentity(source: RaycastStoreSource, manifest: RaycastExtensionManifest,
                                                 bytes: Data, binding: MacOSReviewedManifestIdentity?) -> Bool {
@@ -238,6 +238,7 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
         try await backend.migrateSDKQualifications()
         _ = try await backend.recoverPendingPublication()
         try await backend.verifyExistingProtectedRegistry()
+        try profile.rememberVerifiedToolchain()
         return backend
     }
 }

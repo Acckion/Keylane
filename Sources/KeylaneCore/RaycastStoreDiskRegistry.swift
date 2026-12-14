@@ -267,21 +267,35 @@ public actor RaycastStoreDiskRegistry {
         }
     }
 
-    private func recoverPendingPublication(using authority: any RaycastStoreRegistryAnchor) throws -> PublicationRecovery {
-        func bytes(_ name: String) throws -> Data? {
-            let path = root.appendingPathComponent(name).path
-            var info = stat()
-            if lstat(path, &info) != 0 { if errno == ENOENT { return nil }; throw Failure.io }
-            let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            guard fd >= 0 else { throw Failure.io }; defer { close(fd) }
-            var opened = stat()
-            guard fstat(fd, &opened) == 0, opened.st_ino == info.st_ino, opened.st_dev == info.st_dev,
-                  opened.st_mode & S_IFMT == S_IFREG, opened.st_nlink == 1, opened.st_uid == geteuid(),
-                  opened.st_size <= 64 * 1024 * 1024 else { throw Failure.io }
-            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-            let body = try file.read(upToCount: 64 * 1024 * 1024 + 1) ?? Data()
-            guard body.count <= 64 * 1024 * 1024 else { throw Failure.limit }; return body
+    private static func registryBytes(root: URL, name: String) throws -> Data? {
+        let path = root.appendingPathComponent(name).path
+        var info = stat()
+        if lstat(path, &info) != 0 { if errno == ENOENT { return nil }; throw Failure.io }
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw Failure.io }; defer { close(fd) }
+        var opened = stat()
+        guard fstat(fd, &opened) == 0, opened.st_ino == info.st_ino, opened.st_dev == info.st_dev,
+              opened.st_mode & S_IFMT == S_IFREG, opened.st_nlink == 1, opened.st_uid == geteuid(),
+              opened.st_size <= 64 * 1024 * 1024 else { throw Failure.io }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        let body = try file.read(upToCount: 64 * 1024 * 1024 + 1) ?? Data()
+        guard body.count <= 64 * 1024 * 1024 else { throw Failure.limit }; return body
+    }
+
+    // This is only a hint for old profiles. The caller must match the signed
+    // artifact AND the protected head before the regular locked migration.
+    static func legacyArtifact(root: URL) throws -> Data? {
+        for name in ["registry.json", "registry.pending"] {
+            guard let data = try registryBytes(root: root, name: name) else { continue }
+            let state = try JSONDecoder().decode(State.self, from: data)
+            guard state.version == 1, state.records.count <= 128 else { throw Failure.corrupt }
+            if let record = state.records.first ?? state.candidates?.first { return record.bytes }
         }
+        return nil
+    }
+
+    private func recoverPendingPublication(using authority: any RaycastStoreRegistryAnchor) throws -> PublicationRecovery {
+        func bytes(_ name: String) throws -> Data? { try Self.registryBytes(root: root, name: name) }
         guard let pending = try bytes("registry.pending") else { _ = try read(using: authority); return .nothing }
         let directory = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directory >= 0 else { throw Failure.io }; defer { close(directory) }

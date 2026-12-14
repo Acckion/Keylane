@@ -10,6 +10,18 @@ package struct ExtensionRuntimePreference {
     }
     package var paused: Bool { defaults.bool(forKey: selector + ".paused") }
     package var shouldConnect: Bool { !paused && defaults.string(forKey: selector) != nil }
+    package enum Connection: Equatable {
+        case idle, enroll, reopen(UUID), invalid
+    }
+
+    package func connection(confirmed: Bool, replacing: Bool = false) -> Connection {
+        guard confirmed || shouldConnect else { return .idle }
+        if replacing { return confirmed ? .enroll : .idle }
+        guard let stored = defaults.object(forKey: selector) else { return confirmed ? .enroll : .idle }
+        guard let text = stored as? String, let id = UUID(uuidString: text) else { return .invalid }
+        return .reopen(id)
+    }
+
     package func setPaused(_ value: Bool) { defaults.set(value, forKey: selector + ".paused") }
 }
 

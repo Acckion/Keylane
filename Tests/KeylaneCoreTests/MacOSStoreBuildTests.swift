@@ -698,7 +698,59 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         XCTAssertEqual(reopened.commands.map(\.id), [entry.commandID])
     }
 
-    func fixture(_ digit: String, id: UUID) async throws -> (RaycastStoreSource, RaycastStoreArtifactSeal, RaycastStoreInstallCoordinator.BuiltArtifact) {
+    func testUpgradeReadsOnlySignedArtifactsFromKnownToolchains() async throws {
+        let id = UUID()
+        let (source, old, artifact) = try await fixture("7", id: id, versioned: true)
+        let runtime = try old.legacyRuntimeHint(artifact.bytes)
+        let previous = try MacOSExtensionBuild.Recipe(compilerSHA256: String(repeating: "1", count: 64),
+                                                     helperSHA256: String(repeating: "2", count: 64))
+        let next = try MacOSExtensionBuild.Recipe(compilerSHA256: previous.compilerSHA256,
+                                                 helperSHA256: String(repeating: "4", count: 64))
+        let known = try MacOSBuildProfile.ToolchainHistory(build: previous, runtime: runtime, older: []).recipe(versions: [])
+        let current = try MacOSBuildProfile.ToolchainHistory(build: next, runtime: String(repeating: "5", count: 64), older: []).recipe(versions: [])
+        let strict = try RaycastStoreArtifactSeal(publicKey: key.publicKey, recipe: current)
+        XCTAssertThrowsError(try strict.verify(bytes: artifact.bytes, source: source, installationID: id))
+        let upgraded = try RaycastStoreArtifactSeal(publicKey: key.publicKey, recipe: current,
+            toolReviews: [], priorToolchains: [known.toolchainID])
+        _ = try upgraded.verify(bytes: artifact.bytes, source: source, installationID: id)
+        XCTAssertThrowsError(try upgraded.verify(bytes: artifact.bytes, source: source, installationID: UUID()))
+        let unrelated = try RaycastStoreArtifactSeal(publicKey: P256.Signing.PrivateKey().publicKey, recipe: known)
+        XCTAssertThrowsError(try unrelated.legacyRuntimeHint(artifact.bytes))
+
+        let storage = ProtectedReceiptFixtureStore(), profileID = UUID()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let before = try RaycastStoreProtectedReceiptState(storage: storage, registryID: profileID,
+            publicKey: key.publicKey, recipe: known)
+        try before.initializeNewRegistry(observedRegistryDigest: nil)
+        let registry = try RaycastStoreDiskRegistry(root: root, trust: M1Trust(old), anchor: before)
+        let handle = try await registry.prepare(bytes: artifact.bytes, expectedDigest: artifact.digest,
+            source: source, grantedCapabilities: [], installationID: id)
+        let original = try await registry.activate(handle)
+        let file = root.appendingPathComponent("registry.json")
+        let data = try Data(contentsOf: file)
+        let hint = try XCTUnwrap(RaycastStoreDiskRegistry.legacyArtifact(root: root))
+        XCTAssertEqual(try old.legacyRuntimeHint(hint), runtime)
+        let after = try RaycastStoreProtectedReceiptState(storage: storage, registryID: profileID,
+            publicKey: key.publicKey, recipe: current, owner: nil, previousToolchain: known)
+        let reopened = try RaycastStoreDiskRegistry(root: root, trust: M1Trust(upgraded), anchor: after)
+        let migrated = try await reopened.migrateSDKQualifications()
+        XCTAssertTrue(migrated)
+        let again = try await reopened.migrateSDKQualifications()
+        XCTAssertFalse(again)
+        try await reopened.verifyExistingProtectedRegistry()
+        let installations = try await reopened.installations()
+        let restored = try XCTUnwrap(installations.first)
+        XCTAssertEqual(restored.id, original.id)
+        XCTAssertEqual(restored.generation, original.generation)
+        XCTAssertEqual(try Data(contentsOf: file), data)
+        let command = try XCTUnwrap(restored.manifest.commands.first)
+        let opened = try upgraded.open(.init(source: source, digest: artifact.digest, bytes: artifact.bytes),
+                                       installation: restored, commandID: command.id)
+        XCTAssertEqual(opened.resources.map(\.path), ["LICENSE", "assets/icon.txt"])
+    }
+
+    func fixture(_ digit: String, id: UUID, versioned: Bool = false) async throws -> (RaycastStoreSource, RaycastStoreArtifactSeal, RaycastStoreInstallCoordinator.BuiltArtifact) {
         let source = try RaycastStoreSource(slug:"m1",catalog:.init(revision:String(repeating:digit,count:40),slugs:["m1"]))
         let files: [String:Data] = ["package.json":Data(#"{"name":"m1","title":"M1","author":"fixture","platforms":["macOS"],"commands":[{"name":"main","title":"Main","mode":"no-view"}]}"#.utf8),
                                  "src/main.ts":Data("globalThis.value=42;".utf8),"assets/icon.txt":Data(digit.utf8),"LICENSE":Data("First party fixture".utf8)]
@@ -709,7 +761,7 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         let project = try RaycastStoreBuildProject(source:.init(snapshot:snapshot,files:files),supportedRuntimeAPIVersions:[],tarballs:[:],target:.macOSArm64)
         let recipe = try MacOSExtensionBuild.Recipe(compilerSHA256:String(repeating:"1",count:64),helperSHA256:String(repeating:"2",count:64))
         let runtime = String(repeating:"3",count:64)
-        let seal = try RaycastStoreArtifactSeal(publicKey:key.publicKey,recipe:.init(identifier:"m1-v2",runtimeDigest:runtime,qualifiedAPIVersions:[],buildRecipe:recipe))
+        let seal = try RaycastStoreArtifactSeal(publicKey:key.publicKey,recipe:.init(identifier:versioned ? "macos-build-v1-" + (try recipe.digest) : "m1-v2",runtimeDigest:runtime,qualifiedAPIVersions:[],buildRecipe:recipe))
         let plan = try MacOSExtensionBuild.Plan(files:project.files.map { .init(path:$0.path,body:$0.body) },entries:["src/main.ts"])
         let request = try MacOSExtensionBuild.Request(recipe:recipe,plan:plan)
         let commands = [MacOSExtensionBuild.File(path:"src/main.ts",body:Data("(()=>{globalThis.value=42})();".utf8))]

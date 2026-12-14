@@ -112,6 +112,19 @@ final class ExtensionStoreController: ObservableObject {
         UserDefaults.standard.set(enabled, forKey: Self.developerModeKey)
     }
 
+    @Published var requestedExampleImport = false
+    @MainActor func requestExampleImport() {
+        guard developerMode, developerExamples == nil else { return }
+        if backendReady { Task { await importDeveloperExamples() } }
+        else if canConfigure && !canReplaceIncompatibleProfile {
+            if runtimePreference.shouldConnect {
+                (NSApp.delegate as? Delegate)?.connectInstalledMacOSExtensions {
+                    Task { await self.importDeveloperExamples() }
+                }
+            } else { requestedExampleImport = true }
+        }
+    }
+
     @MainActor func importDeveloperExamples() async {
         guard developerMode, backendReady, developerExamples == nil else { return }
         await mutate(MacOSReviewedDeveloperExamples.source, operation: .installDeveloperExamples)
@@ -124,7 +137,7 @@ final class ExtensionStoreController: ObservableObject {
 
     @MainActor func inspectDeveloperExamples() async {
         guard let backend, let receipt = developerExamples, receipt.enabled else {
-            developerDiagnostic = !backendReady ? "扩展运行环境尚未配置。" : "API Examples 尚未导入或未启用。"
+            developerDiagnostic = !backendReady ? "请先启用扩展。" : "API Examples 尚未导入或未启用。"
             return
         }
         var ready = 0
@@ -560,6 +573,19 @@ final class ExtensionStoreController: ObservableObject {
         await mutate(target, operation: .reviewedUpdate(receipt))
     }
 
+    struct InstallIntent {
+        let source: RaycastStoreSource
+        let actionID: String
+    }
+    fileprivate let enableForInstall = PassthroughSubject<InstallIntent, Never>()
+
+    @MainActor fileprivate func resumeInstall(_ intent: InstallIntent) {
+        let slug = intent.source.slug
+        guard backendReady, (detail ?? selection) == slug, source(slug) == intent.source, installed[slug] == nil,
+              let action = installationActions(slug).first(where: { $0.id == intent.actionID }) else { return }
+        _ = action.invoke()
+    }
+
     func installationActions(_ slug: String) -> [LauncherAction] {
         guard let source = source(slug) else { return [] }
         let available = backendReady && !configuring && !pendingInstallations.contains(slug)
@@ -655,6 +681,13 @@ final class ExtensionStoreController: ObservableObject {
             Task { @MainActor in self.downloadPackage(source) }
         })
         #endif
+        if canConfigure && !canReplaceIncompatibleProfile && !pendingInstallations.contains(slug) {
+            for index in choices.indices where choices[index].id != "store-prebuilt" {
+                let intent = InstallIntent(source: source, actionID: choices[index].id)
+                choices[index].enabled = true
+                choices[index].perform = { [weak self] in self?.enableForInstall.send(intent) }
+            }
+        }
         return choices
     }
 
@@ -1499,6 +1532,7 @@ private struct ExtensionStoreView: View {
     @ObservedObject var store: ExtensionStoreController
     var showsDetail = false
     @State private var confirmsSetup = false
+    @State private var intent: ExtensionStoreController.InstallIntent?
     @State private var review: ExtensionStoreController.UpdateReview?
 
     var body: some View {
@@ -1513,7 +1547,19 @@ private struct ExtensionStoreView: View {
                   primaryButton: .default(Text("更新")) { store.confirmUpdates(request) },
                   secondaryButton: .cancel(Text("取消")))
         }
-        .extensionRuntimeSetupConfirmation(store: store, isPresented: $confirmsSetup)
+        .onReceive(store.enableForInstall) { request in
+            guard showsDetail == (store.detail != nil), (store.detail ?? store.selection) == request.source.slug,
+                  store.canConfigure else { return }
+            if store.runtimePreference.shouldConnect {
+                (NSApp.delegate as? Delegate)?.connectInstalledMacOSExtensions {
+                    store.resumeInstall(request)
+                }
+            } else {
+                intent = request
+                confirmsSetup = true
+            }
+        }
+        .extensionRuntimeSetupConfirmation(store: store, isPresented: $confirmsSetup, intent: intent)
     }
 
     @ViewBuilder private var runtimeSetup: some View {
@@ -1522,11 +1568,10 @@ private struct ExtensionStoreView: View {
                 Text(error).font(.caption).foregroundStyle(.secondary)
             }
             if store.configuring {
-                ProgressView("正在打开扩展运行配置…")
-            } else if store.canConfigure {
-                Button(store.canReplaceIncompatibleProfile ? "重新配置扩展运行" : "配置扩展运行",
-                       systemImage: "puzzlepiece.extension") { confirmsSetup = true }
-            } else {
+                ProgressView().controlSize(.small)
+            } else if store.canReplaceIncompatibleProfile {
+                Button("恢复扩展…") { intent = nil; confirmsSetup = true }
+            } else if !store.canConfigure {
                 Text("此安装包仅提供目录浏览。").font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -1836,19 +1881,26 @@ private struct StoreMedia: View {
 }
 
 extension View {
-    func extensionRuntimeSetupConfirmation(store: ExtensionStoreController, isPresented: Binding<Bool>) -> some View {
-        alert(store.canReplaceIncompatibleProfile ? "重新配置扩展运行？" : "启用扩展运行？", isPresented: isPresented) {
+    func extensionRuntimeSetupConfirmation(store: ExtensionStoreController, isPresented: Binding<Bool>,
+                                           intent: ExtensionStoreController.InstallIntent? = nil,
+                                           importExamples: Bool = false) -> some View {
+        let recovery = store.canReplaceIncompatibleProfile
+        return alert(recovery ? "创建新的扩展空间？" : "启用扩展？", isPresented: isPresented) {
             Button("取消", role: .cancel) {}
-            Button(store.canReplaceIncompatibleProfile ? "创建新配置" : "启用") {
+            Button(recovery ? "创建" : (importExamples ? "启用并导入" : (intent == nil ? "启用" : "启用并继续安装"))) {
+                guard recovery == store.canReplaceIncompatibleProfile else { return }
                 (NSApp.delegate as? Delegate)?.connectInstalledMacOSExtensions(
-                    createIfMissing: true, replaceIncompatibleProfile: store.canReplaceIncompatibleProfile)
+                    createIfMissing: true, replaceIncompatibleProfile: recovery) {
+                        if let intent { store.resumeInstall(intent) }
+                        else if importExamples { Task { await store.importDeveloperExamples() } }
+                    }
             }
         } message: {
-            Text(store.canReplaceIncompatibleProfile
-                 ? "旧配置和已安装扩展数据会保留。新配置起初为空，需要重新安装要用的扩展。"
+            Text(recovery
+                 ? "旧空间和数据会保留。新空间起初为空，需要重新安装扩展。"
                  : store.runtimePreference.paused
                     ? "将恢复已安装的第三方扩展、快捷键和后台任务，并沿用原有授权。"
-                    : "Keylane 将在此 Mac 创建扩展运行配置。安装扩展时会下载并构建所选版本。")
+                    : "第三方扩展会在这台 Mac 上运行代码。你可以在开发者设置中随时停用扩展。")
         }
     }
 }

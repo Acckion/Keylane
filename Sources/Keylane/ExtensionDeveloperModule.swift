@@ -29,7 +29,7 @@ enum ExtensionDeveloperModule {
         let commands = [
             command("import", "导入 API Examples", "Import Extension", "square.and.arrow.down") { [weak model] in
                 model?.openSettings(page: id)
-                Task { @MainActor in await store.importDeveloperExamples() }
+                Task { @MainActor in store.requestExampleImport() }
             },
             command("diagnostics", "扩展诊断", "Extension Diagnostics", "waveform.path.ecg") { [weak model] in
                 model?.openSettings(page: id)
@@ -70,6 +70,7 @@ private struct ExtensionDeveloperPreferences: View {
     @State private var processesEnabled = TrialProcesses.enabled
     #endif
     @State private var confirmsSetup = false
+    @State private var importExamples = false
     private let source = MacOSReviewedDeveloperExamples.source
 
     var body: some View {
@@ -77,7 +78,9 @@ private struct ExtensionDeveloperPreferences: View {
             SettingsGroup {
                 SettingsRow("启用扩展运行", detail: "关闭后停止商店扩展、快捷键和后台任务，保留安装数据和设置。") {
                     Toggle("", isOn: Binding(get: { store.backendReady }, set: { enabled in
-                        if enabled { confirmsSetup = true }
+                        if enabled && store.runtimePreference.shouldConnect && !store.canReplaceIncompatibleProfile {
+                            (NSApp.delegate as? Delegate)?.connectInstalledMacOSExtensions()
+                        } else if enabled { importExamples = false; confirmsSetup = true }
                         else { Task { @MainActor in await store.pauseRuntime() } }
                     })).labelsHidden().toggleStyle(.switch)
                         .disabled(store.backendReady ? !store.canPauseRuntime : !store.canConfigure)
@@ -131,14 +134,9 @@ private struct ExtensionDeveloperPreferences: View {
                                 model.openSettings(page: ExtensionStoreController.settingsID(receipt.id))
                             }
                         }.disabled(!store.developerMode)
-                    } else if store.backendReady {
-                        Button("导入") {
-                            Task { @MainActor in await store.importDeveloperExamples() }
-                        }.disabled(!store.developerMode)
-                    } else if store.canConfigure {
-                        Button(store.canReplaceIncompatibleProfile ? "重新配置扩展运行" : "配置扩展运行") {
-                            confirmsSetup = true
-                        }.disabled(!store.developerMode)
+                    } else if store.backendReady || store.canConfigure {
+                        Button("导入") { store.requestExampleImport() }
+                            .disabled(!store.developerMode || store.canReplaceIncompatibleProfile)
                     } else {
                         SettingsDescription("当前构建未配置运行助手")
                     }
@@ -185,7 +183,14 @@ private struct ExtensionDeveloperPreferences: View {
             ExtensionCommandPreferences(model: model, commands: commands)
                 .disabled(!store.developerMode)
         }
-        .extensionRuntimeSetupConfirmation(store: store, isPresented: $confirmsSetup)
+        .onChange(of: store.requestedExampleImport, initial: true) { _, requested in
+            guard requested else { return }
+            store.requestedExampleImport = false
+            guard store.developerMode, store.canConfigure, !store.canReplaceIncompatibleProfile else { return }
+            importExamples = true
+            confirmsSetup = true
+        }
+        .extensionRuntimeSetupConfirmation(store: store, isPresented: $confirmsSetup, importExamples: importExamples)
         .confirmationDialog("移除 API Examples？", isPresented: $confirmRemoval) {
             Button("移除", role: .destructive) { Task { @MainActor in await store.removeDeveloperExamples() } }
             Button("取消", role: .cancel) {}

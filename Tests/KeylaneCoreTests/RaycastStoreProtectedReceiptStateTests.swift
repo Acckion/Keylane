@@ -147,6 +147,27 @@ final class RaycastStoreProtectedReceiptStateTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), disk)
     }
 
+    func testToolchainUpgradePreservesVerifiedHeadAndRejectsWrongRegistry() throws {
+        let storage = ProtectedReceiptFixtureStore(), id = UUID(), key = P256.Signing.PrivateKey().publicKey
+        func recipe(_ digit: String) throws -> RaycastStoreArtifactSeal.Recipe {
+            let hash = String(repeating: digit, count: 64)
+            let build = try MacOSExtensionBuild.Recipe(compilerSHA256: hash, helperSHA256: hash)
+            return try MacOSBuildProfile.ToolchainHistory(build: build, runtime: hash, older: []).recipe(versions: ["1.0.0"])
+        }
+        let prior = try recipe("1"), next = try recipe("2")
+        let old = try RaycastStoreProtectedReceiptState(storage: storage, registryID: id, publicKey: key, recipe: prior)
+        try old.initializeNewRegistry(observedRegistryDigest: nil)
+        try old.advance(previousDigest: nil, to: first)
+        let updated = try RaycastStoreProtectedReceiptState(storage: storage, registryID: id, publicKey: key,
+            recipe: next, owner: nil, previousToolchain: prior)
+        XCTAssertThrowsError(try updated.migrateQualifiedAPIVersions(verifiedRegistryDigest: nil))
+        try old.verify(expectedDigest: first)
+        try updated.migrateQualifiedAPIVersions(verifiedRegistryDigest: first)
+        try updated.verify(expectedDigest: first)
+        XCTAssertNil(try updated.predecessorForMigration())
+        XCTAssertThrowsError(try old.verify(expectedDigest: first))
+    }
+
     func testAllKnownReviewSDKPredecessorsUpgradeWithoutReplacingTheProtectedHead() throws {
         let approved = MacOSBuildProfile.qualifiedRuntimeSDKVersions
         let known = MacOSBuildProfile.previousQualifiedRuntimeSDKVersions

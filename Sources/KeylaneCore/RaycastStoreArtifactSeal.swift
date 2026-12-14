@@ -6,6 +6,9 @@ import Foundation
 /// separately; neither disk metadata nor guest output may name a trusted key.
 public struct RaycastStoreArtifactSeal: Sendable {
     public struct Recipe: Equatable, Sendable {
+        var toolchainID: String {
+            MacOSExtensionBuild.hash(Data((identifier + "/" + runtimeDigest).utf8))
+        }
         public let identifier: String
         public let runtimeDigest: String
         public let qualifiedAPIVersions: Set<String>
@@ -84,13 +87,16 @@ public struct RaycastStoreArtifactSeal: Sendable {
     private static let rendererSignatureDomain = Data("keylane-store-renderer-profile-v4\0".utf8)
     private let publicKey: P256.Signing.PublicKey
     private let recipe: Recipe
+    private let priorToolchains: Set<String>
     private let toolReviews: [MacOSReviewedStoreTool.Review]
 
     public init(publicKey: P256.Signing.PublicKey, recipe: Recipe) throws {
         try self.init(publicKey: publicKey, recipe: recipe, toolReviews: MacOSReviewedStoreTool.production)
     }
 
-    package init(publicKey: P256.Signing.PublicKey, recipe: Recipe, toolReviews: [MacOSReviewedStoreTool.Review]) throws {
+    package init(publicKey: P256.Signing.PublicKey, recipe: Recipe, toolReviews: [MacOSReviewedStoreTool.Review],
+                 priorToolchains: Set<String> = []) throws {
+        self.priorToolchains = priorToolchains
         guard Self.safeToken(recipe.identifier), Self.digestFormat(recipe.runtimeDigest),
               recipe.qualifiedAPIVersions.count <= 128,
               Set(toolReviews.map { $0.source.slug + "/" + $0.source.revision }).count == toolReviews.count,
@@ -236,7 +242,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
                 guard let unit = tools.first(where: { $0.receipt.provenance.entry == path }),
                       unit.receipt.provenance.installation.id == payload.installationID.uuidString,
                       unit.receipt.provenance.installation.generation == 0,
-                      unit.receipt.provenance.runtimeDigest == recipe.runtimeDigest,
+                      unit.receipt.provenance.runtimeDigest == payload.runtimeDigest,
                       unit.receipt.provenance.projectDigest == review.projectDigest, (1...256 * 1024).contains(unit.bytes.count),
                       Self.hex(unit.bytes) == unit.receipt.artifactDigest else { throw Failure.integrity }
                 return .init(declaration: declaration, path: path, parameters: parameters, digest: unit.receipt.artifactDigest,
@@ -255,6 +261,12 @@ public struct RaycastStoreArtifactSeal: Sendable {
         // This is extraction only; the active broker independently revalidates the
         // current generation and revocation watermark at actual admission.
         return .init(receipt: unit.receipt, bytes: unit.bytes, resources: payload.build?.resources ?? [])
+    }
+
+    func legacyRuntimeHint(_ bytes: Data) throws -> String {
+        let payload = try read(bytes)
+        guard payload.recipeID == recipe.identifier, Self.digestFormat(payload.runtimeDigest) else { throw Failure.recipe }
+        return payload.runtimeDigest
     }
 
     private func read(_ bytes: Data) throws -> Payload {
@@ -278,8 +290,20 @@ public struct RaycastStoreArtifactSeal: Sendable {
                                  installationID: UUID) throws -> RaycastExtensionManifest {
         guard payload.slug == source.slug, payload.revision == source.revision,
               payload.installationID == installationID else { throw Failure.identity }
+        // Historical versions apply only to signed reads. Renderer, grants,
+        // SDK admission and the actual executable are checked against today's app.
+        let expectedBuild: String?
+        if payload.recipeID == recipe.identifier && payload.runtimeDigest == recipe.runtimeDigest {
+            expectedBuild = try recipe.buildRecipe?.digest
+        } else {
+            guard recipe.buildRecipe != nil, let digest = payload.build?.inventory.recipeDigest,
+                  Self.digestFormat(digest), payload.recipeID == "macos-build-v1-" + digest,
+                  Self.digestFormat(payload.runtimeDigest),
+                  priorToolchains.contains(Recipe(identifier: payload.recipeID, runtimeDigest: payload.runtimeDigest,
+                                                  qualifiedAPIVersions: []).toolchainID) else { throw Failure.recipe }
+            expectedBuild = digest
+        }
         guard payload.rendererIdentity == recipe.rendererIdentity,
-              payload.recipeID == recipe.identifier, payload.runtimeDigest == recipe.runtimeDigest,
               payload.apiVersion.map(recipe.qualifiedAPIVersions.contains) ?? true else { throw Failure.recipe }
         guard payload.manifestFiles.count <= 2_048, Set(payload.manifestFiles).count == payload.manifestFiles.count,
               payload.capabilities.count <= 128, Set(payload.capabilities).count == payload.capabilities.count,
@@ -325,14 +349,14 @@ public struct RaycastStoreArtifactSeal: Sendable {
             guard provenance.installation.id == installationID.uuidString, provenance.installation.generation == 0 else {
                 throw Failure.generation
             }
-            guard provenance.runtimeDigest == recipe.runtimeDigest, Self.digestFormat(provenance.projectDigest),
+            guard provenance.runtimeDigest == payload.runtimeDigest, Self.digestFormat(provenance.projectDigest),
                   !unit.bytes.isEmpty, unit.bytes.count <= 4 * 1024 * 1024,
                   Self.hex(unit.bytes) == unit.receipt.artifactDigest else { throw Failure.integrity }
         }
         guard expected == entries else { throw Failure.command }
         guard expected.isDisjoint(with: tools.map(\.path)) else { throw Failure.command }
-        if let buildRecipe = recipe.buildRecipe {
-            guard let content = payload.build, content.inventory.recipeDigest == (try buildRecipe.digest) else { throw Failure.recipe }
+        if let expectedBuild {
+            guard let content = payload.build, content.inventory.recipeDigest == expectedBuild else { throw Failure.recipe }
             try MacOSExtensionBuild.verifyInventory(content.inventory,
                 commands: (payload.commands + (payload.tools ?? [])).sorted { $0.receipt.provenance.entry < $1.receipt.provenance.entry }
                     .map { .init(path: $0.receipt.provenance.entry, body: $0.bytes) }, resources: content.resources)
