@@ -536,12 +536,12 @@ package enum MacOSReviewedRaycastViewAdapter {
       async getWindowsOnActiveDesktop() { return (await desktopRead("query", "desktop.windows.visible.read", "visibleWindows", true)).map(reviewedWindow); },
       async setWindowBounds(options) { await desktopRead("setWindowBounds", windowWrite, JSON.stringify(options), true); },
     });
-    \#(MacOSReviewedClipboard.javascript(for: profile))
+    \#(MacOSReviewedClipboard.javascript(for: profile, view: true))
     const Clipboard = Object.freeze({
       async read(options) {
         const offset = typeof options === "number" ? options : options?.offset ?? 0;
         if (!Number.isInteger(offset) || offset < 0 || offset > 5) throw new RangeError("Invalid clipboard history offset");
-        if (offset !== 0) return desktopRead("clipboardHistory", "clipboard.history.read", String(offset), true);
+        if (offset !== 0 && !currentClipboardOnly()) return desktopRead("clipboardHistory", "clipboard.history.read", String(offset), true);
         return desktopRead("clipboard", "clipboard.read");
       },
       \#(profile.usesTinycastHostSemantics ? MacOSReviewedClipboard.tinycastReadText : "async readText(offset = 0) { return (await Clipboard.read(offset)).text; }"),

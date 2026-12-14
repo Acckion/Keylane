@@ -69,6 +69,7 @@ package final class MacOSExtensionRunAdmission: Sendable {
             var launchContext = try Self.launchContext(commandID: context.commandID, trusted: trusted, snapshot: snapshot, arguments: context.arguments)
             launchContext.invocation = context.input
             launchContext.mode = command.mode
+            launchContext.refreshIntervalSeconds = command.backgroundIntervalSeconds
             launchContext.destinations = Set(trusted.manifest.commands.filter { !$0.disabledByDefault }.map(\.id))
             #if KEYLANE_LOCAL_STORE_TEST
             launchContext.isLocalTrialCommand = trusted.localArguments[command.id]?.localTextArguments == true

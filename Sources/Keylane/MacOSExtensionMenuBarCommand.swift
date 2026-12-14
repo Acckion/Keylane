@@ -16,6 +16,7 @@ final class MacOSExtensionMenuBarCommand {
     private var refreshSchedule: ExtensionRefreshSchedule?
     private var timer: Task<Void, Never>?
     private var queued: (action: String, menu: Menu, rightClick: Bool)?
+    private var manualRefresh = ExtensionRefreshSchedule.MenuRefresh()
     private var tracking = false
     // A reopen can arrive after .finish was sent but before the job returns.
     private var finishingFrame = false
@@ -50,7 +51,7 @@ final class MacOSExtensionMenuBarCommand {
 
     func activate(input: MacOSReviewedCommandLifecycle.Input = .init()) {
         guard let delegate else { return }
-        if input.type == .userInitiated {
+        if input.type == .userInitiated, !input.forwarded {
             MacOSReviewedMenuActivation.remember(command.id, preferences: .standard)
         }
         if !active {
@@ -89,7 +90,7 @@ final class MacOSExtensionMenuBarCommand {
                 if self.isCurrent { self.resume() } else { self.suspend(); self.publish(nil) }
             }.store(in: &observers)
         }
-        if input.type == .userInitiated, !delegate.model.menuBar.isEnabled(id) {
+        if input.type == .userInitiated, !input.forwarded, !delegate.model.menuBar.isEnabled(id) {
             delegate.model.menuBar.setEnabled(id, true)
         }
         fetch(input: input)
@@ -153,6 +154,7 @@ final class MacOSExtensionMenuBarCommand {
         liveFrame = nil
         timer?.cancel(); timer = nil
         queued = nil
+        manualRefresh = .init()
         job?.cancel()
     }
 
@@ -179,6 +181,7 @@ final class MacOSExtensionMenuBarCommand {
     private func fetch(input: MacOSReviewedCommandLifecycle.Input, action: String? = nil, expected: Menu? = nil, rightClick: Bool = false) {
         guard isCurrent else { return }
         if job != nil {
+            if action == nil { manualRefresh.request(input) }
             if let action, let expected, snapshot?.items == expected.items {
                 if let frame = liveFrame, frame.mailbox.submitMenuClick(action, rightClick: rightClick, revision: frame.revision) {
                     liveFrame = nil
@@ -204,6 +207,8 @@ final class MacOSExtensionMenuBarCommand {
                     if self.snapshot?.items == queued.menu.items {
                         self.fetch(input: .init(), action: queued.action, expected: queued.menu, rightClick: queued.rightClick)
                     }
+                } else if let input = self.manualRefresh.take() {
+                    self.fetch(input: input)
                 } else if reopen {
                     self.fetch(input: .init(type: .background))
                 }

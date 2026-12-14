@@ -179,7 +179,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                         let helper = try verifiedHelper()
                         guard ticket.consumeForStart() else { throw Failure.rejected }
                         try MacOSReviewedViewSession.run(helper: helper, source: source, process: process,
-                            timeout: ticket.launchContext.mode == .menuBar ? .seconds(12) : .seconds(180), ownership: ownership?.descriptor,
+                            timeout: ticket.launchContext.mode == .menuBar ? .seconds(ticket.launchContext.isLocalTrialCommand ? 60 : 12) : .seconds(180), ownership: ownership?.descriptor,
                             capabilities: presentation.aiAsk != nil && ticket.launchContext.mode == .view
                                 ? ticket.capabilities : ticket.capabilities.subtracting([MacOSReviewedAIAsk.capability]),
                             storage: storageSeed, assets: ticket.launchContext.packagedAssets, launch: ticket.launchContext, identity: environment(for: ticket), preferencesJSON: preferencesJSON, virtualSQLite: virtualScope != nil, databaseAlias: databaseAlias, directoryAliases: directoryAliases,
@@ -389,7 +389,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         var attemptedSources = Set<MacOSClipboardTextTransform.Source>()
         var attemptedWrite = false
         var final: Data?
-        _ = try process.run(helper: helper, input: request + Data([10]), timeout: .seconds(grants.contains("oauth.authorize") ? 180 : 45), outputLimit: 384 * 1024,
+        _ = try process.run(helper: helper, input: request + Data([10]), timeout: .seconds(grants.contains("oauth.authorize") ? 180 : max(45, (ticket.launchContext.timerWindowSeconds ?? 0) + 5)), outputLimit: 384 * 1024,
                             ownership: ownership?.descriptor, frameInputLimit: 32 * 1024,
                             arguments: ["--reviewed-no-view-desktop"], nextFrame: { data in
             guard ticket.isCurrent(), final == nil else { throw Failure.rejected }
@@ -635,6 +635,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             toast: ticket.capabilities.contains(MacOSNoViewCapabilities.toast),
             shortTimers: ticket.capabilities.contains(MacOSNoViewCapabilities.timers) &&
                 (foregroundDesktop != nil || ticket.launchContext.mode == .noView && ticket.launchContext.isLocalTrialCommand) ? true : nil,
+            timerWindowSeconds: ticket.capabilities.contains(MacOSNoViewCapabilities.timers) ? ticket.launchContext.timerWindowSeconds : nil,
             liveToast: liveFeedback ? true : nil,
             clipboard: ticket.capabilities.contains(MacOSNoViewCapabilities.clipboard)
                 && ticket.commandID != MacOSReviewedUnixTimestamp.currentCommandID
@@ -677,7 +678,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                             return try runDesktopCommand(process: process, helper: helper, request: request, ticket: ticket,
                                                          grants: desktopGrants, desktop: foregroundDesktop)
                         }
-                        return try process.run(helper: helper, input: request, timeout: .seconds(5), outputLimit: 192 * 1024,
+                        return try process.run(helper: helper, input: request, timeout: .seconds(5 + (ticket.launchContext.timerWindowSeconds ?? 0)), outputLimit: 192 * 1024,
                                                ownership: ownership?.descriptor)
                     })
                 }

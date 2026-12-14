@@ -331,7 +331,7 @@ package enum MacOSReviewedRaycastAPI {
       async read(options) {
         const offset = typeof options === "number" ? options : options?.offset ?? 0;
         if (!Number.isInteger(offset) || offset < 0 || offset > 5) throw new RangeError("Invalid clipboard history offset");
-        if (offset !== 0) return desktopRequest("clipboardHistory", "clipboard.history.read", String(offset));
+        if (offset !== 0 && !currentClipboardOnly()) return desktopRequest("clipboardHistory", "clipboard.history.read", String(offset));
         if (globalThis.keylane.desktopGrants?.includes("clipboard.text.read")) {
           return desktopQuery("clipboardText", "clipboard.text.read");
         }

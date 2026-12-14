@@ -26,6 +26,44 @@ final class TrialCompatibilityTests: XCTestCase {
         XCTAssertFalse(menu.capabilities.contains("clipboard.read"))
     }
 
+    func testTrialTimerPolicy() {
+        var launch = StoreGuestLaunchContext()
+        XCTAssertNil(launch.timerWindowSeconds)
+        launch.isLocalTrialCommand = true
+        XCTAssertEqual(launch.timerWindowSeconds, 120)
+        launch.invocation = .init(type: .background)
+        for (interval, expected) in [(10,15), (45,45), (600,120)] {
+            launch.refreshIntervalSeconds = interval
+            XCTAssertEqual(launch.timerWindowSeconds, expected)
+        }
+        launch.mode = .menuBar
+        XCTAssertNil(launch.timerWindowSeconds)
+    }
+
+    func testRetiringNoViewCancelsPendingTimer() throws {
+        guard let helper = ProcessInfo.processInfo.environment["TEST_RUN_HELPER"] else {
+            throw XCTSkip("Requires built trial helper")
+        }
+        let source = """
+        var __keylaneCommandExports = {default: async () => {
+          await new Promise(done => setTimeout(done, 12000));
+          keylane.toast("stale");
+        }};
+        """
+        let data = try MacOSRestrictedNoViewDriver.prebuiltRequest(source: source)
+        var input = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String:Any])
+        input["shortTimers"] = true
+        input["timerWindowSeconds"] = 15
+        let runner = MacOSOwnedHelperProcess()
+        let start = ContinuousClock.now
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { runner.cancel() }
+        XCTAssertThrowsError(try runner.run(helper: URL(fileURLWithPath: helper),
+            input: JSONSerialization.data(withJSONObject: input), timeout: .seconds(18), outputLimit: 192 * 1024)) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+        XCTAssertLessThan(start.duration(to: .now), .seconds(5))
+    }
+
     func testRemovalAndTimersInNoViewHelper() throws {
         let env = ProcessInfo.processInfo.environment
         guard let helper = env["TEST_RUN_HELPER"], let compiler = env["TEST_ESBUILD"],
@@ -77,7 +115,23 @@ final class TrialCompatibilityTests: XCTestCase {
           await new Promise(done => setImmediate(done));
           await new Promise(done => setTimeout(done, 1));
           await new Promise(done => {const id = setInterval(() => {clearInterval(id);done()}, 1)});
-          keylane.toast(await delay(1,"ok"));
+          let cancelled = true;
+          const long = setTimeout(() => { cancelled = false; }, 10000);
+          clearTimeout(long);
+          const immediate = setImmediate(() => { cancelled = false; });
+          clearImmediate(immediate);
+          let refused = false;
+          try { setTimeout(() => {}, 16000); } catch(e) { refused = e instanceof RangeError; }
+          if (!refused) throw Error("timer limit");
+          for (let i = 0; i < 40; i++) await new Promise(done => setImmediate(done));
+          let ticks = 0;
+          await new Promise(done => {
+            const id = setInterval(() => { if (++ticks === 40) { clearInterval(id); done(); } }, 2);
+          });
+          await new Promise(done => setTimeout(done, 2600));
+          const value = await delay(2700,"ok");
+          if (!cancelled || ticks !== 40) throw Error("late callback");
+          keylane.toast(value);
         }
         """
         try script.write(to: dir.appendingPathComponent("main.js"), atomically: true, encoding: .utf8)
@@ -100,8 +154,9 @@ final class TrialCompatibilityTests: XCTestCase {
         }
         input["supportFiles"] = tree
         input["shortTimers"] = true
+        input["timerWindowSeconds"] = 15
         let output = try MacOSOwnedHelperProcess().run(helper: URL(fileURLWithPath: helper),
-            input: JSONSerialization.data(withJSONObject: input), timeout: .seconds(5), outputLimit: 192 * 1024)
+            input: JSONSerialization.data(withJSONObject: input), timeout: .seconds(20), outputLimit: 192 * 1024)
         let reply = try JSONDecoder().decode(MacOSNoViewCapabilities.Response.self, from: output)
         XCTAssertEqual(reply.effects.first?.value, "ok")
         XCTAssertEqual(try JSONDecoder().decode([String:String].self, from: XCTUnwrap(reply.supportFiles)), ["/support/keep":"YQ=="])

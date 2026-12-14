@@ -31,6 +31,12 @@ public struct StoreGuestLaunchContext: Sendable {
     var invocation = MacOSReviewedCommandLifecycle.Input()
     var destinations: Set<String> = []
     var isLocalTrialCommand = false
+    var refreshIntervalSeconds: Int?
+
+    var timerWindowSeconds: Int? {
+        guard isLocalTrialCommand, mode == .noView else { return nil }
+        return invocation.type == .background ? min(120, max(15, refreshIntervalSeconds ?? 120)) : 120
+    }
     var mode: RaycastExtensionManifest.Mode = .noView
     var packagedAssets: [String: Data]?
     let preferenceFields: [RaycastExtensionManifest.Field]

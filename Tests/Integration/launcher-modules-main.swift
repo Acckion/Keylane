@@ -1652,11 +1652,13 @@ do {
     let command = CommandID(rawValue: "fixture:lookup")
     let page = LauncherSettingsPage(id: id.rawValue, title: "Lookup", symbol: "gear", subtitle: "",
                                    order: 10000, items: [], content: { AnyView(EmptyView()) })
+    let runtime = PassthroughSubject<Void, Never>()
+    var connected = true
     func snapshot(_ enabled: Bool, _ generation: UInt64) -> LauncherModule {
         let declaration = LauncherCommandDeclaration(id: command, title: "Lookup", detail: "", symbol: "gear",
                                                     keywords: [], settingsPage: page.id)
         return .init(id: id, origin: .installedExtension, commands: enabled ? [.init(declaration: declaration)] : [],
-                     settings: [page], registration: .init(isPresent: { true }, updates: Empty().eraseToAnyPublisher(),
+                     settings: [page], registration: .init(isPresent: { connected }, updates: runtime.eraseToAnyPublisher(),
                                                           isEnabled: { enabled }, generation: { generation }))
     }
     try registry.install(snapshot(true, 1))
@@ -1667,6 +1669,16 @@ do {
     precondition(registry.shortcutCommandGroups.isEmpty && !registry.invoke(command, origin: .menu) { _ in })
     try registry.install(snapshot(true, 3))
     precondition(registry.isRegisteredCommandEnabled(command))
+    connected = false
+    runtime.send()
+    precondition(!registry.isRegisteredCommandEnabled(command))
+    precondition(!registry.invoke(command, origin: .menu) { _ in })
+    try registry.uninstall(id)
+    precondition(registry.shortcutCommandGroups.isEmpty)
+    connected = true
+    try registry.install(snapshot(true, 3))
+    precondition(registry.isRegisteredCommandEnabled(command))
+    print("PASS Global runtime pause revokes commands and reconnect restores the same generation")
     try registry.uninstall(id)
     precondition(registry.settingsCatalog.pages.isEmpty && registry.shortcutCommandGroups.isEmpty)
 }

@@ -14,9 +14,12 @@ final class ClipboardInputTests: XCTestCase {
             let context = try XCTUnwrap(JSContext())
             context.evaluateScript(#"""
             globalThis.keylane = { desktopGrants: ["clipboard.write", "clipboard.paste"] };
-            const writes = [];
+            const grants = new Set(["clipboard.history.read"]);
+            const writes = [], reads = [];
+            let current = {};
             function desktopRequest(kind, grant, payload) {
               if (kind === "operation") writes.push(JSON.parse(payload));
+              if (kind === "clipboard") { reads.push(kind); return current; }
               return {};
             }
             const desktopRead = desktopRequest, desktopQuery = desktopRequest;
@@ -35,6 +38,25 @@ final class ClipboardInputTests: XCTestCase {
               await Clipboard.paste(undefined);
               if (writes.length !== 2 || writes[0].concealed !== true ||
                   writes.some(v => v.text !== "")) throw Error("write");
+              grants.delete("clipboard.history.read");
+              grants.add("clipboard.read");
+              globalThis.keylane.desktopGrants.push("clipboard.read");
+              if (await Clipboard.readText(1) !== "") throw Error("current empty");
+              const file = "/selection/00000000-0000-0000-0000-0000000000ab";
+              current = { text:"value", file, html:"<b>value</b>" };
+              if (await Clipboard.readText({offset:2}) !== "value" ||
+                  (await Clipboard.read(3)).file !== file || reads.length !== 4) throw Error("current item");
+              for (const op of ["copy","paste"]) {
+                await Clipboard[op](current);
+                const copied = writes.pop();
+                if (copied.target !== file || copied.text != null || copied.html != null) throw Error("file precedence");
+                await Clipboard[op]({html:"<i>value</i>"});
+                const rich = writes.pop();
+                if (rich.text !== rich.html || rich.text !== "<i>value</i>") throw Error("html fallback");
+                let denied = false;
+                try { await Clipboard[op]({file:"/tmp/invalid", text:"invalid"}); } catch { denied = true; }
+                if (!denied || writes.length !== 2) throw Error("untrusted path");
+              }
               result = "ok";
             })().catch(e => result = String(e));
             """#)

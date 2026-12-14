@@ -3,6 +3,25 @@ import KeylaneCore
 import XCTest
 
 final class ExtensionClipboardContentTests: XCTestCase {
+    func testFileRoundTripRejectsReplacementBeforePaste() throws {
+        let board = NSPasteboard(name: .init("org.keylane.tests.clipboard.\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("fixture".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var selection = MacOSReviewedFileSelection()
+        let ref = try XCTUnwrap(selection.replace(field: "clipboard", picks: [file])?.first)
+        let url = try XCTUnwrap(selection.resolve(token: ref.token))
+        let item = ExtensionClipboardContent(text: nil, html: nil, file: url.path)
+        XCTAssertTrue(item.write(to: board, concealed: true))
+        XCTAssertEqual(board.string(forType: .fileURL), url.standardizedFileURL.absoluteString)
+        XCTAssertTrue(board.types?.contains(.init("org.nspasteboard.ConcealedType")) == true)
+        let generation = board.changeCount
+        try Data("replacement".utf8).write(to: file, options: .atomic)
+        XCTAssertNil(selection.resolve(token: ref.token))
+        XCTAssertEqual(board.changeCount, generation)
+    }
+
     func testRichCopyPublishesHTMLPlainTextAndConcealedMarker() throws {
         let board = NSPasteboard(name: .init("org.keylane.tests.clipboard.\(UUID().uuidString)"))
         defer { board.releaseGlobally() }

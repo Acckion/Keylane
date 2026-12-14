@@ -6,13 +6,20 @@ enum MacOSReviewedClipboard {
     async readText(options) {
       const offset = typeof options === "number" ? options : options?.offset ?? 0;
       const { text } = await Clipboard.read({ offset });
-      return offset === 0 && text === undefined ? "" : text;
+      return (offset === 0 || currentClipboardOnly()) && text === undefined ? "" : text;
     }
     """#
 
-    static func javascript(for profile: MacOSNodeSemantics) -> String {
+    static func javascript(for profile: MacOSNodeSemantics, view: Bool = false) -> String {
     #"""
     const trialClipboard = \#(profile.usesTinycastHostSemantics);
+    // Tinycast reads the current item regardless of offset. Preserve the
+    // separately authorized history path for commands that actually have it.
+    function currentClipboardOnly() {
+      if (!trialClipboard) return false;
+      const has = name => \#(view ? "grants.has(name)" : "globalThis.keylane.desktopGrants?.includes(name)");
+      return has("clipboard.read") && !has("clipboard.history.read");
+    }
     function clipboardInput(content) {
       return trialClipboard && content == null ? "" : content;
     }
@@ -30,9 +37,10 @@ enum MacOSReviewedClipboard {
       }
       if (!copyAction) content = clipboardInput(content);
       const plain = typeof content === "string" || typeof content === "number";
-      const text = plain ? String(content) : content?.text;
-      const html = plain ? undefined : content?.html;
       const target = plain ? undefined : content?.file;
+      const preferFile = trialClipboard && target != null;
+      const html = plain || preferFile ? undefined : content?.html;
+      const text = plain ? String(content) : preferFile ? undefined : content?.text ?? (trialClipboard ? html : undefined);
       const concealed = trialClipboard && kind === "copy" && options?.transient === true
         ? true : options?.concealed;
       if (concealed != null && typeof concealed !== "boolean") throw new TypeError("Invalid clipboard option");

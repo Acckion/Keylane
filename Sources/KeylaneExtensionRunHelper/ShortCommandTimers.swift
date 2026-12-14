@@ -10,7 +10,21 @@ final class ShortCommandTimers {
         let callback: JSValue
     }
 
-    private let budget: UInt64 = 2_500_000_000
+    private let budget: UInt64
+    private let maximumDelay: Double
+    private let deliveryLimit: Int
+
+    init(windowSeconds: Int? = nil) {
+        if let seconds = windowSeconds {
+            budget = UInt64(seconds) * 1_000_000_000
+            maximumDelay = Double(seconds) * 1_000
+            deliveryLimit = 4096
+        } else {
+            budget = 2_500_000_000
+            maximumDelay = 2_000
+            deliveryLimit = 32
+        }
+    }
     private var end: UInt64?
     private var pending: [Int: Pending] = [:]
     private var firing: (token: Int, deadline: UInt64, started: UInt64)?
@@ -18,9 +32,9 @@ final class ShortCommandTimers {
 
     func install(in context: JSContext) {
         let enqueue: @convention(block) (JSValue, JSValue, Int) -> Int = { [weak self] callback, delay, previous in
-            guard let self, delay.isNumber, sequence < 32 else { return 0 }
+            guard let self, delay.isNumber, sequence < deliveryLimit, pending.count < 32 else { return 0 }
             let ms = delay.toDouble()
-            guard ms.isFinite, (0...2_000).contains(ms) else { return 0 }
+            guard ms.isFinite, (0...maximumDelay).contains(ms) else { return 0 }
             let now = DispatchTime.now().uptimeNanoseconds
             let limit = end ?? now + budget
             let deadline: UInt64

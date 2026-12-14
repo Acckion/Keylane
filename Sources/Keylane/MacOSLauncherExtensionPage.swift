@@ -956,7 +956,11 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 }
             }
             if operation.copyAction == true { copyActionFeedback = nil }
-            let answer = await delegate.extensionDesktopOperation(operation, url: url, target: delegate.previousApplication, current: active)
+            let answer = await delegate.extensionDesktopOperation(operation, url: url, target: delegate.previousApplication) {
+                guard active() else { return false }
+                if operation.kind == .paste, let token = operation.target { return self.resolveDesktopFile(token) == url }
+                return true
+            }
             guard operation.copyAction == true else { return answer }
             guard answer != nil, active() else { return nil }
             let receipt = UUID()

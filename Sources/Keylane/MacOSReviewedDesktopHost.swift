@@ -119,7 +119,9 @@ extension Delegate {
                 }
                 return await self.extensionDesktopOperation(action, url: url, target: target,
                     expectedSelection: expectedSelection, expectedClipboardGeneration: overwriteGeneration) {
-                    current() && scope()
+                    guard current(), scope() else { return false }
+                    if action.kind == .paste, let token = action.target { return selection.resolve(token: token) == url }
+                    return true
                 }
             case .browserTabs, .browserText:
                 guard let window = self.window, window.isVisible else { return nil }
@@ -398,8 +400,23 @@ extension Delegate {
                 }
                 return canWrite() && content.write(to: board, concealed: action.concealed == true) ? done : nil
             }
-            guard model.crossAppPaste.available, let target, !target.isTerminated,
-                  let text = action.text, !text.isEmpty, url == nil, !extensionPastePending,
+            guard model.crossAppPaste.available, let target, !target.isTerminated, !extensionPastePending else { return nil }
+            if url != nil {
+                // A file operation has a dispatch receipt, not an editable-text receipt.
+                // Recheck the selection identity, lease, focus and board generation before dispatch.
+                guard action.target != nil, expectedSelection == nil, expectedClipboardGeneration == nil,
+                      canWrite(), content.write(to: board, concealed: action.concealed == true) else { return nil }
+                let generation = board.changeCount
+                let sent: Bool = await withCheckedContinuation { continuation in
+                    var dispatched = false
+                    pasteIntoPreviousApplication(keepOpen: true, isFile: true, clipboardGeneration: generation,
+                        targetApplication: target, validation: { current() && !Task.isCancelled },
+                        didFinish: { continuation.resume(returning: dispatched) },
+                        didDispatch: { dispatched = true })
+                }
+                return sent && current() && !Task.isCancelled ? done : nil
+            }
+            guard let text = action.text, !text.isEmpty,
                   let original = SnippetTextTarget.position(in: target),
                   let receipt = MacOSVerifiedTextPaste(baseline: original.text, location: original.range.location,
                                                      length: original.range.length, replacement: text),

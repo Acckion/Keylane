@@ -65,6 +65,7 @@ package enum MacOSNoViewCapabilities {
         var supportMetadata: [String: SupportFileAttributes]? = nil
         let toast: Bool
         var shortTimers: Bool? = nil
+        var timerWindowSeconds: Int? = nil
         var liveToast: Bool? = nil
         let clipboard: Bool
         let closeWindow: Bool

@@ -461,7 +461,14 @@ private func evaluate() throws -> Bool {
     context.evaluateScript("Object.freeze(globalThis.keylane)")
     installRuntimeWebPlatform(in: context) { failed = true }
     installRuntimeMonotonicClock(in: context)
-    let timers = request["shortTimers"] as? Bool == true ? ShortCommandTimers() : nil
+    var windowSeconds: Int?
+    #if KEYLANE_LOCAL_STORE_TEST
+    if let window = request["timerWindowSeconds"] as? Int {
+        guard (15...120).contains(window), request["shortTimers"] as? Bool == true else { return false }
+        windowSeconds = window
+    }
+    #endif
+    let timers = request["shortTimers"] as? Bool == true ? ShortCommandTimers(windowSeconds: windowSeconds) : nil
     if let timers { timers.install(in: context) }
     // Capture the Promise and property primitives before running guest code.
     // The optional timer queue is pumped only while this command is pending.

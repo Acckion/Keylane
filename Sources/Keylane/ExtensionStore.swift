@@ -38,6 +38,48 @@ final class ExtensionStoreController: ObservableObject {
         didSet { leaveUpdateList() }
     }
     var backendReady: Bool { backend != nil }
+    var runtimePreference: ExtensionRuntimePreference {
+        .init(defaults: .standard, selector: profilePreferenceKey)
+    }
+    private(set) var runtimeID = UUID()
+    let runtimeChanges = PassthroughSubject<Void, Never>()
+    var canPauseRuntime: Bool {
+        backendReady && !configuring && pendingInstallations.isEmpty && !updating &&
+            savingToolAuthorization == nil && savingAIRequestAuthorization == nil
+    }
+
+    @MainActor func pauseRuntime() async {
+        guard canPauseRuntime, let retiring = backend else { return }
+        configuring = true
+        defer { configuring = false }
+        runtimePreference.setPaused(true)
+        runtimeID = UUID()
+        backend = nil
+        installer = RaycastStoreInstaller()
+        #if KEYLANE_LOCAL_STORE_TEST
+        stopTrial()
+        #endif
+        runtimeChanges.send()
+        let modules = launcherModules
+        launcherModules.removeAll()
+        installed.removeAll()
+        presentation = .init()
+        inventoryStatus = nil
+        configurationError = nil
+        if let registry = model?.launcherModules {
+            for (id, state) in modules where state.installed {
+                let key = ModuleID(rawValue: Self.settingsID(id))
+                do { try registry.uninstall(key) }
+                catch {
+                    // Activation already revoked. Let any current catalog transaction finish.
+                    await Task.yield()
+                    do { try registry.uninstall(key) }
+                    catch { configurationError = "扩展已停用，部分列表将在重启后刷新。" }
+                }
+            }
+        }
+        await retiring.retireRuntimeAndWait()
+    }
     @Published var configuring = false
     @Published var configurationError: String?
     @Published var canReplaceIncompatibleProfile = false
@@ -197,6 +239,7 @@ final class ExtensionStoreController: ObservableObject {
         #if KEYLANE_LOCAL_STORE_TEST
         if self.backend !== backend { stopTrial() }
         #endif
+        runtimePreference.setPaused(false)
         self.backend = backend
         installer = RaycastStoreInstaller(backend: backend)
         configurationError = nil
@@ -614,7 +657,7 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     @discardableResult @MainActor private func mutate(_ source: RaycastStoreSource, operation: Mutation) async -> Bool {
-        guard pendingInstallations.insert(source.slug).inserted else { return false }
+        guard backendReady, pendingInstallations.insert(source.slug).inserted else { return false }
         let installer = self.installer
         defer { pendingInstallations.remove(source.slug) }
         if source == MacOSReviewedDeveloperExamples.source { developerDiagnostic = nil }
@@ -743,12 +786,12 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     @MainActor func restoreInstalled() async {
-        guard backendReady, pendingInstallations.isEmpty, savingToolAuthorization == nil else { return }
+        guard let backend, pendingInstallations.isEmpty, savingToolAuthorization == nil else { return }
         let authorizationRevision = toolAuthorizationRevision
         presentation.launchReady.removeAll()
         do {
             let receipts = try await installer.refreshInstalled()
-            guard pendingInstallations.isEmpty, savingToolAuthorization == nil,
+            guard self.backend === backend, pendingInstallations.isEmpty, savingToolAuthorization == nil,
                   toolAuthorizationRevision == authorizationRevision, !Task.isCancelled else { return }
             for receipt in receipts where source(receipt.source.slug)?.revision != receipt.source.revision {
                 details.invalidate(receipt.source.slug)
@@ -758,18 +801,20 @@ final class ExtensionStoreController: ObservableObject {
             inventoryStatus = nil
             if let detail { await refreshReadiness(detail) }
         } catch {
+            guard self.backend === backend else { return }
             inventoryStatus = "无法刷新安装记录；保留上次已确认列表，运行入口暂不可用。"
         }
     }
 
     @MainActor func refreshReadiness(_ slug: String) async {
-        guard let receipt = installed[slug], receipt.enabled else { return }
+        guard let backend, let receipt = installed[slug], receipt.enabled else { return }
         var unavailable: [String] = []
         for command in receipt.manifest.commands {
             let key = receipt.id.uuidString + "/" + command.id
             presentation.launchReady.remove(key)
             guard receipt.allowsCommand(command) else { continue }
             let state = try? await installer.launchReadiness(slug: slug, commandID: command.id)
+            guard self.backend === backend else { return }
             if state == .ready, installed[slug]?.id == receipt.id, installed[slug]?.generation == receipt.generation, installed[slug]?.enabled == true { presentation.launchReady.insert(key) }
             else {
                 let reason: String
@@ -1666,7 +1711,9 @@ extension View {
         } message: {
             Text(store.canReplaceIncompatibleProfile
                  ? "旧配置和已安装扩展数据会保留。新配置起初为空，需要重新安装要用的扩展。"
-                 : "Keylane 将在此 Mac 创建扩展运行配置。安装扩展时会下载并构建所选版本。")
+                 : store.runtimePreference.paused
+                    ? "将恢复已安装的第三方扩展、快捷键和后台任务，并沿用原有授权。"
+                    : "Keylane 将在此 Mac 创建扩展运行配置。安装扩展时会下载并构建所选版本。")
         }
     }
 }

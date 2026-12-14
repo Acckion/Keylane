@@ -40,7 +40,8 @@ enum ExtensionDeveloperModule {
                 else { model?.openSettings(page: id) }
             },
         ]
-        var items = [anchor]
+        let runtime = SettingsItem(id: id + "-runtime", page: id, title: "启用扩展运行", keywords: "扩展总开关 商店 后台 运行环境")
+        var items = [anchor, runtime]
         #if KEYLANE_LOCAL_STORE_TEST
         items.append(prebuiltItem)
         #endif
@@ -48,7 +49,7 @@ enum ExtensionDeveloperModule {
             subtitle: "导入、运行和管理扩展开发样例。", order: 125, items: items, titlebar: mode,
             centeredHeader: true, guideURL: guide, sidebarGroup: .builtInExtension, content: { [weak model] in
                 guard let model else { return AnyView(EmptyView()) }
-                return AnyView(ExtensionDeveloperPreferences(model: model, store: store, commands: commands).settingsAnchor(anchor))
+                return AnyView(ExtensionDeveloperPreferences(model: model, store: store, commands: commands, runtime: runtime).settingsAnchor(anchor))
             })
         return LauncherModule(id: .init(rawValue: id), origin: .application, title: "开发者", symbol: symbol,
             commands: commands, settings: [settings],
@@ -60,6 +61,7 @@ private struct ExtensionDeveloperPreferences: View {
     let model: Model
     @ObservedObject var store: ExtensionStoreController
     let commands: [LauncherModule.Command]
+    let runtime: SettingsItem
     @State private var confirmRemoval = false
     #if KEYLANE_LOCAL_STORE_TEST
     @State private var confirmNetwork = false
@@ -72,6 +74,15 @@ private struct ExtensionDeveloperPreferences: View {
 
     var body: some View {
         SettingsPageSections {
+            SettingsGroup {
+                SettingsRow("启用扩展运行", detail: "关闭后停止商店扩展、快捷键和后台任务，保留安装数据和设置。") {
+                    Toggle("", isOn: Binding(get: { store.backendReady }, set: { enabled in
+                        if enabled { confirmsSetup = true }
+                        else { Task { @MainActor in await store.pauseRuntime() } }
+                    })).labelsHidden().toggleStyle(.switch)
+                        .disabled(store.backendReady ? !store.canPauseRuntime : !store.canConfigure)
+                }.settingsAnchor(runtime)
+            }
             #if KEYLANE_LOCAL_STORE_TEST
             SettingsGroup {
                 SettingsRow("允许扩展联网", detail: "允许试用扩展在前台和后台读写公网 HTTPS 服务。更改后请重新运行命令。") {
@@ -164,8 +175,10 @@ private struct ExtensionDeveloperPreferences: View {
             }
 
             #if KEYLANE_LOCAL_STORE_TEST
-            PrebuiltExtensionPreferences(controller: store.prebuiltInbox, store: store)
-                .settingsAnchor(ExtensionDeveloperModule.prebuiltItem)
+            if store.backendReady {
+                PrebuiltExtensionPreferences(controller: store.prebuiltInbox, store: store)
+                    .settingsAnchor(ExtensionDeveloperModule.prebuiltItem)
+            }
             #endif
 
             SettingsTitle("命令")

@@ -39,7 +39,7 @@ extension Delegate {
         let defaults = UserDefaults.standard
         let preferenceKey = store.profilePreferenceKey
         let selector = defaults.string(forKey: preferenceKey)
-        guard !store.configuring, !store.backendReady, selector != nil || createIfMissing else { return }
+        guard !store.configuring, !store.backendReady, store.runtimePreference.shouldConnect || createIfMissing else { return }
         guard !replaceIncompatibleProfile || (createIfMissing && store.canReplaceIncompatibleProfile) else { return }
         let creating = selector == nil || replaceIncompatibleProfile
         if !creating { store.canReplaceIncompatibleProfile = false }
@@ -64,8 +64,12 @@ extension Delegate {
                     _ = try await MacOSBuildProfile.enroll(approval, root: root, application: .main)
                     profileID = approval.profileID
                 }
+                let runtimeID = store.runtimeID
                 let backend = try await MacOSStoreBuildInstallationService.open(id: profileID, application: .main,
-                    deliver: { [weak self] presentation in self?.presentMacOSExtensionEffect(presentation) },
+                    deliver: { [weak self, weak store] presentation in
+                        guard store?.runtimeID == runtimeID, store?.backendReady == true else { return }
+                        self?.presentMacOSExtensionEffect(presentation)
+                    },
                     requiresRuntime: true)
                 let installations = try await backend.installations()
                 if creating {
@@ -114,7 +118,7 @@ extension Delegate {
             store.discardMetadata(installationID: installation.id)
             let adapter = InstalledMacOSExtension(installation: installation, backend: backend, delegate: self)
             let module = await adapter.module()
-            guard let module, store.isCurrent(installation) else { return }
+            guard let module, store.backend === backend, store.isCurrent(installation) else { return }
             try registry.install(module)
             store.launcherModules[installation.id] = (installation.generation, true)
         } catch {
@@ -374,7 +378,8 @@ extension Delegate {
                 let metadata = delegate.model.extensionStore.metadataUpdates.filter { $0 == id }.map { _ in () }.eraseToAnyPublisher()
                 return developerExample ? [visibilityUpdates, metadata, store.$developerMode.dropFirst().map { _ in () }.eraseToAnyPublisher()] : [visibilityUpdates, metadata]
             } ?? [],
-            registration: .init(isPresent: { true }, updates: Empty<Void, Never>().eraseToAnyPublisher(),
+            registration: .init(isPresent: { [weak store] in store?.backend === self.backend },
+                                updates: store.runtimeChanges.eraseToAnyPublisher(),
                                 isEnabled: { self.installation.enabled }, generation: { self.installation.generation }))
     }
 
@@ -393,6 +398,7 @@ extension Delegate {
         notifications.publisher(for: NSWorkspace.willSleepNotification).receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self else { return }
+                self.queued = nil
                 self.sleeping = true
                 self.reconcileRefresh()
             }.store(in: &refreshObservers)
@@ -417,6 +423,10 @@ extension Delegate {
     }
 
     private func reconcileRefresh() {
+        if let pending = queued,
+           delegate?.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: pending.0)) != true {
+            queued = nil
+        }
         if let command = runningBackgroundCommand,
            stopped || sleeping || !background.enabled(command) || delegate?.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: command)) != true {
             running?.cancel()
@@ -452,7 +462,14 @@ extension Delegate {
         let input = requested ?? MacOSExtensionInvocation.input
         guard !stopped else { return }
         guard running == nil else {
-            if input.forwarded, queued == nil { queued = (commandID, arguments, input) }
+            switch ExtensionRefreshSchedule.busyAction(input: input, polling: runningBackgroundCommand != nil,
+                                                       queued: queued != nil) {
+            case .preempt:
+                queued = (commandID, arguments, input)
+                running?.cancel()
+            case .enqueue: queued = (commandID, arguments, input)
+            case .ignore: break
+            }
             return
         }
         runningBackgroundCommand = input.type == .background ? commandID : nil
@@ -463,7 +480,10 @@ extension Delegate {
                 self.runningBackgroundCommand = nil
                 if let queued = self.queued {
                     self.queued = nil
-                    self.run(queued.0, arguments: queued.1, input: queued.2)
+                    if !self.stopped, !self.sleeping,
+                       self.delegate?.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: queued.0)) == true {
+                        self.run(queued.0, arguments: queued.1, input: queued.2)
+                    }
                 }
             }
             // A module can stop after this task is queued but before its first turn.
