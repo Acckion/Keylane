@@ -116,6 +116,7 @@ function shell(command,options,callback) {
 // Keep virtual database references inside the selected-file / asset broker.
 function route(host, virtual, command) {
   const call = (...args) => {
+    if (command && globalThis.keylane?.applicationPaths && /^open -a /.test(args[0])) return virtual(...args);
     const useVirtual = command ? /^sqlite3 +--init +.*\/(assets|selection)\//.test(args[0]) :
       args[0]==='sqlite3' && /^\/(assets|selection)\//.test(args[1]?.[2]);
     return (useVirtual ? virtual : host)(...args);

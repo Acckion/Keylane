@@ -60,6 +60,13 @@ final class ExtensionPageImageCache {
             // Inline artwork is already in the authorized view snapshot. Never
             // reinterpret rejected data URIs as packaged assets or remote URLs.
             guard !Task.isCancelled, access.isCurrent else { return nil as ExtensionArtworkRaster? }
+            if source.hasPrefix("app-icon:") {
+                guard let path = access.applicationIconPath(source),
+                      let poster = NSWorkspace.shared.icon(forFile: path).cgImage(forProposedRect: nil, context: nil, hints: nil),
+                      access.isCurrent else { return nil }
+                return ExtensionArtworkRaster(frames: [.init(image: poster, duration: .zero)], playCount: 1,
+                                              byteCost: poster.bytesPerRow * poster.height)
+            }
             if source.prefix(5).lowercased() == "data:" {
                 guard let image = ExtensionInlineSVG.image(source),
                       let poster = image.cgImage(forProposedRect: nil, context: nil, hints: nil),

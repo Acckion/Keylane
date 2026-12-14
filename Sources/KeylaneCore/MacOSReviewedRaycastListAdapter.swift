@@ -83,6 +83,7 @@ enum MacOSReviewedRaycastListAdapter {
     function artwork(value) {
       if (!value) return undefined;
       if (typeof value === "string") return { source: value };
+      if (installedApplicationPaths.has(value.fileIcon)) return { source: "app-icon:" + value.fileIcon };
       const { source, fallback, mask, tintColor } = value;
       const files = colorVariants(source ?? value);
       const tint = colorVariants(tintColor);

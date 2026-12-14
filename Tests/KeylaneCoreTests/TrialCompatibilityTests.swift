@@ -4,6 +4,21 @@ import SQLite3
 @testable import KeylaneCore
 
 final class TrialCompatibilityTests: XCTestCase {
+    func testApplicationHandoffRequiresLiteralBundles() {
+        typealias Interaction = MacOSReviewedDesktopAction.Interaction
+        let tool = "/Applications/Example.app"
+        let target = "/System/Applications/TextEdit.app"
+        func request(_ paths: [String]) throws -> Interaction? {
+            Interaction(method: "launchApplication", payload: String(decoding: try JSONEncoder().encode(paths), as: UTF8.self))
+        }
+        XCTAssertEqual(try request([target])?.capability, "desktop.applications.launch")
+        XCTAssertNotNil(try request([target, tool]))
+        for paths in [[], [target, target], ["/Applications/../tmp/Bad.app"], ["/tmp/Fake.app"],
+                      ["/Applications/file.txt", tool], [target, tool, "/Applications/Third.app"]] {
+            XCTAssertNil(try request(paths))
+        }
+    }
+
     func testInitialCatalogueScope() {
         var launch = StoreGuestLaunchContext()
         launch.mode = .view
@@ -94,8 +109,9 @@ final class TrialCompatibilityTests: XCTestCase {
             source: source, apiVersion: "1.104.24")
         let entry = try XCTUnwrap(MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "1.104.24", manifest: manifest).first)
         XCTAssertTrue(entry.capabilities.contains("cache.write"))
-        for grants in [entry.capabilities, entry.capabilities.subtracting(["desktop.applications.read"]),
-                       entry.capabilities.subtracting(["desktop.applications.read", "cache.write"])] {
+        for grants in [entry.capabilities, entry.capabilities.subtracting(["desktop.applications.launch", "navigation.close"]),
+                       entry.capabilities.subtracting(["desktop.applications.launch", "navigation.close", "desktop.applications.read"]),
+                       entry.capabilities.subtracting(["desktop.applications.launch", "navigation.close", "desktop.applications.read", "cache.write"])] {
             XCTAssertTrue(MacOSExtensionRunAdmission.supports(command: manifest.commands[0], manifest: manifest,
                 capabilities: grants, localEntry: entry))
         }

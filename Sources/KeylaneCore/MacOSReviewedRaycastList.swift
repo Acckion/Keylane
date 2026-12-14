@@ -251,7 +251,16 @@ extension MacOSReviewedViewSession {
         private var inFlight = 0
         private var waiting: [CheckedContinuation<Void, Never>] = []
 
-        init(ticket: StoreGuestRunTicket, network: MacOSReviewedHTTP?) {
+        private nonisolated let applicationPaths: Set<String>
+
+        package nonisolated func applicationIconPath(_ source: String) -> String? {
+            guard source.hasPrefix("app-icon:"), ticket.allowsEffect("desktop.applications.read") else { return nil }
+            let path = String(source.dropFirst("app-icon:".count))
+            return applicationPaths.contains(path) ? path : nil
+        }
+
+        init(ticket: StoreGuestRunTicket, network: MacOSReviewedHTTP?, applicationPaths: Set<String> = []) {
+            self.applicationPaths = applicationPaths
             self.ticket = ticket
             self.network = network
         }

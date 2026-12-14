@@ -47,12 +47,35 @@ final class TrialPackageTests: XCTestCase {
         let recipe = try B.Recipe(compilerSHA256: B.hash(Data(contentsOf: executable)), helperSHA256: B.hash(Data(contentsOf: helper)))
         let builder = try B.Coordinator(expected: recipe, service: RaycastPrebuiltSessionTests.Fixture(recipe: recipe, helper: helper))
         let source = try RaycastStoreSource(slug: "demo", catalog: .init(revision: String(repeating: "b", count: 40), slugs: ["demo"]))
-        for mode in ["menu-bar","view"] {
+        for scenario in ["menu-bar", "view", "grid", "handoff"] {
+            let mode = scenario == "menu-bar" ? scenario : "view"
             let json: [String: Any] = ["name":"demo","author":"fixture","title":"Demo",
                                         "commands":[["name":"hello","mode":mode,"title":"Sample"]]]
             try JSONSerialization.data(withJSONObject: json).write(to: project.appendingPathComponent("package.json"))
             let component = mode == "view" ? "Detail" : "MenuBarExtra"
-            let js = """
+            let js = ["grid", "handoff"].contains(scenario) ? """
+            const {Grid,List,Action,ActionPanel,open} = require('@raycast/api');
+            const h = require('react').createElement;
+            const fs = require('fs');
+            const tool = '/Applications/Test Cleaner.app';
+            const app = '/System/Applications/TextEdit.app';
+            const grid = "\(scenario)" === "grid";
+            const View = grid ? Grid : List;
+            const onAction = async () => {
+              if (grid) {
+                if (!(await fs.promises.stat(app)).isDirectory()) throw Error("stat");
+                await open(app);
+              } else {
+                await fs.promises.access(tool);
+                require('child_process').exec('open -a "' + tool + '" "' + app + '"', error => { if (error) throw error; });
+              }
+            };
+            const image = fs.existsSync(app) ? {fileIcon:app} : "missing";
+            module.exports = () => h(View, {}, h(View.Item, {
+              title:"TextEdit", id:"textedit", ...(grid ? {content:image} : {icon:image}),
+              actions:h(ActionPanel, {}, h(Action, {title:"Open", onAction}))
+            }));
+            """ : """
             const path = "/Library/Application Support/Code/User/globalStorage/storage.json";
             if ("\(mode)" === "view" && (!require("fs").existsSync(path) || !require("fs").readFileSync(path,"utf8").includes("folderUri") ||
                 !require("fs").existsSync(new URL("file:///Synthetic/demo")) || require("fs").existsSync("/Synthetic/other")))
@@ -61,6 +84,14 @@ final class TrialPackageTests: XCTestCase {
               let denied = false;
               try { require("fs").readFileSync("/Synthetic/demo"); } catch { denied = true; }
               if (!denied) throw Error("unexpected project contents");
+            }
+            const app = "/System/Applications/TextEdit.app";
+            if ("\(mode)" === "view") {
+              const fs = require("fs");
+              if (!fs.existsSync(app) || !fs.statSync(app).isDirectory() || fs.existsSync("/Applications/Other.app"))
+                throw Error("incorrect app directory");
+              try { fs.readFileSync(app); throw Error("unexpected read"); }
+              catch (e) { if (e.message === "unexpected read") throw e; }
             }
             const joined = require('path').win32.join('C:/Users', 'demo');
             const link = require('@raycast/utils').createDeeplink({ownerOrAuthorName:'fixture',extensionName:'demo',command:'hello'});
@@ -83,7 +114,7 @@ final class TrialPackageTests: XCTestCase {
             let artifact = try await builder.build(plan) { true }
             let service = CoordinatorFixtureService(manifest: manifest, versions: sdk)
             let anchor = CoordinatorFixtureAnchor()
-            let storage = root.appendingPathComponent("registry-" + mode)
+            let storage = root.appendingPathComponent("registry-" + scenario)
             let backend = try RaycastStoreInstallCoordinator(root: storage, service: service, anchor: anchor) { _, _ in
                 guard case .official = StoreInstallPreparation.current?.alternative else { throw CancellationError() }
                 return built
@@ -106,12 +137,28 @@ final class TrialPackageTests: XCTestCase {
             let viewGrants: Set<String> = ["cache.write", "clipboard.paste", "clipboard.read", "clipboard.write",
                 "command.launch", "feedback.toast", "files.assets.read", "oauth.authorize", "preferences.read",
                 "preferences.selection.read", "runtime.short-timers", "storage.request", "view.render",
-                "editor.recents.read", "desktop.applications.read"]
+                "editor.recents.read", "desktop.applications.read", "desktop.applications.launch", "navigation.close"]
             try S.run(helper: products.appendingPathComponent("keylane-extension-run"), source: program,
                       process: MacOSOwnedHelperProcess(), timeout: .seconds(8), capabilities: mode == "view" ? viewGrants : ["view.render"],
-                      launch: launch, editorSnapshot: mode == "view" ? ["/Library/Application Support/Code/User/globalStorage/storage.json": #"{"backupWorkspaces":{"folders":[{"folderUri":"file:///Synthetic/demo"}]}}"#] : nil,
+                      launch: launch, applicationPaths: mode == "view" ? ["/System/Applications/TextEdit.app", "/Applications/Test Cleaner.app"] : [],
+                      editorSnapshot: mode == "view" ? ["/Library/Application Support/Code/User/globalStorage/storage.json": #"{"backupWorkspaces":{"folders":[{"folderUri":"file:///Synthetic/demo"}]}}"#] : nil,
                       mailbox: mailbox, isCurrent: { true }, publish: { frame, revision in
-                if mode == "menu-bar" { XCTAssertEqual(frame.menu?.title, "Fixture") }
+                if scenario == "grid" || scenario == "handoff" {
+                    let path = "/System/Applications/TextEdit.app"
+                    XCTAssertEqual(frame.list?.sections.first?.rows.first?.icon?.source, "app-icon:" + path)
+                    if revision == 0 {
+                        let action = try XCTUnwrap(frame.actions.first)
+                        XCTAssertTrue(mailbox.submit(.action(.action(action.id)), revision: revision))
+                        return
+                    }
+                    XCTAssertTrue(frame.allowsDesktopAction)
+                    let request = try XCTUnwrap(frame.dataRequests?.first)
+                    XCTAssertEqual(frame.dataRequests?.count, 1)
+                    XCTAssertEqual(request.method, "launchApplication")
+                    let payload = try XCTUnwrap(request.url)
+                    XCTAssertEqual(try JSONDecoder().decode([String].self, from: Data(payload.utf8)),
+                                   scenario == "grid" ? [path] : [path, "/Applications/Test Cleaner.app"])
+                } else if mode == "menu-bar" { XCTAssertEqual(frame.menu?.title, "Fixture") }
                 else { XCTAssertEqual(frame.markdown, "C:\\Users\\demo raycast://extensions/fixture/demo/hello") }
                 XCTAssertTrue(mailbox.submit(.finish, revision: revision))
             })

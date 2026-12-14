@@ -169,7 +169,14 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         } else {
             databaseAlias = nil
         }
-        let artwork = MacOSReviewedViewSession.ArtworkAccess(ticket: ticket, network: transport)
+        let applicationPaths: Set<String>
+        if Self.allowsInitialCatalogue(ticket.launchContext, query: .applications, url: nil),
+           ticket.allowsEffect("desktop.applications.read"),
+           let data = await presentation.desktopQuery(.applications, nil),
+           let apps = try? JSONDecoder().decode([[String: String]].self, from: data) {
+            applicationPaths = Set(apps.compactMap { $0["path"] }.filter(MacOSReviewedDesktopAction.Interaction.isApplicationPath))
+        } else { applicationPaths = [] }
+        let artwork = MacOSReviewedViewSession.ArtworkAccess(ticket: ticket, network: transport, applicationPaths: applicationPaths)
         let broker = MacOSReviewedDataBroker(transport: transport,
             allowVirtualSQLiteNames: virtualScope != nil, fileAuthorized: { ticket.allowsEffect("files.selection.read") },
             localName: localApproval(ticket), unixHTTP: unixApproval(ticket),
@@ -207,7 +214,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                             timeout: Self.viewSessionTimeout(ticket.launchContext), ownership: ownership?.descriptor,
                             capabilities: presentation.aiAsk != nil && ticket.launchContext.mode == .view
                                 ? ticket.capabilities : ticket.capabilities.subtracting([MacOSReviewedAIAsk.capability]),
-                            storage: storageSeed, assets: ticket.launchContext.packagedAssets, launch: ticket.launchContext, editorSnapshot: editorSnapshot, identity: environment(for: ticket), preferencesJSON: preferencesJSON, virtualSQLite: virtualScope != nil, databaseAlias: databaseAlias, directoryAliases: directoryAliases,
+                            storage: storageSeed, assets: ticket.launchContext.packagedAssets, launch: ticket.launchContext, applicationPaths: applicationPaths.sorted(), editorSnapshot: editorSnapshot, identity: environment(for: ticket), preferencesJSON: preferencesJSON, virtualSQLite: virtualScope != nil, databaseAlias: databaseAlias, directoryAliases: directoryAliases,
                             timerTicket: Self.viewTimerTicket(ticket), broker: broker, mailbox: presentation.mailbox, isCurrent: { ticket.isCurrent() },
                             canAdvance: { index in committedFrame.withLock { $0 == index } },
                             publish: { snapshot, revision in
@@ -298,6 +305,10 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                         // A view may request login on mount, before the first action.
                                                         guard Self.canSignIn(ticket.launchContext.invocation) else { return nil }
                                                     } else if !snapshot.allowsDesktopAction { return nil }
+                                                    if case .launchApplication(let path, let opener) = interaction {
+                                                        guard applicationPaths.contains(path),
+                                                              opener.map(applicationPaths.contains) ?? true else { return nil }
+                                                    }
                                                     let id = request.id
                                                     if case .operation(let operation) = interaction,
                                                        operation.copyAction == true && !snapshot.allowsCopyAction { return nil }

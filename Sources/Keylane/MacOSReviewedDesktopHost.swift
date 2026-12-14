@@ -123,6 +123,7 @@ extension Delegate {
                     if action.kind == .paste, let token = action.target { return selection.resolve(token: token) == url }
                     return true
                 }
+            case .launchApplication: return nil
             case .browserTabs, .browserText:
                 guard let window = self.window, window.isVisible else { return nil }
                 return await self.extensionDesktopBrowser(interaction, session: browser, lease: current) {

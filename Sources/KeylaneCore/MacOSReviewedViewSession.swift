@@ -17,6 +17,7 @@ package enum MacOSReviewedViewSession {
         #if KEYLANE_LOCAL_STORE_TEST
         var capabilities = capabilities
         capabilities.remove(TrialEditorRecents.capability)
+        if capabilities.contains("desktop.applications.read") { capabilities.remove("desktop.applications.launch") }
         if capabilities.contains(MacOSNoViewCapabilities.selectedPreferences) {
             return capabilities.contains(capability) && capabilities.contains(MacOSNoViewCapabilities.preferences)
                 && capabilities.subtracting([MacOSNoViewCapabilities.selectedPreferences]).isSubset(of: supported)
@@ -360,6 +361,7 @@ package enum MacOSReviewedViewSession {
         let mode: String?
         let invocation: MacOSReviewedCommandLifecycle.Input?
         let arguments: [String: String]?
+        let applicationPaths: [String]?
         let editorSnapshot: [String: String]?
         let identity: [String: String]?
         let preferencesJSON: String?
@@ -436,7 +438,7 @@ package enum MacOSReviewedViewSession {
 
     static func run(helper: URL, source: String, process: MacOSOwnedHelperProcess, timeout: Duration,
                     ownership: Int32? = nil, capabilities: Set<String> = [], storage: StorageSeed? = nil, assets: [String: Data]? = nil,
-                    launch: StoreGuestLaunchContext = .init(), editorSnapshot: [String: String]? = nil, identity: [String: String] = [:], preferencesJSON: String? = nil,
+                    launch: StoreGuestLaunchContext = .init(), applicationPaths: [String] = [], editorSnapshot: [String: String]? = nil, identity: [String: String] = [:], preferencesJSON: String? = nil,
                     virtualSQLite: Bool = false, databaseAlias: String? = nil, directoryAliases: [MacOSReviewedFileSelection.DirectoryAlias] = [],
                     timerTicket: StoreGuestRunTicket? = nil, broker: MacOSReviewedDataBroker? = nil, mailbox: Mailbox, isCurrent: @escaping () -> Bool,
                     canAdvance: @escaping (Int) -> Bool = { _ in true },
@@ -470,6 +472,7 @@ package enum MacOSReviewedViewSession {
                 capabilities: source == nil ? nil : capabilities.sorted(), storage: source == nil ? nil : storage, assets: source == nil ? nil : assets,
                 mode: source == nil ? nil : launch.mode == .noView ? "view" : launch.mode.rawValue,
                 invocation: source == nil ? nil : launch.invocation, arguments: source == nil ? nil : launch.arguments,
+                applicationPaths: source == nil || applicationPaths.isEmpty ? nil : applicationPaths,
                 editorSnapshot: source == nil ? nil : editorSnapshot,
                 identity: source == nil ? nil : identity, preferencesJSON: source == nil ? nil : preferencesJSON,
                 virtualSQLite: source == nil || !virtualSQLite ? nil : true,

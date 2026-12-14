@@ -61,6 +61,7 @@ package enum MacOSReviewedRaycastAssets {
     import { Readable } from "@keylane/node-stream/readable.js";
     import { Writable } from "@keylane/node-stream/writable.js";
     const readAsset = globalThis.keylane.readAsset;
+    const applications = new Set(globalThis.keylane.applicationPaths ?? []);
     const editorSnapshot = globalThis.keylane.editorSnapshot;
     // Only names already confirmed by the host are observable. These names
     // do not enter readFileSync, which accepts the projection file alone.
@@ -202,7 +203,7 @@ package enum MacOSReviewedRaycastAssets {
       try {
         const name = pathString(input);
         if (name === null) return null;
-        if (editorFile(name) !== undefined || recentPaths.has(name)) return { path: name, observed: true };
+        if (applications.has(name) || editorFile(name) !== undefined || recentPaths.has(name)) return { path: name, observed: true };
         if (keylaneAPI["__keylaneHasQueriedDatabase"]?.(name)) return { path: name, observed: true };
         const directory = name.endsWith("/") ? name.slice(0, -1) : name;
         if (keylaneAPI["__keylaneIsSelectedDirectory"]?.(directory)) return { path: directory, observed: true };
@@ -256,6 +257,7 @@ package enum MacOSReviewedRaycastAssets {
     export const asyncAccess = async (path, mode = 0) => {
       // Existence of an installed app is observable through the app catalogue.
       // This never grants read access to the bundle or its contents.
+      if (mode === 0 && applications.has(path)) return;
       if (mode === 0 && typeof path === 'string' && path.endsWith('.app') &&
           typeof keylaneAPI.getApplications === 'function' &&
           keylaneAPI.environment?.canAccess?.(keylaneAPI.getApplications)) {
@@ -551,6 +553,7 @@ package enum MacOSReviewedRaycastAssets {
 
     function inspectPath(input, options, noFollow) {
       const name = checkedPath(pathString, input, options);
+      if (applications.has(name)) return new Stats({ __proto__: null, _isDirectory: true });
       const target = name === null ? null : scopedPath(name);
       // Trial-only type probe. Never consult database/file grants or read the selected directory.
       if (!target && tinycastFS && name !== null && name.length <= 1026) {

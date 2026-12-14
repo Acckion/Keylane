@@ -233,6 +233,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     #"""
     // App-owned Raycast view projection. No filesystem, network, or native-effect bridge.
     const grants = new Set(globalThis.__keylaneViewCapabilities ?? []);
+    const installedApplicationPaths = new Set(globalThis.keylane?.applicationPaths ?? []);
     const diagnosticsAllowed = grants.has("diagnostics.capture");
     let exceptionCategories = [], exceptionCount = 0;
     function captureException(exception) {
@@ -557,6 +558,12 @@ package enum MacOSReviewedRaycastViewAdapter {
       await desktopRead("operation", capability, JSON.stringify({ kind, ...payload }), true);
     }
     async function open(target, application) {
+      if (installedApplicationPaths.has(target) && (application == null || installedApplicationPaths.has(application))
+          && grants.has("desktop.applications.launch")) {
+        const paths = application == null ? [target] : [target, application];
+        await desktopRead("launchApplication", "desktop.applications.launch", JSON.stringify(paths), true);
+        return;
+      }
       const app = typeof application === "object" ? application?.bundleId : application;
       const web = typeof target === "string" && /^https?:/i.test(target) && app == null;
       await desktopOperation(web ? "browser" : "open", web ? "desktop.web.open" : "files.selection.open", { target, application: app });

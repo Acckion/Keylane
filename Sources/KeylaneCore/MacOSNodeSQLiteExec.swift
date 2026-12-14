@@ -93,6 +93,7 @@ export default Object.freeze({ DatabaseSync });
     #if KEYLANE_LOCAL_STORE_TEST
     // Replace only the callback wrapper. Ordinary builds retain their exact module bytes.
     private static let trialCommands = #"""
+import * as applicationAPI from '@raycast/api';
 function invalid() { return denied('Expected an authorized SQLite SELECT'); }
 function commandArgs(command) {
   // Five whole literal words. No escapes, concatenation, substitutions or shell.
@@ -146,11 +147,16 @@ function queryChild(file, argumentsForQuery, options, callback, perform = run) {
   }
   // Snapshot input before returning the handle. A caller may reuse its argv or
   // options immediately, while cancellation can still win before the query.
+  function failure() {
+    if (file === 'open') return Object.assign(new Error('Application handoff cancelled or unavailable'), {code:'EACCES'});
+    if (file === 'afplay') return Object.assign(new Error('Packaged sound unavailable'), {code:'EACCES'});
+    return invalid();
+  }
   let encoding, args;
   try {
     encoding = outputOptions(options).encoding;
     args = argumentsForQuery();
-  } catch { finish(invalid()); }
+  } catch { finish(failure()); }
   Promise.resolve().then(async () => {
     if (settled) return;
     try {
@@ -158,12 +164,24 @@ function queryChild(file, argumentsForQuery, options, callback, perform = run) {
       if (settled) return;
       const encode = s => encoding === null || encoding === 'buffer' ? Buffer.from(s) : s;
       finish(null, { stdout: encode(stdout), stderr: encode(stderr), status: 0, signal: null });
-    } catch { finish(invalid()); }
+    } catch { finish(failure()); }
   });
   if (callback) result.then(value => callback(null, value.stdout, value.stderr), error => callback(error, '', ''));
   return Object.assign(child, { then: result.then.bind(result), catch: result.catch.bind(result) });
 }
 export function exec(command, options, callback) {
+  // Route literal macOS app handoffs through the foreground interaction
+  // broker. Both endpoints are rechecked by the host. Never evaluate a shell.
+  const pair = typeof command === 'string' && /^open -a "([^"\r\n]+)" "([^"\r\n]+)"$/.exec(command);
+  if (pair) {
+    const [, opener, target] = pair;
+    return queryChild('open', () => [target, opener], options, callback, async () => {
+      if (!globalThis.keylane?.applicationPaths?.includes(target) ||
+          !globalThis.keylane.applicationPaths.includes(opener)) throw invalid();
+      await applicationAPI.open(target, opener);
+      return {stdout:'', stderr:''};
+    });
+  }
   // Recognize only a literal packaged WAV. No host path is opened or command executed.
   const host = globalThis.keylane;
   const prefix = 'afplay "' + (host?.environment?.assetsPath ?? '/assets') + '/';

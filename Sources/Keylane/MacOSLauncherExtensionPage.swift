@@ -900,6 +900,31 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
         guard active() else { return nil }
         switch action {
+        case .launchApplication(let path, let opener):
+            func application(_ path: String) -> URL? {
+                let url = URL(fileURLWithPath: path)
+                guard url.resolvingSymlinksInPath().path == path,
+                      Bundle(url: url)?.object(forInfoDictionaryKey: "CFBundlePackageType") as? String == "APPL"
+                else { return nil }
+                return url
+            }
+            guard let url = application(path), active() else { return nil }
+            do {
+                if let opener {
+                    guard let tool = application(opener) else { return nil }
+                    let alert = NSAlert()
+                    alert.messageText = "将“" + url.lastPathComponent + "”交给“" + tool.lastPathComponent + "”？"
+                    alert.informativeText = command.title + "\n" + path + "\n→ " + opener
+                    alert.addButton(withTitle: "继续")
+                    alert.addButton(withTitle: "取消")
+                    guard await confirmDesktop(alert, in: window), active(),
+                          application(path) == url, application(opener) == tool else { return nil }
+                    _ = try await NSWorkspace.shared.open([url], withApplicationAt: tool, configuration: .init())
+                } else {
+                    _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
+                }
+                return Data("{}".utf8)
+            } catch { return nil }
         case .oauthAuthorize(let request):
             return await delegate.authorizeExtension(request, title: "\(installation.manifest.title) · \(command.title)",
                 current: active, confirm: { await self.confirmDesktop($0, in: window) })

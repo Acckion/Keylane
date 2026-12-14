@@ -16,6 +16,7 @@ enum ViewSession {
         let mode: String?
         let invocation: Invocation?
         let arguments: [String: String]?
+        let applicationPaths: [String]?
         let editorSnapshot: [String: String]?
         let identity: [String: String]?
         let preferencesJSON: String?
@@ -161,7 +162,7 @@ enum ViewSession {
             let callback: JSValue
             let event: [String: Any]
             if let session {
-                guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, request.mode == nil, request.invocation == nil, request.arguments == nil, request.editorSnapshot == nil, request.identity == nil, request.preferencesJSON == nil, request.virtualSQLite == nil, request.databaseAlias == nil, request.directoryAliases == nil, request.selectedLinks == nil, request.viewTimers == nil, let input = request.event,
+                guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, request.mode == nil, request.invocation == nil, request.arguments == nil, request.applicationPaths == nil, request.editorSnapshot == nil, request.identity == nil, request.preferencesJSON == nil, request.virtualSQLite == nil, request.databaseAlias == nil, request.directoryAliases == nil, request.selectedLinks == nil, request.viewTimers == nil, let input = request.event,
                       let receive, (input.kind == .listSelect || ([Event.Kind.action, .timer, .toastAction, .search, .submenuOpen, .listDropdown, .tag, .formEdit, .formBlur, .formFocus, .formSubmit, .pickDate, .menuAction, .menuRightClick].contains(input.kind) == (input.actionID != nil))),
                       ([Event.Kind.search, .listQuery, .listDropdownQuery].contains(input.kind) == (input.query != nil)),
                       ([Event.Kind.formEdit, .formBlur, .formFocus, .formSubmit, .pickDate].contains(input.kind) == (input.values != nil)),
@@ -249,6 +250,11 @@ enum ViewSession {
                     else { return false }
                 }
                 #if KEYLANE_LOCAL_STORE_TEST
+                if let paths = request.applicationPaths {
+                    guard request.mode == "view", capabilities.contains("desktop.applications.read"),
+                          paths.count <= 512, paths.reduce(0, { $0 + $1.utf8.count }) <= 65536 else { return false }
+                    api.setObject(paths, forKeyedSubscript: "applicationPaths" as NSString)
+                }
                 if let snapshot = request.editorSnapshot {
                     guard request.mode == "view", capabilities.contains("editor.recents.read"), snapshot.count == 1,
                           let file = snapshot.first, file.key.utf8.count <= 256, file.value.utf8.count <= 16384 else { return false }

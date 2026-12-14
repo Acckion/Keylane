@@ -125,8 +125,9 @@ package final class MacOSExtensionRunAdmission: Sendable {
                   entry.capabilities == grants,
                   // Previously sealed installations keep their exact capability sets.
                   case let previous = grants.subtracting(MacOSReviewedRaycastCommand.trialRuntimeGrants(command.mode)).subtracting([TrialEditorRecents.capability]),
-                  case let legacy = grants.subtracting(["desktop.applications.read", MacOSNoViewCapabilities.closeWindow, TrialEditorRecents.capability]),
-                  capabilities == grants || capabilities == legacy ||
+                  case let preLaunch = command.mode == .view ? grants.subtracting(["desktop.applications.launch", MacOSNoViewCapabilities.closeWindow]) : grants,
+                  case let legacy = preLaunch.subtracting(["desktop.applications.read", MacOSNoViewCapabilities.closeWindow, TrialEditorRecents.capability]),
+                  capabilities == grants || capabilities == preLaunch || capabilities == legacy ||
                     capabilities == legacy.subtracting([MacOSReviewedRaycastAssets.capability]) ||
                     capabilities == legacy.subtracting([MacOSReviewedRaycastCache.capability]) ||
                     capabilities == legacy.subtracting([MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastCache.capability]) ||
