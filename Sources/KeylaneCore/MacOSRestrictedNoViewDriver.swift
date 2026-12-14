@@ -58,6 +58,18 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         return helper
     }
 
+    // Only the catalogue can be requested during the first render. Other
+    // desktop reads still need a current interaction and their own grants.
+    static func allowsInitialCatalogue(_ launch: StoreGuestLaunchContext,
+                                       query: MacOSReviewedDesktopAction.Query, url: String?) -> Bool {
+        #if KEYLANE_LOCAL_STORE_TEST
+        return launch.isLocalTrialCommand && launch.mode == .view && launch.invocation.type == .userInitiated
+            && !launch.invocation.forwarded && query == .applications && url == nil
+        #else
+        return false
+        #endif
+    }
+
     func canDeliver(capabilities: Set<String>) -> Bool {
         deliver != nil || capabilities.isDisjoint(with: MacOSNoViewCapabilities.navigation.union(MacOSNoViewCapabilities.lifecycle).union([MacOSNoViewCapabilities.toast, MacOSNoViewCapabilities.liveToast, MacOSNoViewCapabilities.clipboard, MacOSNoViewCapabilities.openPreferences]))
     }
@@ -186,11 +198,16 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                         let helper = try verifiedHelper()
                         guard ticket.consumeForStart() else { throw Failure.rejected }
                         try ticket.prepareInstallationPaths(storage: storage)
+                        #if KEYLANE_LOCAL_STORE_TEST
+                        let editorSnapshot = TrialEditorRecents.snapshot(ticket: ticket)
+                        #else
+                        let editorSnapshot: [String: String]? = nil
+                        #endif
                         try MacOSReviewedViewSession.run(helper: helper, source: source, process: process,
                             timeout: Self.viewSessionTimeout(ticket.launchContext), ownership: ownership?.descriptor,
                             capabilities: presentation.aiAsk != nil && ticket.launchContext.mode == .view
                                 ? ticket.capabilities : ticket.capabilities.subtracting([MacOSReviewedAIAsk.capability]),
-                            storage: storageSeed, assets: ticket.launchContext.packagedAssets, launch: ticket.launchContext, identity: environment(for: ticket), preferencesJSON: preferencesJSON, virtualSQLite: virtualScope != nil, databaseAlias: databaseAlias, directoryAliases: directoryAliases,
+                            storage: storageSeed, assets: ticket.launchContext.packagedAssets, launch: ticket.launchContext, editorSnapshot: editorSnapshot, identity: environment(for: ticket), preferencesJSON: preferencesJSON, virtualSQLite: virtualScope != nil, databaseAlias: databaseAlias, directoryAliases: directoryAliases,
                             timerTicket: Self.viewTimerTicket(ticket), broker: broker, mailbox: presentation.mailbox, isCurrent: { ticket.isCurrent() },
                             canAdvance: { index in committedFrame.withLock { $0 == index } },
                             publish: { snapshot, revision in
@@ -304,12 +321,15 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                                                           let token = request.url else { return nil }
                                                     return presentation.prepareFileRead(token)
                                                 }) { request in
-                                                    guard snapshot.allowsDesktopAction, ticket.launchContext.mode == .view,
+                                                    guard ticket.launchContext.mode == .view,
                                                           let query = request.method.flatMap(MacOSReviewedDesktopAction.Query.init(rawValue:)),
-                                                          query != .readFile, ticket.capabilities.contains(query.capability) else { return .init(id: request.id, error: "denied") }
+                                                          query != .readFile, ticket.capabilities.contains(query.capability),
+                                                          snapshot.allowsDesktopAction || Self.allowsInitialCatalogue(ticket.launchContext, query: query, url: request.url) else { return .init(id: request.id, error: "denied") }
                                                     let url = request.url.flatMap(presentation.resolveFile)
+                                                    let limit = Self.allowsInitialCatalogue(ticket.launchContext, query: query, url: request.url)
+                                                        ? 64 * 1024 : 16 * 1024
                                                     guard request.url == nil || url != nil,
-                                                          let data = presentation.desktopQuery(query, url), data.count <= 16 * 1024
+                                                          let data = presentation.desktopQuery(query, url), data.count <= limit
                                                     else { return .init(id: request.id, error: "unavailable") }
                                                     return .init(id: request.id, status: 200, headers: [:], body: data, url: "desktop")
                                                 }

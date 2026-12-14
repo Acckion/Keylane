@@ -1,6 +1,6 @@
 import Foundation
 
-/// Pure POSIX path operations. Relative resolution uses the virtual working directory, never host cwd.
+/// Pure path operations. Relative resolution uses the virtual working directory, never host cwd.
 enum MacOSNodePath {
     static let file = MacOSExtensionBuild.File(path: "node_modules/@keylane/node-path/index.js", body: Data(source.utf8))
     private static let source = #"""
@@ -169,7 +169,27 @@ function format(value) {
 }
 function toNamespacedPath(value) { return value; }
 const path = { normalize, join, resolve, basename, dirname, extname, isAbsolute, relative, parse, format, toNamespacedPath, sep: '/', delimiter: ':' };
+// Extensions may construct paths for multiple platforms at module load.
+function normalizeWindows(value) {
+  check(value);
+  const s = value.replace(/\\/g, '/');
+  const unc = /^\/\/([^/]+)\/+([^/]+)(?:\/|$)/.exec(s);
+  const drive = /^[A-Za-z]:/.exec(s)?.[0] || '';
+  const prefix = unc ? '//' + unc[1] + '/' + unc[2] : drive;
+  const tail = unc ? '/' + s.slice(unc[0].length) : s.slice(drive.length);
+  return (prefix + normalize(tail)).replace(/\//g, '\\');
+}
+function joinWindows(...parts) {
+  parts.forEach(check);
+  const items = parts.filter(Boolean);
+  let joined = items.join('/');
+  if (!/^[\\/]{2}[^\\/]/.test(items[0] || '')) joined = joined.replace(/^[\\/]+/, '/');
+  return normalizeWindows(joined);
+}
 path.posix = path;
+path.win32 = { normalize: normalizeWindows, join: joinWindows, sep: '\\', delimiter: ':',
+  isAbsolute(value) { check(value); return /^(?:[A-Za-z]:)?[\\/]/.test(value); }, posix: path };
+path.win32.win32 = path.win32;
 module.exports = path;
 
 """#

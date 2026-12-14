@@ -734,6 +734,7 @@ import os
                 history.append("close:" + String(clear) + (behavior == .default ? "" : ":" + behavior.rawValue))
             case .desktop: break
             case .copy(let text): history.append(text)
+            case .celebrate, .playAsset: preconditionFailure("Unexpected celebration or audio")
             case .toast(let presentation): history.append(presentation.title)
             case .liveToast(_, let presentation, _):
                 history.append("live:" + (presentation?.title ?? "<hide>"))

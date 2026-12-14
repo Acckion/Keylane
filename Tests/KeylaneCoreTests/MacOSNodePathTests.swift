@@ -9,6 +9,11 @@ final class MacOSNodePathTests: XCTestCase {
         context.evaluateScript("var module = { exports: {} };\n" + source + "\nvar p = module.exports;")
         XCTAssertNil(context.exception)
         let cases: [(String, String)] = [
+            ("p.win32.join('C:/Windows', 'temp', '..', 'System32')", "C:\\Windows\\System32"),
+            ("p.win32.join('//host/share', '..', 'folder/')", "\\\\host\\share\\folder\\"),
+            ("p.win32.join('C:relative', 'file')", "C:relative\\file"),
+            ("p.win32.join()", "."),
+            ("String(p.win32.isAbsolute('C:relative'))", "false"),
             ("p.normalize('/a//b/../c/')", "/a/c/"), ("p.normalize('../../a')", "../../a"),
             ("p.join('', 'a', '..', 'b')", "b"), ("p.resolve('a', '../b')", "/b"),
             ("p.resolve('/one', '/two', '../three')", "/three"),

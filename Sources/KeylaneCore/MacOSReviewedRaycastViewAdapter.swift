@@ -17,7 +17,7 @@ package enum MacOSReviewedRaycastViewAdapter {
                               MacOSReviewedRaycastLocalStorage.source, api].joined(separator: "\n").utf8)),
             .init(path: "node_modules/@raycast/api/package.json",
                   body: Data(#"{"name":"@raycast/api","type":"module","main":"index.js"}"#.utf8)),
-            .init(path: "node_modules/@raycast/utils/index.js", body: Data([utils, MacOSReviewedRaycastFormAdapter.utils, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataHooks.source, MacOSReviewedRaycastDataAPI.source, MacOSReviewedRaycastDataAPI.view]
+            .init(path: "node_modules/@raycast/utils/index.js", body: Data([utils, MacOSReviewedRaycastAPI.deeplinkSource, MacOSReviewedRaycastFormAdapter.utils, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataHooks.source, MacOSReviewedRaycastDataAPI.source, MacOSReviewedRaycastDataAPI.view]
                         .joined(separator: "\n").utf8)),
             .init(path: "node_modules/@raycast/utils/package.json",
                   body: Data(#"{"name":"@raycast/utils","type":"module","main":"index.js"}"#.utf8)),
@@ -220,7 +220,7 @@ package enum MacOSReviewedRaycastViewAdapter {
 
     // Only reviewed utility exports are included in the view bundle.
     private static let utils = #"""
-    import { Toast, showToast } from "@raycast/api";
+    import { Toast, showToast, environment } from "@raycast/api";
     export function showFailureToast(error, options) {
       const title = options?.title ?? "Something went wrong";
       const message = options?.message ?? String(error?.message ?? error).slice(0, 512);
@@ -664,6 +664,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       launchType: launchProps.launchType, launchContext: context, isDevelopment: false,
       canAccess(api) {
         if (api === captureException) return diagnosticsAllowed || \#(profile.usesTinycastHostSemantics);
+        if (api === getApplications) return grants.has("desktop.applications.read");
         if (api === AI) return grants.has("ai.ask");
         if (api === WindowManagement) return grants.has("desktop.windows.active.read") && grants.has("desktop.windows.visible.read");
         if (api === WindowManagement.setWindowBounds) return grants.has(windowWrite);

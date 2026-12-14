@@ -292,7 +292,11 @@ extension Delegate {
         func application(_ url: URL, name: String? = nil) -> [String: String]? {
             guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier else { return nil }
             let title = name ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? url.deletingPathExtension().lastPathComponent
-            return ["name": String(title.prefix(128)), "bundleId": String(id.prefix(256))]
+            var result = ["name": String(title.prefix(128)), "bundleId": String(id.prefix(256))]
+            #if KEYLANE_LOCAL_STORE_TEST
+            if query == .applications { result["path"] = url.path }
+            #endif
+            return result
         }
         let value: Any
         switch query {
@@ -323,7 +327,19 @@ extension Delegate {
             let urls = url.map { workspace.urlsForApplications(toOpen: $0) }
                 ?? (workspace.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.bundleURL) + model.apps)
             var seen = Set<String>()
+            #if KEYLANE_LOCAL_STORE_TEST
+            var apps: [[String: String]] = []
+            var budget = 60 * 1024
+            for url in urls.prefix(512) {
+                guard let app = application(url), let id = app["bundleId"], seen.insert(id).inserted,
+                      let data = try? JSONSerialization.data(withJSONObject: app), data.count + 1 <= budget else { continue }
+                apps.append(app)
+                budget -= data.count + 1
+            }
+            value = apps
+            #else
             value = urls.prefix(256).lazy.compactMap { application($0) }.filter { seen.insert($0["bundleId"] ?? "").inserted }.prefix(32).map { $0 }
+            #endif
         case .defaultApplication:
             guard let url, let app = workspace.urlForApplication(toOpen: url), let info = application(app) else { return nil }
             value = info

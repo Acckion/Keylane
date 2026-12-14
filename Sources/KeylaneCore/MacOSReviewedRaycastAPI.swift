@@ -36,7 +36,7 @@ package enum MacOSReviewedRaycastAPI {
             .init(path: "node_modules/@raycast/api/index.js", body: Data(([MacOSReviewedRaycastValues.source(for: profile), MacOSReviewedRaycastCache.source(for: profile), MacOSReviewedRaycastLocalStorage.source, source(for: profile)].joined(separator: "\n")).utf8)),
             .init(path: "node_modules/@raycast/utils/package.json",
                   body: Data(#"{"name":"@raycast/utils","type":"module","main":"index.js"}"#.utf8)),
-            .init(path: "node_modules/@raycast/utils/index.js", body: Data(([utilsSource, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataAPI.source].joined(separator: "\n")).utf8))
+            .init(path: "node_modules/@raycast/utils/index.js", body: Data(([utilsSource, deeplinkSource, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataAPI.source].joined(separator: "\n")).utf8))
         ]
     }
 
@@ -171,6 +171,9 @@ package enum MacOSReviewedRaycastAPI {
       return showToast({ title, message, style: ToastStyle.Failure, primaryAction: options?.primaryAction });
     }
 
+    """#
+
+    static let deeplinkSource = #"""
     export const DeeplinkType = Object.freeze({ ScriptCommand: "script-command", Extension: "extension" });
 
     function raycastURL(path) {
@@ -395,6 +398,8 @@ package enum MacOSReviewedRaycastAPI {
     export async function getApplications(target) { return desktopQuery("applications", "desktop.applications.read", target); }
     export async function getDefaultApplication(target) { return desktopQuery("defaultApplication", "desktop.applications.read", target); }
     export async function open(target, application) {
+      if (application == null && (target === "raycast://confetti" || target === "raycast://extensions/raycast/raycast/confetti")
+          && globalThis.keylane.celebrate?.("")) return;
       const app = typeof application === "object" ? application?.bundleId : application;
       const web = typeof target === "string" && /^https?:/i.test(target) && app == null;
       desktopOperation(web ? "browser" : "open", web ? "desktop.web.open" : "files.selection.open", { target, application: app });

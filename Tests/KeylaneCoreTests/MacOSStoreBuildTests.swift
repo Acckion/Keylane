@@ -649,7 +649,7 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
         XCTAssertEqual(modules.map(\.path), ["node_modules/@keylane/reviewed-assets/index.js",
                                             "node_modules/@keylane/reviewed-assets/promises.js"])
         XCTAssertEqual(modules.map(\.body), MacOSReviewedRaycastAssets.files.map(\.body))
-        XCTAssertEqual(selection.localEntries.map(\.capabilities), [[MacOSReviewedViewSession.capability, "cache.write", "oauth.authorize", "storage.request", "files.assets.read", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"], ["files.support.write", "oauth.authorize", "storage.request", "files.assets.read", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"]])
+        XCTAssertEqual(selection.localEntries.map(\.capabilities), [[MacOSReviewedViewSession.capability, "desktop.applications.read", "cache.write", "oauth.authorize", "storage.request", "files.assets.read", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"], ["navigation.close", "files.support.write", "oauth.authorize", "storage.request", "files.assets.read", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"]])
         XCTAssertEqual(selection.localEntries.map(\.mode), [.view, .noView])
         XCTAssertTrue(try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source, target: .macOSArm64,
                                                                              selection: selection).usesRenderer)

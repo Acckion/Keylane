@@ -15,6 +15,8 @@ package enum MacOSReviewedViewSession {
 
     static func canRun(_ capabilities: Set<String>) -> Bool {
         #if KEYLANE_LOCAL_STORE_TEST
+        var capabilities = capabilities
+        capabilities.remove(TrialEditorRecents.capability)
         if capabilities.contains(MacOSNoViewCapabilities.selectedPreferences) {
             return capabilities.contains(capability) && capabilities.contains(MacOSNoViewCapabilities.preferences)
                 && capabilities.subtracting([MacOSNoViewCapabilities.selectedPreferences]).isSubset(of: supported)
@@ -358,6 +360,7 @@ package enum MacOSReviewedViewSession {
         let mode: String?
         let invocation: MacOSReviewedCommandLifecycle.Input?
         let arguments: [String: String]?
+        let editorSnapshot: [String: String]?
         let identity: [String: String]?
         let preferencesJSON: String?
         let virtualSQLite: Bool?
@@ -433,7 +436,7 @@ package enum MacOSReviewedViewSession {
 
     static func run(helper: URL, source: String, process: MacOSOwnedHelperProcess, timeout: Duration,
                     ownership: Int32? = nil, capabilities: Set<String> = [], storage: StorageSeed? = nil, assets: [String: Data]? = nil,
-                    launch: StoreGuestLaunchContext = .init(), identity: [String: String] = [:], preferencesJSON: String? = nil,
+                    launch: StoreGuestLaunchContext = .init(), editorSnapshot: [String: String]? = nil, identity: [String: String] = [:], preferencesJSON: String? = nil,
                     virtualSQLite: Bool = false, databaseAlias: String? = nil, directoryAliases: [MacOSReviewedFileSelection.DirectoryAlias] = [],
                     timerTicket: StoreGuestRunTicket? = nil, broker: MacOSReviewedDataBroker? = nil, mailbox: Mailbox, isCurrent: @escaping () -> Bool,
                     canAdvance: @escaping (Int) -> Bool = { _ in true },
@@ -467,6 +470,7 @@ package enum MacOSReviewedViewSession {
                 capabilities: source == nil ? nil : capabilities.sorted(), storage: source == nil ? nil : storage, assets: source == nil ? nil : assets,
                 mode: source == nil ? nil : launch.mode == .noView ? "view" : launch.mode.rawValue,
                 invocation: source == nil ? nil : launch.invocation, arguments: source == nil ? nil : launch.arguments,
+                editorSnapshot: source == nil ? nil : editorSnapshot,
                 identity: source == nil ? nil : identity, preferencesJSON: source == nil ? nil : preferencesJSON,
                 virtualSQLite: source == nil || !virtualSQLite ? nil : true,
                 databaseAlias: source != nil && virtualSQLite ? databaseAlias : nil,

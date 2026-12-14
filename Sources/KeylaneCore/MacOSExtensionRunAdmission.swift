@@ -76,6 +76,12 @@ package final class MacOSExtensionRunAdmission: Sendable {
             #endif
             let artifact = try seal.open(context.artifact, installation: installation, commandID: context.commandID)
             let grants = trusted.capabilities(for: context.commandID)
+            #if KEYLANE_LOCAL_STORE_TEST
+            if grants.contains(TrialEditorRecents.capability) {
+                guard trusted.extensionID == MacOSLocalTrialSource.vscode.slug,
+                      context.commandID == TrialEditorRecents.command else { throw Failure.unsupportedCommand }
+            }
+            #endif
             if grants.contains(MacOSReviewedRaycastAssets.capability) {
                 if launchContext.isLocalTrialCommand {
                     let assets = artifact.resources.filter { $0.path.hasPrefix("assets/") }
@@ -118,10 +124,12 @@ package final class MacOSExtensionRunAdmission: Sendable {
                   let grants = MacOSReviewedRaycastCommand.localGrants(for: command, manifest: manifest),
                   entry.capabilities == grants,
                   // Previously sealed installations keep their exact capability sets.
-                  case let previous = grants.subtracting(MacOSReviewedRaycastCommand.trialRuntimeGrants(command.mode)),
-                  capabilities == grants || capabilities == grants.subtracting([MacOSReviewedRaycastAssets.capability]) ||
-                    capabilities == grants.subtracting([MacOSReviewedRaycastCache.capability]) ||
-                    capabilities == grants.subtracting([MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastCache.capability]) ||
+                  case let previous = grants.subtracting(MacOSReviewedRaycastCommand.trialRuntimeGrants(command.mode)).subtracting([TrialEditorRecents.capability]),
+                  case let legacy = grants.subtracting(["desktop.applications.read", MacOSNoViewCapabilities.closeWindow, TrialEditorRecents.capability]),
+                  capabilities == grants || capabilities == legacy ||
+                    capabilities == legacy.subtracting([MacOSReviewedRaycastAssets.capability]) ||
+                    capabilities == legacy.subtracting([MacOSReviewedRaycastCache.capability]) ||
+                    capabilities == legacy.subtracting([MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastCache.capability]) ||
                     capabilities == previous ||
                     capabilities == previous.subtracting(["oauth.authorize", "storage.request"]),
                   let contract = MacOSReviewedRaycastCommand.localTextContract(command.arguments),

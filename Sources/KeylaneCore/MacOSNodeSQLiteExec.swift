@@ -126,7 +126,7 @@ export function execSync(command, options) {
 
 // A Tinycast-style thenable, without a shell, pipes or an OS PID. Cancellation
 // suppresses delivery even if the broker has already started the query.
-function queryChild(file, argumentsForQuery, options, callback) {
+function queryChild(file, argumentsForQuery, options, callback, perform = run) {
   if (typeof options === 'function' && callback === undefined) { callback = options; options = undefined; }
   if (callback !== undefined && typeof callback !== 'function') throw new TypeError('Expected a callback');
   const child = { killed: false, stdout: null, stderr: null, on() { return child; } };
@@ -154,7 +154,7 @@ function queryChild(file, argumentsForQuery, options, callback) {
   Promise.resolve().then(async () => {
     if (settled) return;
     try {
-      const { stdout, stderr } = await run(file, args);
+      const { stdout, stderr } = await perform(file, args);
       if (settled) return;
       const encode = s => encoding === null || encoding === 'buffer' ? Buffer.from(s) : s;
       finish(null, { stdout: encode(stdout), stderr: encode(stderr), status: 0, signal: null });
@@ -164,6 +164,19 @@ function queryChild(file, argumentsForQuery, options, callback) {
   return Object.assign(child, { then: result.then.bind(result), catch: result.catch.bind(result) });
 }
 export function exec(command, options, callback) {
+  // Recognize only a literal packaged WAV. No host path is opened or command executed.
+  const host = globalThis.keylane;
+  const prefix = 'afplay "' + (host?.environment?.assetsPath ?? '/assets') + '/';
+  if (host?.playAsset && typeof command === 'string' && command.startsWith(prefix) && command.endsWith('"')) {
+    const name = command.slice(prefix.length, -1);
+    if (/^[A-Za-z0-9_ .-]+\.wav$/i.test(name)) {
+      return queryChild('afplay', () => [name], {encoding: options?.encoding},
+        typeof options === 'function' ? options : callback, () => {
+          if (!host.playAsset(name)) throw invalid();
+          return {stdout:'', stderr:''};
+        });
+    }
+  }
   return queryChild('sqlite3', () => commandArgs(command), options, callback);
 }
 export function execFile(file, args, options, callback) {

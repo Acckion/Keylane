@@ -52,7 +52,20 @@ final class TrialPackageTests: XCTestCase {
                                         "commands":[["name":"hello","mode":mode,"title":"Sample"]]]
             try JSONSerialization.data(withJSONObject: json).write(to: project.appendingPathComponent("package.json"))
             let component = mode == "view" ? "Detail" : "MenuBarExtra"
-            let js = "module.exports=()=>require('react').createElement(require('@raycast/api').\(component),{title:'Fixture',markdown:'Fixture'});"
+            let js = """
+            const path = "/Library/Application Support/Code/User/globalStorage/storage.json";
+            if ("\(mode)" === "view" && (!require("fs").existsSync(path) || !require("fs").readFileSync(path,"utf8").includes("folderUri") ||
+                !require("fs").existsSync(new URL("file:///Synthetic/demo")) || require("fs").existsSync("/Synthetic/other")))
+              throw Error("missing read-only snapshot");
+            if ("\(mode)" === "view") {
+              let denied = false;
+              try { require("fs").readFileSync("/Synthetic/demo"); } catch { denied = true; }
+              if (!denied) throw Error("unexpected project contents");
+            }
+            const joined = require('path').win32.join('C:/Users', 'demo');
+            const link = require('@raycast/utils').createDeeplink({ownerOrAuthorName:'fixture',extensionName:'demo',command:'hello'});
+            module.exports=()=>require('react').createElement(require('@raycast/api').\(component),{title:'Fixture',markdown:joined+' '+link});
+            """
             try Data(js.utf8).write(to: project.appendingPathComponent("hello.js"))
             let package = try RaycastStoreSourcePackage(bundled: source, directory: project)
             let sdk: Set<String> = ["2.15.1"]
@@ -90,11 +103,16 @@ final class TrialPackageTests: XCTestCase {
             let mailbox = S.Mailbox()
             var launch = StoreGuestLaunchContext()
             if mode == "menu-bar" { launch.mode = .menuBar }
+            let viewGrants: Set<String> = ["cache.write", "clipboard.paste", "clipboard.read", "clipboard.write",
+                "command.launch", "feedback.toast", "files.assets.read", "oauth.authorize", "preferences.read",
+                "preferences.selection.read", "runtime.short-timers", "storage.request", "view.render",
+                "editor.recents.read", "desktop.applications.read"]
             try S.run(helper: products.appendingPathComponent("keylane-extension-run"), source: program,
-                      process: MacOSOwnedHelperProcess(), timeout: .seconds(8), capabilities: ["view.render"],
-                      launch: launch, mailbox: mailbox, isCurrent: { true }, publish: { frame, revision in
+                      process: MacOSOwnedHelperProcess(), timeout: .seconds(8), capabilities: mode == "view" ? viewGrants : ["view.render"],
+                      launch: launch, editorSnapshot: mode == "view" ? ["/Library/Application Support/Code/User/globalStorage/storage.json": #"{"backupWorkspaces":{"folders":[{"folderUri":"file:///Synthetic/demo"}]}}"#] : nil,
+                      mailbox: mailbox, isCurrent: { true }, publish: { frame, revision in
                 if mode == "menu-bar" { XCTAssertEqual(frame.menu?.title, "Fixture") }
-                else { XCTAssertEqual(frame.markdown, "Fixture") }
+                else { XCTAssertEqual(frame.markdown, "C:\\Users\\demo raycast://extensions/fixture/demo/hello") }
                 XCTAssertTrue(mailbox.submit(.finish, revision: revision))
             })
         }

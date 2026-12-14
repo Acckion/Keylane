@@ -1,8 +1,88 @@
 #if KEYLANE_LOCAL_STORE_TEST
 import XCTest
+import SQLite3
 @testable import KeylaneCore
 
 final class TrialCompatibilityTests: XCTestCase {
+    func testInitialCatalogueScope() {
+        var launch = StoreGuestLaunchContext()
+        launch.mode = .view
+        let allowed = MacOSRestrictedNoViewDriver.allowsInitialCatalogue
+        XCTAssertFalse(allowed(launch, .applications, nil))
+        launch.isLocalTrialCommand = true
+        XCTAssertTrue(allowed(launch, .applications, nil))
+        XCTAssertFalse(allowed(launch, .frontmostApplication, nil))
+        XCTAssertFalse(allowed(launch, .applications, "file"))
+        XCTAssertFalse(allowed(launch, .clipboard, nil))
+        launch.invocation = .init(type: .background)
+        XCTAssertFalse(allowed(launch, .applications, nil))
+        launch.mode = .menuBar
+        launch.invocation = .init()
+        XCTAssertFalse(allowed(launch, .applications, nil))
+    }
+
+    func testEditorRecentsProjection() throws {
+        // NOFOLLOW also rejects the /var -> /private/var alias used by temporaryDirectory.
+        let root = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil))
+        defer { free(root) }
+        let file = URL(fileURLWithPath: String(cString: root)).appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertNil(TrialEditorRecents.read(file))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_open(file.path, &db), SQLITE_OK)
+        let sql = """
+        CREATE TABLE ItemTable(key TEXT PRIMARY KEY, value TEXT);
+        INSERT INTO ItemTable VALUES ('other', 'private');
+        INSERT INTO ItemTable VALUES ('recently.opened', '{"entries":[{"folderUri":"file:///Synthetic/demo","label":"private"},{"fileUri":"https://example.invalid"}]}');
+        """
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        XCTAssertNil(TrialEditorRecents.read(file, exists: { _ in false }))
+        let data = try XCTUnwrap(TrialEditorRecents.read(file, exists: { $0 == "/Synthetic/demo" }))
+        XCTAssertEqual(data, #"{"backupWorkspaces":{"folders":[{"folderUri":"file:///Synthetic/demo"}]}}"#)
+    }
+
+    func testCelebrationAndPackagedAudioEffects() throws {
+        guard let helper = ProcessInfo.processInfo.environment["TEST_RUN_HELPER"] else {
+            throw XCTSkip("Requires built trial helper")
+        }
+        let api = try XCTUnwrap(MacOSReviewedRaycastAPI.files(for: .tinycast).first { $0.path.hasSuffix("/api/index.js") })
+        let source = String(decoding: api.body, as: UTF8.self)
+        let open = try XCTUnwrap(source.range(of: "async function open(target")).lowerBound
+        let end = try XCTUnwrap(source.range(of: "export async function showInFinder")).lowerBound
+        let module = String(decoding: MacOSNodeSQLiteExec.file(for: .tinycast).body, as: UTF8.self)
+        let start = try XCTUnwrap(module.range(of: "function invalid()")).lowerBound
+        let finish = try XCTUnwrap(module.range(of: "function execFile(file", range: start..<module.endIndex)).lowerBound
+        let js = """
+        const register = () => () => {}, run = () => { throw Error('unexpected query'); };
+        \(source[open..<end])
+        \(module[start..<finish])
+        var __keylaneCommandExports = {default: async () => {
+          await open("raycast://confetti");
+          await exec('afplay "/assets/demo.wav"', {windowsHide:true});
+          if (!keylane.closeWindow("false")) throw Error("navigation unavailable");
+        }};
+        """
+        let data = try MacOSRestrictedNoViewDriver.prebuiltRequest(source: js)
+        var input = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String:Any])
+        input["closeWindow"] = true
+        let output = try MacOSOwnedHelperProcess().run(helper: URL(fileURLWithPath: helper),
+            input: JSONSerialization.data(withJSONObject: input), timeout: .seconds(5), outputLimit: 64 * 1024)
+        let result = try JSONDecoder().decode(MacOSNoViewCapabilities.Response.self, from: output)
+        XCTAssertEqual(result.effects.map(\.kind), [.celebrate, .playAsset, .close])
+        XCTAssertEqual(result.effects.map(\.value), ["", "demo.wav", "false"])
+    }
+
+    func testPackagedWaveOnly() throws {
+        let bytes = Data("RIFF1234WAVE".utf8) + Data(repeating: 0, count: 32)
+        let assets = ["/assets/demo.wav": bytes, "/assets/../demo.wav": bytes, "/assets/fake.wav": Data(repeating: 0, count: 44)]
+        XCTAssertEqual(MacOSNoViewCapabilities.packagedWave("demo.wav", assets: assets), bytes)
+        for name in ["../demo.wav", "fake.wav", "/demo.wav", "missing.wav"] {
+            XCTAssertNil(MacOSNoViewCapabilities.packagedWave(name, assets: assets))
+        }
+    }
+
     func testTrialFormCacheAndExistingSeals() throws {
         let source = try RaycastStoreSource(slug: "form-fixture",
             catalog: .init(revision: String(repeating: "f", count: 40), slugs: ["form-fixture"]))
@@ -14,7 +94,8 @@ final class TrialCompatibilityTests: XCTestCase {
             source: source, apiVersion: "1.104.24")
         let entry = try XCTUnwrap(MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "1.104.24", manifest: manifest).first)
         XCTAssertTrue(entry.capabilities.contains("cache.write"))
-        for grants in [entry.capabilities, entry.capabilities.subtracting(["cache.write"])] {
+        for grants in [entry.capabilities, entry.capabilities.subtracting(["desktop.applications.read"]),
+                       entry.capabilities.subtracting(["desktop.applications.read", "cache.write"])] {
             XCTAssertTrue(MacOSExtensionRunAdmission.supports(command: manifest.commands[0], manifest: manifest,
                 capabilities: grants, localEntry: entry))
         }

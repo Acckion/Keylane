@@ -188,7 +188,11 @@ package enum MacOSReviewedRaycastCommand {
         var grants: Set<String> = [MacOSNoViewCapabilities.timers, MacOSNoViewCapabilities.commandLaunch,
             MacOSNoViewCapabilities.toast, "clipboard.write", "clipboard.read", "clipboard.paste"]
         grants.insert(MacOSReviewedRaycastAssets.capability)
-        if mode == .noView { grants.insert(MacOSReviewedRaycastAssets.supportCapability) }
+        if mode == .noView {
+            grants.insert(MacOSReviewedRaycastAssets.supportCapability)
+            grants.insert(MacOSNoViewCapabilities.closeWindow)
+        }
+        if mode == .view { grants.insert("desktop.applications.read") }
         // Form.storeValue uses the installation's bounded cache, never password or file fields.
         if mode == .view { grants.insert(MacOSReviewedRaycastCache.capability) }
         return grants
@@ -202,6 +206,9 @@ package enum MacOSReviewedRaycastCommand {
         grants.insert(MacOSReviewedRaycastLocalStorage.capability)
         if command.mode != .menuBar { grants.insert("oauth.authorize") }
         grants.formUnion(trialRuntimeGrants(command.mode))
+        if command.mode == .view, command.id == TrialEditorRecents.command {
+            grants.insert(TrialEditorRecents.capability)
+        }
         guard !schema.entries.isEmpty else { return grants }
         let fields = schema.entries.map(\.field)
         guard fields.allSatisfy({ field in

@@ -130,7 +130,7 @@ package enum MacOSNoViewCapabilities {
     }
 
     struct Effect: Decodable, Equatable, Sendable {
-        enum Kind: String, Decodable, Sendable { case desktop, toast, copy, close, clearSearch, popToRoot, openPreferences, launchCommand, commandMetadata }
+        enum Kind: String, Decodable, Sendable { case celebrate, playAsset, desktop, toast, copy, close, clearSearch, popToRoot, openPreferences, launchCommand, commandMetadata }
         let kind: Kind
         let value: String
     }
@@ -161,6 +161,8 @@ package enum MacOSNoViewCapabilities {
     }
 
     package enum Presentation: Sendable {
+        case celebrate
+        case playAsset(Data)
         case toast(RaycastStoreToastState.Presentation)
         case interactiveToast(UUID, RaycastStoreToastState.Presentation, String?, String?, @MainActor @Sendable (Int) -> Void)
         case liveToast(UUID, RaycastStoreToastState.Presentation?, starts: Bool)
@@ -176,6 +178,13 @@ package enum MacOSNoViewCapabilities {
         case openPreferences(installationID: String, generation: UInt64, commandID: String?)
     }
 
+    static func packagedWave(_ name: String, assets: [String: Data]?) -> Data? {
+        guard name.utf8.count <= 255, name.lowercased().hasSuffix(".wav"), !name.contains("/"), !name.contains("\\"),
+              let bytes = assets?["/assets/" + name], (44...4_194_304).contains(bytes.count),
+              bytes.starts(with: "RIFF".utf8), bytes.dropFirst(8).starts(with: "WAVE".utf8) else { return nil }
+        return bytes
+    }
+
     static func validate(_ response: Response, ticket: StoreGuestRunTicket) throws -> ([Presentation], Set<String>) {
         guard response.effects.count <= 8 else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
         var toastState = RaycastStoreToastState()
@@ -184,6 +193,23 @@ package enum MacOSNoViewCapabilities {
         var pendingToastIndex: Int?
         for effect in response.effects {
             switch effect.kind {
+            case .celebrate, .playAsset:
+                #if KEYLANE_LOCAL_STORE_TEST
+                guard ticket.launchContext.isLocalTrialCommand, ticket.launchContext.invocation.type == .userInitiated,
+                      !ticket.launchContext.invocation.forwarded else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+                needed.insert(toast)
+                if effect.kind == .celebrate {
+                    guard effect.value.isEmpty else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+                    presentations.append(.celebrate)
+                } else {
+                    needed.insert(MacOSReviewedRaycastAssets.capability)
+                    guard let sound = packagedWave(effect.value, assets: ticket.launchContext.installationAssets)
+                    else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+                    presentations.append(.playAsset(sound))
+                }
+                #else
+                throw MacOSRestrictedNoViewDriver.Failure.rejected
+                #endif
             case .toast:
                 needed.insert(toast)
                 if let index = pendingToastIndex {

@@ -385,6 +385,12 @@ private func evaluate() throws -> Bool {
         api.setObject(live, forKeyedSubscript: "toast" as NSString)
     } else if toast { api.setObject(enqueue("toast", 4096), forKeyedSubscript: "toast" as NSString) }
     if clipboard { api.setObject(enqueue("copy", 4096), forKeyedSubscript: "copy" as NSString) }
+    #if KEYLANE_LOCAL_STORE_TEST
+    if toast {
+        api.setObject(enqueue("celebrate", 0), forKeyedSubscript: "celebrate" as NSString)
+        api.setObject(enqueue("playAsset", 255), forKeyedSubscript: "playAsset" as NSString)
+    }
+    #endif
     if let closeWindow = request["closeWindow"] {
         guard let allowed = closeWindow as? Bool else { return false }
         if allowed { api.setObject(enqueue("close", 15), forKeyedSubscript: "closeWindow" as NSString) }

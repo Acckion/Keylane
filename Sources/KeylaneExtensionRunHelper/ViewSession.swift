@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import KeylaneBootstrapWire
 import JavaScriptCore
 
 /// One command evaluation per supervised process; subsequent frames provide
@@ -15,6 +16,7 @@ enum ViewSession {
         let mode: String?
         let invocation: Invocation?
         let arguments: [String: String]?
+        let editorSnapshot: [String: String]?
         let identity: [String: String]?
         let preferencesJSON: String?
         let virtualSQLite: Bool?
@@ -159,7 +161,7 @@ enum ViewSession {
             let callback: JSValue
             let event: [String: Any]
             if let session {
-                guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, request.mode == nil, request.invocation == nil, request.arguments == nil, request.identity == nil, request.preferencesJSON == nil, request.virtualSQLite == nil, request.databaseAlias == nil, request.directoryAliases == nil, request.selectedLinks == nil, request.viewTimers == nil, let input = request.event,
+                guard session == request.session, request.source == nil, request.capabilities == nil, request.storage == nil, request.assets == nil, request.mode == nil, request.invocation == nil, request.arguments == nil, request.editorSnapshot == nil, request.identity == nil, request.preferencesJSON == nil, request.virtualSQLite == nil, request.databaseAlias == nil, request.directoryAliases == nil, request.selectedLinks == nil, request.viewTimers == nil, let input = request.event,
                       let receive, (input.kind == .listSelect || ([Event.Kind.action, .timer, .toastAction, .search, .submenuOpen, .listDropdown, .tag, .formEdit, .formBlur, .formFocus, .formSubmit, .pickDate, .menuAction, .menuRightClick].contains(input.kind) == (input.actionID != nil))),
                       ([Event.Kind.search, .listQuery, .listDropdownQuery].contains(input.kind) == (input.query != nil)),
                       ([Event.Kind.formEdit, .formBlur, .formFocus, .formSubmit, .pickDate].contains(input.kind) == (input.values != nil)),
@@ -222,7 +224,7 @@ enum ViewSession {
                     context.setObject(alias, forKeyedSubscript: "__keylaneDatabaseAlias" as NSString)
                 }
                 context.setObject(request.virtualSQLite == true, forKeyedSubscript: "__keylaneVirtualSQLite" as NSString)
-                guard capabilities.count <= 12, capabilities.allSatisfy({ $0.utf8.count <= 64 }) else { return false }
+                guard capabilities.count <= ExtensionCapabilityWire.maximumCount, capabilities.allSatisfy({ $0.utf8.count <= 64 }) else { return false }
                 guard let api = JSValue(newObjectIn: context) else { return false }
                 let decodeDataText: @convention(block) (JSValue) -> NSString? = { value in
                     guard value.isString, let raw = value.toString(), raw.utf8.count <= 88 * 1024,
@@ -246,6 +248,13 @@ enum ViewSession {
                           bindRuntimeStorage(.localStorage, seed: local, to: api, record: { dirtyStorage = $0 })
                     else { return false }
                 }
+                #if KEYLANE_LOCAL_STORE_TEST
+                if let snapshot = request.editorSnapshot {
+                    guard request.mode == "view", capabilities.contains("editor.recents.read"), snapshot.count == 1,
+                          let file = snapshot.first, file.key.utf8.count <= 256, file.value.utf8.count <= 16384 else { return false }
+                    api.setObject(snapshot, forKeyedSubscript: "editorSnapshot" as NSString)
+                }
+                #endif
                 if let assets = request.assets {
                     guard capabilities.contains("files.assets.read"), assets.count <= 128,
                           assets.values.reduce(0, { $0 + $1.count }) <= 512 * 1024 else { return false }

@@ -202,8 +202,51 @@ extension Delegate {
         return ([toast.title, toast.message ?? ""].filter { !$0.isEmpty }.joined(separator: " · "), style)
     }
 
+    @MainActor private func showExtensionCelebration() {
+        guard let view = window?.contentView, window?.isVisible == true,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            showLauncherFeedback("🎉", style: .success)
+            return
+        }
+        view.wantsLayer = true
+        let rain = CAEmitterLayer()
+        rain.frame = view.bounds
+        rain.masksToBounds = true
+        rain.emitterShape = .line
+        rain.emitterSize = CGSize(width: view.bounds.width, height: 1)
+        rain.emitterPosition = CGPoint(x: view.bounds.midX, y: view.bounds.maxY)
+        rain.emitterCells = [NSColor.systemYellow, .systemPink, .systemBlue, .systemGreen].map { color in
+            let cell = CAEmitterCell()
+            let image = NSImage(size: NSSize(width: 7, height: 11), flipped: false) { rect in
+                color.setFill()
+                rect.fill()
+                return true
+            }
+            cell.contents = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            cell.birthRate = 45
+            cell.lifetime = 2
+            cell.emissionLongitude = -.pi / 2
+            cell.emissionRange = .pi / 3
+            cell.velocity = 220
+            cell.yAcceleration = -300
+            cell.spinRange = 8
+            return cell
+        }
+        view.layer?.addSublayer(rain)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            rain.birthRate = 0
+            try? await Task.sleep(for: .seconds(2))
+            rain.removeFromSuperlayer()
+        }
+    }
+
     @MainActor private func presentMacOSExtensionEffect(_ presentation: MacOSNoViewCapabilities.Presentation) {
         switch presentation {
+        case .celebrate:
+            showExtensionCelebration()
+        case .playAsset(let data):
+            NSSound(data: data)?.play()
         case .toast(let toast) where toast.isHUD, .liveToast(_, .some(let toast), _) where toast.isHUD:
             showDesktopHUD(toast.title, style: .success)
         case .toast(let toast):

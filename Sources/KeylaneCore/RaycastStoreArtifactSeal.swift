@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import KeylaneBootstrapWire
 
 /// Durable artifact provenance. The registry can contain receipts and signatures
 /// but never signing credentials. The trust anchor must be app-owned and loaded
@@ -306,7 +307,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
         guard payload.rendererIdentity == recipe.rendererIdentity,
               payload.apiVersion.map(recipe.qualifiedAPIVersions.contains) ?? true else { throw Failure.recipe }
         guard payload.manifestFiles.count <= 2_048, Set(payload.manifestFiles).count == payload.manifestFiles.count,
-              payload.capabilities.count <= 128, Set(payload.capabilities).count == payload.capabilities.count,
+              payload.capabilities.count <= ExtensionCapabilityWire.maximumCount, Set(payload.capabilities).count == payload.capabilities.count,
               payload.capabilities.allSatisfy(Self.safeToken),
               payload.commands.count <= 256, (payload.tools?.count ?? 0) <= 16,
               (1...256).contains(payload.commands.count + (payload.tools?.count ?? 0)) else { throw Failure.limit }
@@ -324,7 +325,7 @@ public struct RaycastStoreArtifactSeal: Sendable {
         let aggregate = Set(payload.capabilities)
         if let scoped = payload.commandCapabilities {
             guard Set(scoped.keys) == Set(manifest.commands.map(\.id)),
-                  scoped.values.allSatisfy({ $0.count <= 128 && Set($0).count == $0.count }),
+                  scoped.values.allSatisfy({ $0.count <= ExtensionCapabilityWire.maximumCount && Set($0).count == $0.count }),
                   Set(scoped.values.flatMap { $0 }) == aggregate else { throw Failure.command }
         }
         if let version = payload.apiVersion, allowsToolOnly {

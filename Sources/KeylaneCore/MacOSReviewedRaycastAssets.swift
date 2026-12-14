@@ -61,6 +61,24 @@ package enum MacOSReviewedRaycastAssets {
     import { Readable } from "@keylane/node-stream/readable.js";
     import { Writable } from "@keylane/node-stream/writable.js";
     const readAsset = globalThis.keylane.readAsset;
+    const editorSnapshot = globalThis.keylane.editorSnapshot;
+    // Only names already confirmed by the host are observable. These names
+    // do not enter readFileSync, which accepts the projection file alone.
+    const recentPaths = new Set();
+    if (editorSnapshot) {
+      for (const value of Object.values(editorSnapshot)) {
+        try {
+          for (const item of JSON.parse(value).backupWorkspaces.folders) {
+            const url = new URL(item.folderUri ?? item.fileUri);
+            recentPaths.add(decodeURIComponent(url.pathname));
+          }
+        } catch { /* A malformed projection exposes no additional paths. */ }
+      }
+    }
+    function editorFile(path) {
+      return editorSnapshot && typeof path === "string" && Object.prototype.hasOwnProperty.call(editorSnapshot, path)
+        ? editorSnapshot[path] : undefined;
+    }
     const readSupport = globalThis.keylane.readSupport;
     const readAssetRange = globalThis.keylane.readAssetRange;
     const readSupportRange = globalThis.keylane.readSupportRange;
@@ -184,6 +202,7 @@ package enum MacOSReviewedRaycastAssets {
       try {
         const name = pathString(input);
         if (name === null) return null;
+        if (editorFile(name) !== undefined || recentPaths.has(name)) return { path: name, observed: true };
         if (keylaneAPI["__keylaneHasQueriedDatabase"]?.(name)) return { path: name, observed: true };
         const directory = name.endsWith("/") ? name.slice(0, -1) : name;
         if (keylaneAPI["__keylaneIsSelectedDirectory"]?.(directory)) return { path: directory, observed: true };
@@ -234,7 +253,17 @@ package enum MacOSReviewedRaycastAssets {
     }
     export function access(...args) { callbackResult(accessSync, args); }
     export function realpath(...args) { callbackResult(realpathSync, args); }
-    export const asyncAccess = async (path, mode) => accessSync(path, mode);
+    export const asyncAccess = async (path, mode = 0) => {
+      // Existence of an installed app is observable through the app catalogue.
+      // This never grants read access to the bundle or its contents.
+      if (mode === 0 && typeof path === 'string' && path.endsWith('.app') &&
+          typeof keylaneAPI.getApplications === 'function' &&
+          keylaneAPI.environment?.canAccess?.(keylaneAPI.getApplications)) {
+        const apps = await keylaneAPI.getApplications();
+        if (apps.some(app => app.path === path)) return;
+      }
+      return accessSync(path, mode);
+    };
     export const asyncRealpath = async (path, options) => realpathSync(path, options);
 
     export class Dirent {
@@ -580,6 +609,8 @@ package enum MacOSReviewedRaycastAssets {
     export function readFileSync(path, options) {
       const encoding = readEncoding(options);
       if (options?.flag !== undefined && options.flag !== "r") throw assetError("EACCES");
+      const snapshot = editorFile(path);
+      if (snapshot !== undefined) return readAsText(encoding) ? snapshot : decodeRead(Buffer.from(snapshot, "utf8"), encoding, false);
       path = checkedPath(virtualPath, path);
       if (path === null) throw assetError("EACCES");
       if (path.startsWith("/support/") && path.endsWith("/cache/entries.json")) {
