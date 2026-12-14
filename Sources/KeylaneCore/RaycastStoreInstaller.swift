@@ -8,7 +8,16 @@ package final class StoreInstallPreparation: Sendable {
     private enum Phase { case preparing, cancelled, publishing }
     private let phase = Mutex(Phase.preparing)
 
+    #if KEYLANE_LOCAL_STORE_TEST
+    package enum Input: Sendable {
+        case official(owner: String?)
+        case build(TrialBuildTool, github: TrialGitHubProject? = nil, snapshot: RaycastStoreSnapshot? = nil)
+    }
+    package let alternative: Input?
+    package init(alternative: Input? = nil) { self.alternative = alternative }
+    #else
     package init() {}
+    #endif
 
     package func requestCancellation() -> Bool {
         phase.withLock {

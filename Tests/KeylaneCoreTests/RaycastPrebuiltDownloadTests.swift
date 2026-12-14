@@ -65,6 +65,12 @@ final class RaycastPrebuiltDownloadTests: XCTestCase {
             let item = try RaycastPrebuiltZIP.install(bytes, slug: "fixture", into: inbox)
             let plan = try RaycastPrebuiltLaunch.prepare(inbox.appendingPathComponent(item.name))
             XCTAssertEqual(plan.commands.map { $0.name }, ["show"])
+            let source = try RaycastStoreSource(slug: "fixture", catalog: .init(revision: String(repeating: "a", count: 40), slugs: ["fixture"]))
+            let package = try await TrialPackageInstaller.acquire(source, via: .official(owner: owner),
+                catalog: RaycastPublicCatalog(), configuration: configuration())
+            XCTAssertEqual(package.files["show.js"], Data("module.exports = async () => {};".utf8))
+            let selection = try RaycastStoreBuildDependencies(source: package, supportedRuntimeAPIVersions: ["2.15.1"], target: .macOSArm64)
+            XCTAssertEqual(selection.localEntries.map { $0.mode }, [.noView])
             #endif
         }
     }

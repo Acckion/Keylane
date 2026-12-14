@@ -402,7 +402,7 @@ public struct RaycastPublicCatalog {
         try JSONDecoder().decode(Value.self, from: await download(url, maxBytes: maxBytes))
     }
 
-    private func download(_ url: URL, maxBytes: Int) async throws -> Data {
+    func download(_ url: URL, maxBytes: Int) async throws -> Data {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue("Keylane-Extension-Catalog", forHTTPHeaderField: "User-Agent")
         let (bytes, response) = try await session.bytes(for: request)

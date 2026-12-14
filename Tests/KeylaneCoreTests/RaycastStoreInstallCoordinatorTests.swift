@@ -3,7 +3,7 @@ import XCTest
 @testable import KeylaneCore
 
 /// In-memory protected-head substitute; no keychain or signing keys.
-private final class CoordinatorFixtureAnchor: RaycastStoreRegistryAnchor, @unchecked Sendable {
+final class CoordinatorFixtureAnchor: RaycastStoreRegistryAnchor, @unchecked Sendable {
     private let lock = NSLock()
     private var digest: String?
     private var nextFailure: Bool?
@@ -24,7 +24,7 @@ private final class CoordinatorFixtureAnchor: RaycastStoreRegistryAnchor, @unche
     }
 }
 
-private actor CoordinatorFixtureService: RaycastStoreInstallationService {
+actor CoordinatorFixtureService: RaycastStoreInstallationService {
     private nonisolated let manifest: RaycastExtensionManifest
     private var minimumGeneration: [UUID: UInt64] = [:]
     private var availablePreferences = false
@@ -40,7 +40,11 @@ private actor CoordinatorFixtureService: RaycastStoreInstallationService {
     private var buildObserver: CheckedContinuation<Void, Never>?
     private(set) var builds = 0
 
-    init(manifest: RaycastExtensionManifest) { self.manifest = manifest }
+    private let versions: Set<String>
+    init(manifest: RaycastExtensionManifest, versions: Set<String> = []) {
+        self.manifest = manifest
+        self.versions = versions
+    }
 
     nonisolated private func fixtureBytes(source: RaycastStoreSource, installationID: UUID) -> Data {
         Data(("self-authored fixture only:" + source.slug + ":" + source.revision + ":" + installationID.uuidString).utf8)
@@ -54,7 +58,7 @@ private actor CoordinatorFixtureService: RaycastStoreInstallationService {
         return .init(extensionID: source.slug, manifest: manifest, requiredCapabilities: ["toast"])
     }
 
-    func qualifiedAPIVersions() async throws -> Set<String> { [] }
+    func qualifiedAPIVersions() async throws -> Set<String> { versions }
 
     func build(project: RaycastStoreBuildProject, source: RaycastStoreSource,
                installationID: UUID) async throws -> RaycastStoreInstallCoordinator.BuiltArtifact {

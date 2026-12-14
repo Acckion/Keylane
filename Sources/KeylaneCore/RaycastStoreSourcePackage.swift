@@ -42,6 +42,47 @@ public struct RaycastStoreSourcePackage: Sendable {
     /// Includes original manifests, lockfiles, license notices and source verbatim.
     public let files: [String: Data]
     let dependencyLock: Data?
+    #if KEYLANE_LOCAL_STORE_TEST
+    private(set) var bundledCommands = false
+
+    // Only emitted JS and assets enter this path. Never substitute a bundled
+    // package for a reviewed source or treat its dev dependencies as inputs.
+    init(bundled source: RaycastStoreSource, directory: URL, github: TrialGitHubProject? = nil) throws {
+        try TrialPackageInstaller.checkIdentity(source)
+        var remaining = 32 << 20
+        var files = [String: Data]()
+        let item = try RaycastPrebuiltImport.inspect(PrebuiltDirectory(url: directory), remaining: &remaining,
+            checkName: { guard github == nil ? $0 == source.slug : github?.slug == source.slug else { throw Failure.invalidManifest } },
+            includeDependencies: false) { path, data in
+                if let data { files[path] = data }
+            }
+        guard let bytes = files["package.json"],
+              var json = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              let commands = json["commands"] as? [[String: Any]] else { throw Failure.invalidManifest }
+        if let github {
+            guard RaycastStoreSource.validSlug(item.name) else { throw Failure.invalidManifest }
+            json["name"] = github.slug
+            json["title"] = (json["title"] as? String ?? item.name) + " · GitHub"
+            json["keylaneGitHubSource"] = github.label
+        }
+        let built = Set(item.commands)
+        json["commands"] = commands.filter { built.contains($0["name"] as? String ?? "") }
+        let data = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys, .withoutEscapingSlashes])
+        let metadata = try Self.installableMetadata(data)
+        files["package.json"] = data
+        for command in metadata.commands {
+            let path = command.name + ".js"
+            let bridge = "const entry = require('../" + path + "'); export default entry?.default ?? entry;"
+            files["src/" + path] = Data(bridge.utf8)
+        }
+        self.source = source
+        self.metadata = metadata
+        self.files = files
+        licensePaths = []
+        dependencyLock = nil
+        bundledCommands = true
+    }
+    #endif
     public let metadata: Metadata
     public let licensePaths: [String]
 

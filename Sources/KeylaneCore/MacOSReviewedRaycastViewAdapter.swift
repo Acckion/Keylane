@@ -107,7 +107,7 @@ package enum MacOSReviewedRaycastViewAdapter {
             guard target == .macOSArm64,
                   selection.localEntries.allSatisfy({ $0.slug == source.slug && $0.revision == source.revision })
             else { throw RaycastStoreArtifactSeal.Failure.recipe }
-            if selection.localEntries.contains(where: { $0.mode == .view }) { legacyRuntime = dependencies }
+            if selection.localEntries.contains(where: { $0.mode != .noView }) { legacyRuntime = dependencies }
         }
         #endif
         let runtime: [RaycastStoreDependencyPlan.Node]

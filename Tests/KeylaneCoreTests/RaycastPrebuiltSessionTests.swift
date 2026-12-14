@@ -5,7 +5,7 @@ import XCTest
 
 final class RaycastPrebuiltSessionTests: XCTestCase {
     typealias Build = MacOSExtensionBuild
-    private struct Fixture: Build.Service {
+    struct Fixture: Build.Service {
         let recipe: Build.Recipe
         var helper: URL?
         var mutate: URL?

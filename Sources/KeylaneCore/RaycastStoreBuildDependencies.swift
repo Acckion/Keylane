@@ -25,6 +25,24 @@ public struct RaycastStoreBuildDependencies: Sendable {
     /// The versions must come from the signed runtime capability record, not
     /// extension metadata. Only @raycast/api may be supplied by that runtime.
     public init(source: RaycastStoreSourcePackage, supportedRuntimeAPIVersions: Set<String>, target: Target = .linuxArm64) throws {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if source.bundledCommands {
+            let sdk = "2.15.1"
+            guard target == .macOSArm64, supportedRuntimeAPIVersions.contains(sdk),
+                  let bytes = source.files["package.json"] else { throw Failure.unsupportedRuntimeAPI(sdk) }
+            let manifest = try MacOSReviewedRaycastCommand.manifest(data: bytes, files: Set(source.files.keys),
+                source: source.source, apiVersion: sdk)
+            let entries = try MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: sdk,
+                manifest: manifest, manifestBytes: bytes)
+            guard !entries.isEmpty, entries.allSatisfy({ $0.requiresLocalContract }) else {
+                throw RaycastStoreInstaller.Failure.noRunnableCommands
+            }
+            packages = []
+            runtimeAPIVersion = sdk
+            localEntries = entries
+            return
+        }
+        #endif
         if let lockJSON = source.dependencyLock {
             // npm v2 also carries the packages graph. Only interpret it for the
             // byte-exact, pinned Countdown lock; the legacy dependencies map is not used.

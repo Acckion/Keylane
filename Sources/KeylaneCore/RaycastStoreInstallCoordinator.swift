@@ -19,8 +19,8 @@ extension RaycastStoreInstallationService {
     public var buildTarget: RaycastStoreBuildDependencies.Target { .linuxArm64 }
 }
 
-/// The common Store backend. Its only executable boundary is the injected
-/// app-owned service; there is no alternate host runner or fixture fallback.
+/// Store publication always uses the injected service. Trial source preparation
+/// can invoke the explicitly selected package manager before publication.
 public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePreferencePersistence {
     public struct BuiltArtifact: Sendable {
         public let bytes: Data
@@ -83,7 +83,17 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
                 return try await catalog.prepareDeveloperExamples(supportedRuntimeAPIVersions: versions)
             }
             let allowsToolOnly = (service as? MacOSStoreBuildInstallationService)?.allowsToolOnlySource(source) == true
-            let package = try await catalog.prepareSource(source, allowsToolOnly: allowsToolOnly)
+            let package: RaycastStoreSourcePackage
+            #if KEYLANE_LOCAL_STORE_TEST
+            if let alternative = StoreInstallPreparation.current?.alternative {
+                guard service.buildTarget == .macOSArm64, !allowsToolOnly else { throw RaycastStoreInstaller.Failure.unsupportedBuild }
+                package = try await TrialPackageInstaller.acquire(source, via: alternative, catalog: catalog)
+            } else {
+                package = try await catalog.prepareSource(source, allowsToolOnly: allowsToolOnly)
+            }
+            #else
+            package = try await catalog.prepareSource(source, allowsToolOnly: allowsToolOnly)
+            #endif
             let policy = (service as? any MacOSRendererInstallPolicyProviding)?.rendererInstallPolicy ?? .legacy
             return try await catalog.prepareBuildProject(package, supportedRuntimeAPIVersions: versions, target: service.buildTarget,
                                                          rendererProfile: policy.profile(for: source))
@@ -150,7 +160,13 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         } else {
             previousCandidate = nil
             previousStage = try await registry.initialStage(for: source.slug)
-            if let previousStage, previousStage.source == source { return previousStage }
+            if let previousStage, previousStage.source == source {
+                #if KEYLANE_LOCAL_STORE_TEST
+                if StoreInstallPreparation.current?.alternative == nil { return previousStage }
+                #else
+                return previousStage
+                #endif
+            }
         }
         try Task.checkCancellation()
         let project = try await acquireProject(source, versions)

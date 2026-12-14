@@ -251,3 +251,11 @@ Tinycast 试用语义的隔离验收范围如下。
 - ClipboardInputTests 使用模拟宿主验证当前剪贴板四个入口、富文本回退、空文件字段、偏移和拒绝授权。文件仍需授权，历史记录另行授权，未访问真实剪贴板。
 - local-node-random、local-node-hmac 和 MacOSNodeCryptoTests 覆盖分块、失败不改目标、五种算法及空密钥分流。随机请求、HMAC 密钥和消息各限 1 MiB。仅试用 Tinycast 模式的空密钥返回普通摘要，不能用于认证。标准模式保留 HMAC。
 - ViewExceptionTests 与 local-node-semantics 覆盖特殊属性名的读取和序列化。保留空原型，不修改原型链。captureException 在当前运行的受限控制台提供错误堆栈，持久诊断只保留分类。真实账号授权及长期后台运行另验。
+
+### 2026-12-14 · EXT-01 · #307 试用安装（待合并）
+
+本节更新 b6a6aa83 的下载行为。普通构建不新增执行入口。试用商店中，未单独审核且可以试装的普通条目以「安装官方预构建包」为主动作，保留固定源码、显式本机构建和仅下载到本地扩展。固定审核条目和绑定版本的 VS Code 保留原路径。官方 ZIP 没有独立发布摘要，商店目录提交仅标识目录选择，不能证明 ZIP 由该提交生成。导入的命令 JS 和 assets 经过现有构建、能力核验和持久注册流程，使用本机试用适配器 2.15.1。外部依赖须已打包，项目的开发 node_modules 不进入持久包。仅含菜单栏的扩展也会准备渲染依赖。
+
+设置 → 开发者 → 本地扩展 → 从 GitHub 安装，接受公开 owner/repo 或 GitHub tree 链接。按提交定位子目录，校验文件，独立标识由仓库和目录派生，避免声明同名时替换商店包。只支持单段引用和由字母、数字、点、下划线、连字符组成的路径段。既有快照数量和大小限制不变。相同来源已安装时不覆盖。安装前可选择 pnpm、Bun、Yarn、npm，自动按此顺序检测。依赖安装传入 --ignore-scripts。存在项目 ray 时优先输出至独立目录，否则执行项目 build，读取 dist 或项目根目录。每个子进程限时五分钟。只对可信来源使用此操作，包管理器及构建脚本以本机用户权限运行，可读取文件并联网。临时 HOME 与清理工作目录不能隔离构建脚本，也不能保证终止脚本自行分离的进程。
+
+隔离验证使用 TrialPackageGitHubTests、TrialPackageTests 和 RaycastPrebuiltDownloadTests。设置 KEYLANE_TEST_NPM_OFFLINE=1 使用本地 npm 运行自编离线工作区和模拟 GitHub 仓库。设置 KEYLANE_TEST_RENDERER_ARCHIVES、PREBUILT_DEBUG_PRODUCTS 和 PREBUILT_ESBUILD 使用校验过的 React 与 URL 归档、构建助手和运行助手。真实助手分别编译和渲染合成菜单与详情。持久化用模拟信任服务重新打开磁盘注册表，未用真实安装签名。未执行第三方仓库脚本。工具顺序、ray 参数和取消分支使用模拟调用。真实公开仓库安装、其他包管理器、真实商店及安装版重启验收仍待完成。

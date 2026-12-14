@@ -9,9 +9,27 @@ struct PrebuiltExtensionPreferences: View {
     @ObservedObject var store: ExtensionStoreController
     @State private var choosingFolder = false
     @State private var folderError = false
+    @State private var repository = ""
+    @State private var build: Task<Void, Never>?
+    @State private var buildStatus: String?
 
     var body: some View {
         SettingsGroup("本地扩展") {
+            SettingsRow("从 GitHub 安装", detail: buildStatus ?? "填写公开仓库或扩展目录的 GitHub 链接。仅构建信任的源码。") {
+                TextField("owner/repo", text: $repository).frame(width: 180).disabled(build != nil)
+                if let build {
+                    Button("取消") { build.cancel() }
+                } else {
+                    Button("安装…") {
+                        let input = repository
+                        buildStatus = "正在准备源码…"
+                        build = Task { @MainActor in
+                            buildStatus = await store.buildGitHub(input)
+                            build = nil
+                        }
+                    }.disabled(repository.isEmpty)
+                }
+            }
             SettingsRow("从文件夹导入", detail: "选择包含 package.json 和已构建命令的文件夹。") {
                 Button("选择文件夹…") { choosingFolder = true }
             }
@@ -39,9 +57,10 @@ struct PrebuiltExtensionPreferences: View {
                 if store.developerMode { controller.start(.selected(selected)) }
             }
         }
+        .onDisappear { build?.cancel() }
         .onAppear { if store.developerMode { controller.start(.reload) } }
         .onChange(of: store.developerMode) { _, enabled in
-            if enabled { controller.start(.reload) } else { controller.choices = [] }
+            if enabled { controller.start(.reload) } else { build?.cancel(); controller.choices = [] }
         }
 
         if store.developerMode, let name = store.trial.name {

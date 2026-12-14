@@ -636,6 +636,20 @@ final class ExtensionStoreController: ObservableObject {
             MainActor.assumeIsolated { self.startStoreInstall(source) }
         }]
         #if KEYLANE_LOCAL_STORE_TEST
+        if admission == .testAttempt, source.slug != MacOSLocalTrialSource.vscode.slug {
+            let owner = metadata[slug]?.owner ?? metadata[slug]?.author
+            choices[0] = .init(id: "store-install", title: "安装官方预构建包", icon: "shippingbox", enabled: available) {
+                MainActor.assumeIsolated {
+                    self.startStoreInstall(source, preparation: .init(alternative: .official(owner: owner)))
+                }
+            }
+            choices.append(.init(id: "store-pinned", title: "从固定源码安装", icon: "arrow.down.circle", enabled: available) {
+                MainActor.assumeIsolated { self.startStoreInstall(source) }
+            })
+            choices.append(.init(id: "store-build", title: "用本机包管理器构建并安装…", icon: "hammer", enabled: available) {
+                MainActor.assumeIsolated { self.chooseBuildTool(source) }
+            })
+        }
         choices.append(.init(id: "store-prebuilt", title: "下载官方预构建包到本地扩展", icon: "shippingbox",
                              enabled: packageDownload == nil && !pendingInstallations.contains(slug)) {
             Task { @MainActor in self.downloadPackage(source) }
@@ -645,6 +659,54 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     #if KEYLANE_LOCAL_STORE_TEST
+    @MainActor func buildGitHub(_ input: String) async -> String {
+        guard developerMode, backendReady else { return "请先启用开发者模式和扩展运行服务。" }
+        do {
+            let github = try TrialGitHubProject(input)
+            let snapshot = try await github.resolve(RaycastPublicCatalog())
+            let source = snapshot.source
+            try Task.checkCancellation()
+            guard developerMode, installed[source.slug] == nil, !pendingInstallations.contains(source.slug),
+                  index?.slugs.contains(source.slug) != true else { return "已安装该来源或该来源不可用。" }
+            guard let tool = selectedTool(github.label, source: source) else { return "已取消构建。" }
+            try Task.checkCancellation()
+            let preparation = StoreInstallPreparation(alternative: .build(tool, github: github, snapshot: snapshot))
+            let ok = await StoreInstallPreparation.$current.withValue(preparation) {
+                await mutate(source, operation: .installGitHub)
+            }
+            return ok ? "已安装 " + github.label : presentation.installationMessages[source.slug] ?? "构建或安装失败。"
+        } catch is CancellationError { return "已取消构建。" }
+        catch { return "请检查 GitHub 地址、版本、扩展目录和网络连接。" }
+    }
+
+    @MainActor private func chooseBuildTool(_ requested: RaycastStoreSource) {
+        guard let tool = selectedTool("raycast/extensions/extensions/" + requested.slug, source: requested),
+              source(requested.slug) == requested, catalogAdmission(requested) == .testAttempt,
+              installed[requested.slug] == nil else { return }
+        startStoreInstall(requested, preparation: .init(alternative: .build(tool)))
+    }
+
+    @MainActor private func selectedTool(_ location: String, source requested: RaycastStoreSource) -> TrialBuildTool? {
+        let tools = TrialBuildTool.available()
+        let alert = NSAlert()
+        guard let first = tools.first else {
+            alert.messageText = "未找到可用的包管理器"
+            alert.informativeText = "请安装 Node.js 和 pnpm、Bun、Yarn 或 npm。"
+            alert.runModal()
+            return nil
+        }
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 28))
+        popup.addItems(withTitles: ["自动（" + first.rawValue + "）"] + tools.map { $0.rawValue })
+        alert.accessoryView = popup
+        alert.messageText = "在此 Mac 上构建 “" + location + "”？"
+        alert.informativeText = "固定提交 @" + String(requested.revision.prefix(10)) +
+            "。将在临时目录安装依赖并运行 ray build 或项目的 build 脚本。仓库代码可访问你的文件和网络，请仅构建信任的项目。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "构建并安装")
+        guard alert.runModal() == .alertSecondButtonReturn else { return nil }
+        return popup.indexOfSelectedItem > 0 ? tools[popup.indexOfSelectedItem - 1] : first
+    }
+
     @MainActor private func downloadPackage(_ requested: RaycastStoreSource) {
         let slug = requested.slug
         guard packageDownload == nil, !prebuiltInbox.busy, installed[slug] == nil,
@@ -671,12 +733,11 @@ final class ExtensionStoreController: ObservableObject {
 
     @MainActor private var storeInstalls: [String: (StoreInstallPreparation, Task<Void, Never>)] = [:]
 
-    @MainActor private func startStoreInstall(_ source: RaycastStoreSource) {
+    @MainActor private func startStoreInstall(_ source: RaycastStoreSource, preparation: StoreInstallPreparation = .init()) {
         guard storeInstalls[source.slug] == nil else { return }
         #if KEYLANE_LOCAL_STORE_TEST
         packageStatus[source.slug] = nil
         #endif
-        let preparation = StoreInstallPreparation()
         let task = Task { @MainActor in
             defer { storeInstalls.removeValue(forKey: source.slug) }
             await StoreInstallPreparation.$current.withValue(preparation) {
@@ -697,6 +758,9 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     private enum Mutation {
+        #if KEYLANE_LOCAL_STORE_TEST
+        case installGitHub
+        #endif
         case install, installDeveloperExamples, reviewedUpdate(RaycastStoreInstallation), toggle(Bool), uninstall, reconcile
         case toggleCommand(RaycastStoreInstallation, String, Bool)
     }
@@ -742,6 +806,13 @@ final class ExtensionStoreController: ObservableObject {
                     throw RaycastStoreInstaller.Failure.noRunnableCommands
                 }
                 _ = try await installer.prepareAndInstall(source)
+            #if KEYLANE_LOCAL_STORE_TEST
+            case .installGitHub:
+                guard developerMode, installed[source.slug] == nil,
+                      case .build(_, .some, let snapshot?) = StoreInstallPreparation.current?.alternative,
+                      snapshot.source == source else { throw RaycastStoreInstaller.Failure.invalidArtifact }
+                _ = try await installer.prepareAndInstall(source)
+            #endif
             case .installDeveloperExamples:
                 guard developerMode, source == MacOSReviewedDeveloperExamples.source else {
                     throw RaycastStoreInstaller.Failure.noRunnableCommands

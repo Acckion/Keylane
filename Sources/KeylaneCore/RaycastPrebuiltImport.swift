@@ -134,7 +134,7 @@ public enum RaycastPrebuiltImport {
     // Import and compilation inspect the same descriptor-relative tree. Recheck on every use.
     static func inspect(_ root: PrebuiltDirectory, remaining: inout Int, strict: Bool = false,
                         checkName: (String) throws -> Void,
-                        selected: Set<Item>? = nil, visit: (String, Data?) throws -> Void) throws -> Item {
+                        selected: Set<Item>? = nil, includeDependencies: Bool = true, visit: (String, Data?) throws -> Void) throws -> Item {
         let (item, data, names) = try metadata(root, remaining: &remaining, strict: strict, checkName: checkName)
         guard selected?.contains(item) ?? true else { throw Failure.invalid }
         var bytes = min(remaining, (64 << 20) - data.count)
@@ -160,7 +160,7 @@ public enum RaycastPrebuiltImport {
         }
         try visit("package.json", data)
         for command in item.commands { try copy(root, command + ".js", to: "", depth: 0) }
-        for directory in ["assets", "node_modules"] where names.contains(directory) {
+        for directory in ["assets", "node_modules"] where names.contains(directory) && (includeDependencies || directory == "assets") {
             try copy(root, directory, to: "", depth: 0)
         }
         return item
