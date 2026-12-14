@@ -21,7 +21,11 @@ export async function check() {
   await Promise.resolve();
   expect(result === undefined && calls === 1, 'asynchronous callback');
   rejects(() => randomBytes('4294967297'), 'RangeError');
-  rejects(() => randomBytes(262145), 'RangeError');
+  const large = randomBytes('262145');
+  expect(Buffer.isBuffer(large) && large.length === 262145 && large.subarray(262144).length === 1,
+    'multi-block random buffer');
+  expect(randomBytes(1048576).length === 1048576, 'inclusive cap');
+  rejects(() => randomBytes(1048577), 'RangeError');
   rejects(() => randomBytes(3, true), 'TypeError');
   const words = new Uint16Array(9).fill(999);
   const slice = words.subarray(1, 8);
@@ -30,5 +34,9 @@ export async function check() {
   expect(randomFillSync(new Uint8Array(0)).length === 0, 'empty fill');
   rejects(() => randomFillSync(slice, 6, 2), 'RangeError');
   rejects(() => randomFillSync(new DataView(words.buffer)), 'TypeError');
-  rejects(() => randomFillSync(new Uint16Array(131073), 0, 1), 'RangeError');
+  const backing = new Uint16Array(262147).fill(999);
+  const window = backing.subarray(1, -1);
+  expect(randomFillSync(window, 0, 1) === window && window.every(n => n <= 255) &&
+    backing[0] === 999 && backing[262146] === 999, 'multi-block fill and guards');
+  rejects(() => randomFillSync(new Uint16Array(524289), 0, 1), 'RangeError');
 }

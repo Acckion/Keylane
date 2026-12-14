@@ -16,7 +16,7 @@ export async function check() {
       !Bytes.isBuffer(new Uint8Array(1)) || Bytes.byteLength(new Uint16Array(3)) !== 3 ||
       Bytes.allocUnsafe(-1).length !== 0 || Bytes.allocUnsafeSlow(-1).length !== 0 ||
       bytes.equals(Array.from(bytes))) throw new Error("Buffer profile");
-  for (const [input, expected] of [[new Uint16Array(1), TypeError], [new Uint8Array(262145), RangeError]]) {
+  for (const [input, expected] of [[new Uint16Array(1), TypeError], [new Uint8Array(1048577), RangeError]]) {
     let rejected = false;
     try { Bytes.from(input); } catch (error) { rejected = error instanceof expected; }
     if (!rejected) throw new Error("Buffer input");
@@ -54,12 +54,13 @@ export async function check() {
   try { stringify({v: "\ud800"}); } catch (error) { rejected = error instanceof URIError; }
   if (!rejected) throw new Error("invalid surrogate");
   if (query.parse !== parse || parse.length !== 1) throw new Error("parse alias or arity");
-  // Encoded and literal names must accumulate only their own input values.
+  // The trial exposes the reference's inherited first values and enumerable keys.
   const isolated = parse("??%5F_proto__=a&__proto__=b&constructor=c&%63onstructor=d&toString=e&toString=f");
-  if (Object.getPrototypeOf(isolated) !== null || Object.keys(isolated).length !== 3)
+  if (Object.getPrototypeOf(isolated) !== null || Object.keys(isolated).join() !== "constructor,toString")
     throw new Error("query field isolation");
-  for (const [key, values] of [["__proto__", ["a", "b"]], ["constructor", ["c", "d"]], ["toString", ["e", "f"]]]) {
-    if (!Object.hasOwn(isolated, key) || JSON.stringify(isolated[key]) !== JSON.stringify(values))
+  for (const [key, first, values] of [["__proto__", Object.prototype, ["a", "b"]],
+      ["constructor", Object, ["c", "d"]], ["toString", Object.prototype.toString, ["e", "f"]]]) {
+    if (isolated[key][0] !== first || JSON.stringify(isolated[key].slice(1)) !== JSON.stringify(values))
       throw new Error("query inherited key " + key);
   }
   const nested = parse("???q=x=y&%3Fq=+%2B&&=a&=b&bare", ";", ":", {
@@ -69,7 +70,7 @@ export async function check() {
       JSON.stringify(nested[""]) !== '["a","b"]' || nested.bare !== "")
     throw new Error("query prefix, empty fields or options");
   const fields = parse("?k=a+b&k=%2B&__proto__=own");
-  if (Object.getPrototypeOf(fields) !== null || fields.__proto__ !== "own" ||
+  if (Object.getPrototypeOf(fields) !== null || fields.__proto__[1] !== "own" ||
       JSON.stringify(fields.k) !== '["a b","+"]') throw new Error("parse");
   if (stringify({ k: ["a b", "+", null, undefined] }) !== "k=a+b&k=%2B&k=null&k=undefined")
     throw new Error("stringify");

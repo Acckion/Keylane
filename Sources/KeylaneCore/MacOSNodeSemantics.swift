@@ -129,10 +129,20 @@ const parse = input => {
             const split = part.indexOf('=');
             const key = decodeField(split < 0 ? part : part.slice(0, split));
             const value = split < 0 ? '' : decodeField(part.slice(split + 1));
-            const previous = fields[key];
-            if (previous === undefined) fields[key] = value;
-            else if (typeof previous === 'string') fields[key] = [previous, value];
-            else previous.push(value);
+            // Match inherited-name accumulation without assigning through __proto__
+            // or appending values to an array owned by another object.
+            if (Object.hasOwn(fields, key)) {
+                const prior = fields[key];
+                if (Array.isArray(prior)) prior.push(value);
+                else fields[key] = [prior, value];
+            } else if (key === '__proto__') {
+                Object.defineProperty(fields, key, {
+                    value: [Object.prototype, value], writable: true, configurable: true
+                });
+            } else {
+                const inherited = Object.getOwnPropertyDescriptor(Object.prototype, key)?.value;
+                fields[key] = inherited === undefined ? value : [inherited, value];
+            }
         }
         if (end < 0) break;
         start = end + 1;

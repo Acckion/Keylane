@@ -86,6 +86,8 @@ final class ExtensionStoreController: ObservableObject {
     #if KEYLANE_LOCAL_STORE_TEST
     @Published private(set) var trial = PrebuiltTrial()
     private var trialTask: Task<Void, Never>?
+    private var packageDownload: Task<Void, Never>?
+    @Published private var packageStatus = [String: String]()
     @MainActor lazy var prebuiltInbox = PrebuiltExtensionInbox(
         inbox: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Keylane/PrebuiltInbox", isDirectory: true),
@@ -521,6 +523,11 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     func installationStatus(_ slug: String) -> String? {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if installed[slug] == nil, !pendingInstallations.contains(slug), let message = packageStatus[slug] {
+            return message
+        }
+        #endif
         if let message = presentation.installationMessages[slug] { return message }
         if let receipt = installed[slug] { return receipt.enabled ? "已安装并启用" : "已安装，已停用" }
         guard let source = source(slug) else { return nil }
@@ -625,15 +632,50 @@ final class ExtensionStoreController: ObservableObject {
         }
         let admission = catalogAdmission(source)
         guard admission.permitsAttempt else { return [] }
-        return [.init(id: "store-install", title: admission == .testAttempt ? "尝试安装扩展" : "安装扩展", icon: "arrow.down.circle", enabled: available) {
+        var choices: [LauncherAction] = [.init(id: "store-install", title: admission == .testAttempt ? "尝试安装扩展" : "安装扩展", icon: "arrow.down.circle", enabled: available) {
             MainActor.assumeIsolated { self.startStoreInstall(source) }
         }]
+        #if KEYLANE_LOCAL_STORE_TEST
+        choices.append(.init(id: "store-prebuilt", title: "下载官方预构建包到本地扩展", icon: "shippingbox",
+                             enabled: packageDownload == nil && !pendingInstallations.contains(slug)) {
+            Task { @MainActor in self.downloadPackage(source) }
+        })
+        #endif
+        return choices
     }
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    @MainActor private func downloadPackage(_ requested: RaycastStoreSource) {
+        let slug = requested.slug
+        guard packageDownload == nil, !prebuiltInbox.busy, installed[slug] == nil,
+              !pendingInstallations.contains(slug), source(slug) == requested,
+              catalogAdmission(requested).permitsAttempt else { return }
+        let owner = metadata[slug]?.owner ?? metadata[slug]?.author
+        packageStatus[slug] = "正在下载预构建包…"
+        packageDownload = Task { @MainActor in
+            defer { packageDownload = nil }
+            do {
+                _ = try await prebuiltInbox.download(slug: slug, owner: owner)
+                packageStatus[slug] = "已下载，未启用。请前往设置 → 开发者 → 本地扩展试用。"
+                (NSApp.delegate as? Delegate)?.showLauncherFeedback("预构建包已下载到本地扩展", style: .success)
+            } catch is CancellationError {
+                packageStatus[slug] = nil
+            } catch {
+                let reason = (error as? LocalizedError)?.errorDescription ?? "下载失败、包无效或已有同名扩展。"
+                packageStatus[slug] = reason
+                (NSApp.delegate as? Delegate)?.showLauncherFeedback(reason, style: .failure)
+            }
+        }
+    }
+    #endif
 
     @MainActor private var storeInstalls: [String: (StoreInstallPreparation, Task<Void, Never>)] = [:]
 
     @MainActor private func startStoreInstall(_ source: RaycastStoreSource) {
         guard storeInstalls[source.slug] == nil else { return }
+        #if KEYLANE_LOCAL_STORE_TEST
+        packageStatus[source.slug] = nil
+        #endif
         let preparation = StoreInstallPreparation()
         let task = Task { @MainActor in
             defer { storeInstalls.removeValue(forKey: source.slug) }
@@ -645,6 +687,9 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     @MainActor func cancelStoreInstallPreparations() {
+        #if KEYLANE_LOCAL_STORE_TEST
+        packageDownload?.cancel()
+        #endif
         leaveUpdateList()
         for (preparation, task) in Array(storeInstalls.values) where preparation.requestCancellation() {
             task.cancel()

@@ -64,8 +64,15 @@ public enum RaycastPrebuiltImport {
         return imported.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
+    #if KEYLANE_LOCAL_STORE_TEST
+    static func downloaded(_ root: PrebuiltDirectory, slug: String, into inbox: URL) throws -> Item {
+        var remaining = 32 << 20
+        return try stage(root, into: inbox, remaining: &remaining, expectedName: slug)
+    }
+    #endif
+
     private static func stage(_ root: PrebuiltDirectory, into destination: URL, remaining: inout Int,
-                              selected: Set<Item>? = nil) throws -> Item {
+                              selected: Set<Item>? = nil, expectedName: String? = nil) throws -> Item {
         let fm = FileManager.default
         func write(_ operation: () throws -> Void) throws {
             do { try operation() } catch { throw Failure.output }
@@ -73,7 +80,8 @@ public enum RaycastPrebuiltImport {
         let temporary = destination.appendingPathComponent(".import-" + UUID().uuidString, isDirectory: true)
         var created = false
         defer { if created { try? fm.removeItem(at: temporary) } }
-        let item = try inspect(root, remaining: &remaining, checkName: { name in
+        let item = try inspect(root, remaining: &remaining, strict: expectedName != nil, checkName: { name in
+            if let expectedName, !name.utf8.elementsEqual(expectedName.utf8) { throw Failure.invalid }
             guard !fm.fileExists(atPath: destination.appendingPathComponent(name).path) else { throw Failure.conflict }
         }, selected: selected) { path, payload in
             if !created {
@@ -87,6 +95,7 @@ public enum RaycastPrebuiltImport {
             }
         }
         let target = destination.appendingPathComponent(item.name, isDirectory: true)
+        if expectedName != nil { try Task.checkCancellation() }
         guard renamex_np(temporary.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
             throw errno == EEXIST ? Failure.conflict : Failure.output
         }

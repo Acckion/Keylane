@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 
 const abc = '342e519ce0ad6c03a36b98eeb3f1d130db4813b9df4d1160eda488d712dc78ee';
-const emptyKey = 'fd7adb152c05ef80dccf50a1fa4c05d5a3ec6da95575fc312ae7c5d091836351';
+const emptyKey = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
 function equal(label, got, want) {
   if (got !== want) throw Error(label + ': got ' + String(got) + ', expected ' + String(want));
 }
@@ -69,12 +69,19 @@ export function common() {
 export async function check() {
   common();
   for (const key of ['', Buffer.alloc(0), [], new ArrayBuffer(0)]) {
-    equal('true empty-key HMAC',createHmac('sha256',key).update('abc').digest('hex'),emptyKey);
+    equal('trial empty-key digest',createHmac('sha256',key).update('abc').digest('hex'),emptyKey);
   }
-  rejects('key cap', () => createHmac('sha256', new Uint8Array(65537)), 'RangeError');
-  const capped = fresh().update(new Uint8Array(262144));
+  const longKey = new Uint8Array(262145).fill(97);
+  const signed = createHmac('sha256', longKey);
+  longKey.fill(0);
+  equal('large key snapshot and message', signed.update('b'.repeat(262145)).digest('hex'),
+    '1bd1a2c1989ebee302df1ffa45762995998f7a3dcaf4fd97c0a3a5cd6b03bf21');
+  equal('large encoded input', fresh().update('62'.repeat(262145), 'hex').digest('hex'),
+    'dd47c2bbd9ba37ce56214df741480f76a83b0b6eb204351065c84054fb93d620');
+  rejects('key cap', () => createHmac('sha256', new Uint8Array(1048577)), 'RangeError');
+  const capped = fresh().update(new Uint8Array(1048576));
   rejects('cumulative cap', () => capped.update('a'), 'RangeError');
-  rejects('encoded cap', () => fresh().update(':'.repeat(524289),'hex'), 'RangeError');
+  rejects('encoded cap', () => fresh().update(':'.repeat(2097153),'hex'), 'RangeError');
 }
 
 function trialBehavior() {

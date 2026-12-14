@@ -16,9 +16,16 @@ final class ClipboardInputTests: XCTestCase {
             globalThis.keylane = { desktopGrants: ["clipboard.write", "clipboard.paste"] };
             const grants = new Set(["clipboard.history.read"]);
             const writes = [], reads = [];
-            let current = {};
+            let current = {}, historyAllowed = true;
+            const historyCalls = [];
             function desktopRequest(kind, grant, payload) {
               if (kind === "operation") writes.push(JSON.parse(payload));
+              if (kind === "clipboardHistory") {
+                historyCalls.push([grant, payload]);
+                if (!historyAllowed) throw Error("consent denied");
+                return payload === "5" ? {text:"older", html:"<b>older</b>"} : {};
+              }
+              if (kind === "clipboardText") return {text:"restricted"};
               if (kind === "clipboard") { reads.push(kind); return current; }
               return {};
             }
@@ -53,10 +60,28 @@ final class ClipboardInputTests: XCTestCase {
                 await Clipboard[op]({html:"<i>value</i>"});
                 const rich = writes.pop();
                 if (rich.text !== rich.html || rich.text !== "<i>value</i>") throw Error("html fallback");
+                await Clipboard[op]({file:"", text:0, html:false});
+                const scalar = writes.pop();
+                if (scalar.target != null || scalar.text !== "0" || scalar.html !== "false") throw Error("scalar");
+                await Clipboard[op]({text:false, html:"fallback"});
+                if (writes.pop().text !== "false") throw Error("boolean");
                 let denied = false;
                 try { await Clipboard[op]({file:"/tmp/invalid", text:"invalid"}); } catch { denied = true; }
                 if (!denied || writes.length !== 2) throw Error("untrusted path");
               }
+              if (!\#(view)) {
+                globalThis.keylane.desktopGrants = ["clipboard.text.read"];
+                if (await Clipboard.readText(2) !== "restricted") throw Error("text only");
+              }
+              grants.add("clipboard.history.read");
+              globalThis.keylane.desktopGrants.push("clipboard.history.read");
+              if ((await Clipboard.read(5)).html !== "<b>older</b>" ||
+                  await Clipboard.readText({offset:5}) !== "older") throw Error("history");
+              historyAllowed = false;
+              let refused = false;
+              try { await Clipboard.readText(3); } catch (e) { refused = e.message === "consent denied"; }
+              if (!refused || reads.length !== 4 || historyCalls.some(([grant]) => grant !== "clipboard.history.read") ||
+                  historyCalls.map(([,offset]) => offset).join() !== "1,5,5,3") throw Error("history consent");
               result = "ok";
             })().catch(e => result = String(e));
             """#)

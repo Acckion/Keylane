@@ -7,6 +7,50 @@ final class ViewExceptionTests: XCTestCase {
     private typealias Session = MacOSReviewedViewSession
     private let grant = MacOSNoViewCapabilities.diagnostics
 
+    #if KEYLANE_LOCAL_STORE_TEST
+    func testTrialExceptionConsoleDoesNotForwardExceptionDetails() throws {
+        for view in [false, true] {
+            let file = view
+                ? MacOSReviewedRaycastViewAdapter.files(for: .tinycast).first { $0.path == MacOSReviewedRaycastViewAdapter.modulePath }
+                : MacOSReviewedRaycastAPI.files(for: .tinycast).first { $0.path == "node_modules/@raycast/api/index.js" }
+            let js = String(decoding: try XCTUnwrap(file).body, as: UTF8.self)
+            let start = try XCTUnwrap(js.range(of: view ? "const grants = new Set(" : "function captureException("))
+            let end = try XCTUnwrap(js.range(of: view ? "const virtualSQLiteEnabled" : "export function captureMemorySnapshot",
+                                             range: start.upperBound..<js.endIndex))
+            let context = try XCTUnwrap(JSContext())
+            let result = context.evaluateScript("""
+            const messages = [], samples = [];
+            globalThis.console = {error: value => messages.push(value)};
+            globalThis.keylane = {captureExceptionCategory: value => samples.push(value)};
+            globalThis.__keylaneViewCapabilities = ["diagnostics.capture"];
+            \(js[start.lowerBound..<end.lowerBound])
+            const e = new Error("fallback"); e.stack = "synthetic stack";
+            captureException(e); e.stack = ""; captureException(e); captureException(42);
+            captureException({toString() { throw new Error("trapped"); }});
+            JSON.stringify([messages, \(view ? "takeExceptionCategories()" : "samples")])
+            """)
+            XCTAssertNil(context.exception)
+            XCTAssertEqual(result?.toString(), #"[["synthetic stack","fallback","42"],["object","object","number","object"]]"#)
+        }
+    }
+
+    func testTrialSpecialNamesStayLocal() throws {
+        let js = String(decoding: MacOSNodeSemantics.tinycast.queryFile.body, as: UTF8.self)
+        let context = try XCTUnwrap(JSContext())
+        let result = context.evaluateScript("""
+        const module = {}, require = () => ({});
+        \(js)
+        const fields = module.exports.parse("constructor=a&%63onstructor=b&toString=c&__proto__=x&__proto__=y");
+        Object.getPrototypeOf(fields) === null && fields.constructor[0] === Object &&
+          fields.toString[0] === Object.prototype.toString && fields.__proto__[0] === Object.prototype &&
+          fields.__proto__.slice(1).join() === "x,y" && Object.keys(fields).join() === "constructor,toString" &&
+          fields.constructor.slice(1).join() === "a,b" && Object.prototype.x === undefined
+        """)
+        XCTAssertNil(context.exception)
+        XCTAssertEqual(result?.toBool(), true)
+    }
+    #endif
+
     func testProjection() throws {
         let files = MacOSReviewedRaycastViewAdapter.files
         let renderer = try XCTUnwrap(files.first { $0.path == MacOSReviewedRaycastViewAdapter.modulePath })

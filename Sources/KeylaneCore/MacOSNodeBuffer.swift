@@ -14,7 +14,7 @@ enum MacOSNodeBuffer {
     }
     private static let source = #"""
 const tinycastBuffer = false;
-const MAX = 256 * 1024;
+const MAX = tinycastBuffer ? 1024 * 1024 : 256 * 1024;
 function length(n) { if (!Number.isInteger(n) || n < 0 || n > MAX) throw new RangeError('Invalid buffer size'); return n; }
 function encoding(value) { const e = String(value || 'utf8').toLowerCase().replace(/[-_]/g, ''); if (e === 'utf8' || e === 'hex' || e === 'base64' || e === 'base64url' || e === 'latin1' || e === 'binary' || e === 'ascii' || e === 'utf16le' || e === 'ucs2') return e; throw new TypeError('Unknown encoding'); }
 const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

@@ -236,6 +236,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     const diagnosticsAllowed = grants.has("diagnostics.capture");
     let exceptionCategories = [], exceptionCount = 0;
     function captureException(exception) {
+      \#(profile.exceptionConsole)
       if (!diagnosticsAllowed || exceptionCount >= 16) return;
       exceptionCount++;
       exceptionCategories.push(typeof exception);
@@ -662,7 +663,7 @@ package enum MacOSReviewedRaycastViewAdapter {
       supportPath: \#(profile.supportPathExpression(view: true)),
       launchType: launchProps.launchType, launchContext: context, isDevelopment: false,
       canAccess(api) {
-        if (api === captureException) return diagnosticsAllowed;
+        if (api === captureException) return diagnosticsAllowed || \#(profile.usesTinycastHostSemantics);
         if (api === AI) return grants.has("ai.ask");
         if (api === WindowManagement) return grants.has("desktop.windows.active.read") && grants.has("desktop.windows.visible.read");
         if (api === WindowManagement.setWindowBounds) return grants.has(windowWrite);

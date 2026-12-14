@@ -25,7 +25,7 @@ public struct RaycastStoreBuildDependencies: Sendable {
     /// The versions must come from the signed runtime capability record, not
     /// extension metadata. Only @raycast/api may be supplied by that runtime.
     public init(source: RaycastStoreSourcePackage, supportedRuntimeAPIVersions: Set<String>, target: Target = .linuxArm64) throws {
-        if let lockJSON = source.files["package-lock.json"] {
+        if let lockJSON = source.dependencyLock {
             // npm v2 also carries the packages graph. Only interpret it for the
             // byte-exact, pinned Countdown lock; the legacy dependencies map is not used.
             var acceptsPackagesV2 = target == .macOSArm64 &&

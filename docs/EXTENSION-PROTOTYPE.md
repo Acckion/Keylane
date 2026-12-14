@@ -239,3 +239,15 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 在原有绘制入口增加 A/a 椭圆弧、对象包围盒内的径向渐变、内联 style 和 style 元素的简单标签、类、ID 选择器，以及单行中英文系统字体轮廓。保持 URI 2048 字节、解码后 1800 字节、输出最长边 256 像素的限制。仅接受白名单绘图属性和本地渐变，不执行脚本，不加载外部字体和资源。未包含完整浏览器 CSS、复杂文字排版和 SVG 动画。Grid.Item 按已测静态缩略图范围计入隔离验证。
 
 独立运行 Tests/Integration/extension-inline-svg-main.swift 的文件头命令，13 组像素夹具通过，61 个非法输入全部拒绝。试用版 Grid 定向回归 6 项通过，无跳过。安装版缩略图待验。
+
+### 2026-12-14 · EXT-01、EXT-04 · #307 待合并
+
+对照 Tinycast fc3eb71a 独立实现。试用商店详情的更多操作增加「下载官方预构建包到本地扩展」。沿用源码安装为主动作。下载仅接受官方 HTTPS 元数据与指定发布主机，不跟随重定向。无独立发布摘要，ZIP 的 CRC 只检查损坏。压缩包与展开内容各限 32 MiB，校验清单名称、路径、重复条目与文件类型，拒绝覆盖。下载不自动运行，也不授予权限。设置 → 开发者 → 本地扩展仅供临时运行符合条件的无界面命令。RaycastPrebuiltDownloadTests 与 RaycastPrebuiltZIPTests 覆盖模拟商店到命令准备、损坏包和冲突。真实商店安装未验。
+
+源码构建沿用固定快照及依赖校验。支持 npm-shrinkwrap、pnpm 锁格式 9 单项目单版本映射、Bun v1 文本锁和 Yarn Classic 的部分公共仓库记录。依赖仍须通过原有完整性与目标平台检查，不执行项目安装脚本。RaycastStoreSourcePackageTests、RaycastStoreYarnLockTests 覆盖依赖图与拒绝路径。多工作区、任意源码、外部工具自动选择不计完成。
+
+Tinycast 试用语义的隔离验收范围如下。
+
+- ClipboardInputTests 使用模拟宿主验证当前剪贴板四个入口、富文本回退、空文件字段、偏移和拒绝授权。文件仍需授权，历史记录另行授权，未访问真实剪贴板。
+- local-node-random、local-node-hmac 和 MacOSNodeCryptoTests 覆盖分块、失败不改目标、五种算法及空密钥分流。随机请求、HMAC 密钥和消息各限 1 MiB。仅试用 Tinycast 模式的空密钥返回普通摘要，不能用于认证。标准模式保留 HMAC。
+- ViewExceptionTests 与 local-node-semantics 覆盖特殊属性名的读取和序列化。保留空原型，不修改原型链。captureException 在当前运行的受限控制台提供错误堆栈，持久诊断只保留分类。真实账号授权及长期后台运行另验。

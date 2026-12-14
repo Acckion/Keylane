@@ -22,13 +22,24 @@ export function randomUUID() {
   if (typeof value !== 'string') throw new Error('Secure UUID generation failed');
   return value;
 }
-const maxRandomBytes = 256 * 1024;
+const nativeRandomLimit = 256 * 1024;
+const trialLimit = 1024 * 1024;
+const maxRandomBytes = tinycastCrypto ? trialLimit : nativeRandomLimit;
 function integer(value, label) {
   if (typeof value !== 'number') throw new TypeError(label + ' must be a number');
   if (!Number.isSafeInteger(value)) throw new RangeError(label + ' must be a safe integer');
   return value;
 }
 function randomData(size) {
+  // Finish all native draws before exposing any bytes to the caller's view.
+  if (size <= nativeRandomLimit) return randomBlock(size);
+  const result = Buffer.alloc(size);
+  for (let start = 0; start < size; start += nativeRandomLimit) {
+    result.set(randomBlock(Math.min(nativeRandomLimit, size - start)), start);
+  }
+  return result;
+}
+function randomBlock(size) {
   const fn = globalThis.keylane?.secureRandomBase64;
   if (typeof fn !== 'function') throw new Error('Secure random generation unavailable');
   const encoded = fn(size);
@@ -110,36 +121,45 @@ export function randomInt(min, max, callback) {
 }
 
 const maxHashBytes = 256 * 1024;
+const maxHmacBytes = tinycastCrypto ? trialLimit : maxHashBytes;
 const algorithms = ["md5", "sha1", "sha256", "sha384", "sha512"];
 export function getHashes() { return algorithms.slice(); }
 function asBytes(value, encoding, hmac = false) {
   if (typeof value === "string") {
     const mode = String(encoding || "utf8").toLowerCase().replace(/[-_]/g, "");
+    const limit = hmac ? maxHmacBytes : maxHashBytes;
     // Preserve large valid hex/base64 inputs whose decoded output is within budget.
     if (mode === "hex" && value.length > maxHashBytes) {
-      if (value.length > maxHashBytes * 2) throw new RangeError("Digest input exceeds budget");
+      if (value.length > limit * 2) throw new RangeError("Digest input exceeds budget");
       if (tinycastCrypto && hmac) value = value.replace(/[^0-9a-f]/gi, "");
       const out = [];
       for (let i = 0; i + 1 < value.length && /^[0-9a-f]{2}$/i.test(value.slice(i, i + 2)); i += 2) out.push(parseInt(value.slice(i, i + 2), 16));
       return Uint8Array.from(out);
     }
     if ((mode === "base64" || mode === "base64url") && value.length > maxHashBytes) {
-      if (value.length > maxHashBytes * 2) throw new RangeError("Digest input exceeds budget");
+      if (value.length > limit * 2) throw new RangeError("Digest input exceeds budget");
       let clean = "";
       for (const c of value) { if (c === "=") break; if (/[A-Za-z0-9+/_-]/.test(c)) clean += c; }
-      if (Math.floor(clean.length * 3 / 4) > maxHashBytes) throw new RangeError("Digest input exceeds budget");
+      if (Math.floor(clean.length * 3 / 4) > limit) throw new RangeError("Digest input exceeds budget");
       const parts = []; let total = 0;
       for (let i = 0; i < clean.length; i += 65536) { const part = Buffer.from(clean.slice(i, i + 65536), mode); total += part.length; parts.push(part); }
       return Buffer.concat(parts, total);
     }
     const bytes = Buffer.from(value, mode);
-    if (bytes.byteLength > maxHashBytes) throw new RangeError("Digest input exceeds budget");
+    if (bytes.byteLength > limit) throw new RangeError("Digest input exceeds budget");
     return bytes;
   }
   if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return comparisonView(value);
   throw new TypeError("Expected a string or byte view");
 }
-const toHex = bytes => Array.from(bytes, x => x.toString(16).padStart(2, "0")).join("");
+const hexPairs = Array.from({length: 256}, (_, i) => i.toString(16).padStart(2, "0"));
+function toHex(bytes) {
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += 16384) {
+    parts.push(Array.from(bytes.subarray(i, i + 16384), x => hexPairs[x]).join(""));
+  }
+  return parts.join("");
+}
 const pbkdfDigests = Object.freeze({ sha1: 20, sha224: 28, sha256: 32, sha384: 48, sha512: 64 });
 function cryptoFailure(Type, code, message) { const error = new Type(message); error.code = code; return error; }
 export function pbkdf2Sync(password, salt, iterations, keylen, digest) {
@@ -185,14 +205,17 @@ function trialHmacEncoding(encoding) {
 }
 function makeDigest(algorithm, key) {
   const trialHmac = tinycastCrypto && key !== undefined;
+  const budget = trialHmac ? maxHmacBytes : maxHashBytes;
   const name = String(algorithm).toLowerCase().replace(/-/g, "");
   const chunks = [];
   let size = 0;
   return {
     update(value, encoding) {
       if (trialHmac && typeof value === "string") encoding = trialHmacEncoding(encoding);
-      const bytes = cryptoInput(value, encoding, maxHashBytes - size, key !== undefined);
-      if (bytes.byteLength > maxHashBytes - size) throw new RangeError("Digest input exceeds budget");
+      const bytes = cryptoInput(value, encoding, budget - size, key !== undefined);
+      if (bytes.byteLength > budget - size) throw new RangeError("Digest input exceeds budget");
+      if (trialHmac && !bytes.byteLength) return this;
+      if (trialHmac && chunks.length >= 65536) throw new RangeError("Too many digest chunks");
       // Trial HMAC observes subsequent writes to a raw ArrayBuffer only.
       // Pin its original window so growth cannot bypass the input budget.
       if (trialHmac && !ArrayBuffer.isView(value) && value instanceof ArrayBuffer) {
@@ -205,12 +228,13 @@ function makeDigest(algorithm, key) {
     },
     digest(encoding) {
       if (!algorithms.includes(name)) throw cryptoFailure(Error, "ENOSYS", "Unsupported digest: " + name);
-      const fn = key === undefined ? globalThis.keylane?.digestHex : globalThis.keylane?.hmacHex;
+      const unkeyed = key === undefined || (trialHmac && key === "");
+      const fn = unkeyed ? globalThis.keylane?.digestHex : globalThis.keylane?.hmacHex;
       if (typeof fn !== "function") throw new Error("Digest backend unavailable");
       const input = trialHmac
         ? chunks.map(chunk => typeof chunk === "string" ? chunk : toHex(chunk)).join("")
         : chunks.join("");
-      const hex = key === undefined ? fn(name, input) : fn(name, input, key);
+      const hex = unkeyed ? fn(name, input) : fn(name, input, key);
       if (typeof hex !== "string") throw new Error("Digest failed");
       const bytes = Buffer.from(hex, "hex");
       if (trialHmac && encoding) encoding = trialHmacEncoding(encoding);
@@ -220,7 +244,8 @@ function makeDigest(algorithm, key) {
 }
 export function createHash(algorithm) { return makeDigest(algorithm, undefined); }
 export function createHmac(algorithm, key) {
-  const bytes = cryptoInput(key, undefined, 64 * 1024, true);
+  // Only the trial shim reproduces Tinycast’s empty-key digest behavior.
+  const bytes = cryptoInput(key, undefined, tinycastCrypto ? trialLimit : 64 * 1024, true);
   return makeDigest(algorithm, toHex(bytes));
 }
 const cipherStates = new WeakMap(), maxCipherBytes = 256 * 1024;

@@ -1,6 +1,18 @@
 import Foundation
 
 extension MacOSNodeSemantics {
+    // The helper console is scoped to a single JS context. No exception text
+    // enters the category-only diagnostics channel or the unified log.
+    var exceptionConsole: String {
+        guard usesTinycastHostSemantics else { return "" }
+        return #"""
+        try {
+          const detail = exception instanceof Error ? (exception.stack || exception.message) : String(exception);
+          globalThis.console?.error(String(detail));
+        } catch { /* A throwing accessor must not break the extension. */ }
+        """#
+    }
+
     // Only the trial projects installation roots from the launch identity. File operations
     // still require their own runner bridges, even for the trial profile.
     func assetsPathExpression(view: Bool) -> String {
@@ -240,6 +252,7 @@ package enum MacOSReviewedRaycastAPI {
         if (api === openExtensionPreferences || api === openCommandPreferences) {
           return typeof globalThis.keylane.openPreferences === "function";
         }
+        if (api === captureException && \#(profile.usesTinycastHostSemantics)) return true;
         if (api === captureException || api === captureMemorySnapshot) {
           return typeof globalThis.keylane.captureMemoryUsage === "function";
         }
@@ -301,6 +314,7 @@ package enum MacOSReviewedRaycastAPI {
     }
 
     export function captureException(exception) {
+      \#(profile.exceptionConsole)
       globalThis.keylane.captureExceptionCategory?.(typeof exception);
     }
 

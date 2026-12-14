@@ -22,6 +22,26 @@ final class PrebuiltExtensionInbox: ObservableObject {
         self.config = config
     }
 
+    func download(slug: String, owner: String?) async throws -> Item {
+        guard !busy else { throw CocoaError(.fileWriteFileExists) }
+        busy = true
+        defer { busy = false }
+        let archive = try await RaycastPrebuiltDownload.fetch(slug: slug, owner: owner)
+        try Task.checkCancellation()
+        let job = Task.detached(priority: .userInitiated) { [inbox] in
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            return try RaycastPrebuiltZIP.install(archive, slug: slug, into: inbox)
+        }
+        let item = try await withTaskCancellationHandler(operation: { try await job.value }, onCancel: { job.cancel() })
+        packages = await Task.detached(priority: .utility) { [inbox] in
+            (try? RaycastPrebuiltImport.inventory(inbox: inbox)) ?? [item]
+        }.value
+        choices.removeAll { $0.name == item.name }
+        status = "已下载预构建包，尚未启用。"
+        return item
+    }
+
     func start(_ operation: Operation) {
         guard !busy else { return }
         busy = true

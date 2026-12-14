@@ -36,7 +36,12 @@ func installRuntimeHash(in api: JSValue) {
         return data
     }
     let compute: @convention(block) (String, String) -> String? = { name, input in
-        guard let data = decodeHex(input, limit: 256 * 1024) else { return nil }
+        #if KEYLANE_LOCAL_STORE_TEST
+        let limit = 1024 * 1024
+        #else
+        let limit = 256 * 1024
+        #endif
+        guard let data = decodeHex(input, limit: limit) else { return nil }
         let bytes: [UInt8]
         switch name {
         case "md5": bytes = Array(Insecure.MD5.hash(data: data))
@@ -49,8 +54,13 @@ func installRuntimeHash(in api: JSValue) {
         return bytes.map { String(format: "%02x", $0) }.joined()
     }
     let authenticate: @convention(block) (String, String, String) -> String? = { name, input, keyHex in
-        guard let data = decodeHex(input, limit: 256 * 1024),
-              let key = decodeHex(keyHex, limit: 64 * 1024) else { return nil }
+        #if KEYLANE_LOCAL_STORE_TEST
+        let messageLimit = 1024 * 1024, keyLimit = 1024 * 1024
+        #else
+        let messageLimit = 256 * 1024, keyLimit = 64 * 1024
+        #endif
+        guard let data = decodeHex(input, limit: messageLimit),
+              let key = decodeHex(keyHex, limit: keyLimit) else { return nil }
         let secret = SymmetricKey(data: key)
         let bytes: [UInt8]
         switch name {

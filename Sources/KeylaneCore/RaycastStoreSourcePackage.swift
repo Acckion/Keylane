@@ -32,7 +32,7 @@ public struct RaycastStoreSourcePackage: Sendable {
             case .missingManifest: return "扩展缺少 package.json。"
             case .invalidManifest: return "扩展命令清单无效，需要修正后再安装。"
             case .unsupportedPlatform: return "此扩展未声明支持 macOS，仍可在商店中浏览。"
-            case .missingDependencyLock: return "扩展声明了依赖但没有 package-lock.json，无法固定依赖版本。"
+            case .missingDependencyLock: return "扩展声明了依赖但没有受支持的 npm、pnpm、Bun 或 Yarn Classic 依赖锁文件，无法固定依赖版本。"
             case .invalidDependencyLock: return "扩展的依赖锁文件格式无效或版本不受支持。"
             }
         }
@@ -41,6 +41,7 @@ public struct RaycastStoreSourcePackage: Sendable {
     public let source: RaycastStoreSource
     /// Includes original manifests, lockfiles, license notices and source verbatim.
     public let files: [String: Data]
+    let dependencyLock: Data?
     public let metadata: Metadata
     public let licensePaths: [String]
 
@@ -55,8 +56,25 @@ public struct RaycastStoreSourcePackage: Sendable {
         }
         guard let manifest = files["package.json"] else { throw Failure.missingManifest }
         let metadata = try Self.installableMetadata(manifest, allowsToolOnly: allowsToolOnly)
+        // Preserve the original blobs. Only the isolated dependency planner sees this projection.
+        if let npm = files["package-lock.json"] {
+            guard files["npm-shrinkwrap.json"] == nil else { throw Failure.invalidDependencyLock }
+            dependencyLock = npm
+        } else if let shrinkwrap = files["npm-shrinkwrap.json"] {
+            dependencyLock = shrinkwrap
+        } else if let pnpm = files["pnpm-lock.yaml"] {
+            dependencyLock = try Self.projectPNPMLock(pnpm)
+        } else if let bun = files["bun.lock"] {
+            guard files["bun.lockb"] == nil else { throw Failure.invalidDependencyLock }
+            dependencyLock = try Self.projectBunLock(bun)
+        } else if let yarn = files["yarn.lock"] {
+            guard files["bun.lockb"] == nil else { throw Failure.invalidDependencyLock }
+            dependencyLock = try Self.projectYarnLock(yarn, manifest: manifest)
+        } else {
+            dependencyLock = nil
+        }
         if [metadata.dependencies, metadata.devDependencies, metadata.optionalDependencies, metadata.peerDependencies].contains(where: { !($0 ?? [:]).isEmpty }) {
-            guard let lock = files["package-lock.json"] else { throw Failure.missingDependencyLock }
+            guard let lock = dependencyLock else { throw Failure.missingDependencyLock }
             guard let metadata = try? JSONDecoder().decode(LockMetadata.self, from: lock),
                   (1...3).contains(metadata.lockfileVersion) else {
                 throw Failure.invalidDependencyLock

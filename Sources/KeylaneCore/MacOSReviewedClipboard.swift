@@ -18,7 +18,8 @@ enum MacOSReviewedClipboard {
     function currentClipboardOnly() {
       if (!trialClipboard) return false;
       const has = name => \#(view ? "grants.has(name)" : "globalThis.keylane.desktopGrants?.includes(name)");
-      return has("clipboard.read") && !has("clipboard.history.read");
+      const canRead = has("clipboard.read") || (\#(!view) && has("clipboard.text.read"));
+      return canRead && !has("clipboard.history.read");
     }
     function clipboardInput(content) {
       return trialClipboard && content == null ? "" : content;
@@ -37,10 +38,15 @@ enum MacOSReviewedClipboard {
       }
       if (!copyAction) content = clipboardInput(content);
       const plain = typeof content === "string" || typeof content === "number";
-      const target = plain ? undefined : content?.file;
+      function representation(value) {
+        if (trialClipboard && (typeof value === "boolean" || Number.isFinite(value))) return String(value);
+        return value;
+      }
+      const file = plain ? undefined : content?.file;
+      const target = trialClipboard && file === "" ? undefined : file;
       const preferFile = trialClipboard && target != null;
-      const html = plain || preferFile ? undefined : content?.html;
-      const text = plain ? String(content) : preferFile ? undefined : content?.text ?? (trialClipboard ? html : undefined);
+      const html = plain || preferFile ? undefined : representation(content?.html);
+      const text = plain ? String(content) : preferFile ? undefined : representation(content?.text) ?? (trialClipboard ? html : undefined);
       const concealed = trialClipboard && kind === "copy" && options?.transient === true
         ? true : options?.concealed;
       if (concealed != null && typeof concealed !== "boolean") throw new TypeError("Invalid clipboard option");

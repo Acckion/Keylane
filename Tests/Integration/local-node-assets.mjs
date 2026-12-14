@@ -112,8 +112,8 @@ export async function check() {
     const result = randomBytes('007', absent);
     expect(Buffer.isBuffer(result) && result.length === 7, 'decimal random size and absent callback');
   }
-  await rejects(() => randomBytes('262145'), 'RangeError');
-  await rejects(() => randomBytes(262145), 'RangeError');
+  await rejects(() => randomBytes('1048577'), 'RangeError');
+  await rejects(() => randomBytes(1048577), 'RangeError');
   await rejects(() => randomFillSync(middle, 3, 2), 'RangeError');
 
   expect(timingSafeEqual([1, 2], Uint8Array.of(3, 1, 2).subarray(1)), 'byte window');

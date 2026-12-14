@@ -4,6 +4,35 @@ import XCTest
 @testable import KeylaneCore
 
 final class MacOSNodeCryptoTests: XCTestCase {
+    func testEmptyKeyOnlyUsesUnkeyedDigestInTinycastProfile() throws {
+        var profiles: [MacOSNodeSemantics] = [.node]
+        #if KEYLANE_LOCAL_STORE_TEST
+        profiles.append(.tinycast)
+        #endif
+        for profile in profiles {
+            let context = try XCTUnwrap(JSContext())
+            func script(_ data: Data) -> String {
+                String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
+                    .filter { !$0.hasPrefix("import ") && !$0.hasPrefix("export default ") }
+                    .joined(separator: "\n").replacingOccurrences(of: "export ", with: "")
+            }
+            let buffer = script(MacOSNodeBuffer.file(for: profile).body)
+            let crypto = script(MacOSNodeCrypto.file(for: profile).body)
+            let result = context.evaluateScript("""
+                const Buffer = (() => { \(buffer)
+                  return Buffer; })();
+                // This standalone JSContext lacks the helper's encoder. Keys here are ASCII.
+                class TextEncoder { encode(s) { return Uint8Array.from(s, c => c.charCodeAt(0)); } }
+                const keylane = {digestHex: () => "ab", hmacHex: () => "cd"};
+                globalThis.keylane = keylane;
+                \(crypto)
+                ["", new Uint8Array(0), "k"].map(k => createHmac("sha256", k).digest("hex")).join();
+                """)
+            XCTAssertNil(context.exception)
+            XCTAssertEqual(result?.toString(), profile == .node ? "cd,cd,cd" : "ab,ab,cd")
+        }
+    }
+
     func testNoViewCipherBridgeWithSyntheticBlock() throws {
         guard let helper = ProcessInfo.processInfo.environment["KEYLANE_CRYPTO_HELPER"] else {
             throw XCTSkip("Set KEYLANE_CRYPTO_HELPER to the built run helper")
