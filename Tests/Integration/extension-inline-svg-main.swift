@@ -29,11 +29,57 @@ import AppKit
         precondition(curved.colorAt(x: 128, y: 64)!.redComponent > 0.9)
         precondition(curved.colorAt(x: 128, y: 192)!.redComponent > 0.9)
         precondition(curved.colorAt(x: 30, y: 30)!.alphaComponent == 0)
+        let upper = bitmap(prefix + root + "<path fill='red' d='M2 10A4 8 90 0 1 18 10Z'/></svg>")
+        precondition(upper.colorAt(x: 128, y: 96)!.redComponent > 0.9)
+        precondition(upper.colorAt(x: 128, y: 48)!.alphaComponent == 0 && upper.colorAt(x: 128, y: 160)!.alphaComponent == 0)
+        let lower = bitmap(prefix + root + "<path d='M2 10a2 2 0 00 16 0Z'/></svg>")
+        precondition(lower.colorAt(x: 128, y: 192)!.alphaComponent > 0.9 && lower.colorAt(x: 128, y: 96)!.alphaComponent == 0)
+        let major = bitmap(prefix + root + "<path d='M10 2A8 8 0 1 0 18 10Z'/></svg>")
+        precondition(major.colorAt(x: 128, y: 160)!.alphaComponent > 0.9)
+        let badArcs = ["-1 4 0 0 1 16 8", "1 1 0 2 0 16 8", "1 1 0 1 -1 16 8",
+                       "1 1 0 0 1 16", "0.001 4096 0 0 1 16 8", "10 10 0 1 0 4097 10"]
+        for arc in badArcs {
+            precondition(ExtensionInlineSVG.image(prefix + root + "<path d='M2 8A" + arc + "'/></svg>") == nil)
+        }
+        print("PASS: 3 arc pixel fixtures, \(badArcs.count) rejected arc inputs")
         let rotated = bitmap(prefix + root + "<g transform='rotate(90 10 10)'><path fill-rule='evenodd' d='M0 0 10 0 10 10 0 10z M2 2h6v6h-6z'/></g></svg>")
         precondition(rotated.colorAt(x: 240, y: 16)!.alphaComponent > 0.9)
         precondition(rotated.colorAt(x: 192, y: 64)!.alphaComponent == 0)
         precondition(rotated.colorAt(x: 16, y: 16)!.alphaComponent == 0)
-        let badBodies = ["<script/>", "<use href='file:///fake'/>", "<animate/>", "<image href='https://example.invalid'/>",
+        let radial = "<defs><radialGradient id='r' r='50%25'><stop style='stop-color:red'/><stop offset='1' stop-color='blue'/></radialGradient></defs>"
+        let glow = bitmap(prefix + root + radial + "<rect width='20' height='20' style='fill:url(#r)'/></svg>")
+        precondition(glow.colorAt(x: 128, y: 128)!.redComponent > 0.95 && glow.colorAt(x: 5, y: 5)!.blueComponent > 0.95)
+        let rules = "<style>#top{fill:blue} .badge{fill:red} rect{fill:black}</style>"
+        let tile = "<rect width='6' height='20' class='badge' "
+        let cascade = bitmap(prefix + root + tile + "/>" + tile + "x='7' id='top'/>" + tile + "x='14' style='fill:#0f0'/>" + rules + "</svg>")
+        precondition(cascade.colorAt(x: 40, y: 128)!.redComponent > 0.95)
+        precondition(cascade.colorAt(x: 128, y: 128)!.blueComponent > 0.95)
+        precondition(cascade.colorAt(x: 220, y: 128)!.greenComponent > 0.95)
+        for title in ["AB", "中文"] {
+            let label = bitmap(prefix + root + "<text x='10' y='13' style='fill:blue;font-size:7px;font-weight:bold;text-anchor:middle'>" + title + "</text></svg>")
+            var count = 0, left = 256, right = 0
+            for y in stride(from: 0, to: 256, by: 4) {
+                for x in stride(from: 0, to: 256, by: 4) {
+                    let pixel = label.colorAt(x: x, y: y)!
+                    if pixel.alphaComponent > 0.8 && pixel.blueComponent > 0.9 {
+                        left = min(left, x)
+                        right = max(right, x)
+                        count += 1
+                    }
+                }
+            }
+            precondition(count > 50 && left > 6 && right < 250 && abs(left + right - 256) < 20)
+        }
+        print("PASS: radial gradient, CSS cascade, Latin and CJK text")
+        let badBodies = [
+            "<style>@import 'file:///tmp/foo'</style>", "<style>.a{fill:url(https://example.invalid)}</style>",
+            "<style>rect{onclick:x}</style>", "<text style='font-family:url(file:///bad)'>X</text>",
+            "<text font-size='999'>X</text>", "<text>" + String(repeating: "a", count: 257) + "</text>",
+            "<text><script/></text>", "<text onclick='x'>abc</text>",
+            radial.replacingOccurrences(of: "50%25", with: "0"),
+            radial.replacingOccurrences(of: "id='r'", with: "id='r' href='file:///bad'"),
+            radial.replacingOccurrences(of: "id='r'", with: "id='r' fx='0' fy='0'"),
+            "<script/>", "<use href='file:///fake'/>", "<animate/>", "<image href='https://example.invalid'/>",
             "<g transform='translate(1,,2)'>" + rect + "</g>",
             "<g transform='matrix(1 2 2 4 0 0)'>" + rect + "</g>",
             String(repeating: "<g>", count: 7) + circle + String(repeating: "</g>", count: 7),
