@@ -414,8 +414,11 @@ package enum MacOSReviewedRaycastAPI {
 
     function toastOptions(options) {
       const { title, message, style = ToastStyle.Success, primaryAction, secondaryAction } = options ?? {};
-      if (primaryAction !== undefined || secondaryAction !== undefined) {
-        throw new TypeError("Toast actions are unavailable");
+      for (const action of [primaryAction, secondaryAction]) {
+        if (action == null) continue;
+        if (!\#(profile.usesTinycastHostSemantics ? "true" : "false") ||
+            typeof action.title !== "string" || !action.title.trim() || typeof action.onAction !== "function")
+          throw new TypeError("Toast actions are unavailable");
       }
       if (typeof title !== "string" || (message !== undefined && typeof message !== "string")
           || !Object.values(ToastStyle).includes(style)) {
@@ -424,7 +427,7 @@ package enum MacOSReviewedRaycastAPI {
       if (new TextEncoder().encode(title).length + new TextEncoder().encode(message ?? "").length > 2048) {
         throw new RangeError("Toast text exceeds the feedback limit");
       }
-      return { title, message, style };
+      return { title, message, style, primaryAction, secondaryAction };
     }
 
     function emitToast(event) {
@@ -441,6 +444,10 @@ package enum MacOSReviewedRaycastAPI {
         this.#options = toastOptions(options);
       }
 
+      get primaryAction() { return this.#options.primaryAction; }
+      set primaryAction(value) { this.#set("primaryAction", value); }
+      get secondaryAction() { return this.#options.secondaryAction; }
+      set secondaryAction(value) { this.#set("secondaryAction", value); }
       get title() { return this.#options.title; }
       set title(value) { this.#set("title", value); }
 
@@ -453,13 +460,32 @@ package enum MacOSReviewedRaycastAPI {
       #set(key, value) {
         if (this.#options[key] === value) return;
         const options = toastOptions({ ...this.#options, [key]: value });
-        if (visibleToast === this) emitToast({ operation: "update", id: this.#id, ...options });
+        if (visibleToast === this && !this.#interactive) {
+          const { title, message, style } = options;
+          emitToast({ operation: "update", id: this.#id, title, message, style });
+        }
         this.#options = options;
       }
 
+      #interactive = false;
       async show() {
         const id = nextToastID++;
-        emitToast({ operation: "show", id, ...this.#options });
+        const { title, message, style, primaryAction, secondaryAction } = this.#options;
+        this.#interactive = !!((primaryAction || secondaryAction) && globalThis.keylane.desktopGrants?.includes("feedback.toast"));
+        if (this.#interactive) {
+          // Resolve the last visible toast after the command settles. Closures stay in this guest.
+          globalThis.__keylaneFinishToast = async () => {
+            if (visibleToast !== this || this.#id !== id) return;
+            const { title, message, style, primaryAction, secondaryAction } = this.#options;
+            const event = JSON.stringify({ operation: "show", id, title, message, style });
+            const slot = globalThis.keylane.desktop("toastAction", JSON.stringify({
+              event, primary: primaryAction?.title, secondary: secondaryAction?.title
+            }));
+            visibleToast = undefined;
+            const action = slot === "1" ? primaryAction : slot === "2" ? secondaryAction : null;
+            if (action) await action.onAction(this);
+          };
+        } else emitToast({ operation: "show", id, title, message, style });
         this.#id = id;
         visibleToast = this;
         return this;
@@ -467,7 +493,7 @@ package enum MacOSReviewedRaycastAPI {
 
       async hide() {
         if (visibleToast !== this) return;
-        emitToast({ operation: "hide", id: this.#id });
+        if (!this.#interactive) emitToast({ operation: "hide", id: this.#id });
         visibleToast = undefined;
       }
     }

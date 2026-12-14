@@ -28,6 +28,7 @@ struct LauncherAction: Identifiable {
         let items: [LauncherAction]
         var search: ((String) -> Void)? = nil
         var filtersLocally: Bool? = nil
+        var autoFocusIndex: Int? = nil
         var cancelSearch: (() -> Void)? = nil
         var open: (() -> Void)? = nil
         var close: (() -> Void)? = nil

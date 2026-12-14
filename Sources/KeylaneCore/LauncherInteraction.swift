@@ -79,6 +79,45 @@ public struct LauncherResultSelection {
 }
 
 public enum LauncherActionSelection {
+    package struct SubmenuPath {
+        private var entries: [(id: String, parentQuery: String?)] = []
+        package init() {}
+        package var ids: [String] { entries.map(\.id) }
+        package var isExtension: Bool { entries.last?.parentQuery != nil }
+
+        package mutating func enter(id: String, query: String, filtersLocally: Bool?) {
+            entries.append((id, filtersLocally == nil ? nil : query))
+        }
+
+        package mutating func leave() -> (id: String, parentQuery: String?)? {
+            guard let entry = entries.popLast() else { return nil }
+            return (entry.id, entry.parentQuery)
+        }
+
+        // Retain source order and section boundaries. Rank only the initial
+        // highlight, keeping a manual selection until it leaves the live list.
+        package func preferredID<Row>(in rows: [Row], query: String, selectedID: String?, filtersLocally: Bool, autoFocusID: String? = nil,
+                                      id: (Row) -> String, title: (Row) -> String, enabled: (Row) -> Bool) -> String? {
+            if let selectedID {
+                // A stale Return must not run a replacement before reconciliation.
+                return rows.contains(where: { id($0) == selectedID && enabled($0) }) ? selectedID : nil
+            }
+            let needle = SearchRanker.Query(query)
+            if needle.isEmpty, let autoFocusID, rows.contains(where: { id($0) == autoFocusID && enabled($0) }) {
+                return autoFocusID
+            }
+            let rank = filtersLocally && !needle.isEmpty
+            var best: (id: String, score: (Int, Int))?
+            for row in rows where enabled(row) && id(row) != "back" {
+                guard rank else { return id(row) }
+                guard let score = SearchRanker.submenuRank(SearchRanker.prepareName(title(row)), query: needle) else { continue }
+                if let best, best.score >= score { continue }
+                best = (id(row), score)
+            }
+            return best?.id
+        }
+    }
+
     /// Observe only changes that can move the selection or start a new search.
     package struct ScrollRequest: Equatable {
         private let query: String

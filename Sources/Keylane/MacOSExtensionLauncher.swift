@@ -67,8 +67,11 @@ extension Delegate {
                 let runtimeID = store.runtimeID
                 let backend = try await MacOSStoreBuildInstallationService.open(id: profileID, application: .main,
                     deliver: { [weak self, weak store] presentation in
-                        guard store?.runtimeID == runtimeID, store?.backendReady == true else { return }
-                        self?.presentMacOSExtensionEffect(presentation)
+                        guard let self, store?.runtimeID == runtimeID, store?.backendReady == true else {
+                            if case .interactiveToast(_, _, _, _, let reply) = presentation { reply(0) }
+                            return
+                        }
+                        self.presentMacOSExtensionEffect(presentation)
                     },
                     requiresRuntime: true)
                 let installations = try await backend.installations()
@@ -197,6 +200,19 @@ extension Delegate {
         case .toast(let toast):
             let (message, style) = extensionToast(toast)
             showLauncherFeedback(message, style: style)
+        case .interactiveToast(let owner, let toast, let primary, let secondary, let reply):
+            guard let window, window.isVisible else { reply(0); return }
+            let (message, style) = extensionToast(toast)
+            let runtimeID = model.extensionStore.runtimeID
+            model.footerFeedback.showInteractive(message, style: style, in: window, owner: owner,
+                                                 primary: primary, secondary: secondary) { [weak self, weak window] choice in
+                guard let self, let window, self.window === window, window.isVisible,
+                      self.model.extensionStore.runtimeID == runtimeID, self.model.extensionStore.backendReady else {
+                    reply(0)
+                    return
+                }
+                reply(choice)
+            }
         case .liveToast(let owner, let toast, let starts):
             if let toast {
                 guard let window, window.isVisible,

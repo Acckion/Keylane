@@ -647,7 +647,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     ActionPanel.Section = ({ children, ...props }) => h("section", props, children);
     ActionPanel.Submenu = ({ children, ...props }) => h("submenu", props, children);
     \#(MacOSReviewedRaycastListAdapter.source)
-    \#(MacOSReviewedRaycastFormAdapter.source)
+    \#(MacOSReviewedRaycastFormAdapter.source(for: profile))
     \#(MacOSReviewedMenuAdapter.source)
     \#(MacOSReviewedCommandLifecycle.javascript(for: profile))
     const host = globalThis.__keylaneInvocation ?? {};
@@ -765,7 +765,7 @@ package enum MacOSReviewedRaycastViewAdapter {
         const id = prefix + "-" + index;
         if (item.type === "section") return actions(item, id, depth + 1, ++registry.next, registry, quickLookPath, item.props.title);
         const { title, style, shortcut, onAction, onSearchTextChange } = item.props;
-        const data = { id, title, copyAction: copyHandlers.has(onAction) || undefined, style: style ?? "regular", shortcut: shortcut?.macOS ?? shortcut, group, sectionTitle, icon: artwork(item.props.icon) };
+        const data = { id, title, autoFocus: item.props.autoFocus === true || undefined, copyAction: copyHandlers.has(onAction) || undefined, style: style ?? "regular", shortcut: shortcut?.macOS ?? shortcut, group, sectionTitle, icon: artwork(item.props.icon) };
         if (item.type === "submenu") {
           const searchable = typeof onSearchTextChange === "function";
           if (searchable) bind("search:" + id, onSearchTextChange);

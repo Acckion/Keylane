@@ -120,6 +120,8 @@ package final class MacOSExtensionRunAdmission: Sendable {
                   // Previously sealed installations keep their exact capability sets.
                   case let previous = grants.subtracting(MacOSReviewedRaycastCommand.trialRuntimeGrants(command.mode)),
                   capabilities == grants || capabilities == grants.subtracting([MacOSReviewedRaycastAssets.capability]) ||
+                    capabilities == grants.subtracting([MacOSReviewedRaycastCache.capability]) ||
+                    capabilities == grants.subtracting([MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastCache.capability]) ||
                     capabilities == previous ||
                     capabilities == previous.subtracting(["oauth.authorize", "storage.request"]),
                   let contract = MacOSReviewedRaycastCommand.localTextContract(command.arguments),

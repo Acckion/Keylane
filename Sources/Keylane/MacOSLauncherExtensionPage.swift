@@ -402,6 +402,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             LauncherAction.Submenu(title: descriptor.title, items: children.map { action($0, frame: frame) },
                 search: descriptor.searchable == true ? { [weak self] in self?.search(request, query: $0, throttle: descriptor.throttle == true) } : nil,
                 filtersLocally: descriptor.filtering,
+                autoFocusIndex: children.firstIndex { $0.autoFocus == true },
                 cancelSearch: descriptor.searchable == true ? { [weak self] in self?.cancelSearch(request) } : nil,
                 open: descriptor.opensSubmenu == true ? { [weak self] in self?.openSubmenu(request) } : nil,
                 close: { [weak self] in
@@ -510,7 +511,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                 if resets.contains(field.id) { return (field.id, field.initial) }
                 let existing = draft[field.id]
                 let isPending = fieldEvents.contains { $0.id == field.id && $0.kind == .edit }
-                return (field.id, (field.kind == .password || (field.filePicker != nil && fields.contains(field.id)) || (isPending && field.kind != .file)) ? existing ?? field.initial : field.initial)
+                return (field.id, ((field.kind == .password && field.secure?.controlled != true) || (field.filePicker != nil && fields.contains(field.id)) || (isPending && field.kind != .file)) ? existing ?? field.initial : field.initial)
             })
             flushForm()
         } else if current?.detail.form != nil { clearForm() }
@@ -1088,8 +1089,12 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         guard let frame, frame.detail.confirmation == nil,
               let field = frame.detail.form?.fields.first(where: { $0.id == id }) else { return }
         if field.kind == .password {
-            if kind == .edit, value.text.utf8.count <= 1024 { draft[id] = value }
-            return
+            guard case .text(let text) = value, text.utf8.count <= 1024 else { return }
+            if kind == .edit, let prior = draft[id], prior.text.utf8.elementsEqual(text.utf8) { return }
+            if field.secure == nil || (kind == .edit && !field.observesChange) {
+                if kind == .edit && field.secure?.controlled != true { draft[id] = value }
+                return
+            }
         }
         // SwiftUI can write back unchanged text during focus transitions.
         if kind == .edit, field.kind == .text, let prior = draft[id], prior.text.utf8.elementsEqual(value.text.utf8) { return }
@@ -1104,7 +1109,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         fieldEvents.append((id, value, kind))
         formEditTask?.cancel()
         formEditTask = nil
-        if kind == .edit, submitID == nil, field.kind == .text || field.kind == .area {
+        if kind == .edit, submitID == nil, field.kind == .text || field.kind == .area || field.kind == .password {
             formEditTask = Task { @MainActor [weak self] in
                 do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
                 guard let self else { return }
@@ -1138,7 +1143,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
             guard event.allowed(in: frame.detail) else { submitID = nil; return }
             if frame.mailbox.submit(.action(event), revision: frame.revision) {
                 submitID = nil
-                for field in form.fields where field.kind == .password { draft[field.id] = .text("") }
+                for field in form.fields where field.kind == .password && field.secure == nil { draft[field.id] = .text("") }
             }
         }
     }

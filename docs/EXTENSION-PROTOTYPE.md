@@ -225,3 +225,11 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 - 试用命令首次运行时在运行配置根目录下创建 trial-<安装 UUID>/assets 和 support。目录权限 0700。按安装保留，卸载清理。资源按签名产物重新生成，新构建包含自带资源读取权限，旧收据不自动提权。大于 512 KiB 或超过 128 个文件的资源集合仅投射到磁盘，受控 JS 读取仍有单独的消息上限。
 - Node 文件适配器将安装路径映射回当前授权的文件桥。无界面命令提交支持文件时写入磁盘，JS 管理的同名文件以快照为准。其他程序增加的独立文件可保留，不自动导入 JS 快照。视图与菜单栏仍受原有写入权限限制。缓存、密码和 OAuth 数据不投射到这两个目录。
 - 合成验收使用 RaycastPublicCatalogTests、RaycastStoreInstallCoordinatorTests、TrialExtensionDirectoriesTests、MacOSReviewedAssetExistsTests、MacOSNodeSemanticsTests 和 scripts/verify-launcher-modules.sh。真实账号、日用安装和并发外部修改未验收。
+
+### 表单、网格与交互反馈（2026-12-14，#307 待合并）
+
+- EXT-03。新构建的试用视图可使用按安装隔离的缓存。普通字段仅在声明 storeValue 且提交成功后保存，挂载时恢复一次，受控值优先。沿用旧授权的安装需重新构建才能得到新增缓存能力。密码与文件排除在表单缓存外。前台试用视图可提供密码初值、受控值和显式监听的编辑、聚焦、失焦回调，重新挂载不复用旧密码。普通版仍仅在提交时传递密码。
+- EXT-03。子菜单保留分组和源顺序，空查询优先高亮声明 autoFocus 的可用项。搜索时按匹配度选中，远程结果不重排，Esc 恢复上级查询和选中项。SwiftUI 搜索框按层级刷新焦点请求，安装版原生焦点和输入法待验。
+- EXT-03。Grid.Item 内联 SVG 增加嵌套组、变换、线性渐变、继承样式、相对路径和曲线。独立像素夹具 6 组通过，44 个非法输入均拒绝。仍限制 URI 2048 字节、解码后 1800 字节，未支持弧线、径向渐变、文本和 CSS，不解析外部资源。
+- EXT-02。试用菜单会话上限从 60 秒延至 180 秒，普通菜单保持 12 秒。MenuSubmenuProductTests 设置 MENU_SUBMENU_DURATION_SECONDS=65 后，同一助手 12 次点击返回 13 帧，拒绝重复和过期事件。未验证数小时常驻。
+- EXT-02。前台直接启动的无界面试用命令结束时，可将最后一条交互提示的主次按钮显示在 Launcher 左下角。回调留在原助手，点击返回一次选择，超时、替换和关闭不执行。后台仅展示文本。TrialCompatibilityTests 验证助手选择与取消，独立离屏窗口验证按钮点击，完整安装版联动待验。本轮需重新构建扩展才能使用新 JS 适配器。

@@ -41,7 +41,7 @@ final class MacOSLocalTrialSDKTests: XCTestCase {
         XCTAssertTrue(MacOSBuildProfile.previousQualifiedRuntimeSDKVersions.contains(production))
         let selected = try entries(api)
         XCTAssertEqual(selected.map(\.mode), [.view, .noView])
-        XCTAssertEqual(selected.map(\.capabilities), [[MacOSReviewedViewSession.capability, "oauth.authorize", "storage.request", "files.assets.read", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"], ["files.support.write", "oauth.authorize", "storage.request", "files.assets.read", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"]])
+        XCTAssertEqual(selected.map(\.capabilities), [[MacOSReviewedViewSession.capability, "cache.write", "oauth.authorize", "storage.request", "files.assets.read", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"], ["files.support.write", "oauth.authorize", "storage.request", "files.assets.read", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"]])
         XCTAssertTrue(selected.allSatisfy { $0.apiVersion == api && $0.networkHosts.isEmpty })
         #else
         XCTAssertEqual(MacOSBuildProfile.qualifiedRuntimeSDKVersions, production)

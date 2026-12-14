@@ -6,6 +6,13 @@ import os
 /// verifier from the native host composition, never a path from the command.
 package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
     package enum Failure: Error { case invalidArtifact, rejected }
+
+    // A menu kept open for interaction owns a single helper, just like a view.
+    // Keep an absolute lifetime even when the user continues clicking.
+    static func viewSessionTimeout(_ launch: StoreGuestLaunchContext) -> Duration {
+        launch.mode == .menuBar && !launch.isLocalTrialCommand ? .seconds(12) : .seconds(180)
+    }
+
     private let runtime: URL
     private let hostVersion: String
     private let expectedDigest: String
@@ -180,7 +187,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                         guard ticket.consumeForStart() else { throw Failure.rejected }
                         try ticket.prepareInstallationPaths(storage: storage)
                         try MacOSReviewedViewSession.run(helper: helper, source: source, process: process,
-                            timeout: ticket.launchContext.mode == .menuBar ? .seconds(ticket.launchContext.isLocalTrialCommand ? 60 : 12) : .seconds(180), ownership: ownership?.descriptor,
+                            timeout: Self.viewSessionTimeout(ticket.launchContext), ownership: ownership?.descriptor,
                             capabilities: presentation.aiAsk != nil && ticket.launchContext.mode == .view
                                 ? ticket.capabilities : ticket.capabilities.subtracting([MacOSReviewedAIAsk.capability]),
                             storage: storageSeed, assets: ticket.launchContext.packagedAssets, launch: ticket.launchContext, identity: environment(for: ticket), preferencesJSON: preferencesJSON, virtualSQLite: virtualScope != nil, databaseAlias: databaseAlias, directoryAliases: directoryAliases,
@@ -391,6 +398,9 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         var sequence = 0
         let transformsText = MacOSClipboardTextTransform.applies(to: grants)
         var acceptedTextSnapshot = false
+        #if KEYLANE_LOCAL_STORE_TEST
+        var offeredToast = false
+        #endif
         var attemptedSources = Set<MacOSClipboardTextTransform.Source>()
         var attemptedWrite = false
         var final: Data?
@@ -407,7 +417,35 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                 return .finish
             }
             guard let id = frame.id, id == sequence + 1, id <= 8,
-                  let action = MacOSReviewedDesktopAction.Interaction(method: frame.method, payload: frame.payload),
+                  frame.method != nil else { throw Failure.rejected }
+            #if KEYLANE_LOCAL_STORE_TEST
+            if frame.method == "toastAction" {
+                guard !offeredToast, grants.contains(MacOSNoViewCapabilities.toast), let deliver,
+                      let payload = frame.payload else { throw Failure.rejected }
+                let offer = try TrialToastOffer(payload, owner: ticket.id)
+                sequence = id
+                offeredToast = true
+                let consumed = OSAllocatedUnfairLock(initialState: false)
+                pending = Task { @MainActor in
+                    let choose: @MainActor @Sendable (Int) -> Void = { slot in
+                        guard consumed.withLock({ value in defer { value = true }; return !value }) else { return }
+                        let choice = ticket.isCurrent() ? offer.accepted(slot) : 0
+                        reply.withLock { value in
+                            if value == nil { value = (Data("\"\(choice)\"\n".utf8), false) }
+                        }
+                    }
+                    do {
+                        try ticket.commitMacOSEffects([MacOSNoViewCapabilities.toast]) {
+                            deliver(.interactiveToast(ticket.id, offer.toast, offer.primary, offer.secondary, choose))
+                        }
+                        try await Task.sleep(for: .seconds(9))
+                        choose(0)
+                    } catch { if !Task.isCancelled { choose(0) } }
+                }
+                return .wait
+            }
+            #endif
+            guard let action = MacOSReviewedDesktopAction.Interaction(method: frame.method, payload: frame.payload),
                   grants.contains(action.capability) else { throw Failure.rejected }
             if case .oauthAuthorize = action {
                 guard Self.canSignIn(ticket.launchContext.invocation),
@@ -440,6 +478,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         }, pollFrame: {
             guard ticket.isCurrent() else { throw Failure.rejected }
             guard let response = reply.withLock({ value in defer { value = nil }; return value }) else { return .wait }
+            pending?.cancel()
             pending = nil
             acceptedTextSnapshot = acceptedTextSnapshot || response.containsText
             return .send(response.data)
@@ -618,8 +657,16 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         let foregroundDesktop = ticket.launchContext.invocation.type == .userInitiated ? MacOSNoViewCapabilities.desktop : nil
         let interactiveGrants = Self.canSignIn(ticket.launchContext.invocation)
             ? ticket.capabilities : ticket.capabilities.subtracting(MacOSNoViewCapabilities.signIn)
-        let desktopGrants = try Self.desktopGrants(commandID: ticket.commandID, capabilities: interactiveGrants,
+        var interactiveDesktop = try Self.desktopGrants(commandID: ticket.commandID, capabilities: interactiveGrants,
                                                    foreground: foregroundDesktop != nil)
+        #if KEYLANE_LOCAL_STORE_TEST
+        if ticket.launchContext.isLocalTrialCommand, foregroundDesktop != nil, !liveFeedback,
+           bootstrapCapability == nil, deliver != nil, Self.canSignIn(ticket.launchContext.invocation),
+           ticket.capabilities.contains(MacOSNoViewCapabilities.toast) {
+            interactiveDesktop.insert(MacOSNoViewCapabilities.toast)
+        }
+        #endif
+        let desktopGrants = interactiveDesktop
         guard !liveFeedback || (desktopGrants.isEmpty && Self.feedbackGrants.isSubset(of: ticket.capabilities) && deliver != nil)
         else { throw Failure.rejected }
         guard bootstrapCapability == nil || desktopGrants.isEmpty else { throw Failure.rejected }
@@ -798,6 +845,37 @@ extension MacOSRestrictedNoViewDriver {
             }
         }
         return result
+    }
+}
+#endif
+
+#if KEYLANE_LOCAL_STORE_TEST
+struct TrialToastOffer: Sendable {
+    let toast: RaycastStoreToastState.Presentation
+    let primary: String?
+    let secondary: String?
+
+    init(_ payload: String, owner: UUID) throws {
+        guard payload.utf8.count <= 8192,
+              let fields = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: String],
+              Set(fields.keys).isSubset(of: ["event", "primary", "secondary"]),
+              let event = fields["event"], fields.count > 1 else { throw RaycastStoreToastState.Failure.denied }
+        primary = fields["primary"]
+        secondary = fields["secondary"]
+        for title in [primary, secondary].compactMap({ $0 }) {
+            guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  title.utf8.count <= 128, title.rangeOfCharacter(from: .controlCharacters) == nil
+            else { throw RaycastStoreToastState.Failure.denied }
+        }
+        var state = RaycastStoreToastState()
+        toast = try state.apply(event, from: owner)
+        guard !toast.isHUD else { throw RaycastStoreToastState.Failure.denied }
+    }
+
+    func accepted(_ slot: Int) -> Int {
+        if slot == 1 && primary != nil { return 1 }
+        if slot == 2 && secondary != nil { return 2 }
+        return 0
     }
 }
 #endif

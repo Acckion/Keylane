@@ -20,6 +20,42 @@ final class MacOSReviewedRaycastFormTests: XCTestCase {
     ]}}
     """
 
+    #if KEYLANE_LOCAL_STORE_TEST
+    func testTrialPasswordRequiresForegroundLaunchAndDeclaredHandlers() throws {
+        func snapshot(_ kind: String = "password", change: Bool = true, seed: String = "seed", mount: Int = 1) throws -> Session.Detail {
+            try decode(#"""
+            {"pageID":1,"markdown":"","actions":[],"form":{"fields":[
+              {"id":"p","kind":"\#(kind)","secure":{"mount":\#(mount),"seed":"\#(seed)","controlled":false},
+               "observesChange":\#(change),"observesFocus":true,"observesBlur":false}
+            ]}}
+            """#)
+        }
+        let frame = try snapshot()
+        let form = try XCTUnwrap(frame.form)
+        XCTAssertTrue(form.valid)
+        XCTAssertNil(form.fields.first?.value)
+        XCTAssertEqual(form.fields.first?.initial, .text("seed"))
+        let remounted = try XCTUnwrap(try snapshot(mount: 2).form?.fields.first)
+        XCTAssertTrue(remounted.resetsDraft(after: form.fields.first))
+        XCTAssertFalse(remounted.resetsDraft(after: remounted))
+        var launch = StoreGuestLaunchContext()
+        launch.mode = .view
+        XCTAssertFalse(form.allowsSecureInputs(for: launch))
+        launch.isLocalTrialCommand = true
+        XCTAssertTrue(form.allowsSecureInputs(for: launch))
+        launch.invocation.type = .background
+        XCTAssertFalse(form.allowsSecureInputs(for: launch))
+        let edit = Session.Event.formEdit("p", value: .text("edited"))
+        XCTAssertTrue(edit.allowed(in: frame))
+        XCTAssertFalse(edit.allowed(in: try snapshot(change: false)))
+        XCTAssertTrue(Session.Event.formFocus("p", value: .text("seed")).allowed(in: frame))
+        XCTAssertFalse(Session.Event.formEdit("p", value: .text("edited"), blur: true).allowed(in: frame))
+        XCTAssertFalse(Session.Event.formEdit("p", value: .toggle(true)).allowed(in: frame))
+        XCTAssertFalse(try snapshot("text").form?.valid == true)
+        XCTAssertFalse(try snapshot(seed: String(repeating: "中", count: 342)).form?.valid == true)
+    }
+    #endif
+
     func testOnlyCurrentTypedFormActionsCanDeliverValues() throws {
         let frame = try decode(fixture)
         XCTAssertTrue(frame.form?.valid == true)

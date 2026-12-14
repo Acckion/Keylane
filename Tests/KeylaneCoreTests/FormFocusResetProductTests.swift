@@ -54,6 +54,91 @@ final class FormFocusResetProductTests: XCTestCase {
         XCTAssertEqual(result?.toArray() as? [String], ["original", "edited", "latest", "latest", ""])
     }
 
+    #if KEYLANE_LOCAL_STORE_TEST
+    func testFormRestoresStoredDraftOncePerMountAndRespectsControlledValues() throws {
+        let context = try XCTUnwrap(JSContext())
+        let result = context.evaluateScript("""
+        (() => {
+          const grants = new Set(["cache.write"]), host = {identity:{entryPointName:"example"}};
+          const component = type => ({type}), visible = node => node.children;
+          const events = new Map(), bind = (key, fn) => events.set(key, fn);
+          const TextEncoder = class { encode(text) { return Array.from(text); } };
+          const stored = new Map(), require = () => ({Cache: class {
+            set(key, value) { stored.set(key,value); }
+            __keylanePeek(key) { return stored.get(key); }
+          }});
+          \(MacOSReviewedRaycastFormAdapter.source(for: .tinycast))
+          const props = {id:"item",kind:"text",defaultValue:"seed",storeValue:true};
+          const mount = () => ({type:"field", props, children:[]});
+          const render = field => formProjection({props:{},children:[field]}, 1).form.fields[0].value;
+          const field = mount();
+          if (render(field) !== "seed") return false;
+          events.get("edit:item")("draft");
+          if (render(field) !== "draft" || stored.size) return false;
+          submitForm(() => true, {item:"draft"});
+          const reopened = mount();
+          if (render(reopened) !== "draft" || stored.size !== 1) return false;
+          stored.clear();
+          if (render(reopened) !== "draft" || render(mount()) !== "seed") return false;
+          submitForm(() => true, {item:"saved"});
+          props.value = "";
+          if (render(mount()) !== "") return false;
+          delete props.value;
+          props.kind = "checkbox";
+          props.defaultValue = false;
+          return render(reopened) === false;
+        })()
+        """)
+        XCTAssertNil(context.exception, context.exception?.toString() ?? "")
+        XCTAssertEqual(result?.toBool(), true)
+    }
+
+    func testTrialPasswordCallbacksAndDefaultNeverEnterStoredValues() throws {
+        let context = try XCTUnwrap(JSContext())
+        let result = context.evaluateScript("""
+        (() => {
+          const grants = new Set(["cache.write"]), host = {identity:{entryPointName:"example"}};
+          const component = type => ({type}), visible = node => node.children;
+          const events = new Map(), bind = (key, fn) => events.set(key, fn);
+          const calls = [], TextEncoder = class { encode(text) { return Array.from(text); } };
+          const require = () => ({Cache: class {
+            set() { calls.push("stored"); }
+            __keylanePeek() { calls.push("read"); }
+          }});
+          \(MacOSReviewedRaycastFormAdapter.source(for: .tinycast))
+          const props = {id:"p",kind:"password",defaultValue:"seed",storeValue:true,
+            onChange:value => calls.push(value), onBlur:e => calls.push(e.target.value),
+            onFocus:e => calls.push(e.target.value)};
+          const field = {type:"field",props,children:[]};
+          const render = () => {
+            events.clear();
+            return formProjection({props:{},children:[field]}, 1).form.fields[0];
+          };
+          const first = render();
+          if (first.value !== undefined || first.secure.seed !== "seed" || first.secure.controlled) return false;
+          events.get("focus:p")("seed");
+          events.get("edit:p")("edited");
+          props.defaultValue = "later";
+          if (render().secure.seed !== "seed" || formValues.get(1).has("p")) return false;
+          events.get("blur:p")("edited");
+          submitForm(values => calls.push(values.p), {p:"edited"});
+          field.resetRequest = 1;
+          if (render().secure.seed !== "later") return false;
+          props.value = "";
+          const controlled = render();
+          if (!controlled.secure.controlled || controlled.secure.seed !== "") return false;
+          events.get("edit:p")("candidate");
+          events.get("blur:p")("candidate");
+          delete props.onChange;
+          render();
+          return !events.has("edit:p") && calls.join("|") === "seed|edited|edited|edited|candidate|";
+        })()
+        """)
+        XCTAssertNil(context.exception, context.exception?.toString() ?? "")
+        XCTAssertEqual(result?.toBool(), true)
+    }
+    #endif
+
     func testActualFramesAndSessionGates() throws {
         guard let path = ProcessInfo.processInfo.environment["FORM_FOCUS_RESET_FRAMES"] else {
             throw XCTSkip("Run the synthetic BuildHelper/JSC focus and reset probe first")

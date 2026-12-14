@@ -97,6 +97,14 @@ extension MacOSReviewedViewSession {
             package let focusRequest: Int?
             package let resetRequest: Int?
             package let enableMarkdown: Bool?
+            // A trial declaration seeds SecureField only. Native edits are never
+            // stored in the generic value snapshot or the form cache.
+            package struct SecureInput: Decodable, Equatable, Sendable {
+                package let mount: Int
+                package let seed: String
+                package let controlled: Bool
+            }
+            package let secure: SecureInput?
             package let value: FieldValue?
             package let options: [Option]?
             package let date: DateField?
@@ -119,12 +127,14 @@ extension MacOSReviewedViewSession {
             package func resetsDraft(after previous: Self?) -> Bool {
                 // A reused ID cannot carry pending edits or draft values across the secure-field boundary.
                 if let previous, (previous.kind == .password) != (kind == .password) { return true }
+                if let previous, previous.secure?.mount != secure?.mount { return true }
                 guard let resetRequest else { return false }
                 return (previous?.resetRequest ?? 0) < resetRequest
             }
 
             package var initial: FieldValue {
-                value ?? (kind == .checkbox ? .toggle(false) : [.tags, .file].contains(kind) ? .tags([]) : .text(""))
+                if let secure { return .text(secure.seed) }
+                return value ?? (kind == .checkbox ? .toggle(false) : [.tags, .file].contains(kind) ? .tags([]) : .text(""))
             }
 
             func accepts(_ value: FieldValue) -> Bool {
@@ -154,6 +164,7 @@ extension MacOSReviewedViewSession {
                     && (placeholder?.utf8.count ?? 0) <= 256 && (info?.utf8.count ?? 0) <= 4096
                     && (error?.utf8.count ?? 0) <= 1024 && (link?.utf8.count ?? 0) <= 2048
                     && (linkText?.utf8.count ?? 0) <= 256 && (![.password, .file].contains(kind) || value == nil)
+                    && (secure.map { kind == .password && $0.mount > 0 && $0.seed.utf8.count <= 1024 } ?? true)
                     && (filePicker.map { kind == .file && ($0.files || $0.directories) } ?? true)
                     && (kind == .date ? date?.valid == true : date == nil)
                     && (focusRequest.map { input && (1...Int(Int32.max)).contains($0) } ?? true)
@@ -172,6 +183,12 @@ extension MacOSReviewedViewSession {
         }
         package let fields: [Field]
         package let linkAccessory: LinkAccessory?
+        func allowsSecureInputs(for launch: StoreGuestLaunchContext) -> Bool {
+            #if KEYLANE_LOCAL_STORE_TEST
+            if launch.isLocalTrialCommand && launch.mode == .view && launch.invocation.type == .userInitiated { return true }
+            #endif
+            return fields.allSatisfy { $0.secure == nil }
+        }
         var valid: Bool {
             (linkAccessory?.valid ?? true) && fields.count <= 48 && Set(fields.map(\.id)).count == fields.count && fields.allSatisfy(\.valid)
         }

@@ -108,6 +108,7 @@ package enum MacOSReviewedViewSession {
             package let searchable: Bool?
             package let filtering: Bool?
             package let throttle: Bool?
+            package let autoFocus: Bool?
             package let opensSubmenu: Bool?
             package let isLoading: Bool?
             package let group: Int?
@@ -301,7 +302,8 @@ package enum MacOSReviewedViewSession {
                 return metadata?.contains { $0.tags?.contains { $0.actionID == actionID && actionID != nil } == true } == true
             case .formEdit, .formBlur, .formFocus:
                 guard let actionID, let values, values.count == 1, let value = values[actionID],
-                      let field = snapshot.form?.fields.first(where: { $0.id == actionID }), field.kind != .password else { return false }
+                      let field = snapshot.form?.fields.first(where: { $0.id == actionID }) else { return false }
+                if field.kind == .password && (field.secure == nil || (kind == .formEdit && !field.observesChange)) { return false }
                 return (kind != .formBlur || field.observesBlur)
                     && (kind != .formFocus || field.observesFocus == true) && field.accepts(value)
             case .formSubmit:
@@ -501,6 +503,7 @@ package enum MacOSReviewedViewSession {
                   (detail.pageID.map { (1...128).contains($0) } ?? true),
                   detail.metadata.map(Document.validMetadata) ?? true,
                   detail.list?.valid != false, detail.form?.valid != false,
+                  detail.form?.allowsSecureInputs(for: launch) != false,
                   (capabilities.contains("files.select") || detail.form?.fields.contains { $0.filePicker != nil } != true),
                   (launch.mode == .menuBar) == (detail.menu != nil), detail.menu?.valid != false,
                   (detail.menu == nil || (detail.list == nil && detail.form == nil && detail.actions.isEmpty

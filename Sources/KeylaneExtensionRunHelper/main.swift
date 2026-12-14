@@ -338,6 +338,7 @@ private func evaluate() throws -> Bool {
               let grantObject = try frozenRecord(grants) else { return false }
         var methods = ["operation", "query", "clipboardHistory", "trash", "setWindowBounds", "browserTabs", "browserText"]
         #if KEYLANE_LOCAL_STORE_TEST
+        if toast && grants.contains("feedback.toast") { methods.append("toastAction") }
         if grants.contains("oauth.authorize") {
             methods.append("oauthAuthorize")
             alarm(181)
@@ -489,7 +490,12 @@ private func evaluate() throws -> Bool {
                     finish(false);
                     return;
                 }
-                then(resolve(command(freeze({ arguments: args, launchType: host.type ?? "userInitiated", launchContext: host.context == null ? undefined : JSON.parse(host.context), fallbackText: host.fallbackText }))), () => finish(true), () => finish(false));
+                then(resolve(command(freeze({ arguments: args, launchType: host.type ?? "userInitiated", launchContext: host.context == null ? undefined : JSON.parse(host.context), fallbackText: host.fallbackText }))), async () => {
+                    try {
+                        if (globalThis.keylane.desktopGrants?.includes("feedback.toast")) await globalThis.__keylaneFinishToast?.();
+                        finish(true);
+                    } catch { finish(false); }
+                }, () => finish(false));
             };
         })()
         """)

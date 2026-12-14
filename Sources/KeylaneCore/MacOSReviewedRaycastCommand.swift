@@ -189,6 +189,8 @@ package enum MacOSReviewedRaycastCommand {
             MacOSNoViewCapabilities.toast, "clipboard.write", "clipboard.read", "clipboard.paste"]
         grants.insert(MacOSReviewedRaycastAssets.capability)
         if mode == .noView { grants.insert(MacOSReviewedRaycastAssets.supportCapability) }
+        // Form.storeValue uses the installation's bounded cache, never password or file fields.
+        if mode == .view { grants.insert(MacOSReviewedRaycastCache.capability) }
         return grants
     }
 

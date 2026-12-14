@@ -162,6 +162,7 @@ package enum MacOSNoViewCapabilities {
 
     package enum Presentation: Sendable {
         case toast(RaycastStoreToastState.Presentation)
+        case interactiveToast(UUID, RaycastStoreToastState.Presentation, String?, String?, @MainActor @Sendable (Int) -> Void)
         case liveToast(UUID, RaycastStoreToastState.Presentation?, starts: Bool)
         case finishLiveToast(UUID, keepFinal: Bool, settings: FeedbackSettingsLink? = nil)
         case copy(String)

@@ -3,6 +3,23 @@ import XCTest
 @testable import KeylaneCore
 
 final class TrialCompatibilityTests: XCTestCase {
+    func testTrialFormCacheAndExistingSeals() throws {
+        let source = try RaycastStoreSource(slug: "form-fixture",
+            catalog: .init(revision: String(repeating: "f", count: 40), slugs: ["form-fixture"]))
+        let data = Data(#"""
+        {"name":"form-fixture","title":"Form","author":"fixture","platforms":["macOS"],"commands":[
+          {"name":"edit","title":"Edit","mode":"view"}]}
+        """#.utf8)
+        let manifest = try MacOSReviewedRaycastCommand.manifest(data: data, files: ["src/edit.tsx"],
+            source: source, apiVersion: "1.104.24")
+        let entry = try XCTUnwrap(MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "1.104.24", manifest: manifest).first)
+        XCTAssertTrue(entry.capabilities.contains("cache.write"))
+        for grants in [entry.capabilities, entry.capabilities.subtracting(["cache.write"])] {
+            XCTAssertTrue(MacOSExtensionRunAdmission.supports(command: manifest.commands[0], manifest: manifest,
+                capabilities: grants, localEntry: entry))
+        }
+    }
+
     func testScheduledCommandsAndMenuRemainDistinct() throws {
         let source = try RaycastStoreSource(slug: "scheduled",
             catalog: .init(revision: String(repeating: "f", count: 40), slugs: ["scheduled"]))
@@ -58,6 +75,59 @@ final class TrialCompatibilityTests: XCTestCase {
             input: MacOSRestrictedNoViewDriver.prebuiltRequest(source: source), timeout: .seconds(6), outputLimit: 192*1024)
         let effects = try XCTUnwrap((JSONSerialization.jsonObject(with: reply) as? [String:Any])?["effects"] as? [[String:String]])
         XCTAssertEqual(effects.first?["value"], "PASS")
+    }
+
+    func testInteractiveToastInNoViewHelper() throws {
+        guard let helper = ProcessInfo.processInfo.environment["TEST_RUN_HELPER"] else {
+            throw XCTSkip("Requires built trial helper")
+        }
+        let file = try XCTUnwrap(MacOSReviewedRaycastAPI.files(for: .tinycast).first { $0.path.hasSuffix("/api/index.js") })
+        let api = String(decoding: file.body, as: UTF8.self)
+        let start = try XCTUnwrap(api.range(of: "function toastOptions(")).lowerBound
+        let end = try XCTUnwrap(api.range(of: "function closeOptions(")).lowerBound
+        let source = """
+        const ToastStyle = { Success: "SUCCESS" };
+        let nextToastID = 1, visibleToast;
+        \(api[start..<end].replacingOccurrences(of: "export ", with: ""))
+        var __keylaneCommandExports = { default: async function() {
+          const action = title => ({title, onAction: async toast => {
+            await showToast({ title: title + "-" + toast.title });
+          }});
+          const first = await showToast({title:"obsolete", primaryAction:action("stale")});
+          await first.hide();
+          const second = await showToast({title:"start",primaryAction:action("one"),secondaryAction:action("two")});
+          second.title = "ready";
+        }};
+        """
+        var request = try XCTUnwrap(JSONSerialization.jsonObject(with: MacOSRestrictedNoViewDriver.prebuiltRequest(source: source)) as? [String: Any])
+        request["desktopGrants"] = ["feedback.toast"]
+        for slot in [0, 1, 2] {
+            var frames = 0
+            _ = try MacOSOwnedHelperProcess().run(helper: URL(fileURLWithPath: helper),
+                input: JSONSerialization.data(withJSONObject: request) + Data([10]), timeout: .seconds(6),
+                outputLimit: 192*1024, arguments: ["--reviewed-no-view-desktop"], nextFrame: { data in
+                    frames += 1
+                    let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String:Any])
+                    if let result = frame["result"] as? [String:Any] {
+                        let effects = try XCTUnwrap(result["effects"] as? [[String:String]])
+                        XCTAssertEqual(effects.count, slot == 0 ? 0 : 1)
+                        if slot != 0 {
+                            var state = RaycastStoreToastState()
+                            XCTAssertEqual(try state.apply(XCTUnwrap(effects.first?["value"]), from: UUID()).title,
+                                           slot == 1 ? "one-ready" : "two-ready")
+                        }
+                        return .finish
+                    }
+                    XCTAssertEqual(frame["method"] as? String, "toastAction")
+                    let offer = try TrialToastOffer(XCTUnwrap(frame["payload"] as? String), owner: UUID())
+                    XCTAssertEqual(offer.toast.title, "ready")
+                    XCTAssertEqual(offer.primary, "one")
+                    XCTAssertEqual(offer.secondary, "two")
+                    XCTAssertEqual(offer.accepted(3), 0)
+                    return .send(Data("\"\(offer.accepted(slot))\"\n".utf8))
+                })
+            XCTAssertEqual(frames, 2)
+        }
     }
 
     func testTrialTimerPolicy() {
