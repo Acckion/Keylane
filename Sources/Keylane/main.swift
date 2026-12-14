@@ -614,6 +614,15 @@ final class Model: ObservableObject {
         aliases[id] = alias.isEmpty ? nil : alias
         UserDefaults.standard.set(aliases, forKey: "aliases")
     }
+    func performInline(_ id: CommandID, usageKey: String, values: [String], completion: @escaping InlineCompletion) {
+        guard let launcherModules else { completion(.failure); return }
+        let key = pageID == .root ? SearchUsageHistory.queryKey(query) : nil
+        launcherModules.invokeInline(id, arguments: values) { [weak self] outcome in
+            if outcome != .failure { self?.recordUsage(for: usageKey, queryKey: key) }
+            completion(outcome)
+        }
+    }
+
     func perform(_ entry: Entry) {
         guard let fallbackQuery = entry.fallbackQuery else {
             runCommand(entry.commandID, origin: .search, usageKey: entry.id)

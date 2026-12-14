@@ -299,6 +299,17 @@ extension Delegate {
         background = delegate.model.extensionStore.background
     }
 
+    private func inlineFields(_ review: MacOSReviewedRaycastCommand.Entry,
+                              manifest: [RaycastExtensionManifest.Field]) -> [InlineArgument] {
+        review.argumentNames.enumerated().map { index, name in
+            let field = manifest.first { $0.name == name }
+            let label = field?.placeholder ?? (index == 0 ? review.argumentLabel : nil) ?? name
+            let choices = index == 0 ? review.argumentChoices.map { InlineArgument.Choice($0.title, $0.value) } : []
+            return InlineArgument(label, required: index < review.argumentCount.lowerBound,
+                                  choices: choices, secure: field?.type == "password")
+        }
+    }
+
     func module() async -> LauncherModule? {
         guard let model = delegate?.model else { return nil }
         let settingsID = ExtensionStoreController.settingsID(installation.id)
@@ -345,7 +356,7 @@ extension Delegate {
                     }, execute: { origin in view.open(origin: origin) },
                     arguments: reviewed.flatMap { review in
                         guard !names.isEmpty else { return nil }
-                        return .init(count: review.argumentCount, execute: { origin, values in
+                        return .init(count: review.argumentCount, inlineFields: self.inlineFields(review, manifest: command.arguments), execute: { origin, values in
                             guard let arguments = review.namedArguments(values) else { return }
                             view.open(origin: origin, arguments: arguments)
                         })
@@ -369,7 +380,7 @@ extension Delegate {
                 }, execute: { _ in self.run(command.id) },
                 arguments: reviewed.flatMap { review in
                     guard !inputs.isEmpty else { return nil }
-                    return .init(count: review.argumentCount, execute: { _, values in
+                    return .init(count: review.argumentCount, inlineFields: self.inlineFields(review, manifest: command.arguments), execute: { _, values in
                         guard let arguments = review.namedArguments(values) else { return }
                         self.run(command.id, arguments: arguments)
                     })

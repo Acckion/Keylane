@@ -277,6 +277,19 @@ func verifyApplicationLinks() throws {
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     precondition(error.contains("指定应用无法打开") && defaultOpened.count == 1)
 
+    var outcomes: [Bool] = []
+    controller.launchInline(configured, values: ["first"]) { outcomes.append($0) }
+    precondition(outcomes.isEmpty)
+    finishOpen?(CocoaError(.fileReadUnknown))
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    precondition(outcomes == [false])
+    controller.launchInline(configured, values: ["corrected"]) { outcomes.append($0) }
+    precondition(outcomes == [false])
+    finishOpen?(nil)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    precondition(outcomes == [false, true] && explicitOpened.count == 3)
+    precondition(explicitOpened.last?.0.absoluteString == "fixture://open?item=corrected")
+
     controller.edit(configured)
     controller.draft?.openingApplicationID = nil
     precondition(controller.saveDraft() == configured.id && controller.links[0].openingApplicationID == nil)

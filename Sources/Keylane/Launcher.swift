@@ -126,6 +126,9 @@ struct Launcher: View {
     private var submenuPath: [String] { submenus.ids }
     @State private var submenuCloseCallbacks: [String: () -> Void] = [:]
     @State private var argumentTarget: LauncherAction.ArgumentForm?
+    @State private var argumentFocusRequest = 0
+    @State private var editingArguments: InlineTarget?
+    @State private var inlineDraft = InlineArgumentDraft()
     @State private var argumentText = ""
     @State private var argumentPickerOpen = false
     @FocusState private var argumentsFocused: Bool
@@ -207,6 +210,7 @@ struct Launcher: View {
 
     private func activateResult(_ id: CommandID, selectOnly: Bool = false) {
         guard selectionIsCurrent, let row = rows.first(where: { $0.commandID == id }), actionable(row) else { return }
+        endInline()
         if rootScriptArguments != nil { model.scripts.cancelRootArguments() }
         selection.id = id
         if !selectOnly { performRootEntry(row) }
@@ -550,6 +554,7 @@ struct Launcher: View {
             mainSearchSelection = .init()
         }
         .onReceive(NotificationCenter.default.publisher(for: .launcherResetSearch)) { _ in
+            endInline()
             pageHistory = .init()
             mainSearchQuery = ""
             mainSearchSelection = .init()
@@ -579,6 +584,7 @@ struct Launcher: View {
             if directory == nil && menu == .sort { closeMenus() }
         }
         .onChange(of: model.query) { _, _ in
+            endInline()
             nearFileEnd = false
             guard presentation.page == model.pageID else { return }
             if rootScriptArguments != nil { cancelRootScriptArguments() }
@@ -611,7 +617,13 @@ struct Launcher: View {
             }
             updatePresentation(visible: launcherVisible)
         }
-        .onChange(of: rootScriptArguments) { _, _ in closeMenus() }
+        .onChange(of: editingArguments == nil ? nil : inlineCandidate) { _, current in
+            if let editingArguments, current != editingArguments { endInline() }
+        }
+        .onChange(of: rootScriptArguments) { _, script in
+            // Opening a script must not schedule a competing search-field focus request.
+            if script == nil || menu != nil { closeMenus() }
+        }
         .onChange(of: moduleActivation?.id) { _, _ in updatePresentation(visible: launcherVisible) }
     }
 
@@ -753,6 +765,7 @@ struct Launcher: View {
     private func updatePresentation(visible: Bool) {
         let wasVisible = launcherVisible
         let current = model.pageID
+        if !visible || current != presentation.page { endInline() }
         if !visible || current != .root { rootQuerySelection = nil }
         if !visible || current != .root { cancelRootScriptArguments() }
         let activation = moduleActivation
@@ -868,6 +881,7 @@ struct Launcher: View {
     private func escape() {
         if inlineEmojiTarget != nil { closeMenus(); return }
         if !submenuPath.isEmpty { dismissSubmenu(); return }
+        if editingArguments != nil { endInline(); return }
         if rootScriptArguments != nil { cancelRootScriptArguments(); return }
         if argumentPickerOpen { argumentPickerOpen = false; return }
         if argumentTarget != nil { dismissArgumentEditor(); focusToken += 1; return }
@@ -896,51 +910,202 @@ struct Launcher: View {
         reduceMotion ? nil : .spring(duration: split ? 0.46 : 0.24, bounce: split ? 0.18 : 0)
     }
 
-    private var searchBar: some View {
-        HStack(spacing: 12) {
-            if let script = rootScriptArguments {
-                LauncherBackButton(action: cancelRootScriptArguments)
-                RootScriptArgumentBar(script: script, controller: model.scripts, submit: run)
-                    .id(script.id)
+    private func target(for row: Entry) -> InlineTarget? {
+        guard !row.isFallback else { return nil }
+        if let script = model.scripts.command(withID: row.id), let args = script.metadata?.arguments, !args.isEmpty {
+            return InlineTarget(id: row.id, symbol: row.symbol, fields: args.map(InlineArgument.init), script: true)
+        }
+        let fields = model.launcherModules?.inlineFields(for: row) ?? []
+        guard (1...3).contains(fields.count) else { return nil }
+        return InlineTarget(id: row.id, symbol: row.symbol, fields: fields)
+    }
+
+    private var inlineCandidate: InlineTarget? {
+        guard menu == nil, argumentTarget == nil, inlineEmojiTarget == nil, presentation.page == model.pageID else { return nil }
+        if model.pageID == .root {
+            if model.rootSearchPending {
+                guard let editingArguments, let row = argumentRow, row.id == editingArguments.id else { return nil }
+                return target(for: row)
+            }
+            return selectedEntry.flatMap(target(for:))
+        }
+        guard let item = page?.inlineTarget?(), (1...3).contains(item.fields.count) else { return nil }
+        return item
+    }
+
+    private func focusCommandQuery() {
+        focusToken += 1
+    }
+
+    private func beginInline(_ item: InlineTarget) {
+        guard !SearchField.isComposing else { return }
+        argumentFocusRequest += 1
+        if editingArguments == item || rootScriptArguments?.id == item.id { return }
+        if item.script {
+            if let row = argumentRow, row.id == item.id { model.perform(row) }
+            return
+        }
+        inlineDraft = InlineArgumentDraft(values: item.fields.map(\.initial))
+        editingArguments = item
+    }
+
+    private func endInline() {
+        guard editingArguments != nil else { return }
+        inlineDraft = InlineArgumentDraft()
+        editingArguments = nil
+        focusToken += 1
+    }
+
+    private func submitInline(_ item: InlineTarget) {
+        guard !SearchField.isComposing else { return }
+        guard inlineCandidate == item else { endInline(); return }
+        var values = inlineDraft.values
+        guard item.fields.count == values.count, zip(item.fields, values).allSatisfy({ $0.accepts($1) }) else { return }
+        guard editingArguments == item, let request = inlineDraft.begin() else { return }
+        let finish: InlineCompletion = { outcome in
+            guard inlineDraft.finish(request, success: outcome != .failure) else { return }
+            guard outcome != .failure else {
+                argumentFocusRequest += 1
+                return
+            }
+            endInline()
+            if outcome == .hideLauncher { (NSApp.delegate as? Delegate)?.hideLauncher() }
+        }
+        if model.pageID == .root {
+            guard let row = argumentRow, row.id == item.id, target(for: row) == item else {
+                finish(.failure); return
+            }
+            if model.launcherModules?.declaration(row.commandID) != nil {
+                while values.last == "" { values.removeLast() }
+                let commandID = row.commandID.rawValue
+                if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: commandID)
+                    ?? model.extensionStore.activeInstallation(commandID: commandID)?.argumentEntry(commandID),
+                   reviewed.namedArguments(values) == nil {
+                    model.error = reviewed.promptsForLocalText ? "请检查参数数量及内容，每项最多 256 字节。" : "请检查参数内容和长度。"
+                    finish(.failure)
+                    return
+                }
+                let admitted = model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: values)
+                finish(admitted ? .success : .failure)
             } else {
-                if model.pageID != .root {
-                    LauncherBackButton(action: goBack)
+                model.performInline(row.commandID, usageKey: row.id, values: values, completion: finish)
+            }
+        } else if let submit = page?.inlineSubmit { submit(values, finish) }
+        else { finish(.failure) }
+    }
+
+    // Only an explicit keystroke may force synchronous resolution of a pending search.
+    private var argumentRow: Entry? {
+        guard model.pageID == .root, model.rootSearchPending else { return selectedEntry }
+        let current = model.commands
+        if selectionIsCurrent, let id = selection.id { return current.first { $0.commandID == id } }
+        return current.first
+    }
+
+    private func enterArguments(_ query: String) -> Bool {
+        guard query == model.query, menu == nil, inlineEmojiTarget == nil, !SearchField.isComposing else { return false }
+        if editingArguments != nil || rootScriptArguments != nil {
+            argumentFocusRequest += 1
+            return true
+        }
+        if model.pageID == .root, model.rootSearchPending {
+            guard let row = argumentRow, let item = target(for: row) else { return false }
+            selectionQuery = query
+            selection.id = row.commandID
+            beginInline(item)
+            return true
+        }
+        guard let item = inlineCandidate else { return false }
+        beginInline(item)
+        return true
+    }
+
+    private func spaceForAlias(_ query: String) -> Bool {
+        guard !query.isEmpty, query == model.query, let row = argumentRow, let alias = model.aliases[row.id],
+              query.compare(alias, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) == .orderedSame,
+              let item = target(for: row) else { return false }
+        selectionQuery = query
+        selection.id = row.commandID
+        beginInline(item)
+        return true
+    }
+
+    @ViewBuilder private func inlineIcon(_ item: InlineTarget) -> some View {
+        if let row = selectedEntry, let icon = model.launcherModules?.artwork(for: row) {
+            icon.frame(width: 22, height: 22)
+        } else { SettingsIcon(symbol: item.symbol, size: 22) }
+    }
+
+    private func queryWidth(_ text: String) -> CGFloat {
+        let width = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 19)]).width
+        return min(240, max(30, ceil(width) + 6))
+    }
+
+    private var searchBar: some View {
+        let candidate = inlineCandidate
+        return HStack(spacing: 12) {
+            if model.pageID != .root {
+                LauncherBackButton(action: editingArguments == nil ? goBack : endInline)
+            }
+            if model.pageID == .root { Image(systemName: "magnifyingglass").font(.system(size: 19, weight: .regular)).foregroundStyle(.secondary) }
+            let searchInput = page?.searchInput?()
+            switch showsReadingDetail ? .none : (searchInput != nil ? .searchField : (page?.headerInput ?? .searchField)) {
+            case let .custom(display):
+                display().frame(maxWidth: .infinity, alignment: .leading)
+            case .searchField:
+                SearchField(text: searchInput?.text ?? Binding(get: { model.query }, set: { model.query = $0 }), placeholder: searchInput?.placeholder ?? (model.pageID == .root ? "搜索应用、文件和命令…" : moduleTitle), focusToken: focusToken, wantsFocus: !actions && !appMenu && !filterOpen && inlineEmojiTarget == nil, navigation: model.navigation, submit: { run() }, move: moveSelection, escape: escape,
+                            back: page?.moveHorizontal.map { move in { move(-1) } },
+                            forward: page?.moveHorizontal.map { move in { move(1) } },
+                            navigateWhileTyping: page?.navigateWhileTyping ?? false,
+                            spaceAtEnd: model.pageID == .root ? spaceForAlias : nil,
+                            rightAtEnd: candidate == nil ? nil : enterArguments,
+                            caretAtEndOnFocus: editingArguments != nil || rootScriptArguments != nil,
+                            insertEmoji: openInlineEmoji,
+                            tab: model.pageID == .root || candidate != nil ? { enterArguments($0) || openQuickAI($0) } : nil,
+                            selectionRequest: model.pageID == .root ? rootQuerySelection : nil)
+                    .frame(width: candidate == nil ? nil : (model.query.isEmpty ? 212 : queryWidth(model.query)), height: 30)
+                if let item = editingArguments {
+                    inlineIcon(item)
+                    InlineArgumentBar(focusRequest: argumentFocusRequest, returnToQuery: focusCommandQuery,
+                                      fields: item.fields, values: $inlineDraft.values,
+                                      submit: { submitInline(item) }, cancel: endInline)
+                        .disabled(inlineDraft.pending != nil)
+                } else if let script = rootScriptArguments {
+                    ScriptArtwork(script: script).frame(width: 22, height: 22)
+                    RootScriptArgumentBar(script: script, controller: model.scripts, focusRequest: argumentFocusRequest,
+                                          returnToQuery: focusCommandQuery, submit: run).id(script.id)
+                } else if let candidate {
+                    Button { beginInline(candidate) } label: {
+                        HStack(spacing: 8) {
+                            inlineIcon(candidate)
+                            InlineFieldRow(fields: candidate.fields, values: candidate.fields.map(\.initial)) { index in
+                                Text(candidate.fields[index].title).font(.system(size: 18)).foregroundStyle(.secondary)
+                                    .lineLimit(1).padding(.horizontal, 8)
+                                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 31, maxHeight: 31)
+                                    .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                    }.buttonStyle(.plain).help("按 Tab 填写参数")
                 }
-                if model.pageID == .root { Image(systemName: "magnifyingglass").font(.system(size: 19, weight: .regular)).foregroundStyle(.secondary) }
-                let searchInput = page?.searchInput?()
-                switch showsReadingDetail ? .none : (searchInput != nil ? .searchField : (page?.headerInput ?? .searchField)) {
-                case let .custom(display):
-                    display().frame(maxWidth: .infinity, alignment: .leading)
-                case .searchField:
-                    SearchField(text: searchInput?.text ?? Binding(get: { model.query }, set: { model.query = $0 }), placeholder: searchInput?.placeholder ?? (model.pageID == .root ? "搜索应用、文件和命令…" : moduleTitle), focusToken: focusToken, wantsFocus: !actions && !appMenu && !filterOpen && inlineEmojiTarget == nil, navigation: model.navigation, submit: { run() }, move: moveSelection, escape: escape,
-                                back: page?.moveHorizontal.map { move in { move(-1) } },
-                                forward: page?.moveHorizontal.map { move in { move(1) } },
-                                navigateWhileTyping: page?.navigateWhileTyping ?? false,
-                                spaceAtEnd: model.pageID == .root ? { ScriptCommandsModule.focusArguments(forAlias: $0, model: model) } : nil,
-                                insertEmoji: openInlineEmoji,
-                                tab: model.pageID == .root ? openQuickAI : nil,
-                                selectionRequest: model.pageID == .root ? rootQuerySelection : nil)
-                        .frame(height: 30)
-                case .none, .backOnly:
-                    Spacer(minLength: 0)
+            case .none, .backOnly:
+                Spacer(minLength: 0)
+            }
+            if candidate == nil, rootScriptArguments == nil, model.pageID == .root, model.aiInteraction.showsRootHint, quickAIEntryEnabled {
+                Button { _ = launchQuickAI(model.query) } label: {
+                    HStack(spacing: 6) {
+                        Text("Quick AI")
+                        if model.aiInteraction.rootTab { Keycap(text: "⇥") }
+                    }.font(.system(size: 13)).foregroundStyle(.secondary)
+                    .fixedSize()
                 }
-                if model.pageID == .root, model.aiInteraction.showsRootHint, quickAIEntryEnabled {
-                    Button { _ = launchQuickAI(model.query) } label: {
-                        HStack(spacing: 6) {
-                            Text("Quick AI")
-                            if model.aiInteraction.rootTab { Keycap(text: "⇥") }
-                        }.font(.system(size: 13)).foregroundStyle(.secondary)
-                        .fixedSize()
-                    }
-                    .buttonStyle(.plain)
-                    .help("使用搜索文字询问 AI")
-                    .accessibilityLabel("询问 Quick AI")
-                }
-                if let accessory = page?.headerAccessory?() { accessory }
-                if showsTypeFilter {
-                    Color.clear.frame(width: showsFileResults && model.fileSearch.browsingDirectory != nil ? 312 : page?.typeFilterWidth ?? 138, height: 36)
-                        .accessibilityHidden(true)
-                }
+                .buttonStyle(.plain)
+                .help("使用搜索文字询问 AI")
+                .accessibilityLabel("询问 Quick AI")
+            }
+            if let accessory = page?.headerAccessory?() { accessory }
+            if showsTypeFilter {
+                Color.clear.frame(width: showsFileResults && model.fileSearch.browsingDirectory != nil ? 312 : page?.typeFilterWidth ?? 138, height: 36)
+                    .accessibilityHidden(true)
             }
         }.padding(.horizontal, model.pageID == .root ? 19 : VisualStyle.launcherEdgeInset)
             .frame(height: model.pageID == .root ? 61 : VisualStyle.launcherControlDiameter + 2 * VisualStyle.launcherEdgeInset)
@@ -1627,6 +1792,7 @@ struct Launcher: View {
 
     private func run() {
         guard presentation.page == model.pageID, !SearchField.isComposing else { return }
+        if let item = editingArguments { submitInline(item); return }
         if rootScriptArguments != nil || argumentTarget != nil {
             performPrimaryAction()
             return
@@ -1653,6 +1819,8 @@ struct Launcher: View {
 
     private func performPrimaryAction() {
         guard primaryActionEnabled else { return }
+        if let item = editingArguments { submitInline(item); return }
+        if model.pageID != .root, let item = inlineCandidate { beginInline(item); return }
         if rootScriptArguments != nil {
             ScriptCommandsModule.runRootArguments(model)
             return
@@ -1675,29 +1843,10 @@ struct Launcher: View {
     }
 
     private func performRootEntry(_ row: Entry) {
-        let commandID = row.commandID.rawValue
         if row.id == CalculatorLauncherModule.resultID.rawValue, row.detail == CalculatorLauncherModule.colorDetail {
             toggleMenu(application: false)
-        } else if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: commandID)
-                    ?? model.extensionStore.activeInstallation(commandID: commandID)?.argumentEntry(commandID),
-                  let label = reviewed.argumentLabel {
-            argumentText = reviewed.argumentChoices.first?.value ?? ""
-            argumentPickerOpen = false
-            argumentTarget = .init(title: row.name, singleValueLabel: reviewed.argumentNames.count > 1 ? nil
-                                   : label,
-                                   allowsEmptyValue: reviewed.argumentIsOptional,
-                                   argumentHint: reviewed.argumentNames.count > 1
-                                       ? reviewed.localArgumentHint ?? (reviewed.argumentNames.last == "numberOfUUIDsToGenerate" ? label + " 数量（可选，用空格分隔）" : "后缀 UUID（用空格分隔）") : nil,
-                                   choices: reviewed.argumentChoices) { arguments in
-                guard !reviewed.promptsForLocalText || reviewed.namedArguments(arguments) != nil else {
-                    model.error = "请检查参数数量及内容，每项最多 256 字节。"
-                    return
-                }
-                if model.runCommand(row.commandID, origin: .search, usageKey: row.id, arguments: arguments) {
-                    dismissArgumentEditor()
-                    focusToken += 1
-                }
-            }
+        } else if model.pageID == .root, let item = target(for: row), !item.script {
+            beginInline(item)
         } else {
             model.perform(row)
         }
