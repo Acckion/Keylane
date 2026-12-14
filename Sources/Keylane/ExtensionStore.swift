@@ -167,6 +167,12 @@ final class ExtensionStoreController: ObservableObject {
         }
     }
 
+    func launchTarget(_ launch: MacOSReviewedCommandLifecycle.Launch, source: String) -> String? {
+        launch.target(source: source, candidates: installed.values.filter { !$0.pendingOperation && $0.enabled }.flatMap { item in
+            item.manifest.commands.filter { item.allowsCommand($0) }.map(\.id)
+        })
+    }
+
     func recordMetadata(installationID: String, generation: UInt64, commandID: String, metadata: MacOSReviewedCommandLifecycle.Metadata) {
         guard let installation = activeInstallation(commandID: commandID, id: installationID, generation: generation),
               metadataSubtitle(commandID, installation: installation) != metadata.subtitle else { return }
@@ -646,10 +652,19 @@ final class ExtensionStoreController: ObservableObject {
                 if let previousID { diagnosticsByInstallation.removeValue(forKey: previousID) }
             }
             await (NSApp.delegate as? Delegate)?.updateMacOSExtensionModule(installed[source.slug], replacing: previousID)
-            if case .uninstall = operation, let previous, installed[source.slug] == nil {
+            // Only retire settings after a committed removal or revision replacement.
+            // Commands retained by the new revision or a sibling keep their preferences.
+            let retiring: Bool
+            switch operation {
+            case .uninstall: retiring = installed[source.slug] == nil
+            case .reviewedUpdate: retiring = installed[source.slug]?.source == source && previous?.source != source
+            default: retiring = false
+            }
+            if retiring, let previous {
                 let prefix = "extension:raycast:" + previous.manifest.author + "/" + previous.manifest.name + "/"
                 var ids = Set(previous.manifest.commands.map(\.id).filter { $0.hasPrefix(prefix) })
                 for sibling in installed.values { ids.subtract(sibling.manifest.commands.map(\.id)) }
+                background.forget(ids)
                 searchVisibility.setShown(true, ids: ids)
                 model?.forgetUninstalledCommands(ids)
             }

@@ -12,7 +12,7 @@ enum MacOSReviewedClipboard {
 
     static func javascript(for profile: MacOSNodeSemantics) -> String {
     #"""
-    const trialClipboard = \#(profile.usesTinycastClipboard);
+    const trialClipboard = \#(profile.usesTinycastHostSemantics);
     function clipboardInput(content) {
       return trialClipboard && content == null ? "" : content;
     }
@@ -54,7 +54,7 @@ enum MacOSReviewedClipboard {
 }
 
 extension MacOSNodeSemantics {
-    var usesTinycastClipboard: Bool {
+    var usesTinycastHostSemantics: Bool {
         #if KEYLANE_LOCAL_STORE_TEST
         return self == .tinycast
         #else

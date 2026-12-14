@@ -42,14 +42,25 @@ export async function check(trial=true) {
       assert(!fs.existsSync(path),'empty remains');
       fs.mkdirSync(path);
       fs.writeFileSync(child,'x');
-      await probe(name,path,undefined,rm?'EISDIR':'ENOTEMPTY');
-      assert(fs.readFileSync(child,'utf8')==='x','implicit removal');
-      for(const recursive of [false,1,'true']) {
-        await probe(name,path,{recursive,force:true},rm?'EISDIR':'ENOTEMPTY');
-        assert(fs.existsSync(child),'lost child');
+      if(trial) {
+        for(const options of [undefined,{recursive:false},{recursive:1},{recursive:'true'}]) {
+          await probe(name,path,options);
+          assert(!fs.existsSync(path),'implicit tree remains');
+          fs.mkdirSync(path);
+          fs.writeFileSync(child,'x');
+        }
+        await probe('rmdir',child,recursive);
+        assert(!fs.existsSync(child),'file remains');
+      } else {
+        await probe(name,path,undefined,rm?'EISDIR':'ENOTEMPTY');
+        assert(fs.readFileSync(child,'utf8')==='x','implicit removal');
+        for(const recursive of [false,1,'true']) {
+          await probe(name,path,{recursive,force:true},rm?'EISDIR':'ENOTEMPTY');
+          assert(fs.existsSync(child),'lost child');
+        }
+        await probe('rmdir',child,recursive,'ENOTDIR');
+        assert(fs.readFileSync(child,'utf8')==='x','rmdir removed file');
       }
-      await probe('rmdir',child,recursive,'ENOTDIR');
-      assert(fs.readFileSync(child,'utf8')==='x','rmdir removed file');
       await probe(name,path,recursive);
       assert(!fs.existsSync(child)&&!fs.existsSync(path),'tree remains');
     }

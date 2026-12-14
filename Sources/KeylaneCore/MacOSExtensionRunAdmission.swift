@@ -70,6 +70,9 @@ package final class MacOSExtensionRunAdmission: Sendable {
             launchContext.invocation = context.input
             launchContext.mode = command.mode
             launchContext.destinations = Set(trusted.manifest.commands.filter { !$0.disabledByDefault }.map(\.id))
+            #if KEYLANE_LOCAL_STORE_TEST
+            launchContext.isLocalTrialCommand = trusted.localArguments[command.id]?.localTextArguments == true
+            #endif
             let artifact = try seal.open(context.artifact, installation: installation, commandID: context.commandID)
             let grants = trusted.capabilities(for: context.commandID)
             if grants.contains(MacOSReviewedRaycastAssets.capability) {
@@ -103,11 +106,13 @@ package final class MacOSExtensionRunAdmission: Sendable {
             guard entry.commandID == command.id, entry.mode == command.mode,
                   MacOSLocalTrialSource.matches(slug: entry.slug, revision: entry.revision, manifest: manifest),
                   MacOSReviewedRaycastCommand.entry(forCommandID: command.id) == nil,
-                  !command.disabledByDefault, command.backgroundIntervalSeconds == nil, command.mode != .menuBar,
+                  !command.disabledByDefault, command.mode != .menuBar || command.arguments.isEmpty,
                   let grants = MacOSReviewedRaycastCommand.localGrants(for: command, manifest: manifest),
                   entry.capabilities == grants,
-                  // Retain the exact pre-OAuth contract for already sealed installations.
-                  capabilities == grants || capabilities == grants.subtracting(["oauth.authorize", "storage.request"]),
+                  // Previously sealed installations keep their exact capability sets.
+                  case let previous = grants.subtracting(MacOSReviewedRaycastCommand.trialRuntimeGrants(command.mode)),
+                  capabilities == grants || capabilities == previous ||
+                    capabilities == previous.subtracting(["oauth.authorize", "storage.request"]),
                   let contract = MacOSReviewedRaycastCommand.localTextContract(command.arguments),
                   entry.argumentNames == contract.names, entry.argumentCount == contract.count else { return false }
             localContract = true

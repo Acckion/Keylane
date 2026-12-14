@@ -28,10 +28,17 @@ public struct RaycastStoreBuildDependencies: Sendable {
         if let lockJSON = source.files["package-lock.json"] {
             // npm v2 also carries the packages graph. Only interpret it for the
             // byte-exact, pinned Countdown lock; the legacy dependencies map is not used.
-            let acceptsReviewedCountdownV2 = target == .macOSArm64 &&
+            var acceptsPackagesV2 = target == .macOSArm64 &&
                 MacOSReviewedRaycastCommand.entry(for: source.source)?.slug == "work-time-countdown" &&
                 (try? MacOSReviewedRaycastCommand.snapshot(for: source.source).files
                     .first { $0.path == "package-lock.json" }?.verifies(lockJSON)) == true
+            #if KEYLANE_LOCAL_STORE_TEST
+            // Local builds consume only the v2 packages graph through the same v3 validators.
+            if target == .macOSArm64 && !MacOSReviewedRaycastCommand.supports(source.source)
+                && MacOSReviewedStoreTool.reviewedSDK(for: source.source) == nil {
+                acceptsPackagesV2 = true
+            }
+            #endif
             let jsonProjection = target == .macOSArm64 && MacOSReviewedJSONFormat.matches(source)
             let omittedRoots: [String: String]
             if target == .macOSArm64 && MacOSReviewedBatch19.omitsBase64ViewDependency(source) {
@@ -40,7 +47,7 @@ public struct RaycastStoreBuildDependencies: Sendable {
                 omittedRoots = jsonProjection ? ["@raycast/utils": "1.19.1"] : [:]
             }
             self = try Self(
-                plan: .init(lockJSON: lockJSON, acceptsReviewedCountdownV2: acceptsReviewedCountdownV2),
+                plan: .init(lockJSON: lockJSON, acceptsPackagesV2: acceptsPackagesV2),
                 dependencies: source.metadata.dependencies ?? [:],
                 optionalDependencies: source.metadata.optionalDependencies ?? [:],
                 peerDependencies: source.metadata.peerDependencies ?? [:],

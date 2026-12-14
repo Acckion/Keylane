@@ -1,0 +1,110 @@
+#if KEYLANE_LOCAL_STORE_TEST
+import XCTest
+@testable import KeylaneCore
+
+final class TrialCompatibilityTests: XCTestCase {
+    func testScheduledCommandsAndMenuRemainDistinct() throws {
+        let source = try RaycastStoreSource(slug: "scheduled",
+            catalog: .init(revision: String(repeating: "f", count: 40), slugs: ["scheduled"]))
+        let data = Data(#"""
+        {"name":"scheduled","title":"Scheduled","author":"fixture","platforms":["macOS"],"commands":[
+          {"name":"poll","title":"Poll","mode":"no-view","interval":"5m"},
+          {"name":"status","title":"Status","mode":"menu-bar","interval":"10m"}]}
+        """#.utf8)
+        let manifest = try MacOSReviewedRaycastCommand.manifest(data: data, files: ["src/poll.ts","src/status.tsx"],
+            source: source, apiVersion: "1.104.24")
+        let entries = try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: "1.104.24", manifest: manifest)
+        XCTAssertEqual(entries.map(\.mode), [.noView, .menuBar])
+        XCTAssertEqual(manifest.commands.map(\.backgroundIntervalSeconds), [300,600])
+        for (command, entry) in zip(manifest.commands, entries) {
+            XCTAssertTrue(MacOSExtensionRunAdmission.supports(command: command, manifest: manifest,
+                capabilities: entry.capabilities, localEntry: entry))
+        }
+        let menu = try XCTUnwrap(entries.last)
+        XCTAssertTrue(MacOSReviewedViewSession.canRun(menu.capabilities))
+        XCTAssertFalse(menu.capabilities.contains(MacOSNoViewCapabilities.timers))
+        XCTAssertFalse(menu.capabilities.contains("clipboard.read"))
+    }
+
+    func testRemovalAndTimersInNoViewHelper() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let helper = env["TEST_RUN_HELPER"], let compiler = env["TEST_ESBUILD"],
+              let modules = env["TEST_NODE_URL_MODULES"] else {
+            throw XCTSkip("Requires built trial helper and esbuild plus staged node-url dependencies")
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var files = MacOSNodeWebURL.files + RaycastStoreBuildProject.sharedModules(.tinycast, reviewed: []) + MacOSNodeTimers.files
+        files += MacOSReviewedRaycastAssets.files(for: .tinycast).map { .init(path: $0.path, body: $0.body) }
+        for file in files {
+            let url = dir.appendingPathComponent(file.path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try file.body.write(to: url)
+        }
+        try "export function __keylaneReadCacheIndex(){}".write(to: dir.appendingPathComponent("stub.js"), atomically: true, encoding: .utf8)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: modules),
+            to: dir.appendingPathComponent(MacOSNodeWebURL.root + "/node_modules"))
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Integration")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("local-node-removal.mjs"),
+                                         to: dir.appendingPathComponent("removal.mjs"))
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("local-node-directories.mjs"),
+                                         to: dir.appendingPathComponent("directories.mjs"))
+        let script = """
+        import {check as directories} from "./directories.mjs";
+        import {check} from "./removal.mjs";
+        import * as fs from "@keylane/reviewed-assets/index.js";
+        import * as fsp from "@keylane/reviewed-assets/promises.js";
+        import {setTimeout, setImmediate, setInterval, clearInterval} from "./\(MacOSNodeTimers.root)/index.js";
+        import {setTimeout as delay} from "./\(MacOSNodeTimers.root)/promises.js";
+
+        export default async function run() {
+          await directories();
+          await check();
+          for (const method of ["rm", "rmdir"]) {
+            fs[method+"Sync"]("/support/"+method+"1");
+            await new Promise((resolve, reject) => fs[method]("/support/"+method+"2", e => e ? reject(e) : resolve()));
+            await fsp[method]("/support/"+method+"3");
+          }
+          fs.rmSync("/support/missing", {force:true});
+          await fsp.rmdir("/support/file");
+          try { fs.rmdirSync("/support/missing"); throw Error("missing accepted"); }
+          catch(e) { if (e.code !== "ENOENT") throw e; }
+          for (const path of ["/support", "/assets/b", "/support/../private"]) {
+            try { fs.rmSync(path, {force:true}); throw Error("unexpected removal"); }
+            catch(e) { if (e.code !== "EACCES") throw e; }
+          }
+          await new Promise(done => setImmediate(done));
+          await new Promise(done => setTimeout(done, 1));
+          await new Promise(done => {const id = setInterval(() => {clearInterval(id);done()}, 1)});
+          keylane.toast(await delay(1,"ok"));
+        }
+        """
+        try script.write(to: dir.appendingPathComponent("main.js"), atomically: true, encoding: .utf8)
+        let build = Process()
+        build.executableURL = URL(fileURLWithPath: compiler)
+        build.currentDirectoryURL = dir
+        build.arguments = ["main.js","--bundle","--platform=neutral","--main-fields=main","--global-name=__keylaneCommandExports",
+            "--format=iife","--outfile=out.js","--alias:@raycast/api=./stub.js",
+            "--inject:./node_modules/@keylane/node-url/globals.js", "--inject:./node_modules/@keylane/node-buffer/index.js",
+            "--alias:node:url=@keylane/node-url/index.js", "--alias:node:fs=@keylane/reviewed-assets/index.js", "--alias:node:fs/promises=@keylane/reviewed-assets/promises.js"]
+        try build.run()
+        build.waitUntilExit()
+        XCTAssertEqual(build.terminationStatus, 0)
+        let source = try String(contentsOf: dir.appendingPathComponent("out.js"), encoding: .utf8)
+        let data = try MacOSRestrictedNoViewDriver.prebuiltRequest(source: source)
+        var input = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String:Any])
+        var tree = ["/support/keep":"YQ==", "/support/file":"YQ=="]
+        for name in ["rm","rmdir"] {
+            for i in 1...3 { tree["/support/\(name)\(i)/child"] = "YQ==" }
+        }
+        input["supportFiles"] = tree
+        input["shortTimers"] = true
+        let output = try MacOSOwnedHelperProcess().run(helper: URL(fileURLWithPath: helper),
+            input: JSONSerialization.data(withJSONObject: input), timeout: .seconds(5), outputLimit: 192 * 1024)
+        let reply = try JSONDecoder().decode(MacOSNoViewCapabilities.Response.self, from: output)
+        XCTAssertEqual(reply.effects.first?.value, "ok")
+        XCTAssertEqual(try JSONDecoder().decode([String:String].self, from: XCTUnwrap(reply.supportFiles)), ["/support/keep":"YQ=="])
+    }
+}
+#endif

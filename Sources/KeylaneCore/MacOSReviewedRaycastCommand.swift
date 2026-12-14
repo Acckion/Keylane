@@ -25,7 +25,7 @@ package enum MacOSReviewedRaycastCommand {
         var localTextArguments = false
         package var promptsForLocalText: Bool { localTextArguments && !argumentNames.isEmpty }
         var requiresLocalContract: Bool {
-            localTextArguments && (promptsForLocalText || capabilities.contains(MacOSNoViewCapabilities.preferences))
+            localTextArguments
         }
         package var localArgumentHint: String? {
             guard promptsForLocalText else { return nil }
@@ -183,12 +183,22 @@ package enum MacOSReviewedRaycastCommand {
     }
 
     #if KEYLANE_LOCAL_STORE_TEST
+    static func trialRuntimeGrants(_ mode: RaycastExtensionManifest.Mode) -> Set<String> {
+        if mode == .menuBar { return [MacOSNoViewCapabilities.toast] }
+        var grants: Set<String> = [MacOSNoViewCapabilities.timers, MacOSNoViewCapabilities.commandLaunch,
+            MacOSNoViewCapabilities.toast, "clipboard.write", "clipboard.read", "clipboard.paste"]
+        if mode == .noView { grants.insert(MacOSReviewedRaycastAssets.supportCapability) }
+        return grants
+    }
+
     static func localGrants(for command: RaycastExtensionManifest.Command,
                             manifest: RaycastExtensionManifest) -> Set<String>? {
         guard let schema = try? RaycastStorePreferenceSchema(manifest: manifest, commandID: command.id) else { return nil }
-        var grants: Set<String> = command.mode == .view ? [MacOSReviewedViewSession.capability] : []
+        var grants: Set<String> = command.mode != .noView ? [MacOSReviewedViewSession.capability] : []
         // Signed at build time. Browser presentation still requires a foreground confirmation.
-        grants.formUnion(["oauth.authorize", MacOSReviewedRaycastLocalStorage.capability])
+        grants.insert(MacOSReviewedRaycastLocalStorage.capability)
+        if command.mode != .menuBar { grants.insert("oauth.authorize") }
+        grants.formUnion(trialRuntimeGrants(command.mode))
         guard !schema.entries.isEmpty else { return grants }
         let fields = schema.entries.map(\.field)
         guard fields.allSatisfy({ field in
@@ -247,8 +257,8 @@ package enum MacOSReviewedRaycastCommand {
                 throw RaycastStoreArtifactSeal.Failure.recipe
             }
             let entries = manifest.commands.compactMap { command -> Entry? in
-                guard command.mode != .menuBar, !command.disabledByDefault,
-                      command.backgroundIntervalSeconds == nil,
+                guard !command.disabledByDefault,
+                      command.mode != .menuBar || command.arguments.isEmpty,
                       let grants = localGrants(for: command, manifest: manifest),
                       let contract = localTextContract(command.arguments) else { return nil }
                 let entry = Entry(mode: command.mode, slug: source.slug, revision: source.revision, apiVersion: apiVersion,

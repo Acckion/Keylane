@@ -544,7 +544,7 @@ package enum MacOSReviewedRaycastViewAdapter {
         if (offset !== 0) return desktopRead("clipboardHistory", "clipboard.history.read", String(offset), true);
         return desktopRead("clipboard", "clipboard.read");
       },
-      \#(profile.usesTinycastClipboard ? MacOSReviewedClipboard.tinycastReadText : "async readText(offset = 0) { return (await Clipboard.read(offset)).text; }"),
+      \#(profile.usesTinycastHostSemantics ? MacOSReviewedClipboard.tinycastReadText : "async readText(offset = 0) { return (await Clipboard.read(offset)).text; }"),
       async copy(content, options) { await desktopRead("operation", "clipboard.write", clipboardPayload("copy", content, options), true); },
       async paste(content, options) { await desktopRead("operation", "clipboard.paste", clipboardPayload("paste", content, options), true); },
       async clear() { await desktopOperation("clear", "clipboard.clear"); },
@@ -649,7 +649,7 @@ package enum MacOSReviewedRaycastViewAdapter {
     \#(MacOSReviewedRaycastListAdapter.source)
     \#(MacOSReviewedRaycastFormAdapter.source)
     \#(MacOSReviewedMenuAdapter.source)
-    \#(MacOSReviewedCommandLifecycle.javascript)
+    \#(MacOSReviewedCommandLifecycle.javascript(for: profile))
     const host = globalThis.__keylaneInvocation ?? {};
     delete globalThis.__keylaneInvocation;
     const context = host.context == null ? undefined : JSON.parse(host.context);

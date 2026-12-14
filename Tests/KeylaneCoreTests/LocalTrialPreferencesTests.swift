@@ -24,7 +24,7 @@ final class LocalTrialPreferencesTests: XCTestCase {
         for mode in ["view", "no-view"] {
             let (manifest, entry) = try selected(choice, commandFields: toggle, mode: mode)
             let id = entry.commandID
-            let grants: Set<String> = mode == "view" ? ["view.render", "preferences.read", "oauth.authorize", "storage.request"] : ["preferences.read", "oauth.authorize", "storage.request"]
+            let grants: Set<String> = mode == "view" ? ["view.render", "preferences.read", "oauth.authorize", "storage.request", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"] : ["preferences.read", "files.support.write", "oauth.authorize", "storage.request", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"]
             XCTAssertEqual(entry.capabilities, grants)
             XCTAssertFalse(entry.promptsForLocalText)
             func trusted(_ permissions: Set<String>) -> RaycastStoreTrustedDescription {
@@ -32,10 +32,12 @@ final class LocalTrialPreferencesTests: XCTestCase {
                       localArguments: [id: entry])
             }
             XCTAssertTrue(MacOSExtensionRunAdmission.supports(commandID: id, trusted: trusted(grants)))
-            let legacy = grants.subtracting(["oauth.authorize", "storage.request"])
+            let previous = grants.subtracting(MacOSReviewedRaycastCommand.trialRuntimeGrants(entry.mode))
+            XCTAssertTrue(MacOSExtensionRunAdmission.supports(commandID: id, trusted: trusted(previous)))
+            let legacy = previous.subtracting(["oauth.authorize", "storage.request"])
             XCTAssertTrue(MacOSExtensionRunAdmission.supports(commandID: id, trusted: trusted(legacy)))
             for wrong in [grants.subtracting(["storage.request"]), grants.subtracting(["preferences.read"]), grants.union(["preferences.open"]),
-                          grants.union(["files.select"]), grants.union(["clipboard.write"])] {
+                          grants.union(["files.select"]), grants.union(["clipboard.history.read"]), grants.subtracting(["clipboard.write"])] {
                 XCTAssertFalse(MacOSExtensionRunAdmission.supports(commandID: id, trusted: trusted(wrong)))
             }
             func launch(_ snapshot: RaycastStorePreferenceSnapshot) throws -> StoreGuestLaunchContext {
@@ -123,7 +125,7 @@ final class LocalTrialPreferencesTests: XCTestCase {
         let app = try XCTUnwrap(RaycastApplicationValue(indexedURL: URL(fileURLWithPath: "/Synthetic/Mock.app"),
                                                         localizedName: nil, bundleId: "example.mock"))
         for mode in ["view", "no-view"] {
-            let ordinary: Set<String> = mode == "view" ? ["view.render", "preferences.read", "oauth.authorize", "storage.request"] : ["preferences.read", "oauth.authorize", "storage.request"]
+            let ordinary: Set<String> = mode == "view" ? ["view.render", "preferences.read", "oauth.authorize", "storage.request", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"] : ["preferences.read", "files.support.write", "oauth.authorize", "storage.request", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"]
             XCTAssertEqual(try selected(text, mode: mode).1.capabilities, ordinary)
             let (manifest, entry) = try selected(text + "," + picker, mode: mode)
             let id = entry.commandID

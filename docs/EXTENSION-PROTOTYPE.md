@@ -197,3 +197,11 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 用户直接启动的视图（含首次加载）和无界面命令可请求登录。系统确认框展示来源、登录站点，取消为默认动作。系统登录会话只允许一个，回调回到仍有效的原命令。沿用 HTTPS、S256、指定回调地址、state 和授权码检查。后台、转发以及菜单栏不弹登录窗口。令牌交换和刷新由扩展实现，仍受 fetch 授权、请求大小和目标服务回调地址注册限制。
 
 隔离验收用 node --test Tests/ExtensionPrototype/MacOSRuntimeM2/oauth-authorize.test.mjs，Swift 测试用 TEST_RUN_HELPER 指向试用调试助手，swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter 'OAuth|LocalTrial|LocalStore|MacOSReviewedRaycastLocalStorage'。覆盖合成登录回调与令牌读写，未验证真实服务。安装后可先取消一次，再允许登录并重开命令检查令牌复用。
+
+### 商店试用命令的运行边界（#307，待合并）
+
+- 名单外 macOS 试用条目可从 npm v2 或 v3 的 packages 图构建，仍校验依赖和归档。未开放任意本机源码。重新构建才会取得新增能力，旧收据沿用原来的权限。
+- 前台视图和无界面命令接入当前剪贴板的读、写和粘贴，文件仍需有效选择引用，不提供历史记录。Tinycast 模式可指定扩展名与可选作者转调唯一、已启用的命令，仅限用户发起的一跳。执行前复核两端安装代次和目标参数。
+- 无界面试用命令在独立 /support 内允许 rm 和 rmdir 删除文件或非空目录，Tinycast 模式即使未传 recursive 也会删除子树。根目录、资源和越界路径仍拒绝。普通模式保留原删除规则。
+- 无界面命令的短定时器受运行预算限制。菜单栏使用清单刷新周期，不能使用常驻 JS 定时器。转调不会开启自动刷新。更新或卸载完成后清除不再有安装项使用的命令设置。
+- TrialCompatibilityTests 使用 TEST_RUN_HELPER、TEST_ESBUILD 和 TEST_NODE_URL_MODULES（已校验、展开的 @keylane/node-url/node_modules 目录）复验合成目录和短定时器。

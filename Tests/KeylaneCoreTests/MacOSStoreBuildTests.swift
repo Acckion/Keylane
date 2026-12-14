@@ -609,6 +609,10 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
 
     #if KEYLANE_LOCAL_STORE_TEST
     func testLocalVerifiedAPICommandsUseOnlyRendererAndRejectForgedIdentity() throws {
+        for version in [2, 3] { try checkLocalPackage(lockVersion: version) }
+    }
+
+    private func checkLocalPackage(lockVersion: Int) throws {
         let revision = String(repeating: "b", count: 40)
         let slug = "local-sample"
         let source = try RaycastStoreSource(slug: slug, catalog: .init(revision: revision, slugs: [slug]))
@@ -620,7 +624,7 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
          {"name":"quiet","title":"Quiet","mode":"no-view"},
          {"name":"disabled","title":"Disabled","mode":"no-view","disabledByDefault":true}]}
         """#.utf8)
-        let lock = try JSONSerialization.data(withJSONObject: ["lockfileVersion": 3, "packages": [
+        let lock = try JSONSerialization.data(withJSONObject: ["lockfileVersion": lockVersion, "packages": [
             "": ["dependencies": ["@raycast/api": api]],
             "node_modules/@raycast/api": ["version": api, "integrity": "sha512-" + Data(repeating: 7, count: 64).base64EncodedString(),
                 "resolved": "https://registry.npmjs.org/@raycast/api/-/api-1.104.24.tgz"]]])
@@ -636,11 +640,16 @@ private struct UUIDRefreshFixtureService: RaycastStoreInstallationService {
             recursiveTreeJSON: JSONSerialization.data(withJSONObject: ["sha": revision, "truncated": false, "tree": tree]))
         let package = try RaycastStoreSourcePackage(snapshot: snapshot, files: files)
         let selection = try RaycastStoreBuildDependencies(source: package, supportedRuntimeAPIVersions: [api], target: .macOSArm64)
+        if lockVersion == 2 {
+            XCTAssertThrowsError(try RaycastStoreDependencyPlan(lockJSON: lock))
+            XCTAssertThrowsError(try RaycastStoreBuildDependencies(source: package, supportedRuntimeAPIVersions: [api], target: .linuxArm64))
+        }
+        XCTAssertEqual(MacOSNodeTimers.stagedFiles(for: selection.localEntries).count, 2)
         let modules = RaycastStoreBuildProject.virtualFileModules(for: selection.localEntries, selection: selection)
         XCTAssertEqual(modules.map(\.path), ["node_modules/@keylane/reviewed-assets/index.js",
                                             "node_modules/@keylane/reviewed-assets/promises.js"])
         XCTAssertEqual(modules.map(\.body), MacOSReviewedRaycastAssets.files.map(\.body))
-        XCTAssertEqual(selection.localEntries.map(\.capabilities), [[MacOSReviewedViewSession.capability], []])
+        XCTAssertEqual(selection.localEntries.map(\.capabilities), [[MacOSReviewedViewSession.capability, "oauth.authorize", "storage.request", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"], ["files.support.write", "oauth.authorize", "storage.request", "runtime.short-timers", "command.launch", "feedback.toast", "clipboard.write", "clipboard.read", "clipboard.paste"]])
         XCTAssertEqual(selection.localEntries.map(\.mode), [.view, .noView])
         XCTAssertTrue(try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source, target: .macOSArm64,
                                                                              selection: selection).usesRenderer)

@@ -195,7 +195,7 @@ package enum MacOSReviewedRaycastAPI {
 
     const invocation = globalThis.keylane.environment;
     const launchContext = globalThis.keylane.invocation;
-    \#(MacOSReviewedCommandLifecycle.javascript)
+    \#(MacOSReviewedCommandLifecycle.javascript(for: profile))
     export const { launchCommand, updateCommandMetadata } = reviewedLifecycle((kind, data) => {
       if (!globalThis.keylane[kind]?.(data)) throw new Error("Unavailable command capability");
     }, invocation);
@@ -337,7 +337,7 @@ package enum MacOSReviewedRaycastAPI {
         }
         return desktopQuery("clipboard", "clipboard.read");
       },
-      \#(profile.usesTinycastClipboard ? MacOSReviewedClipboard.tinycastReadText : "async readText(options) { return (await Clipboard.read(options)).text; }")
+      \#(profile.usesTinycastHostSemantics ? MacOSReviewedClipboard.tinycastReadText : "async readText(options) { return (await Clipboard.read(options)).text; }")
     });
     export const copyTextToClipboard = Clipboard.copy;
     export const pasteText = Clipboard.paste;

@@ -141,13 +141,13 @@ extension Delegate {
 
     @MainActor private func dispatchMacOSExtension(installationID: String, generation: UInt64, target: String,
                                                  input: MacOSReviewedCommandLifecycle.Input, arguments: [String: String],
-                                                 source: String? = nil) {
+                                                 source: String? = nil, sourceInstallationID: String? = nil) {
         guard let installation = model.extensionStore.activeInstallation(commandID: target, id: installationID, generation: generation),
               let entry = installation.manifest.commands.first(where: { $0.id == target }),
               model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: target)) == true,
               input.type != .background || entry.mode != .view else { return }
         let ordered: [String]
-        if let review = MacOSReviewedRaycastCommand.entry(forCommandID: target) {
+        if let review = installation.argumentEntry(target) {
             guard let values = review.orderedArguments(arguments) else { return }
             ordered = values
         } else {
@@ -155,7 +155,7 @@ extension Delegate {
             ordered = []
         }
         // Keep the originating page intact when the target or its arguments are rejected.
-        if let source, model.pageID.rawValue == "extension-view:" + installationID + ":" + source {
+        if let source, model.pageID.rawValue == "extension-view:" + (sourceInstallationID ?? installationID) + ":" + source {
             model.pageID = .root
         }
         MacOSExtensionInvocation.$input.withValue(input) {
@@ -238,12 +238,16 @@ extension Delegate {
         case .commandMetadata(let installationID, let generation, let commandID, let metadata):
             model.extensionStore.recordMetadata(installationID: installationID, generation: generation, commandID: commandID, metadata: metadata)
         case .launchCommand(let installationID, let generation, let source, let launch):
-            let target = source.split(separator: "/").dropLast().joined(separator: "/") + "/" + launch.command
-            // Do not dispatch while the source's lease lock is held.
+            // Capture both generations before deferring out of the source lease lock.
+            guard let target = model.extensionStore.launchTarget(launch, source: source),
+                  let destination = model.extensionStore.activeInstallation(commandID: target) else { return }
             Task { @MainActor [weak self] in
-                self?.dispatchMacOSExtension(installationID: installationID, generation: generation,
-                                             target: target, input: launch.input, arguments: launch.arguments ?? [:],
-                                             source: source)
+                guard let self,
+                      self.model.extensionStore.activeInstallation(commandID: source, id: installationID, generation: generation) != nil,
+                      self.model.extensionStore.launchTarget(launch, source: source) == target else { return }
+                self.dispatchMacOSExtension(installationID: destination.id.uuidString, generation: destination.generation,
+                                            target: target, input: launch.input, arguments: launch.arguments ?? [:],
+                                            source: source, sourceInstallationID: installationID)
             }
         case .desktop: break
         case .copy(let text):
@@ -470,7 +474,7 @@ extension Delegate {
                 }
                 guard !Task.isCancelled, !self.stopped else { return }
                 self.schedules[commandID]?.record(success: true)
-                if input.type == .userInitiated, self.periodicCommands.contains(where: { $0.id == commandID }) {
+                if input.type == .userInitiated, !input.forwarded, self.periodicCommands.contains(where: { $0.id == commandID }) {
                     self.background.userRunSucceeded(commandID)
                 }
                 if input.type == .userInitiated, MacOSReviewedRaycastCommand.entry(forCommandID: commandID) == nil {

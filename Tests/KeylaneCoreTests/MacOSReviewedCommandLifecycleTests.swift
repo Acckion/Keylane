@@ -95,14 +95,39 @@ final class MacOSReviewedCommandLifecycleTests: XCTestCase {
             .initialSearchText(depth: 0, controlled: nil, isNew: true))
     }
 
+    #if KEYLANE_LOCAL_STORE_TEST
+    func testTrialExternalLaunchRequiresUniqueDestination() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        \(Lifecycle.javascript(for: .tinycast))
+        let result;
+        reviewedLifecycle((kind, data) => { result = data; }, {extensionName:"source"})
+          .launchCommand({extensionName:"other",name:"go",arguments:{n:0},context:{x:1}});
+        """)
+        XCTAssertNil(context.exception)
+        let raw = try XCTUnwrap(context.evaluateScript("result")?.toString())
+        let launch = try JSONDecoder().decode(Lifecycle.Launch.self, from: Data(raw.utf8))
+        let source = "extension:raycast:one/source/start"
+        let first = "extension:raycast:one/other/go"
+        let second = "extension:raycast:two/other/go"
+        XCTAssertNil(launch.target(source: source, candidates: []))
+        XCTAssertNil(launch.target(source: source, candidates: [first, second]))
+        XCTAssertEqual(launch.target(source: source, candidates: [source, second]), second)
+        XCTAssertEqual(launch.arguments?["n"], "0")
+        XCTAssertEqual(launch.input.context, #"{"x":1}"#)
+        XCTAssertTrue(launch.input.forwarded)
+    }
+    #endif
+
     func testLaunchIsAuthorizedAndRestrictedToSiblingAndOneHop() throws {
-        func ticket(_ capabilities: Set<String>, forwarded: Bool = false, background: Bool = false) -> StoreGuestRunTicket {
+        func ticket(_ capabilities: Set<String>, forwarded: Bool = false, background: Bool = false, external: Bool = false) -> StoreGuestRunTicket {
             let id = UUID().uuidString
             let install = StoreRuntimeBridge.Installation(id: id, generation: 9)
             let receipt = StoreRuntimeBridge.Receipt(
                 provenance: .init(installation: install, entry: "src/test.js", projectDigest: "", runtimeDigest: ""),
                 artifactDigest: "")
             var context = StoreGuestLaunchContext()
+            context.isLocalTrialCommand = external
             context.destinations = ["extension:raycast:owner/ext/allowed"]
             context.invocation = .init(type: background ? .background : .userInitiated, forwarded: forwarded)
             return .init(id: UUID(), profileID: UUID(), installation: install, receipt: receipt,
@@ -112,6 +137,12 @@ final class MacOSReviewedCommandLifecycleTests: XCTestCase {
         let valid = try JSONDecoder().decode(MacOSNoViewCapabilities.Response.self, from: Data(
             #"{"effects":[{"kind":"launchCommand","value":"{\"command\":\"allowed\",\"type\":\"background\",\"context\":\"{\\\"value\\\":123}\",\"fallbackText\":\"search\"}"}]}"#.utf8))
         let grant: Set<String> = [MacOSNoViewCapabilities.commandLaunch]
+        let external = try JSONDecoder().decode(MacOSNoViewCapabilities.Response.self, from: Data(
+            #"{"effects":[{"kind":"launchCommand","value":"{\"command\":\"run\",\"extensionName\":\"other\",\"type\":\"userInitiated\"}"}]}"#.utf8))
+        XCTAssertThrowsError(try MacOSNoViewCapabilities.validate(external, ticket: ticket(grant)))
+        XCTAssertThrowsError(try MacOSNoViewCapabilities.validate(external, ticket: ticket([], external: true)))
+        XCTAssertThrowsError(try MacOSNoViewCapabilities.validate(external, ticket: ticket(grant, forwarded: true, external: true)))
+        XCTAssertNoThrow(try MacOSNoViewCapabilities.validate(external, ticket: ticket(grant, external: true)))
         func effect(_ args: [String: Any]) throws -> MacOSNoViewCapabilities.Response {
             let json = try JSONSerialization.data(withJSONObject: [
                 "command": "allowed", "type": "userInitiated", "arguments": args

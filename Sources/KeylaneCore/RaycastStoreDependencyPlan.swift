@@ -92,13 +92,13 @@ public struct RaycastStoreDependencyPlan: Sendable {
         var optionalDependencies: [String: String]?; var peerDependencies: [String: String]?
     }
     public init(lockJSON: Data) throws {
-        try self.init(lockJSON: lockJSON, acceptsReviewedCountdownV2: false)
+        try self.init(lockJSON: lockJSON, acceptsPackagesV2: false)
     }
 
-    init(lockJSON: Data, acceptsReviewedCountdownV2: Bool) throws {
+    init(lockJSON: Data, acceptsPackagesV2: Bool) throws {
         guard lockJSON.count <= 2 * 1024 * 1024 else { throw Failure.oversized }
         guard let lock = try? JSONDecoder().decode(Lock.self, from: lockJSON),
-              (lock.lockfileVersion == 3 || (acceptsReviewedCountdownV2 && lock.lockfileVersion == 2)),
+              (lock.lockfileVersion == 3 || (acceptsPackagesV2 && lock.lockfileVersion == 2)),
               let root = lock.packages[""], lock.packages.count <= 4097 else { throw Failure.invalidLock }
         let paths = Set(lock.packages.keys)
         var folded = Set<String>()

@@ -18,6 +18,14 @@ final class ExtensionBackgroundPreferences: ObservableObject {
         changes.send(id)
     }
 
+    func forget(_ ids: Set<String>) {
+        let stored = ids.filter { defaults.object(forKey: key($0)) != nil }
+        guard !stored.isEmpty else { return }
+        objectWillChange.send()
+        for id in stored { defaults.removeObject(forKey: key(id)) }
+        for id in stored { changes.send(id) }
+    }
+
     func userRunSucceeded(_ id: String) {
         guard defaults.object(forKey: key(id)) == nil else { return }
         setEnabled(true, for: id)

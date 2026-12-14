@@ -380,12 +380,7 @@ package enum MacOSReviewedRaycastAssets {
         }
         for (const name of paths) pending.push(prepareDetach(name));
       }
-      let result = mutateSupportDirectory(op, path, recursive, force);
-      // Tinycast accepts empty directories. Only the host may check emptiness and remove atomically.
-      if (tinycastFS && op === "rm" && !recursive && result === "EISDIR") {
-        const retry = mutateSupportDirectory("rmdir", path, false, false);
-        if (retry !== "ENOTEMPTY") result = retry;
-      }
+      const result = mutateSupportDirectory(op, path, recursive, force);
       if (op === "mkdtemp" && typeof result === "string" && result.startsWith(path)) return result;
       // Report only the validated virtual endpoint, never the original input or a host path.
       if (tinycastFS && result === "ENOENT" && (op === "rm" || op === "rmdir")) {
@@ -411,10 +406,12 @@ package enum MacOSReviewedRaycastAssets {
       return encoding === "buffer" ? Buffer.from(path) : path;
     }
     export function rmSync(input, options) {
-      return directoryMutation("rm", input, options?.recursive === true, tinycastFS ? !!options?.force : options?.force === true);
+      // Only the isolated support tree is writable. Tinycast uses a single
+      // removal operation for both files and directory trees.
+      return directoryMutation("rm", input, tinycastFS || options?.recursive === true, tinycastFS ? !!options?.force : options?.force === true);
     }
     export function rmdirSync(input, options) {
-      return directoryMutation("rmdir", input, options?.recursive === true);
+      return directoryMutation(tinycastFS ? "rm" : "rmdir", input, tinycastFS || options?.recursive === true);
     }
     export function mkdir(...args) { return callbackResult(mkdirSync, args); }
     export function mkdtemp(...args) { return callbackResult(mkdtempSync, args); }

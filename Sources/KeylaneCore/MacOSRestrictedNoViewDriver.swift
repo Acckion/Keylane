@@ -633,7 +633,8 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
             sqlite: ticket.capabilities.contains(MacOSNoViewCapabilities.sqlite) ? true : nil,
             supportFiles: snapshots.supportFiles, supportMetadata: snapshots.supportMetadata,
             toast: ticket.capabilities.contains(MacOSNoViewCapabilities.toast),
-            shortTimers: foregroundDesktop != nil && ticket.capabilities.contains(MacOSNoViewCapabilities.timers) ? true : nil,
+            shortTimers: ticket.capabilities.contains(MacOSNoViewCapabilities.timers) &&
+                (foregroundDesktop != nil || ticket.launchContext.mode == .noView && ticket.launchContext.isLocalTrialCommand) ? true : nil,
             liveToast: liveFeedback ? true : nil,
             clipboard: ticket.capabilities.contains(MacOSNoViewCapabilities.clipboard)
                 && ticket.commandID != MacOSReviewedUnixTimestamp.currentCommandID

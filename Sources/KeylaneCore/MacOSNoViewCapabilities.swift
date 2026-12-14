@@ -230,7 +230,8 @@ package enum MacOSNoViewCapabilities {
                 guard ticket.launchContext.invocation.type == .userInitiated, ticket.launchContext.invocation.depth == 0,
                       effect.value.utf8.count <= 8192, !presentations.contains(where: { if case .launchCommand = $0 { true } else { false } }),
                       let launch = try? JSONDecoder().decode(MacOSReviewedCommandLifecycle.Launch.self, from: Data(effect.value.utf8)),
-                      launch.valid, ticket.launchContext.destinations.contains(prefix + launch.command), prefix + launch.command != ticket.commandID else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+                      launch.valid, launch.extensionName != nil ? ticket.launchContext.isLocalTrialCommand :
+                        (ticket.launchContext.destinations.contains(prefix + launch.command) && prefix + launch.command != ticket.commandID) else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
                 needed.insert(commandLaunch)
                 presentations.append(.launchCommand(installationID: ticket.installation.id, generation: ticket.installation.generation,
                                                      source: ticket.commandID, launch: launch))

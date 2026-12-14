@@ -46,6 +46,8 @@ package enum MacOSReviewedCommandLifecycle {
 
     package struct Launch: Decodable, Sendable {
         package let command: String
+        package let extensionName: String?
+        package let ownerOrAuthorName: String?
         package let type: LaunchType
         package let context: String?
         package let arguments: [String: String]?
@@ -73,10 +75,12 @@ package enum MacOSReviewedCommandLifecycle {
             }
         }
 
-        private enum CodingKeys: CodingKey { case command, type, context, arguments, fallbackText }
+        private enum CodingKeys: CodingKey { case command, type, context, arguments, fallbackText, extensionName, ownerOrAuthorName }
         package init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             command = try values.decode(String.self, forKey: .command)
+            extensionName = try values.decodeIfPresent(String.self, forKey: .extensionName)
+            ownerOrAuthorName = try values.decodeIfPresent(String.self, forKey: .ownerOrAuthorName)
             type = try values.decode(LaunchType.self, forKey: .type)
             context = try values.decodeIfPresent(String.self, forKey: .context)
             fallbackText = try values.decodeIfPresent(String.self, forKey: .fallbackText)
@@ -85,9 +89,30 @@ package enum MacOSReviewedCommandLifecycle {
 
         package var input: Input { .init(type: type, context: context, fallbackText: fallbackText, forwarded: true) }
         var valid: Bool {
-            Self.identifier(command) && input.valid && (arguments?.count ?? 0) <= 16
+            (extensionName.map(Self.identifier) ?? true)
+                && (ownerOrAuthorName.map(Self.identifier) ?? true)
+                && (ownerOrAuthorName == nil || extensionName != nil)
+                && Self.identifier(command) && input.valid && (arguments?.count ?? 0) <= 16
                 && (arguments?.allSatisfy { Self.identifier($0.key) && $0.value.utf8.count <= 256 } ?? true)
         }
+        // Resolve only unambiguous, host-supplied command identities.
+        package func target(source: String, candidates: [String]) -> String? {
+            guard valid else { return nil }
+            let prefix = source.split(separator: "/").dropLast().joined(separator: "/")
+            guard let extensionName else {
+                let id = prefix + "/" + command
+                return id != source && candidates.contains(id) ? id : nil
+            }
+            let matches = candidates.filter { id in
+                let parts = id.split(separator: "/", omittingEmptySubsequences: false)
+                return parts.count == 3 && parts[0].hasPrefix("extension:raycast:") &&
+                    parts[1] == extensionName && parts[2] == command &&
+                    (ownerOrAuthorName == nil || parts[0] == "extension:raycast:" + (ownerOrAuthorName ?? ""))
+            }
+            guard matches.count == 1, matches[0] != source else { return nil }
+            return matches[0]
+        }
+
         static func identifier(_ value: String) -> Bool {
             !value.isEmpty && value.utf8.count <= 96 && value.utf8.allSatisfy {
                 (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
@@ -170,15 +195,19 @@ package enum MacOSReviewedCommandLifecycle {
         }
     }
 
-    static let javascript = #"""
+    static let javascript = javascript(for: .node)
+    static func javascript(for profile: MacOSNodeSemantics) -> String {
+        #"""
     function reviewedLifecycle(emit, identity) {
       return {
         async launchCommand({ name, type = "userInitiated", context, arguments: args, fallbackText, ownerOrAuthorName, extensionName }) {
-          if ((ownerOrAuthorName !== undefined && ownerOrAuthorName !== identity?.ownerOrAuthorName) ||
-              (extensionName !== undefined && extensionName !== identity?.extensionName)) {
+          const external = \#(profile.usesTinycastHostSemantics ? "true" : "false") && typeof extensionName === "string" &&
+            (extensionName !== identity?.extensionName || (ownerOrAuthorName !== undefined && ownerOrAuthorName !== identity?.ownerOrAuthorName));
+          if (!external && ((ownerOrAuthorName !== undefined && ownerOrAuthorName !== identity?.ownerOrAuthorName) ||
+              (extensionName !== undefined && extensionName !== identity?.extensionName))) {
             throw new Error("Cross-extension launches are unavailable");
           }
-          emit("launchCommand", JSON.stringify({ command: name, type, context: context == null ? undefined : JSON.stringify(context), arguments: args, fallbackText }));
+          emit("launchCommand", JSON.stringify({ command: name, type, ...(external ? { extensionName, ownerOrAuthorName } : {}), context: context == null ? undefined : JSON.stringify(context), arguments: args, fallbackText }));
         },
         async updateCommandMetadata({ subtitle }) {
           if (subtitle !== undefined) emit("commandMetadata", JSON.stringify({ subtitle }));
@@ -186,4 +215,5 @@ package enum MacOSReviewedCommandLifecycle {
       };
     }
     """#
+    }
 }

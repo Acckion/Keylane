@@ -417,6 +417,12 @@ do {
     prefs.setEnabled(true, for: id)
     precondition(updates == [true, false, true] && !visibility.publishes(id))
     visibility.setShown(true, ids: [id])
+    prefs.forget([id])
+    prefs.forget([id])
+    precondition(!reopened.enabled(id) && reopened.enabled(legacy))
+    precondition(updates == [true, false, true, false])
+    reopened.userRunSucceeded(id)
+    precondition(prefs.enabled(id))
     withExtendedLifetime(subscription) {}
     print("PASS no-view refresh preferences, explicit opt-out, isolated visibility and change delivery")
 }

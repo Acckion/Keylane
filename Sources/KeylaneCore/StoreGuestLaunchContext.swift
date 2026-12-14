@@ -30,6 +30,7 @@ public struct StoreGuestLaunchContext: Sendable {
     var passwordValues: [String: String] = [:]
     var invocation = MacOSReviewedCommandLifecycle.Input()
     var destinations: Set<String> = []
+    var isLocalTrialCommand = false
     var mode: RaycastExtensionManifest.Mode = .noView
     var packagedAssets: [String: Data]?
     let preferenceFields: [RaycastExtensionManifest.Field]
