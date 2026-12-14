@@ -1,4 +1,4 @@
-export async function check() {
+export async function check(trial = false) {
   const W = WebAssembly;
   const requireTrue = (ok, label) => { if (!ok) throw Error(label); };
   const rejects = async (pending, expected, label) => {
@@ -66,7 +66,7 @@ export async function check() {
   await rejects(W.instantiateStreaming(reply(binary), { get m(){ throw marker; } }), marker, 'import exception');
   await rejects(W.instantiateStreaming(reply(binary), {m:{}}), W.LinkError, 'missing function');
   // Keylane-specific restrictions.
-  const limit = 1024 * 1024;
+  const limit = (trial ? 16 : 1) * 1024 * 1024;
   const large = new Uint16Array(limit / 2 + 1);
   const fake = { get length(){ throw marker; }, get [Symbol.iterator](){ throw marker; } };
   for (const op of [W.compileStreaming, W.instantiateStreaming]) {
@@ -75,7 +75,7 @@ export async function check() {
       await rejects(op(reply(value)), RangeError, 'pre-conversion limit');
     }
     await rejects(op(reply(large.subarray(1))), W.CompileError, 'inclusive limit');
-    await rejects(op(reply(fake)), TypeError, 'no arbitrary conversion');
+    await rejects(op(reply(fake)), trial ? marker : TypeError, 'sequence conversion');
     await rejects(op(reply(new W.Module(header))), TypeError, 'no module overload');
   }
   large.set(header,1);

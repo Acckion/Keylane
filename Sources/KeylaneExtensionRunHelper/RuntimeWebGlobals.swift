@@ -74,12 +74,42 @@ private func installRuntimeWebGlobals(in context: JSContext, onUncaught: @escapi
 
 // JavaScriptCore's native promise methods require a run loop unavailable to isolated helpers.
 private func installRuntimeWasmPromises(in context: JSContext) {
+    #if KEYLANE_LOCAL_STORE_TEST
+    let maxMiB = 16
+    #else
+    let maxMiB = 1
+    #endif
     context.evaluateScript(#"""
     (() => {
       const wasm = globalThis.WebAssembly;
       if (!wasm || typeof wasm.Module !== 'function' || typeof wasm.Instance !== 'function') return;
       const Module = wasm.Module, Instance = wasm.Instance;
-      const maxBytes = 1024 * 1024;
+      const maxBytes = \#(maxMiB) * 1024 * 1024;
+      // Streaming replies may expose arrays or iterable bytes instead of a buffer.
+      // Consume them incrementally so a forged length cannot trigger a large allocation.
+      function streamedSequence(value) {
+        let bytes = new Bytes(256), count = 0;
+        const iterator = value?.[Symbol.iterator];
+        if (typeof iterator === 'function') {
+          for (const byte of { [Symbol.iterator]: () => apply(iterator, value, []) }) {
+            if (count === maxBytes) throw new RangeError('WebAssembly input limit exceeded');
+            if (bytes.length === count) {
+              const expanded = new Bytes(count * 2);
+              expanded.set(bytes);
+              bytes = expanded;
+            }
+            bytes[count++] = byte;
+          }
+        } else {
+          if (iterator != null || value == null || typeof value !== 'object' || !('length' in value))
+            throw new TypeError('Expected byte sequence');
+          const size = Math.trunc(+value.length);
+          if (size > maxBytes) throw new RangeError('WebAssembly input limit exceeded');
+          bytes = new Bytes(size > 0 ? size : 0);
+          for (; count < size; count++) bytes[count] = value[count];
+        }
+        return bytes.subarray(0, count);
+      }
       const getter = prototype => Object.getOwnPropertyDescriptor(prototype, 'byteLength').get;
       const bufferLength = getter(ArrayBuffer.prototype);
       const typedArrayLength = getter(Object.getPrototypeOf(Uint8Array.prototype));
@@ -97,7 +127,11 @@ private func installRuntimeWasmPromises(in context: JSContext) {
             dataView = true;
           }
         } else {
-          length = apply(bufferLength, value, []);
+          try { length = apply(bufferLength, value, []); }
+          catch (error) {
+            if (!streaming || maxBytes === 1024 * 1024) throw error;
+            return streamedSequence(value);
+          }
         }
         if (length > maxBytes) throw new RangeError('WebAssembly input limit exceeded');
         if (!streaming) return value;

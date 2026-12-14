@@ -22,6 +22,33 @@ final class TrialProcessTests: XCTestCase {
         XCTAssertEqual(try send(start)["error"] as? String, "EACCES")
     }
 
+    func testExplicitSignalsUseCurrentLeaseAndProtectHost() throws {
+        let owner = TrialProcessSession { true }
+        let start = try owner.reply(JSONSerialization.data(withJSONObject: [
+            "op":"start", "file":"/bin/sleep", "args":["4"]
+        ]))
+        let pid = try XCTUnwrap(start["pid"] as? Int32)
+        var active = true
+        let sender = TrialProcessSession(helper: 123456789) { active }
+        func signal(_ target: Int32, _ number: Int32) throws -> String? {
+            let data = try JSONSerialization.data(withJSONObject: ["op":"signal", "id":target, "signal":number])
+            return sender.reply(data)["error"] as? String
+        }
+        for target: Int32 in [0, 1, -1, getpid(), -getpgrp(), 123456789, -123456789] {
+            XCTAssertEqual(try signal(target, 0), "EPERM")
+        }
+        XCTAssertEqual(try signal(pid, 999), "EINVAL")
+        XCTAssertNil(try signal(pid, 0))
+        active = false
+        XCTAssertEqual(try signal(pid, 0), "EACCES")
+        active = true
+        XCTAssertNil(try signal(-pid, SIGTERM))
+        let read = try JSONSerialization.data(withJSONObject: ["op":"read", "id":try XCTUnwrap(start["id"])])
+        var result: [String:Any] = [:]
+        for _ in 0..<100 where result["status"] == nil { result = owner.reply(read) }
+        XCTAssertEqual(result["signal"] as? Int32, SIGTERM)
+    }
+
     func testTrialHelper() throws {
         let env = ProcessInfo.processInfo.environment
         guard let compiler = env["TEST_ESBUILD"], let helper = env["TEST_RUN_HELPER"] else {

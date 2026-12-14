@@ -7,7 +7,12 @@ package enum MacOSReviewedCommandLifecycle {
         package var type: LaunchType = .userInitiated
         package var context: String?
         package var fallbackText: String?
+        static let maxHops = 8
         var depth = 0
+        // Command history belongs to the host. A wire round trip must never
+        // produce a forwarded invocation that can continue the chain.
+        fileprivate var ancestors: [String] = []
+        private enum CodingKeys: String, CodingKey { case type, context, fallbackText, depth }
 
         package init(type: LaunchType = .userInitiated, context: String? = nil, fallbackText: String? = nil, forwarded: Bool = false) {
             self.type = type; self.context = context; self.fallbackText = fallbackText; self.depth = forwarded ? 1 : 0
@@ -24,7 +29,7 @@ package enum MacOSReviewedCommandLifecycle {
         package var forwarded: Bool { depth > 0 }
 
         package var valid: Bool {
-            (0...1).contains(depth) && (context.map(Self.validContext) ?? true) && (fallbackText?.utf8.count ?? 0) <= 512
+            (0...Self.maxHops).contains(depth) && (context.map(Self.validContext) ?? true) && (fallbackText?.utf8.count ?? 0) <= 512
         }
 
         static func validContext(_ raw: String) -> Bool {
@@ -87,7 +92,23 @@ package enum MacOSReviewedCommandLifecycle {
             arguments = try values.decodeIfPresent([String: Argument].self, forKey: .arguments)?.mapValues(\.text)
         }
 
-        package var input: Input { .init(type: type, context: context, fallbackText: fallbackText, forwarded: true) }
+        private var ancestors: [String] = []
+
+        func forwarding(from source: String, invocation: Input, trial: Bool) -> Self? {
+            guard invocation.valid, invocation.type == .userInitiated,
+                  invocation.depth == invocation.ancestors.count, invocation.depth < Input.maxHops,
+                  trial || !invocation.forwarded, !invocation.ancestors.contains(source) else { return nil }
+            var result = self
+            result.ancestors = invocation.ancestors + [source]
+            return result
+        }
+
+        package var input: Input {
+            var next = Input(type: type, context: context, fallbackText: fallbackText, forwarded: true)
+            next.ancestors = ancestors
+            next.depth = max(1, ancestors.count)
+            return next
+        }
         var valid: Bool {
             (extensionName.map(Self.identifier) ?? true)
                 && (ownerOrAuthorName.map(Self.identifier) ?? true)
@@ -101,7 +122,7 @@ package enum MacOSReviewedCommandLifecycle {
             let prefix = source.split(separator: "/").dropLast().joined(separator: "/")
             guard let extensionName else {
                 let id = prefix + "/" + command
-                return id != source && candidates.contains(id) ? id : nil
+                return id != source && !ancestors.contains(id) && candidates.contains(id) ? id : nil
             }
             let matches = candidates.filter { id in
                 let parts = id.split(separator: "/", omittingEmptySubsequences: false)
@@ -109,7 +130,7 @@ package enum MacOSReviewedCommandLifecycle {
                     parts[1] == extensionName && parts[2] == command &&
                     (ownerOrAuthorName == nil || parts[0] == "extension:raycast:" + (ownerOrAuthorName ?? ""))
             }
-            guard matches.count == 1, matches[0] != source else { return nil }
+            guard matches.count == 1, matches[0] != source, !ancestors.contains(matches[0]) else { return nil }
             return matches[0]
         }
 

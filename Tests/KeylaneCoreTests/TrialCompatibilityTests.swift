@@ -26,6 +26,40 @@ final class TrialCompatibilityTests: XCTestCase {
         XCTAssertFalse(menu.capabilities.contains("clipboard.read"))
     }
 
+    func testWasmLargeModuleAndStreamingInputs() throws {
+        guard let helper = ProcessInfo.processInfo.environment["TEST_RUN_HELPER"] else {
+            throw XCTSkip("Requires built trial helper")
+        }
+        let check = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Integration/local-webassembly.mjs")
+        let suite = try String(contentsOf: check, encoding: .utf8).replacingOccurrences(of: "export async", with: "async")
+        let source = """
+        \(suite)
+        var __keylaneCommandExports = {default: async () => {
+          await check(true);
+          const header = [0,97,115,109,1,0,0,0];
+          const W = WebAssembly, reply = bytes => ({arrayBuffer: () => bytes});
+          // Valid custom section with a zero-length name and 2 MiB payload.
+          const bytes = new Uint8Array(13 + 2097152);
+          bytes.set([...header,0,128,128,128,1]);
+          const compiled = await W.compile(bytes);
+          await W.instantiate(compiled);
+          await W.instantiateStreaming(reply(header));
+          await W.compileStreaming(reply(Object.assign({length:8}, header)));
+          await W.compileStreaming(reply((function*(){ yield* header; })()));
+          for (const input of [{length: 2**32}, new Uint8Array(16*1024*1024+1)]) {
+            try { await W.compileStreaming(reply(input)); throw Error('missing bound'); }
+            catch (e) { if (!(e instanceof RangeError)) throw e; }
+          }
+          keylane.toast("PASS");
+        }};
+        """
+        let reply = try MacOSOwnedHelperProcess().run(helper: URL(fileURLWithPath: helper),
+            input: MacOSRestrictedNoViewDriver.prebuiltRequest(source: source), timeout: .seconds(6), outputLimit: 192*1024)
+        let effects = try XCTUnwrap((JSONSerialization.jsonObject(with: reply) as? [String:Any])?["effects"] as? [[String:String]])
+        XCTAssertEqual(effects.first?["value"], "PASS")
+    }
+
     func testTrialTimerPolicy() {
         var launch = StoreGuestLaunchContext()
         XCTAssertNil(launch.timerWindowSeconds)

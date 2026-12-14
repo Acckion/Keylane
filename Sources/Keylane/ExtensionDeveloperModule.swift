@@ -116,7 +116,7 @@ private struct ExtensionDeveloperPreferences: View {
                             processesEnabled = true
                         }
                     } message: {
-                        Text("当前和今后安装的扩展都可以通过 Shell 以你的身份运行程序、读写文件和访问网络，无需逐次确认。仅在信任全部扩展时开启。")
+                        Text("当前和今后安装的扩展都可以通过 Shell 以你的身份运行程序、读写文件、访问网络，以及向其他应用和进程组发送信号（包括终止进程）。前台和后台均无需逐次确认。仅在信任全部扩展时开启。")
                     }
                 }
             }

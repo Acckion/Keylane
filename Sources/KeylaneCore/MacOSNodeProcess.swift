@@ -120,11 +120,16 @@ export default virtualProcess;
     }
 
     #if KEYLANE_LOCAL_STORE_TEST
-    // These IDs are invocation-local. Never forward a signal or a PID to macOS.
+    // Reserve a disjoint range for virtual handles, even after a child exits.
     static let childRegistry = MacOSExtensionBuild.File(path: root + "/children.js", body: Data(#"""
 const running = new Map();
-let sequence = 1;
-const signals = new Map([["SIGHUP", 1], ["SIGINT", 2], ["SIGKILL", 9], ["SIGTERM", 15]]);
+const systemSignal = globalThis.keylane?.trialProcess;
+const virtualBase = 0x40000000;
+let sequence = systemSignal ? virtualBase : 1;
+export const signalNames = " HUP INT QUIT ILL TRAP ABRT EMT FPE KILL BUS SEGV SYS PIPE ALRM TERM URG STOP TSTP CONT CHLD TTIN TTOU IO XCPU XFSZ VTALRM PROF WINCH INFO USR1 USR2"
+  .split(" ").map(name => "SIG" + name);
+const signals = new Map(signalNames.slice(1).map((name, index) => [name, index + 1]));
+signals.set("SIGIOT", 6);
 function failure(code) {
   const error = code === 'ERR_UNKNOWN_SIGNAL' ? new TypeError(code) : new Error(code);
   error.code = code;
@@ -136,14 +141,19 @@ export function kill(pid, signal = "SIGTERM") {
   if (number === undefined) throw failure("ERR_UNKNOWN_SIGNAL");
   if (!Number.isInteger(id) || id > 2147483647 || id < -2147483648 || !Number.isInteger(number))
     throw failure("EINVAL");
+  if (systemSignal && Math.abs(id) < virtualBase) {
+    const reply = JSON.parse(systemSignal(JSON.stringify({op:"signal", id, signal:number})) || '{"error":"EIO"}');
+    if (reply.error) throw failure(reply.error);
+    return true;
+  }
   if (id <= 1) throw failure("EPERM");
   const cancel = running.get(id);
   if (!cancel) throw failure("ESRCH");
   if (number === 0) return true;
   for (const [name, value] of signals) {
     if (value === number) {
-      running.delete(id);
       cancel(name);
+      if (!systemSignal) running.delete(id);
       return true;
     }
   }

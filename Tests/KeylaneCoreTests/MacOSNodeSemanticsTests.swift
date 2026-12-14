@@ -1,3 +1,4 @@
+import JavaScriptCore
 import XCTest
 @testable import KeylaneCore
 
@@ -17,7 +18,41 @@ final class MacOSNodeSemanticsTests: XCTestCase {
                 let script = String(decoding: file.body, as: UTF8.self)
                 XCTAssertEqual(script.contains(#"raycastVersion: "2.0.3""#), profile == .tinycast)
                 XCTAssertEqual(script.contains(#"textSize: "medium""#), profile == .tinycast)
-                XCTAssertTrue(script.contains("readAsset"))
+                let view = suffix.hasSuffix(".cjs")
+                let start = try XCTUnwrap(script.range(of: "const environment = Object.freeze("))
+                let end = try XCTUnwrap(script.range(of: view ? "async function openExtensionPreferences()" : "const preferenceEntries =", range: start.upperBound..<script.endIndex))
+                let projection = String(script[start.lowerBound..<end.lowerBound])
+                    .replacingOccurrences(of: "export function ", with: "function ")
+                let context = try XCTUnwrap(JSContext())
+                let result = context.evaluateScript("""
+                const invocation = {}, launchContext = {}, LaunchType = {}, launchProps = {};
+                const grants = new Set(), context = undefined;
+                globalThis.keylane = { preferences: {} };
+                let reads = 0;
+                const host = { get preferencesJSON() { reads++; return '{"flag":false,"choice":"0"}'; } };
+                \(projection)
+                (() => {
+                  const trial = \(profile == .tinycast);
+                  if (environment.assetsPath !== (trial ? "/assets" : undefined) ||
+                      environment.supportPath !== (trial ? "/support" : undefined) ||
+                      keylane.readAsset || keylane.readSupport) return false;
+                  let denied = false;
+                  try {
+                    const empty = getPreferenceValues();
+                    if (Object.keys(empty).length) return false;
+                    empty.changed = true;
+                    if (getPreferenceValues().changed) return false;
+                  } catch { denied = true; }
+                  if (reads || denied !== (\(view) && !trial)) return false;
+                  if (!\(view)) return true;
+                  grants.add("preferences.read");
+                  getPreferenceValues().flag = true;
+                  const preferences = getPreferenceValues();
+                  return preferences.flag === false && preferences.choice === "0";
+                })()
+                """)
+                XCTAssertNil(context.exception, context.exception?.toString() ?? "")
+                XCTAssertEqual(result?.toBool(), true)
             }
         }
     }

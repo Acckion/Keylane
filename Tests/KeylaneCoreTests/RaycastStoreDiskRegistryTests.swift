@@ -118,6 +118,44 @@ final class RaycastStoreDiskRegistryTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: registryRoot.path), [])
     }
 
+    func testUpdateDropsRemovedScopedPreferencesAndUninstallForgetsSurvivors() async throws {
+        let (root, original, digest) = try fixture(withPreferences: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = try source(revision: String(repeating: "b", count: 40))
+        let directory = root.appendingPathComponent("manifest")
+        let json = #"""
+        {"name":"demo","author":"tests","title":"Fixture","preferences":[{"name":"value","type":"textfield"}],
+         "commands":[{"name":"hello","title":"Hello","mode":"no-view"}]}
+        """#
+        try Data(json.utf8).write(to: directory.appendingPathComponent("package.json"))
+        var trust = original
+        trust.replacement = (target, try RaycastExtensionManifest.read(directory: directory))
+        let registryRoot = root.appendingPathComponent("registry")
+        let store = try RaycastStoreDiskRegistry(root: registryRoot, trust: trust)
+        let initial = try await store.prepare(bytes: trust.bytes, expectedDigest: digest, source: trust.source,
+                                              grantedCapabilities: trust.grants)
+        let old = try await store.activate(initial)
+        let candidate = try await store.replaceUpdateCandidate(nil, replacing: old, bytes: trust.bytes,
+            expectedDigest: digest, source: target, grantedCapabilities: trust.grants)
+        let command = try XCTUnwrap(old.manifest.commands.first)
+        let global = RaycastStorePreferenceKey(scope: .extensionWide, name: "value")
+        var draft = RaycastStorePreferenceChanges()
+        draft.values[global] = .set(.string("after-staging"))
+        draft.values[.init(scope: .command(command.id), name: "value")] = .set(.bool(true))
+        try await store.save(installationID: old.id, generation: old.generation, changes: draft)
+        let updated = try await store.activate(candidate)
+        let reopened = try RaycastStoreDiskRegistry(root: registryRoot, trust: trust)
+        let retained = try await reopened.load(installationID: updated.id, generation: updated.generation)
+        XCTAssertEqual(retained.values, [global: .string("after-staging")])
+        try await reopened.uninstall(installationID: updated.id, expectedGeneration: updated.generation)
+        let fresh = try await reopened.prepare(bytes: trust.bytes, expectedDigest: digest, source: target,
+                                               grantedCapabilities: trust.grants)
+        let reinstalled = try await reopened.activate(fresh)
+        XCTAssertNotEqual(reinstalled.id, old.id)
+        let empty = try await reopened.load(installationID: reinstalled.id, generation: reinstalled.generation)
+        XCTAssertTrue(empty.values.isEmpty)
+    }
+
     func testCrossRevisionPreferenceTypesAndPasswordIsolation() async throws {
         for (textType, pathType, retainsSelection, succeeds) in [
             ("file", "file", true, false),

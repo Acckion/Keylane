@@ -2,7 +2,7 @@
 extension MacOSNodeSQLiteExec {
     static let processExports = #"""
 const bridge = globalThis.keylane?.trialProcess;
-const names = {1:'SIGHUP',2:'SIGINT',9:'SIGKILL',15:'SIGTERM'};
+const names = signalNames;
 function rpc(request) {
   const reply = JSON.parse(bridge(JSON.stringify(request)) || '{"error":"EIO"}');
   if (reply.error) throw Object.assign(new Error(reply.error), {code:reply.error});

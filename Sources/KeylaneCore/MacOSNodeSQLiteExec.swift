@@ -8,7 +8,7 @@ package enum MacOSNodeSQLiteExec {
         #if KEYLANE_LOCAL_STORE_TEST
         if profile == .tinycast {
             var trial = source.replacingOccurrences(of: "const register = null;",
-                with: "import { register } from '@keylane/node-process/children.js';", options: .anchored)
+                with: "import { register, signalNames } from '@keylane/node-process/children.js';", options: .anchored)
             guard let start = trial.range(of: "export function execFile("),
                   let end = trial.range(of: "execFile[custom] = run;", range: start.upperBound..<trial.endIndex)
             else { return file }

@@ -172,7 +172,7 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 
 仅在本地商店试用构建的「设置 → 开发者 → 允许扩展运行系统命令」确认一次。**这是对所有当前及未来商店扩展的信任**，包含后台执行；Shell 具有当前用户的文件、网络和进程权限，不受原有逐项资源授权约束。关闭开关或停用开发者工具会撤销通道，已发生的副作用和脱离进程组的后代不能撤回。开启后重新运行命令，旧包如未包含新版适配器需要重建。
 
-对照 Tinycast fc3eb71a 的 node-shims.js 和 ExtensionNodeShims.swift 行为独立实现。Tinycast 模式的 child_process 六个入口共用单次运行独立的本地通道。exec 走 /bin/sh，execFile、spawn 默认直接传参；虚拟 SQLite 引用沿用原查询。默认环境仅提供路径、用户目录、临时目录和语言，支持调用方传入环境与绝对工作目录。process.kill 只识别本次注册的子进程编号，不直接接受宿主 PID；这不限制已授权 Shell 自行调用系统工具。每个子进程最多 4 秒，单次输出上限 256 KiB，启动请求小于 64 KiB，最多 8 个并发、累计 64 个。既有助手时限仍适用。无持久后台进程、持续 stdin、完整 Node 事件循环或全部 stdio 选项。
+对照 Tinycast fc3eb71a 的 node-shims.js 和 ExtensionNodeShims.swift 行为独立实现。Tinycast 模式的 child_process 六个入口共用单次运行独立的本地通道。exec 走 /bin/sh，execFile、spawn 默认直接传参；虚拟 SQLite 引用沿用原查询。默认环境仅提供路径、用户目录、临时目录和语言，支持调用方传入环境与绝对工作目录。试用模式授权系统命令后，process.kill 可向其他 PID 或进程组发送信号，包括终止信号。授权覆盖现有及未来扩展的前后台运行。拒绝广播、Keylane 自身、当前助手和两者所在组，虚拟任务另用独立编号。此保护仅作用于信号接口，不限制已授权 Shell 自行调用系统工具。每个子进程最多 4 秒，单次输出上限 256 KiB，启动请求小于 64 KiB，最多 8 个并发、累计 64 个。既有助手时限仍适用。无持久后台进程、持续 stdin、完整 Node 事件循环或全部 stdio 选项。
 
 隔离回归：试用构建的 TEST_RUN_HELPER 指向调试版 keylane-extension-run，TEST_ESBUILD 指向本地 esbuild，运行 swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter TrialProcessTests。只在测试进程注入授权，未修改本机设置。
 
@@ -201,7 +201,7 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 ### 商店试用命令的运行边界（#307，待合并）
 
 - 名单外 macOS 试用条目可从 npm v2 或 v3 的 packages 图构建，仍校验依赖和归档。未开放任意本机源码。重新构建才会取得新增能力，旧收据沿用原来的权限。
-- 前台视图和无界面命令接入当前剪贴板的读、写和粘贴，文件仍需有效选择引用，不提供历史记录。Tinycast 模式可指定扩展名与可选作者转调唯一、已启用的命令，仅限用户发起的一跳。执行前复核两端安装代次和目标参数。
+- 前台视图和无界面命令接入当前剪贴板的读、写和粘贴，文件仍需有效选择引用，不提供历史记录。Tinycast 模式可指定扩展名与可选作者转调唯一、已启用的命令，仅允许用户发起的调用链继续转发，最多 8 跳，每跳核验宿主保存的调用链、权限和目标，拒绝循环和歧义。执行前复核两端安装代次和目标参数。
 - 无界面试用命令在独立 /support 内允许 rm 和 rmdir 删除文件或非空目录，Tinycast 模式即使未传 recursive 也会删除子树。根目录、资源和越界路径仍拒绝。普通模式保留原删除规则。
 - 普通无界面命令保留短定时器预算。试用版无界面命令前台定时器窗口为 120 秒，后台按刷新周期限制在 15 至 120 秒，保留任务数量上限。菜单栏使用清单刷新周期，不能使用常驻 JS 定时器。转调不会开启自动刷新。更新或卸载完成后清除不再有安装项使用的命令设置。
 - TrialCompatibilityTests 使用 TEST_RUN_HELPER、TEST_ESBUILD 和 TEST_NODE_URL_MODULES（已校验、展开的 @keylane/node-url/node_modules 目录）复验合成目录和短定时器。
@@ -211,3 +211,9 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 - 设置 → 开发者 → 启用扩展运行独立于开发者模式。停用后撤回命令并停止后台刷新和菜单栏任务，保留安装收据和配置。再次启用按当前配置重建。后台工作期间的手动刷新合并，停用时丢弃排队请求。
 - 试用模式仅有当前剪贴板权限时，合法偏移回退到当前内容，不读取历史。文件粘贴复查选择引用、剪贴板代次和目标应用，派发成功只表示已发送粘贴按键。
 - TrialCompatibilityTests 验证跨越原预算的连续等待、重复调度、超限和取消。ClipboardInputTests 与 ExtensionClipboardContentTests 使用合成内容和独立剪贴板。ExtensionRefreshScheduleTests 和 launcher-modules 夹具验证调度、停用和恢复。真实应用接收和长期运行另验。
+
+### 试用运行层与更新迁移（2026-12-14，#307 待合并）
+
+- 参照 Tinycast fc3eb71a 的公开行为独立实现。TrialProcessTests 使用临时 sleep 进程，验证独立会话、组信号、权限失效和受保护目标。MacOSReviewedCommandLifecycleTests 在设置 TEST_RUN_HELPER 时逐跳运行合成命令，复核上下文、参数 0、拒绝循环与第九跳。
+- TrialCompatibilityTests 验证 WebAssembly 编译、实例化、流式输入和超过旧上限的 2 MiB 模块。试用构建异步接口上限 16 MiB，普通构建保留 1 MiB。无文件授权也可构造 /assets 和 /support 虚拟路径，不新增读写能力。试用视图没有偏好读取授权时返回新的空对象。
+- RaycastStoreDiskRegistryTests 复核更新激活时采用最新普通配置，丢弃已删除字段，拒绝同名改类型，保留既有密码隔离。卸载再安装不恢复原配置。未覆盖批量更新和实机系统设置。

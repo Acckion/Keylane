@@ -658,8 +658,8 @@ package enum MacOSReviewedRaycastViewAdapter {
     const environment = Object.freeze({ ...host.identity, commandName: host.identity?.entryPointName,
       entryPointMode: host.mode ?? "view", commandMode: host.mode ?? "view", entryPointType: "command",
       theme: host.identity?.appearance, raycastVersion: \#(profile.environmentDisplay(view: true).version),\#(profile.environmentDisplay(view: true).size)
-      assetsPath: typeof globalThis.keylane.readAsset === "function" ? "/assets" : undefined,
-      supportPath: typeof globalThis.keylane.readSupport === "function" ? "/support" : undefined,
+      assetsPath: \#(profile.assetsPathExpression),
+      supportPath: \#(profile.supportPathExpression),
       launchType: launchProps.launchType, launchContext: context, isDevelopment: false,
       canAccess(api) {
         if (api === captureException) return diagnosticsAllowed;
@@ -671,7 +671,7 @@ package enum MacOSReviewedRaycastViewAdapter {
         return false;
       } });
     function getPreferenceValues() {
-      if (!grants.has("preferences.read")) throw new Error("Preferences are unavailable");
+      if (!grants.has("preferences.read")) \#(profile.usesTinycastHostSemantics ? "return {};" : #"throw new Error("Preferences are unavailable");"#)
       return JSON.parse(host.preferencesJSON ?? "{}");
     }
     async function openExtensionPreferences() { effect("preferences.open", "openPreferences", "extension"); }

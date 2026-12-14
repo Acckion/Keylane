@@ -13,7 +13,7 @@ package enum TrialProcesses {
     }
 }
 
-// A separate socket per invocation; no PID supplied by JS is ever passed to kill().
+// Keep supervised child handles distinct from explicitly addressed system PIDs.
 final class TrialProcessSession {
     struct Request: Decodable {
         let op: String
@@ -26,7 +26,11 @@ final class TrialProcessSession {
     private var children = [Int: Child]()
     private var next = 0
     private let allowed: () -> Bool
-    init(allowed: @escaping () -> Bool) { self.allowed = allowed }
+    private let helper: pid_t?
+    init(helper: pid_t? = nil, allowed: @escaping () -> Bool) {
+        self.helper = helper
+        self.allowed = allowed
+    }
     deinit { children.removeAll() }
 
     // One supervisor thread owns each child until it is reaped. Keep the pipes
@@ -128,13 +132,28 @@ final class TrialProcessSession {
     }
     func reply(_ data: Data) -> [String:Any] {
         guard allowed(), let r = try? JSONDecoder().decode(Request.self, from: data) else { return ["error":"EACCES"] }
+        if r.op == "signal" {
+            guard let id = r.id, let target = pid_t(exactly: id), target != Int32.min,
+                  let n = r.signal, (0..<Int(NSIG)).contains(n) else { return ["error":"EINVAL"] }
+            // The helper starts in a fresh group whose ID equals its PID.
+            guard abs(target) > 1, target != getpid(), target != -getpgrp(),
+                  abs(target) != helper else { return ["error":"EPERM"] }
+            guard allowed() else { return ["error":"EACCES"] }
+            if Darwin.kill(target, Int32(n)) == 0 { return [:] }
+            switch errno {
+            case EPERM: return ["error":"EPERM"]
+            case ESRCH: return ["error":"ESRCH"]
+            case EINVAL: return ["error":"EINVAL"]
+            default: return ["error":"EIO"]
+            }
+        }
         if r.op == "start" {
             guard next < 64, children.count < 8 else { return ["error":"EAGAIN"] }
             do {
                 let child = try Child(r, allowed: allowed)
                 next += 1
                 children[next] = child
-                return ["id":next]
+                return ["id":next, "pid":child.pid]
             } catch let e as POSIXError {
                 let codes: [POSIXErrorCode:String] = [.ENOENT:"ENOENT", .EACCES:"EACCES", .EINVAL:"EINVAL", .ENOTDIR:"ENOTDIR", .ENOEXEC:"ENOEXEC"]
                 return ["error":codes[e.code] ?? "EIO"]
@@ -143,7 +162,7 @@ final class TrialProcessSession {
         }
         guard let id = r.id, let child = children[id] else { return ["error":"ESRCH"] }
         if r.op == "kill" {
-            guard let n = r.signal, [0,1,2,9,15].contains(n), child.status == nil,
+            guard let n = r.signal, (0..<Int(NSIG)).contains(n), child.status == nil,
                   Darwin.kill(-child.pid, Int32(n)) == 0 else { return ["error":"ESRCH"] }
             return [:]
         }

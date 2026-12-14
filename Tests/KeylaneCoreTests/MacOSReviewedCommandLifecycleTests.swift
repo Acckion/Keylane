@@ -119,8 +119,9 @@ final class MacOSReviewedCommandLifecycleTests: XCTestCase {
     }
     #endif
 
-    func testLaunchIsAuthorizedAndRestrictedToSiblingAndOneHop() throws {
-        func ticket(_ capabilities: Set<String>, forwarded: Bool = false, background: Bool = false, external: Bool = false) -> StoreGuestRunTicket {
+    func testLaunchRequiresAuthorizationAndHostTrackedTrialChain() throws {
+        func ticket(_ capabilities: Set<String>, forwarded: Bool = false, background: Bool = false, external: Bool = false,
+                    source: String = "extension:raycast:owner/ext/start", input: Lifecycle.Input? = nil) -> StoreGuestRunTicket {
             let id = UUID().uuidString
             let install = StoreRuntimeBridge.Installation(id: id, generation: 9)
             let receipt = StoreRuntimeBridge.Receipt(
@@ -129,9 +130,9 @@ final class MacOSReviewedCommandLifecycleTests: XCTestCase {
             var context = StoreGuestLaunchContext()
             context.isLocalTrialCommand = external
             context.destinations = ["extension:raycast:owner/ext/allowed"]
-            context.invocation = .init(type: background ? .background : .userInitiated, forwarded: forwarded)
+            context.invocation = input ?? .init(type: background ? .background : .userInitiated, forwarded: forwarded)
             return .init(id: UUID(), profileID: UUID(), installation: install, receipt: receipt,
-                         commandID: "extension:raycast:owner/ext/start", capabilities: capabilities,
+                         commandID: source, capabilities: capabilities,
                          launchContext: context, liveLease: { true })
         }
         let valid = try JSONDecoder().decode(MacOSNoViewCapabilities.Response.self, from: Data(
@@ -143,6 +144,82 @@ final class MacOSReviewedCommandLifecycleTests: XCTestCase {
         XCTAssertThrowsError(try MacOSNoViewCapabilities.validate(external, ticket: ticket([], external: true)))
         XCTAssertThrowsError(try MacOSNoViewCapabilities.validate(external, ticket: ticket(grant, forwarded: true, external: true)))
         XCTAssertNoThrow(try MacOSNoViewCapabilities.validate(external, ticket: ticket(grant, external: true)))
+
+        func hop(_ index: Int, from source: String, input: Lifecycle.Input, grants: Set<String>) throws -> Lifecycle.Launch {
+            #if KEYLANE_LOCAL_STORE_TEST
+            let guest = try XCTUnwrap(JSContext())
+            let wire = try XCTUnwrap(guest.evaluateScript("""
+                \(Lifecycle.javascript(for: .tinycast))
+                const effects = [];
+                const api = reviewedLifecycle((kind,value) => effects.push({kind,value}),
+                    {extensionName:"\(source.split(separator: "/")[1])"});
+                api.launchCommand({extensionName:"ext\(index)", name:"run", context:{step:\(index)}, arguments:{n:0}});
+                ({effects})
+                """)?.toDictionary())
+            XCTAssertNil(guest.exception)
+            #else
+            let payload = ["command": "run", "extensionName": "ext\(index)", "type": "userInitiated"]
+            let value = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+            let wire = ["effects": [["kind": "launchCommand", "value": value]]]
+            #endif
+            let response = try JSONDecoder().decode(MacOSNoViewCapabilities.Response.self,
+                                                    from: JSONSerialization.data(withJSONObject: wire))
+            #if KEYLANE_LOCAL_STORE_TEST
+            if let helper = ProcessInfo.processInfo.environment["TEST_RUN_HELPER"] {
+                // Carry the previous invocation through a new helper, as for distinct extensions.
+                let script = """
+                \(Lifecycle.javascript(for: .tinycast))
+                var __keylaneCommandExports = { default: async () => {
+                  const api = reviewedLifecycle((kind, data) => keylane[kind](data), keylane.environment);
+                  const last = JSON.parse(keylane.invocation.context || '{"step":0}');
+                  if (last.step !== \(input.depth)) throw Error("lost context");
+                  await api.launchCommand({extensionName:"ext\(index)",name:"run",context:{step:\(index)},arguments:{n:0}});
+                }};
+                """
+                let request = try MacOSRestrictedNoViewDriver.prebuiltRequest(source: script)
+                var frame = try XCTUnwrap(JSONSerialization.jsonObject(with: request) as? [String: Any])
+                frame["environment"] = ["extensionName": String(source.split(separator: "/")[1])]
+                frame["invocation"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(input))
+                frame["commandLaunch"] = true
+                let reply = try MacOSOwnedHelperProcess().run(helper: URL(fileURLWithPath: helper),
+                    input: JSONSerialization.data(withJSONObject: frame), timeout: .seconds(4), outputLimit: 192*1024)
+                let result = try JSONDecoder().decode(MacOSNoViewCapabilities.Response.self, from: reply)
+                XCTAssertEqual(result.effects.map(\.value), response.effects.map(\.value))
+                XCTAssertEqual(result.effects.map(\.kind), response.effects.map(\.kind))
+            }
+            #endif
+            let outputs = try MacOSNoViewCapabilities.validate(response, ticket: ticket(
+                grants, external: true, source: source, input: input)).0
+            guard case let .launchCommand(_, _, _, launch)? = outputs.first else {
+                XCTFail("Expected a validated command launch")
+                throw CocoaError(.coderInvalidValue)
+            }
+            return launch
+        }
+        let ids = (0...8).map { "extension:raycast:owner/ext\($0)/run" }
+        var current = Lifecycle.Input()
+        for index in 1...8 {
+            let source = ids[index - 1]
+            let next = try hop(index, from: source, input: current, grants: grant)
+            XCTAssertEqual(next.target(source: source, candidates: ids), ids[index])
+            current = next.input
+            XCTAssertTrue(current.forwarded && current.valid)
+            XCTAssertEqual(current.depth, index)
+            #if KEYLANE_LOCAL_STORE_TEST
+            XCTAssertEqual(next.arguments?["n"], "0")
+            XCTAssertEqual(current.context, #"{"step":\#(index)}"#)
+            #endif
+            if index == 2 {
+                let cycle = try hop(0, from: ids[index], input: current, grants: grant)
+                XCTAssertNil(cycle.target(source: ids[index], candidates: ids))
+                XCTAssertThrowsError(try hop(3, from: ids[index], input: current, grants: []))
+                let restored = try JSONDecoder().decode(Lifecycle.Input.self, from: JSONEncoder().encode(current))
+                XCTAssertThrowsError(try hop(3, from: ids[index], input: restored, grants: grant))
+                XCTAssertThrowsError(try MacOSNoViewCapabilities.validate(valid, ticket: ticket(grant, input: current)))
+            }
+        }
+        XCTAssertThrowsError(try hop(9, from: ids[8], input: current, grants: grant))
+
         func effect(_ args: [String: Any]) throws -> MacOSNoViewCapabilities.Response {
             let json = try JSONSerialization.data(withJSONObject: [
                 "command": "allowed", "type": "userInitiated", "arguments": args

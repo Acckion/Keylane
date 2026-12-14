@@ -13,6 +13,11 @@ export default async function check() {
       try { execSync('printf wrong'); } catch (e) { if (e.code === 'EACCES') return report('DENIED'); }
       return;
     }
+    phase = 'system signal guards';
+    for (const id of [0, -1, 1]) {
+      try { kill(id, 0); throw Error('unexpected success'); }
+      catch (e) { if (e.code !== 'EPERM') throw e; }
+    }
     phase = 'shell';
     if (cp.execSync !== execSync || execSync('printf "%s" "$SAMPLE"',{env:{SAMPLE:'中文'}}) !== '中文') throw Error();
     phase = 'direct';
@@ -58,7 +63,10 @@ export default async function check() {
     phase = 'kill';
     await new Promise((ok,no)=>{
       const p=spawn('sleep',['2']);
-      p.on('spawn',()=>kill(p.pid,'SIGKILL'));
+      p.on('spawn',()=>{
+        if (!kill(p.pid,0) || !kill(p.pid,'SIGSTOP') || !kill(p.pid,'SIGCONT')) throw Error('signal');
+        kill(p.pid,'SIGKILL');
+      });
       p.on('error',no);
       p.on('close',(code,sig)=>code===null && sig==='SIGKILL'?ok():no(Error()));
     });

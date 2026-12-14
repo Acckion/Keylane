@@ -506,13 +506,6 @@ public actor RaycastStoreDiskRegistry {
         if candidate.revision != installed.revision {
             let current = try verified(installed).manifest
             guard next.manifest.author == current.author, next.manifest.name == current.name else { throw Failure.identity }
-            // A string can validate both as ordinary text and as a selected path.
-            // Compare the retained fields after activation has removed disallowed selections.
-            for item in candidate.preferences ?? [] {
-                let previous = try preferenceField(item.key, manifest: current)
-                let replacement = try preferenceField(item.key, manifest: next.manifest)
-                guard previous.type == replacement.type else { throw Failure.preference }
-            }
         }
         return next
     }
@@ -651,15 +644,29 @@ public actor RaycastStoreDiskRegistry {
             let target = base + 1
             guard (old.phase == .active && old.generation == base) || (old.phase == .pending && old.generation == target) else { throw Failure.stale }
             candidate.generation = target; candidate.phase = .active; candidate.enabled = candidate.baseEnabled == true
-            candidate.preferences = old.preferences
-            if !candidate.grants.contains(MacOSNoViewCapabilities.selectedPreferences) {
-                let oldManifest = try verified(old).manifest
-                candidate.preferences = try candidate.preferences?.filter {
-                    try !["file", "directory", "appPicker"].contains(preferenceField($0.key, manifest: oldManifest).type)
+            candidate.baseGeneration = nil; candidate.baseEnabled = nil
+            let next = try verifiedUpdate(candidate, replacing: old)
+            if let preferences = old.preferences {
+                let current = try verified(old).manifest
+                // Only migrate ordinary values in their original scope. Removed fields
+                // disappear, but a reused name must still have the same type and a valid value.
+                candidate.preferences = try preferences.filter { item in
+                    let previous = try preferenceField(item.key, manifest: current)
+                    if !candidate.grants.contains(MacOSNoViewCapabilities.selectedPreferences),
+                       ["file", "directory", "appPicker"].contains(previous.type) { return false }
+                    let fields: [RaycastExtensionManifest.Field]
+                    switch item.key.scope {
+                    case .extensionWide: fields = next.manifest.preferences
+                    case .command(let id):
+                        fields = next.manifest.commands.first { $0.id == id }?.preferences ?? []
+                    }
+                    guard fields.contains(where: { $0.name == item.key.name }) else { return false }
+                    let replacement = try preferenceField(item.key, manifest: next.manifest)
+                    guard previous.type == replacement.type else { throw Failure.preference }
+                    return true
                 }
+                _ = try preferenceValues(candidate, manifest: next.manifest)
             }
-             candidate.baseGeneration = nil; candidate.baseEnabled = nil
-            let next = try verifiedUpdate(candidate, replacing: old) // incompatible preference schema fails before old state is touched
             if candidate.revision == old.revision, let ids = old.enabledDefaultOffCommands {
                 let allowed = Set(next.manifest.commands.map(\.id))
                 let surviving = ids.intersection(allowed)

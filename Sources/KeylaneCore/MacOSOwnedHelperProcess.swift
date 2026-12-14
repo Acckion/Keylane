@@ -100,11 +100,11 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
             let host = try channel(6, "FETCH")
             DispatchQueue.global(qos: .utility).async { trialFetch.serve(host) }
         }
+        var processChannel: (Int32, @Sendable () -> Bool)?
         if let lease = processLease, lease() {
             let host = try channel(5, "PROCESS")
-            DispatchQueue.global(qos: .utility).async {
-                TrialProcessSession(allowed: { [weak self] in lease() && self?.isCancelled == false }).serve(host)
-            }
+            descriptors.insert(host)
+            processChannel = (host, lease)
         }
         #endif
         environment.append(nil)
@@ -119,6 +119,12 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
         } }
         guard error == 0, pid > 0 else { throw Failure.transport }
         #if KEYLANE_LOCAL_STORE_TEST
+        if let (host, lease) = processChannel {
+            descriptors.remove(host)
+            DispatchQueue.global(qos: .utility).async { [pid] in
+                TrialProcessSession(helper: pid, allowed: { [weak self] in lease() && self?.isCancelled == false }).serve(host)
+            }
+        }
         for fd in guestFDs { release(fd) }
         #endif
         didStart?(pid)
