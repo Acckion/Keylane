@@ -184,9 +184,10 @@ package enum MacOSReviewedRaycastCommand {
 
     #if KEYLANE_LOCAL_STORE_TEST
     static func trialRuntimeGrants(_ mode: RaycastExtensionManifest.Mode) -> Set<String> {
-        if mode == .menuBar { return [MacOSNoViewCapabilities.toast] }
+        if mode == .menuBar { return [MacOSNoViewCapabilities.toast, MacOSReviewedRaycastAssets.capability] }
         var grants: Set<String> = [MacOSNoViewCapabilities.timers, MacOSNoViewCapabilities.commandLaunch,
             MacOSNoViewCapabilities.toast, "clipboard.write", "clipboard.read", "clipboard.paste"]
+        grants.insert(MacOSReviewedRaycastAssets.capability)
         if mode == .noView { grants.insert(MacOSReviewedRaycastAssets.supportCapability) }
         return grants
     }

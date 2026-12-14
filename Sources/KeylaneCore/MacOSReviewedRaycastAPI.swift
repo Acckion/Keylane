@@ -1,14 +1,14 @@
 import Foundation
 
 extension MacOSNodeSemantics {
-    // These virtual names permit path construction at import time. File operations
+    // Only the trial projects installation roots from the launch identity. File operations
     // still require their own runner bridges, even for the trial profile.
-    var assetsPathExpression: String {
-        usesTinycastHostSemantics ? #""/assets""# : #"typeof globalThis.keylane.readAsset === "function" ? "/assets" : undefined"#
+    func assetsPathExpression(view: Bool) -> String {
+        usesTinycastHostSemantics ? #"\#(view ? "host.identity?" : "invocation").assetsPath ?? "/assets""# : #"typeof globalThis.keylane.readAsset === "function" ? "/assets" : undefined"#
     }
 
-    var supportPathExpression: String {
-        usesTinycastHostSemantics ? #""/support""# : #"typeof globalThis.keylane.readSupport === "function" ? "/support" : undefined"#
+    func supportPathExpression(view: Bool) -> String {
+        usesTinycastHostSemantics ? #"\#(view ? "host.identity?" : "invocation").supportPath ?? "/support""# : #"typeof globalThis.keylane.readSupport === "function" ? "/support" : undefined"#
     }
 }
 
@@ -231,8 +231,8 @@ package enum MacOSReviewedRaycastAPI {
       isDevelopment: false,
       // This field describes the running host, independently of the SDK version.
       raycastVersion: \#(profile.environmentDisplay(view: false).version),
-      supportPath: \#(profile.supportPathExpression),
-      assetsPath: \#(profile.assetsPathExpression),
+      supportPath: \#(profile.supportPathExpression(view: false)),
+      assetsPath: \#(profile.assetsPathExpression(view: false)),
       canAccess(api) {
         if (api === LocalStorage || Object.values(LocalStorage).includes(api)) {
           return typeof globalThis.keylane.updateLocalStorage === "function";

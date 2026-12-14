@@ -294,6 +294,45 @@ final class MacOSReviewedAssetExistsTests: XCTestCase {
     }
 
     #if KEYLANE_LOCAL_STORE_TEST
+    func testTrialInstallationPathsStayInsideVirtualBridges() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+            const assets = "/fixture/one/My Assets", support = "/fixture/one/Support";
+            const calls = [];
+            const keylaneAPI = { environment: { assetsPath: assets, supportPath: support } };
+            const TextEncoder = class { encode(s) { return Array.from(s); } };
+            const Buffer = { isEncoding: s => s === "utf8" };
+            const URL = class { constructor(pathname) {
+              this.protocol = "file:"; this.hostname = ""; this.pathname = pathname;
+            }};
+            globalThis.keylane = {
+              readAsset(p) { calls.push(p); return "ok"; },
+              writeSupport(p) { calls.push(p); return true; },
+              listSupportDirectory(p) { calls.push(p); return {kind:"directory",entries:[{name:"a"}]}; }
+            };
+            """ + (try scriptSource(.tinycast)))
+        XCTAssertNil(context.exception, context.exception?.toString() ?? "")
+        let result = context.evaluateScript("""
+            (() => {
+              const file = new URL("/fixture/one/My%20Assets/a");
+              if (readFileSync(file, "utf8") !== "ok") return false;
+              const bytes = Uint8Array.from(Array.from(support + "/b", c => c.charCodeAt(0)));
+              writeFileSync(bytes, new Uint8Array([1]));
+              if (realpathSync(support) !== support ||
+                  readdirSync(support + "/", {withFileTypes:true})[0].parentPath !== support) return false;
+              for (const bad of [support + "2/c", support + "/../c", support + "//c", assets + "/c",
+                                  "/fixture/two/Support/c", new URL(support + "/a%2fb"),
+                                  new URL(support + "/%2e%2e/c"), support + "/" + "a".repeat(248)]) {
+                try { writeFileSync(bad, new Uint8Array([1])); return false; }
+                catch (error) { if (!["EACCES","ERR_INVALID_FILE_URL_PATH"].includes(error.code)) throw error; }
+              }
+              return calls.join(",") === "/assets/a,/support/b,/support,/support";
+            })()
+            """)
+        XCTAssertNil(context.exception, context.exception?.toString() ?? "")
+        XCTAssertEqual(result?.toBool(), true)
+    }
+
     func testTinycastStatsDistinguishFileAncestorsWithBoundedLookups() throws {
         let context = try XCTUnwrap(JSContext())
         context.evaluateScript("""

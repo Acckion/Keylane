@@ -39,6 +39,8 @@ public struct StoreGuestLaunchContext: Sendable {
     }
     var mode: RaycastExtensionManifest.Mode = .noView
     var packagedAssets: [String: Data]?
+    // Host-only inventory. Large bundles need not fit in the helper message.
+    var installationAssets: [String: Data]?
     let preferenceFields: [RaycastExtensionManifest.Field]
     public let ordinaryPreferences: [String: OrdinaryPreference]
 

@@ -77,7 +77,14 @@ package final class MacOSExtensionRunAdmission: Sendable {
             let artifact = try seal.open(context.artifact, installation: installation, commandID: context.commandID)
             let grants = trusted.capabilities(for: context.commandID)
             if grants.contains(MacOSReviewedRaycastAssets.capability) {
-                launchContext.packagedAssets = try MacOSReviewedRaycastAssets.contents(artifact.resources)
+                if launchContext.isLocalTrialCommand {
+                    let assets = artifact.resources.filter { $0.path.hasPrefix("assets/") }
+                    launchContext.installationAssets = Dictionary(uniqueKeysWithValues: assets.map { ("/" + $0.path, $0.body) })
+                    // The helper wire has stricter limits than the verified on-disk package.
+                    launchContext.packagedAssets = try? MacOSReviewedRaycastAssets.contents(assets)
+                } else {
+                    launchContext.packagedAssets = try MacOSReviewedRaycastAssets.contents(artifact.resources)
+                }
             }
             return try self.admit(profileID: profileID, installationID: installation.id,
                                   generation: installation.generation, commandID: context.commandID,
@@ -112,7 +119,8 @@ package final class MacOSExtensionRunAdmission: Sendable {
                   entry.capabilities == grants,
                   // Previously sealed installations keep their exact capability sets.
                   case let previous = grants.subtracting(MacOSReviewedRaycastCommand.trialRuntimeGrants(command.mode)),
-                  capabilities == grants || capabilities == previous ||
+                  capabilities == grants || capabilities == grants.subtracting([MacOSReviewedRaycastAssets.capability]) ||
+                    capabilities == previous ||
                     capabilities == previous.subtracting(["oauth.authorize", "storage.request"]),
                   let contract = MacOSReviewedRaycastCommand.localTextContract(command.arguments),
                   entry.argumentNames == contract.names, entry.argumentCount == contract.count else { return false }

@@ -425,6 +425,22 @@ do {
     precondition(prefs.enabled(id))
     withExtendedLifetime(subscription) {}
     print("PASS no-view refresh preferences, explicit opt-out, isolated visibility and change delivery")
+
+    let sibling = id + "-sibling"
+    let menus = [id, sibling]
+    for command in menus {
+        MacOSReviewedMenuActivation.remember(command, preferences: extensionPreferences)
+        extensionPreferences.set(false, forKey: "menuBar.visible.store-menu:" + command)
+        precondition(MacOSReviewedMenuActivation.shouldRestore(command, installationEnabled: true, preferences: extensionPreferences))
+        precondition(!MacOSReviewedMenuActivation.shouldRestore(command, installationEnabled: false, preferences: extensionPreferences))
+    }
+    MacOSReviewedMenuActivation.forget(id, preferences: extensionPreferences)
+    let restart = UserDefaults(suiteName: extensionSuite)!
+    precondition(!MacOSReviewedMenuActivation.shouldRestore(id, installationEnabled: true, preferences: restart))
+    precondition(restart.object(forKey: "menuBar.visible.store-menu:" + id) == nil)
+    precondition(MacOSReviewedMenuActivation.shouldRestore(sibling, installationEnabled: true, preferences: restart))
+    precondition(restart.object(forKey: "menuBar.visible.store-menu:" + sibling) as? Bool == false)
+    print("PASS menu activation, icon visibility and isolated uninstall cleanup")
 }
 
 do {

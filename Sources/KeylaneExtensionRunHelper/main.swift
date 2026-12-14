@@ -105,7 +105,8 @@ private func evaluate() throws -> Bool {
     let environment: [String: String]
     if let supplied = request["environment"] {
         guard let fields = supplied as? [String: String],
-              Set(fields.keys).isSubset(of: ["ownerOrAuthorName", "extensionName", "entryPointName", "appearance", "textSize", "raycastVersion"]),
+              Set(fields.keys).isSubset(of: ["ownerOrAuthorName", "extensionName", "entryPointName", "appearance", "textSize", "raycastVersion", "assetsPath", "supportPath"]),
+              ["assetsPath", "supportPath"].compactMap({ fields[$0] }).allSatisfy({ $0.hasPrefix("/") && !$0.utf8.contains(0) && $0.utf8.count < 4096 }),
               fields["raycastVersion"].map({ !$0.isEmpty && $0.utf8.count <= 64 }) ?? true,
               fields["appearance"].map({ ["dark", "light"].contains($0) }) ?? true,
               fields["textSize"].map({ ["medium", "large"].contains($0) }) ?? true else { return false }

@@ -444,8 +444,8 @@ final class Model: ObservableObject {
             && launcherModules?.isCommandModuleEnabled(id) == true
             && apps.contains(where: { $0.path == path }) && FileManager.default.fileExists(atPath: path)
     }
-    @MainActor func forgetUninstalledCommands(_ ids: Set<String>) {
-        guard !ids.isEmpty else { return }
+    @discardableResult @MainActor func forgetUninstalledCommands(_ ids: Set<String>) -> Bool {
+        guard !ids.isEmpty else { return true }
         if !ids.isDisjoint(with: bindings.keys) {
             do { try updateShortcuts(bindings.filter { !ids.contains($0.key) }) }
             catch { self.error = "清除已卸载命令的快捷键失败：" + error.localizedDescription }
@@ -467,6 +467,7 @@ final class Model: ObservableObject {
         if !ids.isDisjoint(with: disabledCommands) { disabledCommands.subtract(ids) }
         commandSearch.invalidate()
         rootSearchUpdates.send()
+        return ids.isDisjoint(with: bindings.keys)
     }
 
     func resetUsage(for key: String) {

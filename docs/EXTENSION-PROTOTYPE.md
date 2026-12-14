@@ -215,5 +215,13 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 ### 试用运行层与更新迁移（2026-12-14，#307 待合并）
 
 - 参照 Tinycast fc3eb71a 的公开行为独立实现。TrialProcessTests 使用临时 sleep 进程，验证独立会话、组信号、权限失效和受保护目标。MacOSReviewedCommandLifecycleTests 在设置 TEST_RUN_HELPER 时逐跳运行合成命令，复核上下文、参数 0、拒绝循环与第九跳。
-- TrialCompatibilityTests 验证 WebAssembly 编译、实例化、流式输入和超过旧上限的 2 MiB 模块。试用构建异步接口上限 16 MiB，普通构建保留 1 MiB。无文件授权也可构造 /assets 和 /support 虚拟路径，不新增读写能力。试用视图没有偏好读取授权时返回新的空对象。
+- TrialCompatibilityTests 验证 WebAssembly 编译、实例化、流式输入和超过旧上限的 2 MiB 模块。试用构建异步接口上限 16 MiB，普通构建保留 1 MiB。无安装上下文时仍回退到 /assets 和 /support 虚拟路径。试用视图没有偏好读取授权时返回新的空对象。
 - RaycastStoreDiskRegistryTests 复核更新激活时采用最新普通配置，丢弃已删除字段，拒绝同名改类型，保留既有密码隔离。卸载再安装不恢复原配置。未覆盖批量更新和实机系统设置。
+
+### 批量恢复与试用扩展目录（2026-12-14，#307 待合并）
+
+- 在已安装列表检查更新，可同时核对正常升级与中断候选。远端目录不可用时仅展示本地能复核的候选。用户确认后再次核验安装代次、版本及候选，离开列表不启动下一项。未开始的更新需重新检查。
+- 更新、卸载或核对前记录该配置中的命令 ID。完整恢复清单后清理不再使用的别名、快捷键、菜单栏及后台设置。共享 ID 保留，快捷键清理失败可重试。
+- 试用命令首次运行时在运行配置根目录下创建 trial-<安装 UUID>/assets 和 support。目录权限 0700。按安装保留，卸载清理。资源按签名产物重新生成，新构建包含自带资源读取权限，旧收据不自动提权。大于 512 KiB 或超过 128 个文件的资源集合仅投射到磁盘，受控 JS 读取仍有单独的消息上限。
+- Node 文件适配器将安装路径映射回当前授权的文件桥。无界面命令提交支持文件时写入磁盘，JS 管理的同名文件以快照为准。其他程序增加的独立文件可保留，不自动导入 JS 快照。视图与菜单栏仍受原有写入权限限制。缓存、密码和 OAuth 数据不投射到这两个目录。
+- 合成验收使用 RaycastPublicCatalogTests、RaycastStoreInstallCoordinatorTests、TrialExtensionDirectoriesTests、MacOSReviewedAssetExistsTests、MacOSNodeSemanticsTests 和 scripts/verify-launcher-modules.sh。真实账号、日用安装和并发外部修改未验收。

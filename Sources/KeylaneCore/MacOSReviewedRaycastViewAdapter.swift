@@ -658,8 +658,8 @@ package enum MacOSReviewedRaycastViewAdapter {
     const environment = Object.freeze({ ...host.identity, commandName: host.identity?.entryPointName,
       entryPointMode: host.mode ?? "view", commandMode: host.mode ?? "view", entryPointType: "command",
       theme: host.identity?.appearance, raycastVersion: \#(profile.environmentDisplay(view: true).version),\#(profile.environmentDisplay(view: true).size)
-      assetsPath: \#(profile.assetsPathExpression),
-      supportPath: \#(profile.supportPathExpression),
+      assetsPath: \#(profile.assetsPathExpression(view: true)),
+      supportPath: \#(profile.supportPathExpression(view: true)),
       launchType: launchProps.launchType, launchContext: context, isDevelopment: false,
       canAccess(api) {
         if (api === captureException) return diagnosticsAllowed;

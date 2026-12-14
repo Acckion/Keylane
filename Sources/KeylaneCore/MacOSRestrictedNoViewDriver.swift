@@ -178,6 +178,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                     continuation.resume(with: Result {
                         let helper = try verifiedHelper()
                         guard ticket.consumeForStart() else { throw Failure.rejected }
+                        try ticket.prepareInstallationPaths(storage: storage)
                         try MacOSReviewedViewSession.run(helper: helper, source: source, process: process,
                             timeout: ticket.launchContext.mode == .menuBar ? .seconds(ticket.launchContext.isLocalTrialCommand ? 60 : 12) : .seconds(180), ownership: ownership?.descriptor,
                             capabilities: presentation.aiAsk != nil && ticket.launchContext.mode == .view
@@ -353,7 +354,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
         try Task.checkCancellation()
     }
 
-    private func environment(for ticket: StoreGuestRunTicket) -> [String: String] {
+    func environment(for ticket: StoreGuestRunTicket) -> [String: String] {
         var environment: [String: String] = [:]
         let prefix = "extension:raycast:"
         if ticket.commandID.hasPrefix(prefix) {
@@ -362,6 +363,10 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                 environment = ["ownerOrAuthorName": String(parts[0]), "extensionName": String(parts[1]),
                                "entryPointName": String(parts[2])]
             }
+        }
+        if let directories = storage?.directories(for: ticket) {
+            environment["assetsPath"] = directories.assets.path
+            environment["supportPath"] = directories.support.path
         }
         environment["raycastVersion"] = hostVersion
         if let display = MacOSNoViewCapabilities.displayPreferences {
@@ -667,6 +672,7 @@ package struct MacOSRestrictedNoViewDriver: MacOSExtensionNoViewDriver {
                     continuation.resume(with: Result {
                         let helper = try verifiedHelper()
                         guard ticket.consumeForStart() else { throw Failure.rejected }
+                        try ticket.prepareInstallationPaths(storage: storage, support: snapshots.supportFiles)
                         if let capability = bootstrapCapability {
                             return try Self.runBootstrapProcess(process: process, helper: helper, request: request,
                                                                 ticket: ticket, capability: capability, ownership: ownership?.descriptor)

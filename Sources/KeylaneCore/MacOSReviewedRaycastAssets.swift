@@ -85,6 +85,28 @@ package enum MacOSReviewedRaycastAssets {
 
     const isSupportPath = path => path === "/support" || path.startsWith("/support/");
 
+    // Resolve only the two installation roots projected by this invocation.
+    // Never pass their physical names to a bridge. Keep validation and limits
+    // on the virtual endpoint, including for byte paths and decoded file URLs.
+    function installationRoot(virtual) {
+      if (!tinycastFS) return virtual;
+      const identity = keylaneAPI["environment"];
+      return (virtual === "/assets" ? identity?.assetsPath : identity?.supportPath) ?? virtual;
+    }
+    function bridgePath(path) {
+      if (tinycastFS) {
+        for (const virtual of ["/assets", "/support"]) {
+          const root = installationRoot(virtual);
+          if (path === root || path.startsWith(root + "/")) return virtual + path.slice(root.length);
+        }
+      }
+      return path;
+    }
+    function exposedPath(path) {
+      const root = isSupportPath(path) ? "/support" : "/assets";
+      return installationRoot(root) + path.slice(root.length);
+    }
+
     // A remote workspace URL is not a missing local file. Preserve only our own
     // validation errors, without forwarding arbitrary exceptions from path getters.
     class FileURLFailure extends TypeError {
@@ -104,7 +126,7 @@ package enum MacOSReviewedRaycastAssets {
       // Strict UTF-8 with no BOM stripping or lossy replacement of path bytes.
       if (path instanceof Uint8Array) {
         const size = path.length;
-        if (!Number.isInteger(size) || size < 1 || size > 1025) return null;
+        if (!Number.isInteger(size) || size < 1 || size > (tinycastFS ? 2049 : 1025)) return null;
         let encoded = "";
         for (let i = 0; i < size; i++) encoded += "%" + path[i].toString(16).padStart(2, "0");
         path = decodeURIComponent(encoded);
@@ -126,6 +148,7 @@ package enum MacOSReviewedRaycastAssets {
     function scopedPath(input) {
       let path = pathString(input);
       if (path === null) return null;
+      path = bridgePath(path);
       const trailing = path.endsWith("/");
       if (trailing) path = path.slice(0, -1);
       const support = isSupportPath(path);
@@ -193,7 +216,7 @@ package enum MacOSReviewedRaycastAssets {
       if (encoding !== undefined && encoding !== "utf8" && encoding !== "utf-8") throw new TypeError("Only UTF-8 paths are available");
       const target = lookupTarget(input);
       if (!target) throw assetError("ENOENT");
-      return target.path;
+      return target.observed ? target.path : exposedPath(target.path);
     }
     function callbackResult(operation, args) {
       const callback = args.pop();
@@ -242,7 +265,7 @@ package enum MacOSReviewedRaycastAssets {
       if (result?.kind === "file") { const error = new Error("Not a virtual directory"); error.code = "ENOTDIR"; throw error; }
       if (result?.kind === "directory" && result.mode !== undefined && !(result.mode & 0o400)) throw assetError("EACCES");
       if (result?.kind !== "directory" || !Array.isArray(result.entries)) throw assetError("ENOENT");
-      return {path, trailing: target.trailing, entries: result.entries};
+      return {path: exposedPath(path), trailing: target.trailing, entries: result.entries};
     }
     export function readdirSync(input, options) {
       const {path, entries} = directoryListing(input, options);
@@ -381,7 +404,7 @@ package enum MacOSReviewedRaycastAssets {
         for (const name of paths) pending.push(prepareDetach(name));
       }
       const result = mutateSupportDirectory(op, path, recursive, force);
-      if (op === "mkdtemp" && typeof result === "string" && result.startsWith(path)) return result;
+      if (op === "mkdtemp" && typeof result === "string" && result.startsWith(path)) return exposedPath(result);
       // Report only the validated virtual endpoint, never the original input or a host path.
       if (tinycastFS && result === "ENOENT" && (op === "rm" || op === "rmdir")) {
         const error = assetError(result);
@@ -393,7 +416,7 @@ package enum MacOSReviewedRaycastAssets {
         throw assetError(known.includes(result) ? result : "EACCES");
       }
       for (const detach of pending) detach();
-      if (op === "mkdir" && recursive) return path;
+      if (op === "mkdir" && recursive) return exposedPath(path);
     }
     export function mkdirSync(input, options) {
       return directoryMutation("mkdir", input, options === true || options?.recursive === true);
@@ -803,7 +826,7 @@ package enum MacOSReviewedRaycastAssets {
         destroy(reason, done) { snapshot = null; done(reason); }
       });
       Object.defineProperties(stream, {
-        path: { value: path ?? undefined, enumerable: true },
+        path: { value: path === null ? undefined : exposedPath(path), enumerable: true },
         bytesRead: { get: () => byteCount, enumerable: true }
       });
       stream.once("end", () => { Promise.resolve().then(() => stream.destroy()); });

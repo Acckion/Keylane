@@ -23,6 +23,15 @@ struct MacOSReviewedRaycastStorage: Sendable {
 
     private static let limit = 168 * 1024
 
+    func directories(for ticket: StoreGuestRunTicket) -> TrialExtensionDirectories? {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if ticket.launchContext.isLocalTrialCommand, let id = UUID(uuidString: ticket.installation.id) {
+            return TrialExtensionDirectories(root: root, installationID: id)
+        }
+        #endif
+        return nil
+    }
+
     func read(for ticket: StoreGuestRunTicket, cache allowedCache: Bool, localStorage allowedStorage: Bool,
               support allowedSupport: Bool = false) throws -> (cache: String?, localStorage: String?, supportFiles: [String: Data]?,
               supportMetadata: [String: SupportFileAttributes]?) {
@@ -79,6 +88,9 @@ struct MacOSReviewedRaycastStorage: Sendable {
         encoder.outputFormatting = [.withoutEscapingSlashes]
         let data = try encoder.encode(snapshot)
         guard data.count <= Self.limit else { throw CocoaError(.fileWriteOutOfSpace) }
+        if let supportFiles, let directories = directories(for: ticket) {
+            try directories.prepare(assets: nil, support: JSONDecoder().decode([String: Data].self, from: supportFiles))
+        }
         try data.write(to: file(ticket.installation.id), options: .atomic)
     }
 
@@ -98,6 +110,7 @@ struct MacOSReviewedRaycastStorage: Sendable {
         // Clear legacy fallbacks before the envelope so a retry cannot resurrect stale data.
         try MacOSReviewedRaycastCache(root: root).remove(installationID: installationID)
         try MacOSReviewedRaycastLocalStorage(root: root).remove(installationID: installationID)
+        try TrialExtensionDirectories(root: root, installationID: installationID).remove()
         try Self.unlinkIfPresent(file(installationID.uuidString))
     }
 

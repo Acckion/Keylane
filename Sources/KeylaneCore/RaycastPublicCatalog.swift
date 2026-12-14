@@ -160,6 +160,44 @@ public struct RaycastPublicCatalog {
             && result.base_commit.sha == base && result.merge_base_commit.sha == base
     }
 
+    /// Recovery is pinned by the local registry, never by the current directory.
+    /// Keep the full receipt set for duplicate detection across both kinds of update.
+    package func updatePlan(for receipts: [RaycastStoreInstallation],
+                            pendingUpdateSource: (RaycastStoreInstallation) async throws -> RaycastStoreSource?) async throws -> UpdatePlan {
+        try Task.checkCancellation()
+        let bySlug = Dictionary(grouping: receipts) { $0.source.slug.lowercased() }
+        let byID = Dictionary(grouping: receipts, by: \.id)
+        var items: [UpdatePlan.Item] = []
+        var unchecked = Set<String>()
+        let managed = receipts.filter { $0.source.slug != MacOSReviewedDeveloperExamples.slug }
+        for receipt in managed where receipt.pendingOperation {
+            try Task.checkCancellation()
+            let slug = receipt.source.slug
+            guard !receipt.enabled, bySlug[slug.lowercased()]?.count == 1, byID[receipt.id]?.count == 1,
+                  let target = try? await pendingUpdateSource(receipt), target.slug == slug,
+                  Self.isRevision(target.revision) else {
+                unchecked.insert(slug)
+                continue
+            }
+            items.append(.init(replacing: receipt, target: target))
+        }
+        try Task.checkCancellation()
+        if managed.contains(where: { !$0.pendingOperation }) {
+            do {
+                let index = try await loadIndex()
+                let remote = try await updatePlan(for: receipts, in: index)
+                unchecked.formUnion(remote.unchecked.subtracting(items.map { $0.target.slug }))
+                items.append(contentsOf: remote.all)
+            } catch {
+                try Task.checkCancellation()
+                guard managed.contains(where: { $0.pendingOperation }) else { throw error }
+                unchecked.formUnion(managed.filter { !$0.pendingOperation }.map { $0.source.slug })
+            }
+        }
+        try Task.checkCancellation()
+        return UpdatePlan(all: items.sorted { $0.target.slug < $1.target.slug }, unchecked: unchecked)
+    }
+
     /// Pass only current receipts from the store registry. Use the live directory,
     /// never a synthesized index, restored cache or the installed detail pin.
     package func updatePlan(for receipts: [RaycastStoreInstallation], in index: Index) async throws -> UpdatePlan {

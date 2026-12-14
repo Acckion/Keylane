@@ -30,6 +30,64 @@ final class RaycastPublicCatalogTests: XCTestCase {
     }
     override func setUp() { CatalogProtocol.responses = [:] }
 
+    @MainActor func testInterruptedSettingsCleanupPreservesSharedIDsAndRetries() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let raw = #"{"name":"demo","author":"fixture","title":"Fixture","commands":[{"name":"keep","title":"Keep","mode":"no-view"},{"name":"gone","title":"Gone","mode":"no-view"}]}"#
+        let manifest = try RaycastExtensionManifest.readStoreManifest(Data(raw.utf8), files: ["src/keep.js","src/gone.js"])
+        let receipt = RaycastStoreInstallation(id: UUID(), source: try .init(slug: "demo", catalog: .init(revision: sha, slugs: ["demo"])),
+            generation: 7, manifest: manifest, enabled: true)
+        func journal(_ profile: String = "current") -> ExtensionCommandCleanup {
+            .init(defaults: defaults, profile: profile)
+        }
+        journal().stage(receipt)
+        journal("other").replay(keeping: []) { _ in XCTFail("wrong profile"); return true }
+        let retained = manifest.commands[0].id
+        var calls = 0
+        for result in [false, true, true] {
+            journal().replay(keeping: [retained]) { ids in
+                XCTAssertEqual(ids, [manifest.commands[1].id])
+                calls += 1
+                return result
+            }
+        }
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testPendingUpdatesUseOnlyVerifiedLocalCandidatesWhenDirectoryUnavailable() async throws {
+        let service = catalog() // URLProtocol returns 404 for every directory request.
+        let raw = #"{"name":"demo","author":"fixture","title":"Fixture","commands":[{"name":"hello","title":"Hello","mode":"no-view"}]}"#
+        let manifest = try RaycastExtensionManifest.readStoreManifest(Data(raw.utf8), files: ["src/hello.js"])
+        func receipt(_ slug: String, pending: Bool = true) throws -> RaycastStoreInstallation {
+            .init(id: UUID(), source: try .init(slug: slug, catalog: .init(revision: sha, slugs: [slug])),
+                  generation: 7, manifest: manifest, enabled: false, pendingOperation: pending)
+        }
+        let interrupted = try receipt("demo")
+        let target = try RaycastStoreSource(slug: "demo", catalog: .init(revision: tree, slugs: ["demo"]))
+        let mixed = try [interrupted, receipt("missing"), receipt("wrong"), receipt("error"), receipt("active", pending: false)]
+        let plan = try await service.updatePlan(for: mixed) { current in
+            XCTAssertTrue(current.pendingOperation)
+            switch current.source.slug {
+            case "demo", "wrong": return target
+            case "error": throw CocoaError(.fileReadCorruptFile)
+            default: return nil
+            }
+        }
+        XCTAssertEqual(plan.all.map { $0.target }, [target])
+        XCTAssertEqual(plan.one(interrupted.id)?.replacing.generation, 7)
+        XCTAssertEqual(plan.unchecked, ["missing", "wrong", "error", "active"])
+        let duplicate = try await service.updatePlan(for: [interrupted, try receipt("demo", pending: false)]) { _ in
+            XCTFail("Ambiguous receipt must not be considered for recovery")
+            return target
+        }
+        XCTAssertTrue(duplicate.all.isEmpty)
+        XCTAssertEqual(duplicate.unchecked, ["demo"])
+        let pendingOnly = try await service.updatePlan(for: [interrupted]) { _ in nil }
+        XCTAssertTrue(pendingOnly.all.isEmpty)
+        XCTAssertEqual(pendingOnly.unchecked, ["demo"])
+    }
+
     @MainActor func testUpdatePlanRequiresNewerChangedReviewedSubtreesAndUniqueReceipts() async throws {
         let service = catalog()
         let head = try XCTUnwrap(MacOSReviewedRaycastCommand.entry(forSlug: "silent-mention")).revision
@@ -71,6 +129,13 @@ final class RaycastPublicCatalogTests: XCTestCase {
         XCTAssertEqual(plan.one(receipts[0].id)?.target.revision, head)
         XCTAssertEqual(plan.one(receipts[0].id)?.replacing.generation, 9)
         XCTAssertNil(plan.one(receipts[2].id))
+        let interrupted = try receipt(names[1], pending: true)
+        let pinned = try RaycastStoreSource(slug: names[1], catalog: .init(revision: tree, slugs: names))
+        let mixed = try await service.updatePlan(for: [receipts[0], interrupted]) { _ in pinned }
+        XCTAssertEqual(mixed.all.map { $0.target.slug }, ["lorem-ipsum", "silent-mention"])
+        XCTAssertEqual(mixed.one(interrupted.id)?.target, pinned)
+        XCTAssertEqual(mixed.one(receipts[0].id)?.target.revision, head)
+        XCTAssertTrue(mixed.unchecked.isEmpty)
         typealias Plan = RaycastPublicCatalog.UpdatePlan
         var order = [String]()
         let batch = await Plan.run(plan.all, whileCurrent: { true }) { item in

@@ -656,12 +656,37 @@ final class ExtensionStoreController: ObservableObject {
         case toggleCommand(RaycastStoreInstallation, String, Bool)
     }
 
+    @MainActor private var commandCleanup: ExtensionCommandCleanup {
+        let key = profilePreferenceKey
+        return .init(defaults: .standard, profile: key + "." + (UserDefaults.standard.string(forKey: key) ?? ""))
+    }
+
+    @MainActor private func finishCommandCleanup() {
+        guard let model else { return }
+        let live = Set(installed.values.flatMap { $0.manifest.commands.map(\.id) })
+        commandCleanup.replay(keeping: live) { ids in
+            background.forget(ids)
+            searchVisibility.setShown(true, ids: ids)
+            return model.forgetUninstalledCommands(ids)
+        }
+    }
+
     @discardableResult @MainActor private func mutate(_ source: RaycastStoreSource, operation: Mutation) async -> Bool {
         guard backendReady, pendingInstallations.insert(source.slug).inserted else { return false }
         let installer = self.installer
-        defer { pendingInstallations.remove(source.slug) }
+        defer {
+            pendingInstallations.remove(source.slug)
+            if pendingInstallations.isEmpty, self.installer === installer, inventoryStatus == nil,
+               presentation.needsReconciliation.isEmpty { finishCommandCleanup() }
+        }
         if source == MacOSReviewedDeveloperExamples.source { developerDiagnostic = nil }
         let previous = installed[source.slug]
+        if let previous {
+            switch operation {
+            case .uninstall, .reviewedUpdate, .reconcile: commandCleanup.stage(previous)
+            default: break
+            }
+        }
         let previousID = installed[source.slug]?.id
         presentation.invalidateReadiness(installationID: previousID, slug: source.slug)
         presentation.installationMessages[source.slug] = "正在处理…"
@@ -695,22 +720,6 @@ final class ExtensionStoreController: ObservableObject {
                 if let previousID { diagnosticsByInstallation.removeValue(forKey: previousID) }
             }
             await (NSApp.delegate as? Delegate)?.updateMacOSExtensionModule(installed[source.slug], replacing: previousID)
-            // Only retire settings after a committed removal or revision replacement.
-            // Commands retained by the new revision or a sibling keep their preferences.
-            let retiring: Bool
-            switch operation {
-            case .uninstall: retiring = installed[source.slug] == nil
-            case .reviewedUpdate: retiring = installed[source.slug]?.source == source && previous?.source != source
-            default: retiring = false
-            }
-            if retiring, let previous {
-                let prefix = "extension:raycast:" + previous.manifest.author + "/" + previous.manifest.name + "/"
-                var ids = Set(previous.manifest.commands.map(\.id).filter { $0.hasPrefix(prefix) })
-                for sibling in installed.values { ids.subtract(sibling.manifest.commands.map(\.id)) }
-                background.forget(ids)
-                searchVisibility.setShown(true, ids: ids)
-                model?.forgetUninstalledCommands(ids)
-            }
             presentation.needsReconciliation.remove(source.slug)
             presentation.installationMessages.removeValue(forKey: source.slug)
             await refreshReadiness(source.slug)
@@ -798,6 +807,7 @@ final class ExtensionStoreController: ObservableObject {
             }
             installed = Dictionary(uniqueKeysWithValues: receipts.map { ($0.source.slug, $0) })
             presentation.inventoryRestored()
+            finishCommandCleanup()
             inventoryStatus = nil
             if let detail { await refreshReadiness(detail) }
         } catch {
@@ -1044,7 +1054,8 @@ final class ExtensionStoreController: ObservableObject {
         let items: [RaycastPublicCatalog.UpdatePlan.Item]
         var message: String {
             let targets = items.map {
-                "\($0.target.slug)  \($0.replacing.source.revision.prefix(10)) → \($0.target.revision.prefix(10))"
+                let prefix = $0.replacing.pendingOperation ? "继续上次更新（本地） " : ""
+                return prefix + "\($0.target.slug)  \($0.replacing.source.revision.prefix(10)) → \($0.target.revision.prefix(10))"
             }.joined(separator: "\n")
             return targets + "\n\n保留兼容的普通偏好和本地存储。已选文件、目录和应用在新版仍有相应权限时沿用，否则需重选。密码、工具与 AI 授权和默认关闭的命令需重新配置。各项独立更新，离开列表将停止后续更新。"
         }
@@ -1084,15 +1095,24 @@ final class ExtensionStoreController: ObservableObject {
             }) { item in
                 let slug = item.target.slug
                 let expected = item.replacing
-                guard self.inventoryStatus == nil, !self.configuring,
+                if expected.pendingOperation {
+                    guard let verified = try? await backend.pendingUpdateSource(replacing: expected),
+                          verified == item.target else {
+                        failures.append(slug)
+                        return false
+                    }
+                }
+                guard self.listSession == session, self.backend === backend, !Task.isCancelled,
+                      self.inventoryStatus == nil, !self.configuring,
                       self.savingToolAuthorization == nil, self.savingAIRequestAuthorization == nil,
                       !self.presentation.needsReconciliation.contains(slug),
                       let current = self.installed[slug], current.id == expected.id,
                       current.generation == expected.generation, current.enabled == expected.enabled,
-                      current.source == expected.source, !current.pendingOperation,
-                      current.source != item.target,
+                      current.source == expected.source, current.pendingOperation == expected.pendingOperation,
+                      current.pendingOperation || current.source != item.target,
                       await self.mutate(item.target, operation: .reviewedUpdate(expected)),
-                      self.backend === backend, self.installed[slug]?.source == item.target else {
+                      self.backend === backend, let updated = self.installed[slug], updated.id == expected.id,
+                      updated.source == item.target, !updated.pendingOperation else {
                     failures.append(slug)
                     return false
                 }
@@ -1121,7 +1141,7 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     @MainActor fileprivate func checkUpdates() {
-        guard canCheckUpdates else { return }
+        guard canCheckUpdates, let backend else { return }
         cancelUpdateCheck()
         let receipts = installed.values.filter { $0.source.slug != MacOSReviewedDeveloperExamples.slug }
         // An inventory write cancels this task, even if a later write restores the same IDs.
@@ -1129,18 +1149,17 @@ final class ExtensionStoreController: ObservableObject {
         updateCheck = Task { @MainActor [weak self, catalog] in
             guard !Task.isCancelled else { return }
             do {
-                let latest = try await catalog.loadIndex()
-                try Task.checkCancellation()
-                let plan = try await catalog.updatePlan(for: receipts, in: latest)
-                guard let self, !Task.isCancelled else { return }
-                let incomplete = plan.unchecked
-                let count = plan.all.count
-                self.discoveredUpdates = plan
-                if incomplete.isEmpty {
-                    self.updateMessage = count == 0 ? "未发现上游变化。" : "\(count) 个扩展有上游变化。"
-                } else {
-                    self.updateMessage = "\(count) 个扩展有上游变化，\(incomplete.count) 个未能核实。"
+                let plan = try await catalog.updatePlan(for: receipts) {
+                    try await backend.pendingUpdateSource(replacing: $0)
                 }
+                guard let self, !Task.isCancelled else { return }
+                self.discoveredUpdates = plan
+                let resumable = plan.all.filter { $0.replacing.pendingOperation }.count
+                var messages = [String]()
+                if plan.all.count > resumable { messages.append("\(plan.all.count - resumable) 个扩展有上游变化") }
+                if resumable > 0 { messages.append("\(resumable) 个可继续上次更新") }
+                if !plan.unchecked.isEmpty { messages.append("\(plan.unchecked.count) 个未能核实") }
+                self.updateMessage = messages.isEmpty ? "未发现上游变化。" : messages.joined(separator: "，") + "。"
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.updateMessage = "无法检查扩展更新，请稍后重试。"

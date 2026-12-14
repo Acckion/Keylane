@@ -59,6 +59,18 @@ public final class StoreGuestRunTicket: Sendable {
         claim.withLock { $0 } && capabilities.contains(capability) && liveLease()
     }
 
+    // Serialize setup with revocation so a stale launch cannot recreate an uninstalled directory.
+    func prepareInstallationPaths(storage: MacOSReviewedRaycastStorage?, support: [String: Data]? = nil) throws {
+        guard let directories = storage?.directories(for: self) else { return }
+        guard claim.withLock({ $0 }), let macOSLease else { throw MacOSExtensionRunAdmission.Failure.retired }
+        try macOSLease.withLock { current in
+            guard current, !Task.isCancelled else { throw MacOSExtensionRunAdmission.Failure.retired }
+            try directories.prepare(
+                assets: capabilities.contains(MacOSReviewedRaycastAssets.capability) ? (launchContext.installationAssets ?? launchContext.packagedAssets) : nil,
+                support: capabilities.contains(MacOSReviewedRaycastAssets.supportCapability) ? support : nil)
+        }
+    }
+
     @MainActor func commitMacOSEffects(_ required: Set<String>, _ body: () throws -> Void) throws {
         guard claim.withLock({ $0 }), required.isSubset(of: capabilities),
               let macOSLease else { throw MacOSExtensionRunAdmission.Failure.retired }
