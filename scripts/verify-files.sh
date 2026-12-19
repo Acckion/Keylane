@@ -10,14 +10,14 @@ if [[ "${KEYLANE_FILE_TEST_RELEASE:-0}" == "1" ]]; then swift_optimization=-O; f
 target="$(uname -m)-apple-macos26.0"
 build_core() {
     local output="$1"
-    swiftc "$swift_optimization" -package-name Keylane -swift-version 5 -target "$target" -emit-library -emit-module -module-name KeylaneCore Sources/KeylaneCore/*.swift -lsqlite3 -emit-module-path "$output/KeylaneCore.swiftmodule" -o "$output/libKeylaneCore.dylib"
+    bash scripts/build-integration-core.sh "$output" "$swift_optimization" -swift-version 5 -target "$target"
 }
 # An optional compiler output shared only within a single checkout/job.
 # Ordinary invocations still compile and clean up their own private module.
 core_directory="${KEYLANE_FILE_TEST_CORE_DIR:-$task_directory}"
 if [[ -n "${KEYLANE_FILE_TEST_CORE_DIR:-}" ]]; then
-    if ! git diff --quiet HEAD -- Sources/KeylaneCore ||
-       [[ -n "$(git ls-files --others --exclude-standard -- Sources/KeylaneCore)" ]]; then
+    if ! git diff --quiet HEAD -- Sources/KeylaneCore Sources/KeylaneBootstrapWire scripts/build-integration-core.sh ||
+       [[ -n "$(git ls-files --others --exclude-standard -- Sources/KeylaneCore Sources/KeylaneBootstrapWire scripts/build-integration-core.sh)" ]]; then
         echo "Shared file integration modules require an unchanged KeylaneCore checkout." >&2
         exit 1
     fi
@@ -32,7 +32,8 @@ if [[ "${1:-}" == "--prepare-core" ]]; then
     exit 0
 fi
 if [[ -n "${KEYLANE_FILE_TEST_CORE_DIR:-}" ]]; then
-    [[ -f "$core_directory/KeylaneCore.swiftmodule" &&
+    [[ -f "$core_directory/KeylaneBootstrapWire.swiftmodule" &&
+       -f "$core_directory/KeylaneCore.swiftmodule" &&
        -f "$core_directory/libKeylaneCore.dylib" &&
        -f "$core_directory/build-stamp" &&
        "$(cat "$core_directory/build-stamp")" == "$core_stamp" ]] || {
