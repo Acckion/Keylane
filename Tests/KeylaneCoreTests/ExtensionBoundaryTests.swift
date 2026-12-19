@@ -43,6 +43,53 @@ final class ExtensionBoundaryTests: XCTestCase {
         }
     }
 
+    func testDeliveryRechecksSelectionAndFileIdentity() throws {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("selected")
+        let other = folder.appendingPathComponent("other")
+        try Data([1]).write(to: file)
+        try Data([2]).write(to: other)
+
+        var selection = MacOSReviewedFileSelection()
+        var deliveries: [URL] = []
+        func select() throws -> Action {
+            let ref = try XCTUnwrap(selection.replace(field: "file", picks: [file])?.first)
+            return action(.reveal, target: ref.token)
+        }
+        func attempt(_ request: Action, to url: URL) {
+            guard request.permitsDelivery(to: url, resolveFile: selection.resolve(token:)) else { return }
+            deliveries.append(url)
+        }
+
+        let first = try select()
+        attempt(first, to: file)
+        XCTAssertEqual(deliveries, [file])
+        deliveries.removeAll()
+        attempt(first, to: other)
+        let second = try select()
+        attempt(first, to: file) // Reselecting the same file invalidates the old token.
+        XCTAssertTrue(deliveries.isEmpty)
+        attempt(second, to: file)
+        XCTAssertEqual(deliveries, [file])
+
+        // Keep the original inode alive while replacing the file at the same URL.
+        try manager.moveItem(at: file, to: folder.appendingPathComponent("original"))
+        try manager.moveItem(at: other, to: file)
+        deliveries.removeAll()
+        attempt(second, to: file)
+        XCTAssertTrue(deliveries.isEmpty)
+        let fresh = try select()
+        attempt(fresh, to: file)
+        XCTAssertEqual(deliveries, [file])
+        deliveries.removeAll()
+        selection.retire()
+        attempt(fresh, to: file)
+        XCTAssertTrue(deliveries.isEmpty)
+    }
+
     func testDesktopDeliveryRejectsInconsistentPayloads() throws {
         let web = try XCTUnwrap(URL(string: "https://example.invalid/page"))
         func unexpected(_ token: String) -> URL? { XCTFail("Unexpected file resolution"); return nil }
