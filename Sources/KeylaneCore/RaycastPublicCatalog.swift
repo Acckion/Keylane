@@ -118,7 +118,7 @@ public struct RaycastPublicCatalog {
         let url = URL(string: "https://backend.raycast.com/api/v1/extensions")!
             .appendingPathComponent(author).appendingPathComponent(slug)
         let listing: Listing = try await decode(url, maxBytes: 2 * 1024 * 1024)
-        guard listing.name == slug else { throw Failure.unexpectedResponse }
+        guard listing.name == slug, listing.author.handle == author else { throw Failure.unexpectedResponse }
         return listing
     }
 

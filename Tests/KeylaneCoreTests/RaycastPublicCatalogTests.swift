@@ -153,3 +153,21 @@ extension RaycastPublicCatalogTests {
         XCTAssertEqual(cache.metadata[first.slug]?.title, "Current")
     }
 }
+
+extension RaycastPublicCatalogTests {
+    func testListingRequiresMatchingAuthorAndExtensionName() async throws {
+        let service = catalog()
+        let url = "https://backend.raycast.com/api/v1/extensions/fixture-owner/fixture-name"
+        reply(url, #"{"name":"fixture-name","author":{"name":"Fixture","handle":"fixture-owner"}}"#)
+        let listing = try await service.listing(slug: "fixture-name", author: "fixture-owner")
+        XCTAssertEqual(listing.author.handle, "fixture-owner")
+
+        for (owner, name) in [("other-owner", "fixture-name"), ("fixture-owner", "other-name")] {
+            reply(url, #"{"name":"\#(name)","author":{"name":"Fixture","handle":"\#(owner)"}}"#)
+            do {
+                _ = try await service.listing(slug: "fixture-name", author: "fixture-owner")
+                XCTFail("Accepted mismatched listing \(owner)/\(name)")
+            } catch RaycastPublicCatalog.Failure.unexpectedResponse {}
+        }
+    }
+}
