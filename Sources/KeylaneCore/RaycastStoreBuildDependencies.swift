@@ -18,17 +18,45 @@ public struct RaycastStoreBuildDependencies: Sendable {
 
     public let packages: [RaycastStoreDependencyPlan.Node]
     public let runtimeAPIVersion: String?
+    #if KEYLANE_LOCAL_STORE_TEST
+    private(set) var localEntries: [MacOSReviewedRaycastCommand.Entry] = []
+    #endif
 
     /// The versions must come from the signed runtime capability record, not
     /// extension metadata. Only @raycast/api may be supplied by that runtime.
     public init(source: RaycastStoreSourcePackage, supportedRuntimeAPIVersions: Set<String>, target: Target = .linuxArm64) throws {
-        if let lockJSON = source.files["package-lock.json"] {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if source.bundledCommands {
+            let sdk = "2.15.1"
+            guard target == .macOSArm64, supportedRuntimeAPIVersions.contains(sdk),
+                  let bytes = source.files["package.json"] else { throw Failure.unsupportedRuntimeAPI(sdk) }
+            let manifest = try MacOSReviewedRaycastCommand.manifest(data: bytes, files: Set(source.files.keys),
+                source: source.source, apiVersion: sdk)
+            let entries = try MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: sdk,
+                manifest: manifest, manifestBytes: bytes)
+            guard !entries.isEmpty, entries.allSatisfy({ $0.requiresLocalContract }) else {
+                throw RaycastStoreInstaller.Failure.noRunnableCommands
+            }
+            packages = []
+            runtimeAPIVersion = sdk
+            localEntries = entries
+            return
+        }
+        #endif
+        if let lockJSON = source.dependencyLock {
             // npm v2 also carries the packages graph. Only interpret it for the
             // byte-exact, pinned Countdown lock; the legacy dependencies map is not used.
-            let acceptsReviewedCountdownV2 = target == .macOSArm64 &&
+            var acceptsPackagesV2 = target == .macOSArm64 &&
                 MacOSReviewedRaycastCommand.entry(for: source.source)?.slug == "work-time-countdown" &&
                 (try? MacOSReviewedRaycastCommand.snapshot(for: source.source).files
                     .first { $0.path == "package-lock.json" }?.verifies(lockJSON)) == true
+            #if KEYLANE_LOCAL_STORE_TEST
+            // Local builds consume only the v2 packages graph through the same v3 validators.
+            if target == .macOSArm64 && !MacOSReviewedRaycastCommand.supports(source.source)
+                && MacOSReviewedStoreTool.reviewedSDK(for: source.source) == nil {
+                acceptsPackagesV2 = true
+            }
+            #endif
             let jsonProjection = target == .macOSArm64 && MacOSReviewedJSONFormat.matches(source)
             let omittedRoots: [String: String]
             if target == .macOSArm64 && MacOSReviewedBatch19.omitsBase64ViewDependency(source) {
@@ -37,7 +65,7 @@ public struct RaycastStoreBuildDependencies: Sendable {
                 omittedRoots = jsonProjection ? ["@raycast/utils": "1.19.1"] : [:]
             }
             self = try Self(
-                plan: .init(lockJSON: lockJSON, acceptsReviewedCountdownV2: acceptsReviewedCountdownV2),
+                plan: .init(lockJSON: lockJSON, acceptsPackagesV2: acceptsPackagesV2),
                 dependencies: source.metadata.dependencies ?? [:],
                 optionalDependencies: source.metadata.optionalDependencies ?? [:],
                 peerDependencies: source.metadata.peerDependencies ?? [:],
@@ -45,6 +73,18 @@ public struct RaycastStoreBuildDependencies: Sendable {
                 supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target,
                 reviewedRootOmissions: omittedRoots, browserBeautifierSource: jsonProjection ? source.source : nil
             )
+            #if KEYLANE_LOCAL_STORE_TEST
+            // Only derive adapter requirements after source blob and lock checks.
+            if target == .macOSArm64, let version = runtimeAPIVersion,
+               !MacOSReviewedRaycastCommand.supports(source.source),
+               MacOSReviewedStoreTool.reviewedSDK(for: source.source) == nil,
+               let data = source.files["package.json"] {
+                let manifest = try MacOSReviewedRaycastCommand.manifest(data: data, files: Set(source.files.keys),
+                    source: source.source, apiVersion: version)
+                localEntries = try MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: version,
+                                                                           manifest: manifest, manifestBytes: data)
+            }
+            #endif
         } else {
             packages = []
             runtimeAPIVersion = nil

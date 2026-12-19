@@ -6,6 +6,15 @@ public struct RaycastPublicCatalog {
         public let revision: String
         public let slugs: [String]
 
+        fileprivate var subtrees: [String: String]? = nil
+        private enum CodingKeys: String, CodingKey { case revision, slugs }
+
+        fileprivate init(revision: String, subtrees: [String: String]) {
+            self.revision = revision
+            self.slugs = subtrees.keys.sorted()
+            self.subtrees = subtrees
+        }
+
         public init(revision: String, slugs: [String]) {
             self.revision = revision
             self.slugs = slugs
@@ -20,6 +29,7 @@ public struct RaycastPublicCatalog {
         }
 
         public let title: String
+        public let name: String?
         public let description: String?
         public let author: String?
         public let owner: String?
@@ -81,15 +91,170 @@ public struct RaycastPublicCatalog {
 
     public func loadIndex() async throws -> Index {
         let ref: Reference = try await decode(Self.api.appendingPathComponent("git/ref/heads/main"), maxBytes: 32_768)
-        let revision = ref.object.sha
+        return try await directory(at: ref.object.sha)
+    }
+
+    private func directory(at revision: String) async throws -> Index {
         guard Self.isRevision(revision) else { throw Failure.malformedIndex }
         let root = try await tree(revision)
-        guard let folder = root.tree.first(where: { $0.path == "extensions" && $0.type == "tree" }),
+        let folders = root.tree.filter { $0.path == "extensions" }
+        guard folders.count == 1, let folder = folders.first, folder.type == "tree",
               Self.isRevision(folder.sha) else { throw Failure.malformedIndex }
         let directory = try await tree(folder.sha)
-        let slugs = directory.tree.filter { $0.type == "tree" && Self.isSlug($0.path) }.map(\.path)
-        guard !slugs.isEmpty else { throw Failure.malformedIndex }
-        return Index(revision: revision, slugs: Array(Set(slugs)).sorted())
+        var subtrees: [String: String] = [:]
+        for entry in directory.tree where entry.type == "tree" && Self.isSlug(entry.path) {
+            guard Self.isRevision(entry.sha), subtrees.updateValue(entry.sha, forKey: entry.path) == nil
+            else { throw Failure.malformedIndex }
+        }
+        guard !subtrees.isEmpty else { throw Failure.malformedIndex }
+        return Index(revision: revision, subtrees: subtrees)
+    }
+
+    /// A queue for explicit review. No item authorizes a download or activation.
+    package struct UpdatePlan: Sendable {
+        package struct Item: Sendable {
+            package let replacing: RaycastStoreInstallation
+            package let target: RaycastStoreSource
+        }
+        package let all: [Item]
+        package let unchecked: Set<String>
+
+        package struct Summary: Equatable {
+            package let succeeded, failed, skipped: Int
+        }
+
+        /// Finish an in-flight publication before observing cancellation. A failed
+        /// extension does not invalidate the user's other confirmed selections.
+        @MainActor package static func run(
+            _ items: [Item], whileCurrent: () -> Bool,
+            apply: (Item) async -> Bool
+        ) async -> Summary {
+            var succeeded = 0, failed = 0
+            for item in items {
+                guard !Task.isCancelled, whileCurrent() else { break }
+                if await apply(item) { succeeded += 1 } else { failed += 1 }
+            }
+            return Summary(succeeded: succeeded, failed: failed, skipped: items.count - succeeded - failed)
+        }
+
+        package func one(_ id: UUID) -> Item? {
+            all.first { $0.replacing.id == id }
+        }
+    }
+
+    private struct Comparison: Decodable {
+        struct Commit: Decodable { let sha: String }
+        let status: String
+        let ahead_by, behind_by: Int
+        let base_commit, merge_base_commit: Commit
+    }
+
+    // Both endpoints are immutable and download() rejects redirects and URL changes.
+    // Do not infer the head from the last commit on a paginated response.
+    private func advances(from base: String, to head: String) async throws -> Bool {
+        var parts = URLComponents(url: Self.api.appendingPathComponent("compare")
+            .appendingPathComponent(base + "..." + head), resolvingAgainstBaseURL: false)!
+        parts.queryItems = [URLQueryItem(name: "per_page", value: "1")]
+        let result: Comparison = try await decode(parts.url!, maxBytes: 4 * 1024 * 1024)
+        return result.status == "ahead" && result.ahead_by > 0 && result.behind_by == 0
+            && result.base_commit.sha == base && result.merge_base_commit.sha == base
+    }
+
+    /// Recovery is pinned by the local registry, never by the current directory.
+    /// Keep the full receipt set for duplicate detection across both kinds of update.
+    package func updatePlan(for receipts: [RaycastStoreInstallation],
+                            pendingUpdateSource: (RaycastStoreInstallation) async throws -> RaycastStoreSource?) async throws -> UpdatePlan {
+        try Task.checkCancellation()
+        let bySlug = Dictionary(grouping: receipts) { $0.source.slug.lowercased() }
+        let byID = Dictionary(grouping: receipts, by: \.id)
+        var items: [UpdatePlan.Item] = []
+        var unchecked = Set<String>()
+        let managed = receipts.filter { $0.source.slug != MacOSReviewedDeveloperExamples.slug }
+        for receipt in managed where receipt.pendingOperation {
+            try Task.checkCancellation()
+            let slug = receipt.source.slug
+            guard !receipt.enabled, bySlug[slug.lowercased()]?.count == 1, byID[receipt.id]?.count == 1,
+                  let target = try? await pendingUpdateSource(receipt), target.slug == slug,
+                  Self.isRevision(target.revision) else {
+                unchecked.insert(slug)
+                continue
+            }
+            items.append(.init(replacing: receipt, target: target))
+        }
+        try Task.checkCancellation()
+        if managed.contains(where: { !$0.pendingOperation }) {
+            do {
+                let index = try await loadIndex()
+                let remote = try await updatePlan(for: receipts, in: index)
+                unchecked.formUnion(remote.unchecked.subtracting(items.map { $0.target.slug }))
+                items.append(contentsOf: remote.all)
+            } catch {
+                try Task.checkCancellation()
+                guard managed.contains(where: { $0.pendingOperation }) else { throw error }
+                unchecked.formUnion(managed.filter { !$0.pendingOperation }.map { $0.source.slug })
+            }
+        }
+        try Task.checkCancellation()
+        return UpdatePlan(all: items.sorted { $0.target.slug < $1.target.slug }, unchecked: unchecked)
+    }
+
+    /// Pass only current receipts from the store registry. Use the live directory,
+    /// never a synthesized index, restored cache or the installed detail pin.
+    package func updatePlan(for receipts: [RaycastStoreInstallation], in index: Index) async throws -> UpdatePlan {
+        try Task.checkCancellation()
+        guard let current = index.subtrees, Self.isRevision(index.revision) else { throw Failure.malformedIndex }
+        let bySlug = Dictionary(grouping: receipts) { $0.source.slug.lowercased() }
+        let byID = Dictionary(grouping: receipts, by: \.id)
+        var items: [UpdatePlan.Item] = []
+        var unchecked = Set<String>()
+        let eligible = receipts.filter { receipt in
+            let source = receipt.source
+            guard source.slug != MacOSReviewedDeveloperExamples.slug else { return false }
+            guard !receipt.pendingOperation, Self.isRevision(source.revision),
+                  bySlug[source.slug.lowercased()]?.count == 1,
+                  byID[receipt.id]?.count == 1, current[source.slug] != nil else {
+                unchecked.insert(source.slug)
+                return false
+            }
+            return source.revision != index.revision
+        }
+        let groups = Dictionary(grouping: eligible) { $0.source.revision }
+        for base in groups.keys.sorted() {
+            try Task.checkCancellation()
+            guard let group = groups[base] else { continue }
+            let previous: [String: String]
+            do {
+                guard try await advances(from: base, to: index.revision),
+                      let trees = try await directory(at: base).subtrees else { throw Failure.malformedIndex }
+                previous = trees
+            } catch Failure.rateLimited { throw Failure.rateLimited }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                unchecked.formUnion(group.map { $0.source.slug })
+                continue
+            }
+            for receipt in group {
+                try Task.checkCancellation()
+                let slug = receipt.source.slug
+                guard let old = previous[slug] else { unchecked.insert(slug); continue }
+                guard old != current[slug] else { continue }
+                do {
+                    let target = try RaycastStoreSource(slug: slug, catalog: index)
+                    let details = try await loadDetails(slug: slug, revision: target.revision)
+                    guard details.name == receipt.manifest.name, details.author == receipt.manifest.author,
+                          RaycastStorePresentationState.catalogAdmission(source: target,
+                            supportsMacOS: details.supportsMacOS, catalog: index).permitsAttempt else {
+                        unchecked.insert(slug)
+                        continue
+                    }
+                    items.append(.init(replacing: receipt, target: target))
+                } catch Failure.rateLimited { throw Failure.rateLimited }
+                catch is CancellationError { throw CancellationError() }
+                catch { unchecked.insert(slug) }
+            }
+        }
+        try Task.checkCancellation()
+        return UpdatePlan(all: items.sorted { $0.target.slug < $1.target.slug }, unchecked: unchecked)
     }
 
     public func loadDetails(slug: String, revision: String) async throws -> Details {
@@ -113,12 +278,27 @@ public struct RaycastPublicCatalog {
         public let metadata: [URL]?
     }
 
+    /// Display tuple only; repository downloads always use RaycastStoreSource.
+    package struct ListingIdentity: Hashable, Sendable {
+        package let owner: String
+        package let name: String
+        package init?(owner: String, name: String) {
+            guard RaycastPublicCatalog.isSlug(owner), RaycastPublicCatalog.isSlug(name) else { return nil }
+            self.owner = owner; self.name = name
+        }
+        package var cacheKey: String { owner + "/" + name }
+    }
+
+    package func listing(identity: ListingIdentity) async throws -> Listing {
+        try await listing(slug: identity.name, author: identity.owner)
+    }
+
     public func listing(slug: String, author: String) async throws -> Listing {
         guard Self.isSlug(slug), Self.isSlug(author) else { throw Failure.malformedIndex }
         let url = URL(string: "https://backend.raycast.com/api/v1/extensions")!
             .appendingPathComponent(author).appendingPathComponent(slug)
         let listing: Listing = try await decode(url, maxBytes: 2 * 1024 * 1024)
-        guard listing.name == slug else { throw Failure.unexpectedResponse }
+        guard listing.name == slug, listing.author.handle == author else { throw Failure.unexpectedResponse }
         return listing
     }
 
@@ -144,7 +324,8 @@ public struct RaycastPublicCatalog {
         }
         if let reviewed = try MacOSReviewedStoreTool.snapshot(for: source) { return reviewed }
         let root = try await tree(source.revision)
-        guard let folder = root.tree.first(where: { $0.path == "extensions" && $0.type == "tree" }),
+        let folders = root.tree.filter { $0.path == "extensions" }
+        guard folders.count == 1, let folder = folders.first, folder.type == "tree",
               Self.isRevision(folder.sha) else { throw Failure.malformedIndex }
         let directory = try await tree(folder.sha)
         guard let entry = directory.tree.first(where: { $0.path == source.slug && $0.type == "tree" }),
@@ -179,9 +360,16 @@ public struct RaycastPublicCatalog {
     public func prepareBuildProject(
         _ source: RaycastStoreSourcePackage, supportedRuntimeAPIVersions: Set<String>, target: RaycastStoreBuildDependencies.Target = .linuxArm64
     ) async throws -> RaycastStoreBuildProject {
+        try await prepareBuildProject(source, supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target, rendererProfile: .legacy)
+    }
+
+    package func prepareBuildProject(
+        _ source: RaycastStoreSourcePackage, supportedRuntimeAPIVersions: Set<String>, target: RaycastStoreBuildDependencies.Target,
+        rendererProfile: MacOSReviewedRaycastViewAdapter.RendererProfile
+    ) async throws -> RaycastStoreBuildProject {
         let selection = try RaycastStoreBuildDependencies(source: source, supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target)
         var archives: [String: Data] = [:], remaining = 32 * 1024 * 1024
-        let staging = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source.source, target: target, selection: selection)
+        let staging = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source.source, target: target, selection: selection, rendererProfile: rendererProfile)
         for node in staging.archives {
             try Task.checkCancellation()
             guard remaining > 0, let url = node.registryTarball else { throw Failure.oversized }
@@ -190,7 +378,7 @@ public struct RaycastPublicCatalog {
             remaining -= bytes.count
             archives[node.path] = bytes
         }
-        return try RaycastStoreBuildProject(source: source, supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, tarballs: archives, target: target)
+        return try RaycastStoreBuildProject(source: source, supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, tarballs: archives, target: target, rendererProfile: rendererProfile)
     }
 
     func prepareDeveloperExamples(supportedRuntimeAPIVersions: Set<String>) async throws -> RaycastStoreBuildProject {
@@ -214,7 +402,7 @@ public struct RaycastPublicCatalog {
         try JSONDecoder().decode(Value.self, from: await download(url, maxBytes: maxBytes))
     }
 
-    private func download(_ url: URL, maxBytes: Int) async throws -> Data {
+    func download(_ url: URL, maxBytes: Int) async throws -> Data {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue("Keylane-Extension-Catalog", forHTTPHeaderField: "User-Agent")
         let (bytes, response) = try await session.bytes(for: request)

@@ -4,6 +4,36 @@ import KeylaneCore
 import os
 
 extension Delegate {
+    @MainActor func authorizeExtension(_ request: MacOSOAuthRequest, title: String,
+                                       current: () -> Bool, confirm: (NSAlert) async -> Bool) async -> Data? {
+        guard current(), let window, !authorizingExtension, window.isKeyWindow, let host = request.url.host(percentEncoded: true) else { return nil }
+        authorizingExtension = true
+        defer { authorizingExtension = false }
+        let alert = NSAlert()
+        alert.messageText = "允许扩展打开浏览器登录？"
+        let origin = "https://" + host + (request.url.port.map { ":\($0)" } ?? "")
+        alert.informativeText = "登录网站：\(origin)\n来源：\(title)\n登录成功后，此扩展会收到授权码。"
+        alert.addButton(withTitle: "继续").keyEquivalent = ""
+        let cancel = alert.addButton(withTitle: "取消")
+        cancel.keyEquivalent = "\u{1b}"
+        alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+        guard await confirm(alert), current() else { return nil }
+        extensionDesktopFocusHolds += 1
+        defer {
+            extensionDesktopFocusHolds -= 1
+            if current(), window.isVisible {
+                NSApp.activate()
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
+        do {
+            let callback = try await MacOSOAuthBrowser.authorize(url: request.url,
+                callbackScheme: request.callbackScheme, anchor: window)
+            guard current() else { return nil }
+            return try JSONEncoder().encode(request.validate(callback))
+        } catch { return nil }
+    }
+
     @MainActor func noViewDesktopScope(title: String) -> MacOSNoViewCapabilities.Desktop {
         let scope = extensionNavigationScope()
         let target = previousApplication
@@ -17,6 +47,11 @@ extension Delegate {
             guard let self, scope(), current(), !Task.isCancelled else { return nil }
             switch interaction {
             case .creation: return nil
+            case .oauthAuthorize(let request):
+                guard let window = self.window else { return nil }
+                return await self.authorizeExtension(request, title: title,
+                    current: { scope() && current() && !Task.isCancelled },
+                    confirm: { await self.confirmNoViewDesktop($0, window: window) })
             case .query(let query, let token):
                 if query == .clipboardText {
                     guard token == nil, textTransform.begin(.clipboard) else { return nil }
@@ -84,8 +119,11 @@ extension Delegate {
                 }
                 return await self.extensionDesktopOperation(action, url: url, target: target,
                     expectedSelection: expectedSelection, expectedClipboardGeneration: overwriteGeneration) {
-                    current() && scope()
+                    guard current(), scope() else { return false }
+                    if action.kind == .paste, let token = action.target { return selection.resolve(token: token) == url }
+                    return true
                 }
+            case .launchApplication: return nil
             case .browserTabs, .browserText:
                 guard let window = self.window, window.isVisible else { return nil }
                 return await self.extensionDesktopBrowser(interaction, session: browser, lease: current) {
@@ -255,7 +293,11 @@ extension Delegate {
         func application(_ url: URL, name: String? = nil) -> [String: String]? {
             guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier else { return nil }
             let title = name ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? url.deletingPathExtension().lastPathComponent
-            return ["name": String(title.prefix(128)), "bundleId": String(id.prefix(256))]
+            var result = ["name": String(title.prefix(128)), "bundleId": String(id.prefix(256))]
+            #if KEYLANE_LOCAL_STORE_TEST
+            if query == .applications { result["path"] = url.path }
+            #endif
+            return result
         }
         let value: Any
         switch query {
@@ -286,7 +328,19 @@ extension Delegate {
             let urls = url.map { workspace.urlsForApplications(toOpen: $0) }
                 ?? (workspace.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.bundleURL) + model.apps)
             var seen = Set<String>()
+            #if KEYLANE_LOCAL_STORE_TEST
+            var apps: [[String: String]] = []
+            var budget = 60 * 1024
+            for url in urls.prefix(512) {
+                guard let app = application(url), let id = app["bundleId"], seen.insert(id).inserted,
+                      let data = try? JSONSerialization.data(withJSONObject: app), data.count + 1 <= budget else { continue }
+                apps.append(app)
+                budget -= data.count + 1
+            }
+            value = apps
+            #else
             value = urls.prefix(256).lazy.compactMap { application($0) }.filter { seen.insert($0["bundleId"] ?? "").inserted }.prefix(32).map { $0 }
+            #endif
         case .defaultApplication:
             guard let url, let app = workspace.urlForApplication(toOpen: url), let info = application(app) else { return nil }
             value = info
@@ -363,8 +417,23 @@ extension Delegate {
                 }
                 return canWrite() && content.write(to: board, concealed: action.concealed == true) ? done : nil
             }
-            guard model.crossAppPaste.available, let target, !target.isTerminated,
-                  let text = action.text, !text.isEmpty, url == nil, !extensionPastePending,
+            guard model.crossAppPaste.available, let target, !target.isTerminated, !extensionPastePending else { return nil }
+            if url != nil {
+                // A file operation has a dispatch receipt, not an editable-text receipt.
+                // Recheck the selection identity, lease, focus and board generation before dispatch.
+                guard action.target != nil, expectedSelection == nil, expectedClipboardGeneration == nil,
+                      canWrite(), content.write(to: board, concealed: action.concealed == true) else { return nil }
+                let generation = board.changeCount
+                let sent: Bool = await withCheckedContinuation { continuation in
+                    var dispatched = false
+                    pasteIntoPreviousApplication(keepOpen: true, isFile: true, clipboardGeneration: generation,
+                        targetApplication: target, validation: { current() && !Task.isCancelled },
+                        didFinish: { continuation.resume(returning: dispatched) },
+                        didDispatch: { dispatched = true })
+                }
+                return sent && current() && !Task.isCancelled ? done : nil
+            }
+            guard let text = action.text, !text.isEmpty,
                   let original = SnippetTextTarget.position(in: target),
                   let receipt = MacOSVerifiedTextPaste(baseline: original.text, location: original.range.location,
                                                      length: original.range.length, replacement: text),

@@ -1,16 +1,44 @@
 import Foundation
 
+extension MacOSNodeSemantics {
+    // The helper console is scoped to a single JS context. No exception text
+    // enters the category-only diagnostics channel or the unified log.
+    var exceptionConsole: String {
+        guard usesTinycastHostSemantics else { return "" }
+        return #"""
+        try {
+          const detail = exception instanceof Error ? (exception.stack || exception.message) : String(exception);
+          globalThis.console?.error(String(detail));
+        } catch { /* A throwing accessor must not break the extension. */ }
+        """#
+    }
+
+    // Only the trial projects installation roots from the launch identity. File operations
+    // still require their own runner bridges, even for the trial profile.
+    func assetsPathExpression(view: Bool) -> String {
+        usesTinycastHostSemantics ? #"\#(view ? "host.identity?" : "invocation").assetsPath ?? "/assets""# : #"typeof globalThis.keylane.readAsset === "function" ? "/assets" : undefined"#
+    }
+
+    func supportPathExpression(view: Bool) -> String {
+        usesTinycastHostSemantics ? #"\#(view ? "host.identity?" : "invocation").supportPath ?? "/support""# : #"typeof globalThis.keylane.readSupport === "function" ? "/support" : undefined"#
+    }
+}
+
 /// App-owned import adapter for reviewed no-view Raycast commands.
 /// Every effect still goes through the signed runner and its capability ticket.
 package enum MacOSReviewedRaycastAPI {
-    package static let files: [RaycastStoreBuildProject.File] = [
-        .init(path: "node_modules/@raycast/api/package.json",
-              body: Data(#"{"name":"@raycast/api","type":"module","main":"index.js"}"#.utf8)),
-        .init(path: "node_modules/@raycast/api/index.js", body: Data(([MacOSReviewedRaycastValues.source, MacOSReviewedRaycastCache.source, MacOSReviewedRaycastLocalStorage.source, source].joined(separator: "\n")).utf8)),
-        .init(path: "node_modules/@raycast/utils/package.json",
-              body: Data(#"{"name":"@raycast/utils","type":"module","main":"index.js"}"#.utf8)),
-        .init(path: "node_modules/@raycast/utils/index.js", body: Data(([utilsSource, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataAPI.source].joined(separator: "\n")).utf8))
-    ]
+    package static let files = files(for: .node)
+
+    static func files(for profile: MacOSNodeSemantics) -> [RaycastStoreBuildProject.File] {
+        [
+            .init(path: "node_modules/@raycast/api/package.json",
+                  body: Data(#"{"name":"@raycast/api","type":"module","main":"index.js"}"#.utf8)),
+            .init(path: "node_modules/@raycast/api/index.js", body: Data(([MacOSReviewedRaycastValues.source(for: profile), MacOSReviewedRaycastCache.source(for: profile), MacOSReviewedRaycastLocalStorage.source, source(for: profile)].joined(separator: "\n")).utf8)),
+            .init(path: "node_modules/@raycast/utils/package.json",
+                  body: Data(#"{"name":"@raycast/utils","type":"module","main":"index.js"}"#.utf8)),
+            .init(path: "node_modules/@raycast/utils/index.js", body: Data(([utilsSource, deeplinkSource, MacOSReviewedRaycastUtilityCache.source, MacOSReviewedRaycastDataAPI.source].joined(separator: "\n")).utf8))
+        ]
+    }
 
     private static let utilsSource = #"""
     import { Color, environment, showToast, ToastStyle } from "@raycast/api";
@@ -143,6 +171,9 @@ package enum MacOSReviewedRaycastAPI {
       return showToast({ title, message, style: ToastStyle.Failure, primaryAction: options?.primaryAction });
     }
 
+    """#
+
+    static let deeplinkSource = #"""
     export const DeeplinkType = Object.freeze({ ScriptCommand: "script-command", Extension: "extension" });
 
     function raycastURL(path) {
@@ -185,15 +216,20 @@ package enum MacOSReviewedRaycastAPI {
     }
     """#
 
-    private static let source = #"""
+    private static func source(for profile: MacOSNodeSemantics) -> String {
+    #"""
     export const ToastStyle = Object.freeze({ Success: "SUCCESS", Failure: "FAILURE", Animated: "ANIMATED" });
 
     const invocation = globalThis.keylane.environment;
     const launchContext = globalThis.keylane.invocation;
-    \#(MacOSReviewedCommandLifecycle.javascript)
+    \#(MacOSReviewedCommandLifecycle.javascript(for: profile))
     export const { launchCommand, updateCommandMetadata } = reviewedLifecycle((kind, data) => {
       if (!globalThis.keylane[kind]?.(data)) throw new Error("Unavailable command capability");
-    });
+    }, invocation);
+    // A no-view command has no React tree or page stack.
+    export function useNavigation() { return { push() {}, pop() {} }; }
+    export const Navigation = Object.freeze({ useNavigation });
+
     export const environment = Object.freeze({
       ownerOrAuthorName: invocation.ownerOrAuthorName,
       extensionName: invocation.extensionName,
@@ -204,14 +240,14 @@ package enum MacOSReviewedRaycastAPI {
       commandMode: "no-view",
       appearance: invocation.appearance,
       theme: invocation.appearance,
-      textSize: invocation.textSize,
+      textSize: \#(profile.environmentDisplay(view: false).size),
       launchType: launchContext.type ?? LaunchType.UserInitiated,
       launchContext: launchContext.context == null ? undefined : JSON.parse(launchContext.context),
       isDevelopment: false,
       // This field describes the running host, independently of the SDK version.
-      raycastVersion: invocation.raycastVersion ?? "0.0.0",
-      supportPath: typeof globalThis.keylane.readSupport === "function" ? "/support" : undefined,
-      assetsPath: typeof globalThis.keylane.readAsset === "function" ? "/assets" : undefined,
+      raycastVersion: \#(profile.environmentDisplay(view: false).version),
+      supportPath: \#(profile.supportPathExpression(view: false)),
+      assetsPath: \#(profile.assetsPathExpression(view: false)),
       canAccess(api) {
         if (api === LocalStorage || Object.values(LocalStorage).includes(api)) {
           return typeof globalThis.keylane.updateLocalStorage === "function";
@@ -219,6 +255,7 @@ package enum MacOSReviewedRaycastAPI {
         if (api === openExtensionPreferences || api === openCommandPreferences) {
           return typeof globalThis.keylane.openPreferences === "function";
         }
+        if (api === captureException && \#(profile.usesTinycastHostSemantics)) return true;
         if (api === captureException || api === captureMemorySnapshot) {
           return typeof globalThis.keylane.captureMemoryUsage === "function";
         }
@@ -280,6 +317,7 @@ package enum MacOSReviewedRaycastAPI {
     }
 
     export function captureException(exception) {
+      \#(profile.exceptionConsole)
       globalThis.keylane.captureExceptionCategory?.(typeof exception);
     }
 
@@ -294,37 +332,41 @@ package enum MacOSReviewedRaycastAPI {
       if (typeof value !== "string") throw new Error("Desktop operation did not complete");
       return JSON.parse(value);
     }
+    if (globalThis.keylane.desktopGrants?.includes("oauth.authorize")) {
+      installAuthorization(url => desktopRequest("oauthAuthorize", "oauth.authorize", url));
+    }
     function desktopOperation(kind, capability, values) {
       return desktopRequest("operation", capability, JSON.stringify({ kind, ...values }));
     }
     function desktopQuery(kind, capability, target) {
       return desktopRequest("query", capability, target === undefined ? kind : kind + ":" + target);
     }
-    function clipboardContent(content, options) {
-      return typeof content === "string" || typeof content === "number"
-        ? { text: String(content), concealed: options?.concealed }
-        : { text: content?.text, html: content?.html, target: content?.file, concealed: options?.concealed };
-    }
+    \#(MacOSReviewedClipboard.javascript(for: profile))
     export const Clipboard = Object.freeze({
       async copy(content, options) {
         if (globalThis.keylane.desktopGrants?.includes("clipboard.write")) {
-          desktopOperation("copy", "clipboard.write", clipboardContent(content, options));
-        } else if (typeof content !== "string" || options !== undefined || !globalThis.keylane.copy?.(content)) {
-          throw new Error("Clipboard copy is unavailable");
+          desktopRequest("operation", "clipboard.write", clipboardPayload("copy", content, options));
+        } else {
+          content = clipboardInput(content);
+          const text = typeof content === "string" || typeof content === "number" ? String(content)
+            : content && typeof content.text === "string" && content.html == null && content.file == null ? content.text : undefined;
+          if (text === undefined || options !== undefined || !globalThis.keylane.copy?.(text)) {
+            throw new Error("Clipboard copy is unavailable");
+          }
         }
       },
-      async paste(content, options) { desktopOperation("paste", "clipboard.paste", clipboardContent(content, options)); },
+      async paste(content, options) { desktopRequest("operation", "clipboard.paste", clipboardPayload("paste", content, options)); },
       async clear() { desktopOperation("clear", "clipboard.clear"); },
       async read(options) {
         const offset = typeof options === "number" ? options : options?.offset ?? 0;
         if (!Number.isInteger(offset) || offset < 0 || offset > 5) throw new RangeError("Invalid clipboard history offset");
-        if (offset !== 0) return desktopRequest("clipboardHistory", "clipboard.history.read", String(offset));
+        if (offset !== 0 && !currentClipboardOnly()) return desktopRequest("clipboardHistory", "clipboard.history.read", String(offset));
         if (globalThis.keylane.desktopGrants?.includes("clipboard.text.read")) {
           return desktopQuery("clipboardText", "clipboard.text.read");
         }
         return desktopQuery("clipboard", "clipboard.read");
       },
-      async readText(options) { return (await Clipboard.read(options)).text; }
+      \#(profile.usesTinycastHostSemantics ? MacOSReviewedClipboard.tinycastReadText : "async readText(options) { return (await Clipboard.read(options)).text; }")
     });
     export const copyTextToClipboard = Clipboard.copy;
     export const pasteText = Clipboard.paste;
@@ -356,6 +398,8 @@ package enum MacOSReviewedRaycastAPI {
     export async function getApplications(target) { return desktopQuery("applications", "desktop.applications.read", target); }
     export async function getDefaultApplication(target) { return desktopQuery("defaultApplication", "desktop.applications.read", target); }
     export async function open(target, application) {
+      if (application == null && (target === "raycast://confetti" || target === "raycast://extensions/raycast/raycast/confetti")
+          && globalThis.keylane.celebrate?.("")) return;
       const app = typeof application === "object" ? application?.bundleId : application;
       const web = typeof target === "string" && /^https?:/i.test(target) && app == null;
       desktopOperation(web ? "browser" : "open", web ? "desktop.web.open" : "files.selection.open", { target, application: app });
@@ -389,8 +433,11 @@ package enum MacOSReviewedRaycastAPI {
 
     function toastOptions(options) {
       const { title, message, style = ToastStyle.Success, primaryAction, secondaryAction } = options ?? {};
-      if (primaryAction !== undefined || secondaryAction !== undefined) {
-        throw new TypeError("Toast actions are unavailable");
+      for (const action of [primaryAction, secondaryAction]) {
+        if (action == null) continue;
+        if (!\#(profile.usesTinycastHostSemantics ? "true" : "false") ||
+            typeof action.title !== "string" || !action.title.trim() || typeof action.onAction !== "function")
+          throw new TypeError("Toast actions are unavailable");
       }
       if (typeof title !== "string" || (message !== undefined && typeof message !== "string")
           || !Object.values(ToastStyle).includes(style)) {
@@ -399,7 +446,7 @@ package enum MacOSReviewedRaycastAPI {
       if (new TextEncoder().encode(title).length + new TextEncoder().encode(message ?? "").length > 2048) {
         throw new RangeError("Toast text exceeds the feedback limit");
       }
-      return { title, message, style };
+      return { title, message, style, primaryAction, secondaryAction };
     }
 
     function emitToast(event) {
@@ -416,6 +463,10 @@ package enum MacOSReviewedRaycastAPI {
         this.#options = toastOptions(options);
       }
 
+      get primaryAction() { return this.#options.primaryAction; }
+      set primaryAction(value) { this.#set("primaryAction", value); }
+      get secondaryAction() { return this.#options.secondaryAction; }
+      set secondaryAction(value) { this.#set("secondaryAction", value); }
       get title() { return this.#options.title; }
       set title(value) { this.#set("title", value); }
 
@@ -428,20 +479,40 @@ package enum MacOSReviewedRaycastAPI {
       #set(key, value) {
         if (this.#options[key] === value) return;
         const options = toastOptions({ ...this.#options, [key]: value });
-        if (visibleToast === this) emitToast({ operation: "update", id: this.#id, ...options });
+        if (visibleToast === this && !this.#interactive) {
+          const { title, message, style } = options;
+          emitToast({ operation: "update", id: this.#id, title, message, style });
+        }
         this.#options = options;
       }
 
+      #interactive = false;
       async show() {
         const id = nextToastID++;
-        emitToast({ operation: "show", id, ...this.#options });
+        const { title, message, style, primaryAction, secondaryAction } = this.#options;
+        this.#interactive = !!((primaryAction || secondaryAction) && globalThis.keylane.desktopGrants?.includes("feedback.toast"));
+        if (this.#interactive) {
+          // Resolve the last visible toast after the command settles. Closures stay in this guest.
+          globalThis.__keylaneFinishToast = async () => {
+            if (visibleToast !== this || this.#id !== id) return;
+            const { title, message, style, primaryAction, secondaryAction } = this.#options;
+            const event = JSON.stringify({ operation: "show", id, title, message, style });
+            const slot = globalThis.keylane.desktop("toastAction", JSON.stringify({
+              event, primary: primaryAction?.title, secondary: secondaryAction?.title
+            }));
+            visibleToast = undefined;
+            const action = slot === "1" ? primaryAction : slot === "2" ? secondaryAction : null;
+            if (action) await action.onAction(this);
+          };
+        } else emitToast({ operation: "show", id, title, message, style });
         this.#id = id;
         visibleToast = this;
+        return this;
       }
 
       async hide() {
         if (visibleToast !== this) return;
-        emitToast({ operation: "hide", id: this.#id });
+        if (!this.#interactive) emitToast({ operation: "hide", id: this.#id });
         visibleToast = undefined;
       }
     }
@@ -467,7 +538,7 @@ package enum MacOSReviewedRaycastAPI {
     }
 
     export async function closeMainWindow(options) {
-      const { clearRootSearch, popToRootType } = closeOptions(options);
+      const { clearRootSearch, popToRootType } = \#(profile.closeWindowOptionsExpression);
       // Keep the version-one boolean representation for default behavior.
       const payload = popToRootType === PopToRootType.Default
         ? String(clearRootSearch) : popToRootType + ":" + clearRootSearch;
@@ -492,7 +563,7 @@ package enum MacOSReviewedRaycastAPI {
     }
 
     export async function popToRoot(options) {
-      const clear = navigationFlag(options, "clearSearchBar", false);
+      const clear = navigationFlag(options, "clearSearchBar", true);
       if (!globalThis.keylane.popToRoot?.(String(clear))) throw new Error("Returning to root is unavailable");
     }
 
@@ -505,7 +576,9 @@ package enum MacOSReviewedRaycastAPI {
         }
         await closeMainWindow({ clearRootSearch, popToRootType });
       }
-      await showToast(presentation);
+      emitToast({ operation: "hud", id: nextToastID++, ...presentation });
+      visibleToast = undefined;
     }
     """#
+    }
 }

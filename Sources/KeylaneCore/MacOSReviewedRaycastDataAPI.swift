@@ -1,6 +1,11 @@
 /// Values and sealed-asset SQLite access shared by both command modes.
 enum MacOSReviewedRaycastDataAPI {
-    static let source = #"""
+    #if KEYLANE_LOCAL_STORE_TEST
+    static let source = MacOSReviewedRaycastScripts.source + "\n" + dataSource
+    #else
+    static let source = dataSource
+    #endif
+    private static let dataSource = #"""
     import { Icon } from "@raycast/api";
 
     const base64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -20,6 +25,7 @@ enum MacOSReviewedRaycastDataAPI {
     }
 
     let selectAuthorizedSQLite;
+    let allowVirtualSQLite = false;
     export async function executeSQL(databasePath, query) {
       return scopedSQL(databasePath, query);
     }
@@ -34,7 +40,7 @@ enum MacOSReviewedRaycastDataAPI {
         const select = globalThis.keylane.querySQLite;
         if (typeof select !== "function") throw new Error("SQLite asset access was not granted");
         raw = select(databasePath, query);
-      } else if (/^\/selection\/[0-9a-f-]{36}$/iu.test(databasePath) && selectAuthorizedSQLite) {
+      } else if (selectAuthorizedSQLite && (/^\/selection\/[0-9a-f-]{36}$/iu.test(databasePath) || allowVirtualSQLite)) {
         raw = await selectAuthorizedSQLite(databasePath, query, signal);
       } else throw new TypeError("Choose a SQLite file in this extension first");
       if (typeof raw !== "string") throw new Error("SQLite query could not run");
@@ -57,9 +63,8 @@ enum MacOSReviewedRaycastDataAPI {
     }
     """#
 
-    static let view = #"""
-    import reviewedRuntime from "@keylane/reviewed-view";
-
+    static let httpPrimitives = #"""
+    const httpBase64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     const readHTTPMethods = ["GET", "HEAD", "OPTIONS"];
     const writeHTTPMethods = ["POST", "PUT", "PATCH", "DELETE"];
     const HTTPHeaders = ["accept", "accept-language", "content-type", "if-none-match", "if-modified-since",
@@ -73,9 +78,9 @@ enum MacOSReviewedRaycastDataAPI {
       let result = "";
       for (let i = 0; i < bytes.length; i += 3) {
         const a = bytes[i], b = bytes[i+1] ?? 0, c = bytes[i+2] ?? 0;
-        result += base64Alphabet[a >> 2] + base64Alphabet[((a & 3) << 4) | (b >> 4)] +
-          (i+1 < bytes.length ? base64Alphabet[((b & 15) << 2) | (c >> 6)] : "=") +
-          (i+2 < bytes.length ? base64Alphabet[c & 63] : "=");
+        result += httpBase64Alphabet[a >> 2] + httpBase64Alphabet[((a & 3) << 4) | (b >> 4)] +
+          (i+1 < bytes.length ? httpBase64Alphabet[((b & 15) << 2) | (c >> 6)] : "=") +
+          (i+2 < bytes.length ? httpBase64Alphabet[c & 63] : "=");
       }
       return result;
     }
@@ -111,6 +116,14 @@ enum MacOSReviewedRaycastDataAPI {
       return { method, headers, body, redirect: options.redirect };
     }
 
+    """#
+
+    static let view = #"""
+    import reviewedRuntime from "@keylane/reviewed-view";
+
+    """# + httpPrimitives + #"""
+
+    allowVirtualSQLite = reviewedRuntime.virtualSQLiteEnabled === true;
     selectAuthorizedSQLite = async (url, statement, signal) => {
       const reply = await reviewedRuntime.requestData({ url, statement }, [signal],
         { capability: "data.sqlite.selection.read" }, "sqlite");
@@ -146,8 +159,17 @@ enum MacOSReviewedRaycastDataAPI {
 
     export function useFetch(url, options = {}) {
       const abortable = useRef();
-      const request = hookHTTPOptions(options);
+      // A disabled hook may have incomplete options. Keep valid cache keys, but
+      // never persist or dispatch an invalid request, even during revalidation.
+      let request, validationFailure;
+      try {
+        request = hookHTTPOptions(options);
+      } catch (failure) {
+        if (options.execute !== false) throw failure;
+        validationFailure = failure;
+      }
       return useCachedPromise(async (source, init) => {
+        if (!init) throw validationFailure;
         const response = await scopedFetch(source, init, [options.signal, abortable.current?.signal]);
         let parsed;
         if (options.parseResponse) {
@@ -160,10 +182,10 @@ enum MacOSReviewedRaycastDataAPI {
         return options.mapResult ? options.mapResult(parsed).data : parsed;
       }, [url, request, options.parseResponse?.toString(), options.mapResult?.toString()], {
         ...options, abortable,
-        onWillExecute: options.onWillExecute ? args => options.onWillExecute([args[0], {
+        onWillExecute: request && options.onWillExecute ? args => options.onWillExecute([args[0], {
           method: request.method, headers: request.headers, body: options.body, redirect: request.redirect, signal: options.signal,
         }]) : undefined,
-      }, mayPersistHTTP(request));
+      }, !!request && mayPersistHTTP(request));
     }
 
     function arraysAt(root, path) {
@@ -342,6 +364,52 @@ enum MacOSReviewedRaycastDataAPI {
       const abortable = useRef();
       return { ...usePromise((path, statement) => scopedSQL(path, statement, abortable.current?.signal),
         [databasePath, query], { ...options, abortable }), permissionView: undefined };
+    }
+    """#
+}
+
+/// Shared script request encoding. No host executor is installed.
+enum MacOSReviewedRaycastScripts {
+    static let source = #"""
+    // Private dependency injection only. The executor owns deadline enforcement
+    // and cancellation. Never consult an extension-controlled global or spawn.
+    function makeAppleScriptRunner(execute) {
+      return async function runAppleScript(script, argsOrOptions, options) {
+        const hasArgs = Array.isArray(argsOrOptions);
+        const { language = "AppleScript", humanReadableOutput = true, timeout = 10000, signal } =
+          (hasArgs ? options : argsOrOptions) ?? {};
+        if (typeof script !== "string" || !["AppleScript", "JavaScript"].includes(language) ||
+            typeof humanReadableOutput !== "boolean" || !Number.isSafeInteger(timeout) || timeout < 0)
+          throw new TypeError("Invalid AppleScript request");
+        const args = humanReadableOutput ? [] : ["-ss"];
+        if (language === "JavaScript") args.push("-l", language);
+        if (hasArgs) {
+          args.push("-");
+          for (const arg of argsOrOptions) {
+            if (typeof arg !== "string" || arg.includes("\0")) throw new TypeError("Invalid AppleScript argument");
+            args.push(arg);
+          }
+        }
+        if (signal?.aborted) throw signal.reason ?? Object.assign(new Error("Aborted"), { name: "AbortError" });
+        if (!execute) throw Object.assign(new Error("AppleScript execution is unavailable in this runtime"), { code: "EACCES" });
+        const stdin = new TextEncoder().encode(script);
+        const { stdout, stderr, exitCode, signal: termination = null, timedOut = false, error } =
+          await execute({ args, stdin, timeout, signal });
+        if (error || timedOut || termination !== null || exitCode !== 0) {
+          const message = timedOut ? "AppleScript timed out after " + timeout + " milliseconds" :
+            error?.message || "AppleScript execution failed";
+          throw Object.assign(new Error(message), {
+            cause: error, code: timedOut ? "ETIMEDOUT" : error?.code,
+            stdout, stderr, exitCode, signal: termination, timedOut
+          });
+        }
+        if (typeof stdout !== "string") throw new TypeError("Invalid AppleScript output");
+        return stdout.replace(/\r?\n$/, "");
+      };
+    }
+    export const runAppleScript = makeAppleScriptRunner();
+    export async function runPowerShellScript() {
+      throw new Error("PowerShell is only supported on Windows");
     }
     """#
 }

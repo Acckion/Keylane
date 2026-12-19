@@ -38,6 +38,12 @@ struct LauncherAction: Identifiable {
         let title: String
         let items: [LauncherAction]
         var search: ((String) -> Void)? = nil
+        var filtersLocally: Bool? = nil
+        var autoFocusIndex: Int? = nil
+        var cancelSearch: (() -> Void)? = nil
+        var open: (() -> Void)? = nil
+        var close: (() -> Void)? = nil
+        var isLoading = false
         var commandEditor: CommandActionEditor? = nil
     }
 
@@ -56,9 +62,11 @@ struct LauncherAction: Identifiable {
     var shortcut: KeyboardShortcut? = nil
     var displayedKeys: [String] { shortcut?.launcherKeycaps ?? [] }
     var artwork: NSImage? = nil
+    var artworkView: AnyView? = nil
     var value: String? = nil
     var submenu: Submenu?
     var group = 0
+    var sectionTitle: String? = nil
     var enabled = true
     var destructive = false
     var perform: () -> Void = {}
@@ -67,6 +75,15 @@ struct LauncherAction: Identifiable {
         guard enabled else { return false }
         perform()
         return true
+    }
+}
+
+extension LauncherAction {
+    /// A primary group opens the action picker. Only an explicit menu selection enters it.
+    func activatePrimary(showActions: (String) -> Void) {
+        guard enabled else { return }
+        if submenu != nil { showActions(id) }
+        else { invoke() }
     }
 }
 
@@ -198,6 +215,7 @@ struct LauncherPage {
     var resume: (() -> Void)?
     var moveHorizontal: ((Int) -> Void)?
     var navigateWhileTyping = false
+    var headerAccessory: (() -> AnyView?)?
     var typeFilterVisible: (() -> Bool)?
     var typeFilterWidth: CGFloat?
     var typeFilter: ((Binding<Bool>) -> AnyView)?
@@ -206,6 +224,7 @@ struct LauncherPage {
     var badgeActions: (() -> [LauncherAction])?
     var releasePreview: (() -> Void)?
     var actionShortcutsEnabled = false
+    var actionMenuRequests: AnyPublisher<String, Never>?
     var actionMenuRowLimit: Int?
     var loading: AnyPublisher<Bool, Never>?
     var fullBleed = false
@@ -319,6 +338,7 @@ struct LauncherModule {
         var fallbackExecute: ((String) -> Bool)?
         var isAICommand = false
         var isInternal = false
+        var visibleInSearch: () -> Bool = { true }
         var aiExecute: ((LauncherCommandOrigin, AIActionSource?) -> Void)?
         var execute: (LauncherCommandOrigin) -> Void = { _ in }
         var arguments: Arguments?
@@ -1061,6 +1081,7 @@ final class LauncherModuleRegistry {
 
     func shortcutScope(for id: CommandID) -> ShortcutRegistrationScope {
         if let owner = moduleOwningCommand(id), moduleRegistrations[owner] != nil {
+            if id.rawValue.hasPrefix("extension:raycast:"), !commandEnabled(id) { return .unavailable }
             return activation(for: owner).map { .extensionActivation($0.id) } ?? .unavailable
         }
         // A saved binding can outlive the module that provided it.
@@ -1167,7 +1188,7 @@ final class LauncherModuleRegistry {
             defer { if profile { costs[owned.module, default: (0, 0, 0)].declared += CACurrentMediaTime() - start } }
             let command = owned.value
             let item = command.declaration
-            guard !command.isInternal, input.namespace?.contains(item.id) != false,
+            guard !command.isInternal, command.visibleInSearch(), input.namespace?.contains(item.id) != false,
                   isCommandEnabled(owned), available(command.permission) else { continue }
             var entry = Entry(id: item.id.rawValue, commandID: item.id, name: item.title,
                               detail: command.detail?() ?? item.detail, symbol: item.symbol, aliases: item.keywords)
@@ -1198,7 +1219,7 @@ final class LauncherModuleRegistry {
     }
 
     private func fallbackCommandAvailable(_ command: Owned<LauncherModule.Command>) -> Bool {
-        guard command.value.acceptsFallbackQuery, command.value.fallbackAvailable(), isCommandEnabled(command),
+        guard command.value.acceptsFallbackQuery, command.value.visibleInSearch(), command.value.fallbackAvailable(), isCommandEnabled(command),
               command.value.permission?.available != false else { return false }
         if command.value.fallbackExecute != nil { return true }
         if let arguments = command.value.arguments { return arguments.count.contains(1) }

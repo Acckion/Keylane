@@ -16,6 +16,55 @@ public struct RaycastStoreBuildProject: Sendable {
     public let files: [File]
     public let runtimeAPIVersion: String?
     public let target: RaycastStoreBuildDependencies.Target
+    package let rendererIdentity: RendererReceiptIdentity?
+    #if KEYLANE_LOCAL_STORE_TEST
+    let usesLocalEntries: Bool
+
+    // Keep the verified npm package intact. Route only the host adapter to its private slot.
+    static func localAPIAdapters(hasRootUtils: Bool, profile: MacOSNodeSemantics = .node) -> [File] {
+        let files = MacOSReviewedRaycastAPI.files(for: profile)
+        guard hasRootUtils else { return files }
+        return files.compactMap { file in
+            switch file.path {
+            case "node_modules/@raycast/utils/package.json": return nil
+            case "node_modules/@raycast/utils/index.js":
+                return File(path: MacOSExtensionBuild.noViewUtilsAdapterPath, body: file.body)
+            default: return file
+            }
+        }
+    }
+    #endif
+
+    static func virtualFileModules(for reviewed: [MacOSReviewedRaycastCommand.Entry],
+                                   selection: RaycastStoreBuildDependencies,
+                                   semantics: MacOSNodeSemantics = .node) -> [File] {
+        #if KEYLANE_LOCAL_STORE_TEST
+        // Resolve imports only. The host still binds each virtual root from the invocation grants.
+        if !selection.localEntries.isEmpty { return MacOSReviewedRaycastAssets.files(for: semantics) }
+        #endif
+        let capabilities = Set(reviewed.flatMap(\.capabilities))
+        let fileGrants = [MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability,
+                          MacOSReviewedRaycastCache.capability, "files.selection.read"]
+        return capabilities.isDisjoint(with: fileGrants) ? [] : MacOSReviewedRaycastAssets.files
+    }
+
+    static func sharedModules(_ semantics: MacOSNodeSemantics, reviewed: [MacOSReviewedRaycastCommand.Entry]) -> [MacOSExtensionBuild.File] {
+        var files = [MacOSNodePath.file]
+        files += MacOSNodeUtil.files(for: semantics)
+        files += semantics.assertionFiles
+        files += [MacOSNodeStringDecoder.file, MacOSNodeDiagnostics.file, MacOSNodeEvents.file,
+                  MacOSNodeStream.indexFile(for: semantics), MacOSNodeStream.promisesFile,
+                  MacOSNodeReadableStream.file, MacOSNodeWritableStream.file,
+                  MacOSNodeCrypto.file(for: semantics), MacOSNodeZlib.file(for: semantics), MacOSNodeDgram.file, MacOSNodeBuffer.file(for: semantics)]
+        files += MacOSNodeTimers.stagedFiles(for: reviewed)
+        files += [MacOSNodeAsyncHooks.file, semantics.queryFile, MacOSNodeOS.file, MacOSNodeHTTPHeaders.file]
+        files += MacOSNodeHTTPClient.files
+        files += [MacOSNodeModule.file, MacOSNodeConsole.file]
+        files += MacOSAsyncReact.files
+        files += MacOSNodeProcess.files(for: semantics)
+        return files
+    }
+
     private static let maxFiles = 4_096
     private static let maxRawBytes = 32 * 1024 * 1024
 
@@ -25,8 +74,19 @@ public struct RaycastStoreBuildProject: Sendable {
         source: RaycastStoreSourcePackage, supportedRuntimeAPIVersions: Set<String>, tarballs: [String: Data],
         target: RaycastStoreBuildDependencies.Target = .linuxArm64
     ) throws {
+        try self.init(source: source, supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, tarballs: tarballs,
+                      target: target, rendererProfile: .legacy)
+    }
+
+    /// Only trusted package code can opt into a different pinned renderer profile.
+    package init(
+        source: RaycastStoreSourcePackage, supportedRuntimeAPIVersions: Set<String>, tarballs: [String: Data],
+        target: RaycastStoreBuildDependencies.Target,
+        rendererProfile: MacOSReviewedRaycastViewAdapter.RendererProfile
+    ) throws {
         let selection = try RaycastStoreBuildDependencies(source: source, supportedRuntimeAPIVersions: supportedRuntimeAPIVersions, target: target)
-        let staging = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source.source, target: target, selection: selection)
+        let staging = try MacOSReviewedRaycastViewAdapter.stagingDependencies(for: source.source, target: target, selection: selection,
+                                                                                rendererProfile: rendererProfile)
         guard Set(tarballs.keys) == Set(staging.archives.map(\.path)) else { throw Failure.archiveSetMismatch }
         guard tarballs.values.reduce(into: 0, { total, body in
             total = min(Self.maxRawBytes + 1, total + min(Self.maxRawBytes + 1, body.count))
@@ -63,10 +123,15 @@ public struct RaycastStoreBuildProject: Sendable {
                                                             reviewedSource: source.source)
             if target == .macOSArm64,
                ["node_modules/@keylane/reviewed-assets", "node_modules/@keylane/reviewed-view",
-                "node_modules/@keylane/view-api", "node_modules/@keylane/view-utils"]
+                "node_modules/@keylane/view-api", "node_modules/@keylane/view-utils", "node_modules/@keylane/node-path", "node_modules/@keylane/node-url", "node_modules/@keylane/node-util", "node_modules/@keylane/node-process", "node_modules/@keylane/node-os", MacOSNodeAsyncHooks.root, MacOSNodeQueryString.root, MacOSNodePunycode.root, MacOSNodeAssert.root, MacOSNodeStringDecoder.root, MacOSNodeDiagnostics.root, MacOSNodeEvents.root, MacOSNodeCrypto.root, MacOSNodeZlib.root, MacOSNodeDgram.root, MacOSNodeStream.root, "node_modules/@keylane/node-bounded-transform", MacOSNodeBuffer.root, MacOSNodeTimers.root, MacOSNodeHTTPHeaders.root, MacOSNodeModule.root, MacOSNodeConsole.root, "node_modules/@keylane/react-jsx-dev"]
                 .contains(archive.installationPath.lowercased()) {
                 throw Failure.conflictingPath
             }
+            #if KEYLANE_LOCAL_STORE_TEST
+            if target == .macOSArm64, ["node_modules/@keylane/no-view-utils", MacOSNodeSQLiteExec.root].contains(archive.installationPath.lowercased()) {
+                throw Failure.conflictingPath
+            }
+            #endif
             for (path, body) in archive.files {
                 try append(archive.installationPath + "/" + path, body: body)
             }
@@ -81,27 +146,64 @@ public struct RaycastStoreBuildProject: Sendable {
                 }
                 for file in MacOSReviewedStoreTool.adapterFiles { try append(file.path, body: file.body) }
             } else {
+                #if KEYLANE_LOCAL_STORE_TEST
+                let reviewed = try selection.localEntries.isEmpty
+                    ? MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: version)
+                    : selection.localEntries
+                let semantics = MacOSNodeSemantics.storeProfile(local: !selection.localEntries.isEmpty,
+                                                         environment: ProcessInfo.processInfo.environment)
+                #else
                 let reviewed = try MacOSReviewedRaycastCommand.buildEntries(for: source.source, apiVersion: version)
-                let capabilities = Set(reviewed.flatMap(\.capabilities))
-                if !capabilities.isDisjoint(with: [MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability, "files.selection.read"]) {
-                    for file in MacOSReviewedRaycastAssets.files { try append(file.path, body: file.body) }
+                let semantics = MacOSNodeSemantics.node
+                #endif
+                for file in Self.virtualFileModules(for: reviewed, selection: selection, semantics: semantics) {
+                    try append(file.path, body: file.body)
                 }
+                for file in Self.sharedModules(semantics, reviewed: reviewed) { try append(file.path, body: file.body) }
+                let noticeNames = ["whatwg-url/LICENSE.txt", "tr46/LICENSE.md", "punycode/LICENSE-MIT.txt", "webidl-conversions/LICENSE.md"]
+                let notices = try noticeNames.map { name -> Data in
+                    let path = MacOSNodeWebURL.root + "/node_modules/" + name
+                    guard let data = entries.first(where: { $0.path == path })?.body else {
+                        throw RaycastStoreDependencyArchive.Failure.integrity
+                    }
+                    return data
+                }
+                for file in try MacOSNodeWebURL.files(retainingLicenses: notices) {
+                    let staged = file.path == MacOSNodeLegacyURL.file.path ? MacOSNodeLegacyURL.file(for: semantics) : file
+                    try append(staged.path, body: staged.body)
+                }
+                let punycode = try MacOSNodePunycode.file(retainingLicense: notices[2])
+                try append(punycode.path, body: punycode.body)
                 var adapterFiles = MacOSReviewedRaycastAPI.files
+                #if KEYLANE_LOCAL_STORE_TEST
+                if !selection.localEntries.isEmpty {
+                    for module in [MacOSNodeSQLiteExec.file(for: semantics), MacOSNodeSQLiteExec.databaseFile] {
+                        try append(module.path, body: module.body)
+                    }
+                    adapterFiles = Self.localAPIAdapters(hasRootUtils: staging.archives.contains {
+                        $0.path == "node_modules/@raycast/utils" && $0.name == "@raycast/utils"
+                    }, profile: semantics)
+                }
+                #endif
                 if staging.usesRenderer {
                     guard let license = entries.first(where: { $0.path == "node_modules/react/LICENSE" })?.body else {
                         throw RaycastStoreDependencyArchive.Failure.integrity
                     }
-                    adapterFiles += try MacOSReviewedRaycastViewAdapter.stagedFiles(retainingLicense: license)
+                    adapterFiles += try MacOSReviewedRaycastViewAdapter.stagedFiles(retainingLicense: license, profile: semantics)
                 }
                 for file in adapterFiles {
                     try append(file.path, body: file.body)
                 }
             }
         }
+        #if KEYLANE_LOCAL_STORE_TEST
+        usesLocalEntries = !selection.localEntries.isEmpty
+        #endif
         self.source = source.source
         files = entries.sorted { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
         runtimeAPIVersion = selection.runtimeAPIVersion
         self.target = target
+        self.rendererIdentity = rendererProfile == .react1931 ? .react1931 : nil
     }
 
     private static func safe(_ path: String) -> Bool {

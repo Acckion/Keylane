@@ -107,6 +107,33 @@ swift run keylane-extension commands /path/to/extension
 
 在固定提交的 UUID Generator 本地源码上，CLI 校验成功并列出 9 条命令，其中 8 条 `no-view`、1 条 `view`。该验证只读取 manifest 和入口、资源文件的元数据。还用合成样本验证恶意路径、歧义入口、FIFO，以及入口代码与安装脚本均未被触发。 [固定提交的 UUID Generator](https://github.com/raycast/extensions/tree/c33bf4cb4b9ad70c2b93432ee713ffb7486ed331/extensions/uuid-generator)
 
+### 预构建包离线导入（EXT-01，#307 待合并）
+
+SwiftPM 工具可以将本地包导入一个已存在的独立收件目录。输入和输出请使用不经过符号链接的实际路径，收件目录应位于来源之外。以下示例分别导入单个文件夹和两个渠道的已有包。
+
+```sh
+swift run keylane-extension import-folder /path/to/built-extension /path/to/inbox
+swift run keylane-extension import-raycast /path/to/config /path/to/inbox
+```
+
+批量导入按顺序扫描指定目录下的 `raycast/extensions`、`raycast-x/extensions`，只看非隐藏直接子目录。输出 JSON 列出本次成功导入的包和命令。已有同名包保留，损坏、平台不符和没有已构建命令的包跳过，每个包独立提交。单包导入遇到冲突会报错。
+
+每包保留原清单、已声明且存在的根级命令 JS、assets 和 node_modules，忽略独立映射文件。拒绝链接、特殊文件、不安全名称和超限内容。单清单上限 1 MiB，单包 64 MiB，批量读取 512 MiB，单包复制项最多 8192 个，资源和依赖最多递归 32 层。不会执行安装脚本、登记商店收据或授予运行权限。同名更新、启动器命令注册和安装版运行授权仍待完成。
+
+在本地试用构建的「设置 → 开发者 → 本地扩展」中，开启开发者工具后可选择文件夹，或点「检查扩展…」扫描当前用户的 `~/.config/raycast/extensions` 和 `~/.config/raycast-x/extensions`。只有主动检查才会读取这两个来源。选择表默认全选新包，可取消、只选部分或全部导入。确认时重新核对名称、标题和命令名列表，跳过新增或不再匹配的候选。文件内容仍按不可信输入处理。
+
+收件目录为 `~/Library/Application Support/Keylane/PrebuiltInbox`，与商店收据分开。重新打开开发者设置会刷新本地库存，列表可手动刷新或在访达中显示目录。「未启用」表示尚未接入 Launcher，不能自动运行。独立控制器夹具 `Tests/Integration/prebuilt-inbox-main.swift` 与生产 `PrebuiltExtensionInbox.swift` 一起编译，用临时目录覆盖取消、去重、选中导入、冲突、重新打开及生成构建计划。没有验证实际文件选择器和用户目录。
+
+本地试用构建（`-Xswiftc -DKEYLANE_LOCAL_STORE_TEST`）提供 `plan-prebuilt <已导入包目录> <渲染器归档目录>`。标准输出是包含包内容的 JSON 构建计划，仅供本地助手使用。它不产生安装收据，也不授予能力。构建时重新检查输入文件，拒绝宿主模块覆盖、原生代码和安装钩子。清单必须通过 Keylane 元数据校验，且包目录名须与清单一致。根级 JS 保持原位置，生成的入口同时接受 CommonJS 默认导出和直接函数导出。View 和菜单栏需要在独立目录提供 react.tgz、react-reconciler.tgz、scheduler.tgz，按仓库固定摘要、版本和依赖验证。无界面包可独立构建。
+
+在本地试用构建产物目录包含 CLI 和两个助手时，可执行合成回归。
+
+```sh
+python3 Tests/Integration/prebuilt_offline.py <产物目录> <esbuild-0.25.5路径> <渲染器归档目录>
+```
+
+该回归比较文件夹和双渠道导入的构建输入，运行 View、菜单栏、无界面命令，并核验未授权 Toast 被拒绝。所有效果仅检查返回值，不交给桌面执行。商店源码安装和预构建包共用基础 Node 模块。预构建包尚未接入完整商店依赖解析和授权交互。
+
 ## 首个可运行的 no-view 样本
 
 固定使用 UUID Generator 提交 `c33bf4cb4b9ad70c2b93432ee713ffb7486ed331` 中的 `src/formatUuid.ts`。构建来宾检查源码 SHA-256，并用固定 esbuild 产出 CommonJS。宿主从构建会话收回制品，校验产物 SHA-256，再为全新的运行来宾准备镜像。样本源码与生成物均留在本地临时目录。 [上游命令源码](https://github.com/raycast/extensions/blob/c33bf4cb4b9ad70c2b93432ee713ffb7486ed331/extensions/uuid-generator/src/formatUuid.ts)
@@ -134,3 +161,101 @@ bash "$guest/verify.sh" "$scratch" "$scratch/formatUuid.ts"
 ## 应用接入范围
 
 此分支交付 CLI、隔离来宾与宿主 helper、Raycast 适配及验证。Store、扩展设置、应用内渲染、安装生命周期与安装版验收将在后续应用接入分支交付。兼容清单记录整个原型的接口状态，涉及应用界面的记录来自独立原型，不能用于证明本分支的应用集成已验收。
+
+### 本地商店试用打包（EXT-01-a）
+
+在 Apple Silicon Mac 上用 Apple Development 签名执行 `bash scripts/package.sh --local-store-test`。脚本使用独立的 `.build/local-store-test`、登录钥匙串预览运行助手和 `dist/local-store-test/` 输出目录。不能同时指定发行模式或运行配置描述文件。无参数打包仍使用原有流程。
+
+试用版允许尝试安装目录内名单外的 macOS 扩展，仍检查来源、依赖、命令和权限。此类商店条目新建或重新构建时默认使用 Tinycast 语义；启动宿主前指定 `KEYLANE_LOCAL_NODE_SEMANTICS=node` 可对照原行为。已审核命令不切换；离线预构建导入仍需显式指定 tinycast。已有安装不会自动重建。
+
+### 试用版宿主进程（EXT-04，#307）
+
+仅在本地商店试用构建的「设置 → 开发者 → 允许扩展运行系统命令」确认一次。**这是对所有当前及未来商店扩展的信任**，包含后台执行；Shell 具有当前用户的文件、网络和进程权限，不受原有逐项资源授权约束。关闭开关或停用开发者工具会撤销通道，已发生的副作用和脱离进程组的后代不能撤回。开启后重新运行命令，旧包如未包含新版适配器需要重建。
+
+对照 Tinycast fc3eb71a 的 node-shims.js 和 ExtensionNodeShims.swift 行为独立实现。Tinycast 模式的 child_process 六个入口共用单次运行独立的本地通道。exec 走 /bin/sh，execFile、spawn 默认直接传参；虚拟 SQLite 引用沿用原查询。默认环境仅提供路径、用户目录、临时目录和语言，支持调用方传入环境与绝对工作目录。试用模式授权系统命令后，process.kill 可向其他 PID 或进程组发送信号，包括终止信号。授权覆盖现有及未来扩展的前后台运行。拒绝广播、Keylane 自身、当前助手和两者所在组，虚拟任务另用独立编号。此保护仅作用于信号接口，不限制已授权 Shell 自行调用系统工具。每个子进程最多 4 秒，单次输出上限 256 KiB，启动请求小于 64 KiB，最多 8 个并发、累计 64 个。既有助手时限仍适用。无持久后台进程、持续 stdin、完整 Node 事件循环或全部 stdio 选项。
+
+隔离回归：试用构建的 TEST_RUN_HELPER 指向调试版 keylane-extension-run，TEST_ESBUILD 指向本地 esbuild，运行 swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter TrialProcessTests。只在测试进程注入授权，未修改本机设置。
+
+### 试用版公网 HTTPS（EXT-04，#307 待合并）
+
+仅 KEYLANE_LOCAL_STORE_TEST 构建。设置 → 开发者 → 允许扩展联网，默认关闭。确认一次后，当前和后续安装的商店扩展都可在前台、后台通过 fetch 读写公网 HTTPS。关闭联网或开发者模式会撤销此授权，重新开启需再次确认并重新运行命令。旧视图和菜单栏产物若缺少新版适配器需重新构建。此授权与系统命令独立，无法限制已有 Shell 权限的程序。独立导入的预编译脚本不在此次授权范围内。
+
+仅标准 443 端口，直连时 DNS 返回的 IPv4 必须全部为公网地址，连接固定到已检查的地址并校验原域名的 TLS 证书。仅同源重定向。支持 GET、HEAD、OPTIONS、POST、PUT、PATCH、DELETE，允许扩展提供 Authorization、X-API-Key 和 Api-Key，不读取系统凭据或自动附加 Cookie。沿用请求体 4 KiB、8 个请求头、响应体 64 KiB、4 个并发、每次运行 64 个请求的限制。无界面命令仍有运行时限。取消可中止等待和传输，已发送的写入无法撤回。
+
+隔离验证使用调试版 keylane-extension-run，设置 TEST_RUN_HELPER 和 GUEST_PUMP_DEBUG_HELPER 指向该文件，TEST_ESBUILD 指向本地 esbuild。运行 swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter 'TrialProcess|TrialFetch|MacOSReviewedHTTP|MacOSNoViewSharedFetch|MacOSReviewedDataBroker'。模拟解析和传输，视图和菜单栏仅加载适配器对应片段，无界面命令运行实际助手。另设 KEYLANE_TEST_PUBLIC_HTTP=1 实测 example.com 时，当前网络返回 198.18.0.194，公网策略按预期拒绝，真实请求未通过。该用例只测直连，代理路径见下文。
+
+#### 系统 HTTPS 代理与 Fake-IP
+
+仅在 macOS 为该 URL 首选本机 HTTPS 代理（127.0.0.1、localhost 或 ::1）时，试用版通过该端口发送 CONNECT，保留原域名和 TLS 验证，禁用代理失败后的直连回退。每次重定向重新检查系统代理选择和解析结果。域名必须有 IPv4 结果，全部为公网地址或全部属于 198.18.0.0/15。检查同时返回的 IPv6 地址，拒绝回环、本地和链路本地等地址。最终解析和路由由用户信任的本机代理负责，Keylane 无法核实代理实际连接的 IP。未配置本机 HTTPS 代理、仅 SOCKS 或仅 TUN 时不放开 Fake-IP 直连。
+
+另设 KEYLANE_TEST_LOCAL_PROXY=1 和 TEST_RUN_HELPER，执行上述试用构建的 TrialFetchTests.testOptionalLocalProxy。已在 Fake-IP 环境验证宿主和无界面 JavaScript fetch 均收到 example.com 的 200 和预期正文，无凭据。未测试真实写入、安装版或长期后台任务。
+
+### 商店试用版 OAuth（EXT-06，#307 待合并）
+
+新构建的名单外试用商店命令登记 oauth.authorize 与 storage.request，已有安装保留原签名权限，需重新构建才能使用新增入口。使用扩展自带的令牌交换逻辑时，先在开发者设置开启「允许扩展联网」。不要求启用系统命令。试用命令可以使用本安装的 LocalStorage，含令牌的快照按安装加密。
+
+用户直接启动的视图（含首次加载）和无界面命令可请求登录。系统确认框展示来源、登录站点，取消为默认动作。系统登录会话只允许一个，回调回到仍有效的原命令。沿用 HTTPS、S256、指定回调地址、state 和授权码检查。后台、转发以及菜单栏不弹登录窗口。令牌交换和刷新由扩展实现，仍受 fetch 授权、请求大小和目标服务回调地址注册限制。
+
+隔离验收用 node --test Tests/ExtensionPrototype/MacOSRuntimeM2/oauth-authorize.test.mjs，Swift 测试用 TEST_RUN_HELPER 指向试用调试助手，swift test --scratch-path .build-current --disable-sandbox -Xswiftc -DKEYLANE_LOCAL_STORE_TEST --filter 'OAuth|LocalTrial|LocalStore|MacOSReviewedRaycastLocalStorage'。覆盖合成登录回调与令牌读写，未验证真实服务。安装后可先取消一次，再允许登录并重开命令检查令牌复用。
+
+### 商店试用命令的运行边界（#307，待合并）
+
+- 名单外 macOS 试用条目可从 npm v2 或 v3 的 packages 图构建，仍校验依赖和归档。未开放任意本机源码。重新构建才会取得新增能力，旧收据沿用原来的权限。
+- 前台视图和无界面命令接入当前剪贴板的读、写和粘贴，文件仍需有效选择引用，不提供历史记录。Tinycast 模式可指定扩展名与可选作者转调唯一、已启用的命令，仅允许用户发起的调用链继续转发，最多 8 跳，每跳核验宿主保存的调用链、权限和目标，拒绝循环和歧义。执行前复核两端安装代次和目标参数。
+- 无界面试用命令在独立 /support 内允许 rm 和 rmdir 删除文件或非空目录，Tinycast 模式即使未传 recursive 也会删除子树。根目录、资源和越界路径仍拒绝。普通模式保留原删除规则。
+- 普通无界面命令保留短定时器预算。试用版无界面命令前台定时器窗口为 120 秒，后台按刷新周期限制在 15 至 120 秒，保留任务数量上限。菜单栏使用清单刷新周期，不能使用常驻 JS 定时器。转调不会开启自动刷新。更新或卸载完成后清除不再有安装项使用的命令设置。
+- TrialCompatibilityTests 使用 TEST_RUN_HELPER、TEST_ESBUILD 和 TEST_NODE_URL_MODULES（已校验、展开的 @keylane/node-url/node_modules 目录）复验合成目录和短定时器。
+
+### 运行开关和剪贴板验收（#307 待合并）
+
+- 设置 → 开发者 → 启用扩展运行独立于开发者模式。停用后撤回命令并停止后台刷新和菜单栏任务，保留安装收据和配置。再次启用按当前配置重建。后台工作期间的手动刷新合并，停用时丢弃排队请求。
+- 试用模式仅有当前剪贴板权限时，合法偏移回退到当前内容，不读取历史。文件粘贴复查选择引用、剪贴板代次和目标应用，派发成功只表示已发送粘贴按键。
+- TrialCompatibilityTests 验证跨越原预算的连续等待、重复调度、超限和取消。ClipboardInputTests 与 ExtensionClipboardContentTests 使用合成内容和独立剪贴板。ExtensionRefreshScheduleTests 和 launcher-modules 夹具验证调度、停用和恢复。真实应用接收和长期运行另验。
+
+### 试用运行层与更新迁移（2026-12-14，#307 待合并）
+
+- 参照 Tinycast fc3eb71a 的公开行为独立实现。TrialProcessTests 使用临时 sleep 进程，验证独立会话、组信号、权限失效和受保护目标。MacOSReviewedCommandLifecycleTests 在设置 TEST_RUN_HELPER 时逐跳运行合成命令，复核上下文、参数 0、拒绝循环与第九跳。
+- TrialCompatibilityTests 验证 WebAssembly 编译、实例化、流式输入和超过旧上限的 2 MiB 模块。试用构建异步接口上限 16 MiB，普通构建保留 1 MiB。无安装上下文时仍回退到 /assets 和 /support 虚拟路径。试用视图没有偏好读取授权时返回新的空对象。
+- RaycastStoreDiskRegistryTests 复核更新激活时采用最新普通配置，丢弃已删除字段，拒绝同名改类型，保留既有密码隔离。卸载再安装不恢复原配置。未覆盖批量更新和实机系统设置。
+
+### 批量恢复与试用扩展目录（2026-12-14，#307 待合并）
+
+- 在已安装列表检查更新，可同时核对正常升级与中断候选。远端目录不可用时仅展示本地能复核的候选。用户确认后再次核验安装代次、版本及候选，离开列表不启动下一项。未开始的更新需重新检查。
+- 更新、卸载或核对前记录该配置中的命令 ID。完整恢复清单后清理不再使用的别名、快捷键、菜单栏及后台设置。共享 ID 保留，快捷键清理失败可重试。
+- 试用命令首次运行时在运行配置根目录下创建 trial-<安装 UUID>/assets 和 support。目录权限 0700。按安装保留，卸载清理。资源按签名产物重新生成，新构建包含自带资源读取权限，旧收据不自动提权。大于 512 KiB 或超过 128 个文件的资源集合仅投射到磁盘，受控 JS 读取仍有单独的消息上限。
+- Node 文件适配器将安装路径映射回当前授权的文件桥。无界面命令提交支持文件时写入磁盘，JS 管理的同名文件以快照为准。其他程序增加的独立文件可保留，不自动导入 JS 快照。视图与菜单栏仍受原有写入权限限制。缓存、密码和 OAuth 数据不投射到这两个目录。
+- 合成验收使用 RaycastPublicCatalogTests、RaycastStoreInstallCoordinatorTests、TrialExtensionDirectoriesTests、MacOSReviewedAssetExistsTests、MacOSNodeSemanticsTests 和 scripts/verify-launcher-modules.sh。真实账号、日用安装和并发外部修改未验收。
+
+### 表单、网格与交互反馈（2026-12-14，#307 待合并）
+
+- EXT-03。新构建的试用视图可使用按安装隔离的缓存。普通字段仅在声明 storeValue 且提交成功后保存，挂载时恢复一次，受控值优先。沿用旧授权的安装需重新构建才能得到新增缓存能力。密码与文件排除在表单缓存外。前台试用视图可提供密码初值、受控值和显式监听的编辑、聚焦、失焦回调，重新挂载不复用旧密码。普通版仍仅在提交时传递密码。
+- EXT-03。子菜单保留分组和源顺序，空查询优先高亮声明 autoFocus 的可用项。搜索时按匹配度选中，远程结果不重排，Esc 恢复上级查询和选中项。SwiftUI 搜索框按层级刷新焦点请求，安装版原生焦点和输入法待验。
+- EXT-03。Grid.Item 内联 SVG 增加嵌套组、变换、线性渐变、继承样式、相对路径和曲线。独立像素夹具 6 组通过，44 个非法输入均拒绝。仍限制 URI 2048 字节、解码后 1800 字节，未支持弧线、径向渐变、文本和 CSS，不解析外部资源。
+- EXT-02。试用菜单会话上限从 60 秒延至 180 秒，普通菜单保持 12 秒。MenuSubmenuProductTests 设置 MENU_SUBMENU_DURATION_SECONDS=65 后，同一助手 12 次点击返回 13 帧，拒绝重复和过期事件。未验证数小时常驻。
+- EXT-02。前台直接启动的无界面试用命令结束时，可将最后一条交互提示的主次按钮显示在 Launcher 左下角。回调留在原助手，点击返回一次选择，超时、替换和关闭不执行。后台仅展示文本。TrialCompatibilityTests 验证助手选择与取消，独立离屏窗口验证按钮点击，完整安装版联动待验。本轮需重新构建扩展才能使用新 JS 适配器。
+
+### Grid.Item 内联 SVG（2026-12-14，EXT-03，#307 待合并）
+
+在原有绘制入口增加 A/a 椭圆弧、对象包围盒内的径向渐变、内联 style 和 style 元素的简单标签、类、ID 选择器，以及单行中英文系统字体轮廓。保持 URI 2048 字节、解码后 1800 字节、输出最长边 256 像素的限制。仅接受白名单绘图属性和本地渐变，不执行脚本，不加载外部字体和资源。未包含完整浏览器 CSS、复杂文字排版和 SVG 动画。Grid.Item 按已测静态缩略图范围计入隔离验证。
+
+独立运行 Tests/Integration/extension-inline-svg-main.swift 的文件头命令，13 组像素夹具通过，61 个非法输入全部拒绝。试用版 Grid 定向回归 6 项通过，无跳过。安装版缩略图待验。
+
+### 2026-12-14 · EXT-01、EXT-04 · #307 待合并
+
+对照 Tinycast fc3eb71a 独立实现。试用商店详情的更多操作增加「下载官方预构建包到本地扩展」。沿用源码安装为主动作。下载仅接受官方 HTTPS 元数据与指定发布主机，不跟随重定向。无独立发布摘要，ZIP 的 CRC 只检查损坏。压缩包与展开内容各限 32 MiB，校验清单名称、路径、重复条目与文件类型，拒绝覆盖。下载不自动运行，也不授予权限。设置 → 开发者 → 本地扩展仅供临时运行符合条件的无界面命令。RaycastPrebuiltDownloadTests 与 RaycastPrebuiltZIPTests 覆盖模拟商店到命令准备、损坏包和冲突。真实商店安装未验。
+
+源码构建沿用固定快照及依赖校验。支持 npm-shrinkwrap、pnpm 锁格式 9 单项目单版本映射、Bun v1 文本锁和 Yarn Classic 的部分公共仓库记录。依赖仍须通过原有完整性与目标平台检查，不执行项目安装脚本。RaycastStoreSourcePackageTests、RaycastStoreYarnLockTests 覆盖依赖图与拒绝路径。多工作区、任意源码、外部工具自动选择不计完成。
+
+Tinycast 试用语义的隔离验收范围如下。
+
+- ClipboardInputTests 使用模拟宿主验证当前剪贴板四个入口、富文本回退、空文件字段、偏移和拒绝授权。文件仍需授权，历史记录另行授权，未访问真实剪贴板。
+- local-node-random、local-node-hmac 和 MacOSNodeCryptoTests 覆盖分块、失败不改目标、五种算法及空密钥分流。随机请求、HMAC 密钥和消息各限 1 MiB。仅试用 Tinycast 模式的空密钥返回普通摘要，不能用于认证。标准模式保留 HMAC。
+- ViewExceptionTests 与 local-node-semantics 覆盖特殊属性名的读取和序列化。保留空原型，不修改原型链。captureException 在当前运行的受限控制台提供错误堆栈，持久诊断只保留分类。真实账号授权及长期后台运行另验。
+
+### 2026-12-14 · EXT-01 · #307 试用安装（待合并）
+
+本节更新 b6a6aa83 的下载行为。普通构建不新增执行入口。试用商店中，未单独审核且可以试装的普通条目以「安装官方预构建包」为主动作，保留固定源码、显式本机构建和仅下载到本地扩展。固定审核条目和绑定版本的 VS Code 保留原路径。官方 ZIP 没有独立发布摘要，商店目录提交仅标识目录选择，不能证明 ZIP 由该提交生成。导入的命令 JS 和 assets 经过现有构建、能力核验和持久注册流程，使用本机试用适配器 2.15.1。外部依赖须已打包，项目的开发 node_modules 不进入持久包。仅含菜单栏的扩展也会准备渲染依赖。
+
+设置 → 开发者 → 本地扩展 → 从 GitHub 安装，接受公开 owner/repo 或 GitHub tree 链接。按提交定位子目录，校验文件，独立标识由仓库和目录派生，避免声明同名时替换商店包。只支持单段引用和由字母、数字、点、下划线、连字符组成的路径段。既有快照数量和大小限制不变。相同来源已安装时不覆盖。安装前可选择 pnpm、Bun、Yarn、npm，自动按此顺序检测。依赖安装传入 --ignore-scripts。存在项目 ray 时优先输出至独立目录，否则执行项目 build，读取 dist 或项目根目录。每个子进程限时五分钟。只对可信来源使用此操作，包管理器及构建脚本以本机用户权限运行，可读取文件并联网。临时 HOME 与清理工作目录不能隔离构建脚本，也不能保证终止脚本自行分离的进程。
+
+隔离验证使用 TrialPackageGitHubTests、TrialPackageTests 和 RaycastPrebuiltDownloadTests。设置 KEYLANE_TEST_NPM_OFFLINE=1 使用本地 npm 运行自编离线工作区和模拟 GitHub 仓库。设置 KEYLANE_TEST_RENDERER_ARCHIVES、PREBUILT_DEBUG_PRODUCTS 和 PREBUILT_ESBUILD 使用校验过的 React 与 URL 归档、构建助手和运行助手。真实助手分别编译和渲染合成菜单与详情。持久化用模拟信任服务重新打开磁盘注册表，未用真实安装签名。未执行第三方仓库脚本。工具顺序、ray 参数和取消分支使用模拟调用。真实公开仓库安装、其他包管理器、真实商店及安装版重启验收仍待完成。

@@ -1,0 +1,3 @@
+import KeylaneBootstrapWire
+
+typealias MacOSNoViewDuplexCodec = KeylaneBootstrapWire.MacOSNoViewDuplexCodec

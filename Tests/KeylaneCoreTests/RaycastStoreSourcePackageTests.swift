@@ -67,3 +67,101 @@ final class RaycastStoreSourcePackageTests: XCTestCase {
     }
 
 }
+
+extension RaycastStoreSourcePackageTests {
+    private var lockedManifest: Data {
+        Data(#"{"name":"fixture","title":"Fixture","commands":[{"name":"hello","title":"Hello","mode":"view"}],"dependencies":{"example":"1.0.0"},"scripts":{"build":"exit 99"}}"#.utf8)
+    }
+
+    private var digest: String {
+        "sha512-" + Data(SHA512.hash(data: Data("fixture".utf8))).base64EncodedString()
+    }
+
+    private var bunLock: String {
+        """
+        {"lockfileVersion":1,"workspaces":{"":{"dependencies":{"example":"1.0.0"}}},
+         "packages":{
+          "example":["example@1.0.0","",{"dependencies":{"@fixture/lib":"2.0.0"}},"\(digest)"],
+          "example/@fixture/lib":["@fixture/lib@2.0.0","",{},"\(digest)"],
+         }}
+        """
+    }
+
+    private func selectedPackages(_ locks: [String: Data]) throws -> [RaycastStoreDependencyPlan.Node] {
+        var files = locks
+        files["package.json"] = lockedManifest
+        let source = try RaycastStoreSourcePackage(snapshot: snapshot(files), files: files)
+        XCTAssertEqual(source.files, files)
+        return try RaycastStoreBuildDependencies(source: source, supportedRuntimeAPIVersions: [], target: .macOSArm64).packages
+    }
+
+    func testPNPMRegistryGraphAndInvalidPins() throws {
+        let lock = """
+        lockfileVersion: '9.0'
+        importers:
+          .:
+            dependencies:
+              example:
+                specifier: 1.0.0
+                version: 1.0.0
+        packages:
+          example@1.0.0:
+            resolution: {integrity: \(digest)}
+          '@fixture/lib@2.0.0':
+            resolution: {integrity: \(digest)}
+        snapshots:
+          example@1.0.0:
+            dependencies:
+              '@fixture/lib': 2.0.0
+          '@fixture/lib@2.0.0': {}
+        """
+        func select(_ value: String) throws -> [String] {
+            try selectedPackages(["pnpm-lock.yaml": Data(value.utf8)]).map(\.name).sorted()
+        }
+        XCTAssertEqual(try select(lock), ["@fixture/lib", "example"])
+        for (before, after) in [("version: 1.0.0", "version: 1.0.1"), (digest, "bad"),
+                                ("integrity:", "tarball:"), ("'9.0'", "'6.0'"),
+                                ("importers:", "importers: {}\nimporters:")] {
+            XCTAssertThrowsError(try select(lock.replacingOccurrences(of: before, with: after)))
+        }
+    }
+
+    func testBunLockUsesPinnedScopedDependencyAndRejectsTampering() throws {
+        let nodes = try selectedPackages(["bun.lock": Data(bunLock.utf8)])
+        XCTAssertEqual(nodes.map(\.path), ["node_modules/example", "node_modules/example/node_modules/@fixture/lib"])
+        let nested = try XCTUnwrap(nodes.last)
+        XCTAssertEqual(nested.registryTarball?.absoluteString, "https://registry.npmjs.org/@fixture/lib/-/lib-2.0.0.tgz")
+        XCTAssertTrue(nested.verifiesTarball(Data("fixture".utf8)))
+        XCTAssertFalse(nested.verifiesTarball(Data("wrong".utf8)))
+        let files = ["bun.lock": Data(bunLock.utf8), "package.json": lockedManifest]
+        var modified = files
+        modified["bun.lock"]?.append(32)
+        XCTAssertThrowsError(try RaycastStoreSourcePackage(snapshot: snapshot(files), files: modified))
+    }
+
+    func testBunLockFailsClosed() throws {
+        for (from, to) in [
+            (digest, "sha512-bad"), (#""example@1.0.0","""#, #""example@1.0.0","https://example.invalid""#),
+            ("example/@fixture/lib", "../@fixture/lib"), ("example@1.0.0", "other@1.0.0"),
+            ("@fixture/lib@2.0.0", "@fixture/lib@3.0.0"), ("{}", #"{"hasInstallScript":true}"#),
+            (#""example":"1.0.0""#, #""example":"^1.0.0""#), ("lockfileVersion\":1", "lockfileVersion\":true")
+        ] {
+            let changed = bunLock.replacingOccurrences(of: from, with: to)
+            XCTAssertNotEqual(changed, bunLock)
+            XCTAssertThrowsError(try selectedPackages(["bun.lock": Data(changed.utf8)]), from)
+        }
+        XCTAssertThrowsError(try selectedPackages(["bun.lock": Data(bunLock.utf8), "bun.lockb": Data()]))
+        XCTAssertThrowsError(try selectedPackages(["bun.lock": Data(bunLock.utf8), "package-lock.json": Data()]))
+    }
+
+    func testShrinkwrapUsesSamePlanAndRejectsConflictingNPMLocks() throws {
+        let lock = Data("""
+        {"lockfileVersion":3,"packages":{"":{"dependencies":{"example":"1.0.0"}},
+          "node_modules/example":{"version":"1.0.0","integrity":"\(digest)",
+          "resolved":"https://registry.npmjs.org/example/-/example-1.0.0.tgz"}}}
+        """.utf8)
+        let nodes = try selectedPackages(["npm-shrinkwrap.json": lock])
+        XCTAssertEqual(nodes.map(\.name), ["example"])
+        XCTAssertThrowsError(try selectedPackages(["npm-shrinkwrap.json": lock, "package-lock.json": lock]))
+    }
+}

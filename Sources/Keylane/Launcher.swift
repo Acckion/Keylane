@@ -122,7 +122,9 @@ struct Launcher: View {
     @State private var menuContext: LauncherPagePresentation.ActionContext?
     @State private var focusToken = 0
     @State private var rootQuerySelection: SearchFieldSelectionRequest?
-    @State private var submenuPath: [String] = []
+    @State private var submenus = LauncherActionSelection.SubmenuPath()
+    private var submenuPath: [String] { submenus.ids }
+    @State private var submenuCloseCallbacks: [String: () -> Void] = [:]
     @State private var argumentTarget: LauncherAction.ArgumentForm?
     @State private var argumentFocusRequest = 0
     @State private var editingArguments: InlineTarget?
@@ -218,6 +220,7 @@ struct Launcher: View {
         let results = rows
         let selectedIndex = selectionIndex(in: results)
         let showsSearchBar = argumentTarget == nil && page?.contentPlacement != .form && page?.contentPlacement != .conversation
+        let typeFilterAvailable = showsSearchBar && showsTypeFilter
         let resize = model.launcherResize
         let compactSurface = resize.isCompactSurface
         let compactMode = model.windowMode == "compact"
@@ -333,7 +336,7 @@ struct Launcher: View {
                     .launcherViewportBottom(resize)
                     .launcherFrameFade(resize)
             }
-            if showsSearchBar && showsTypeFilter {
+            if typeFilterAvailable {
                 typeFilter.frame(maxWidth: .infinity, alignment: .topTrailing)
                     .padding(VisualStyle.launcherEdgeInset)
                     .launcherFrameLayer(resize) { content, geometry in
@@ -377,13 +380,10 @@ struct Launcher: View {
         }
         .overlay(alignment: .bottomLeading) {
             if page?.contentPlacement == .conversation, menu == nil, let feedback = model.footerFeedback.current {
-                NativeHoverButton(title: feedback.label, action: {
-                    if feedback.actionTitle != nil { model.footerFeedback.performAction() }
-                    else { model.footerFeedback.clear() }
-                }) {
-                    LauncherFooterFeedbackLabel(feedback: feedback)
+                LauncherFooterFeedbackControl(feedback: feedback, presenter: model.footerFeedback, title: feedback.label) {
+                    model.footerFeedback.clear()
                 }
-                .frame(width: LauncherFooterFeedbackLabel.width(for: feedback.label),
+                .frame(width: LauncherFooterFeedbackLabel.width(for: feedback),
                        height: VisualStyle.launcherControlDiameter)
                 .modifier(LauncherMenuSurface(open: false, tint: feedback.style.color.opacity(0.16)))
                 .padding(.horizontal, VisualStyle.launcherEdgeInset)
@@ -429,6 +429,8 @@ struct Launcher: View {
                 }
             }
         }
+        .modifier(LauncherFilterAvailability(available: typeFilterAvailable, open: filterOpen,
+                                             dismiss: closeMenus))
         .onChange(of: rootRow?.commandID, initial: true) { _, id in
             if !preview { lastHighlightedResultID = id }
         }
@@ -524,6 +526,13 @@ struct Launcher: View {
             }
         }
         .onReceive(model.launcherPageSwipes, perform: handlePageSwipe)
+        .onReceive(page?.actionMenuRequests ?? Empty().eraseToAnyPublisher()) { requestedID in
+            guard menu == nil, presentation.page == model.pageID, !SearchField.isComposing,
+                  let page, page.id == model.pageID, page.actionMenuRequests != nil,
+                  let first = page.resolvedActions.first, first.id == requestedID,
+                  first.enabled, first.submenu != nil else { return }
+            toggleMenu(application: false)
+        }
         .onReceive(model.activePageUpdates) { _ in
             if launcherVisible { pageRevision &+= 1 }
         }
@@ -856,7 +865,8 @@ struct Launcher: View {
         if actions || appMenu {
             let items = filteredMenu(applicationMenu: appMenu)
             let enabled = items.filter(\.enabled)
-            if let current = enabled.firstIndex(where: { $0.id == actionSelectionID }) {
+            let selectedID = submenus.isExtension ? selectedAction(in: items)?.id : actionSelectionID
+            if let current = enabled.firstIndex(where: { $0.id == selectedID }) {
                 actionSelectionID = enabled[NavigationBounds.move(current, by: delta, count: enabled.count)].id
             } else {
                 actionSelectionID = enabled.first?.id
@@ -967,9 +977,11 @@ struct Launcher: View {
             }
             if model.launcherModules?.declaration(row.commandID) != nil {
                 while values.last == "" { values.removeLast() }
-                if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: row.commandID.rawValue),
+                let commandID = row.commandID.rawValue
+                if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: commandID)
+                    ?? model.extensionStore.activeInstallation(commandID: commandID)?.argumentEntry(commandID),
                    reviewed.namedArguments(values) == nil {
-                    model.error = "请检查参数内容和长度。"
+                    model.error = reviewed.promptsForLocalText ? "请检查参数数量及内容，每项最多 256 字节。" : "请检查参数内容和长度。"
                     finish(.failure)
                     return
                 }
@@ -1090,6 +1102,7 @@ struct Launcher: View {
                 .help("使用搜索文字询问 AI")
                 .accessibilityLabel("询问 Quick AI")
             }
+            if let accessory = page?.headerAccessory?() { accessory }
             if showsTypeFilter {
                 Color.clear.frame(width: showsFileResults && model.fileSearch.browsingDirectory != nil ? 312 : page?.typeFilterWidth ?? 138, height: 36)
                     .accessibilityHidden(true)
@@ -1342,7 +1355,7 @@ struct Launcher: View {
         let menuTitle = page?.badgeActions == nil ? "Keylane 菜单" : "\(badgeTitle)菜单"
         let feedback = application && !conversation ? model.footerFeedback.current : nil
         let preferredApplicationWidth = conversation ? VisualStyle.launcherControlDiameter
-            : feedback.map { LauncherFooterFeedbackLabel.width(for: $0.label) }
+            : feedback.map { LauncherFooterFeedbackLabel.width(for: $0) }
                 ?? (secondary ? min(420, SecondaryPageBadge.width(for: badgeTitle)) : 36)
         let showsActions = rootScriptArguments == nil && (page?.contentPlacement != .form || !rootMenuItems(applicationMenu: false).isEmpty)
         let rootResults = (model.pageID == .root || showsFileResults) && argumentTarget == nil && rootScriptArguments == nil
@@ -1371,11 +1384,9 @@ struct Launcher: View {
                     toggleMenu(application: application)
                 }
             } else if let feedback {
-                NativeHoverButton(title: feedback.actionTitle == nil ? "\(feedback.message) · 打开\(menuTitle)" : feedback.label, action: {
-                    if feedback.actionTitle != nil { model.footerFeedback.performAction() }
-                    else { toggleMenu(application: true) }
-                }) {
-                    LauncherFooterFeedbackLabel(feedback: feedback)
+                LauncherFooterFeedbackControl(feedback: feedback, presenter: model.footerFeedback,
+                    title: feedback.actionTitle == nil ? "\(feedback.message) · 打开\(menuTitle)" : feedback.label) {
+                    toggleMenu(application: true)
                 }
                 .frame(width: applicationWidth, height: 36)
             } else if application && secondary {
@@ -1517,9 +1528,10 @@ struct Launcher: View {
     }
 
     private func dismissSubmenu() {
-        if !submenuPath.isEmpty { submenuPath.removeLast() }
-        actionQuery = ""
-        actionSelectionID = nil
+        guard let entry = submenus.leave() else { return }
+        submenuCloseCallbacks.removeValue(forKey: entry.id)?()
+        actionQuery = entry.parentQuery ?? ""
+        actionSelectionID = entry.parentQuery == nil ? nil : entry.id
         focusToken += 1
     }
 
@@ -1528,12 +1540,15 @@ struct Launcher: View {
         // Resolve the current definition instead of executing its captured handler.
         let candidates = startsAtRoot ? shortcutActions : filteredMenu(applicationMenu: appMenu)
         guard let item = candidates.first(where: { $0.id == requested.id }), item.enabled else { return }
-        if item.submenu != nil {
-            if startsAtRoot { submenuPath = [item.id] }
-            else { submenuPath.append(item.id) }
+        if let submenu = item.submenu {
+            if !startsAtRoot { currentSubmenu(root: rootMenuItems(applicationMenu: false))?.cancelSearch?() }
+            if startsAtRoot { clearSubmenus() }
+            submenus.enter(id: item.id, query: startsAtRoot ? "" : actionQuery, filtersLocally: submenu.filtersLocally)
+            submenuCloseCallbacks[item.id] = submenu.close
             actionQuery = ""
             actionSelectionID = nil
             focusToken += 1
+            submenu.open?()
         } else if item.id == "back", !submenuPath.isEmpty {
             dismissSubmenu()
         } else {
@@ -1553,14 +1568,27 @@ struct Launcher: View {
         } else {
             items = root
         }
-        if !applicationMenu, currentSubmenu(root: root)?.search != nil { return items }
-        return items.filter {
-            actionQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(actionQuery)
-                || $0.value?.localizedCaseInsensitiveContains(actionQuery) == true
+        let submenu = applicationMenu ? nil : currentSubmenu(root: root)
+        if submenu?.filtersLocally == true {
+            let query = SearchRanker.Query(actionQuery)
+            if query.isEmpty { return items }
+            return items.filter { $0.id != "back" && SearchRanker.score(SearchRanker.prepareName($0.title), query: query) != nil }
         }
+        return LauncherActionListPanel.matching(items, query: actionQuery,
+            filtersLocally: submenu?.filtersLocally ?? (submenu?.search == nil))
     }
 
     private func selectedAction(in items: [MenuAction]) -> MenuAction? {
+        if submenus.isExtension {
+            let submenu = currentSubmenu(root: rootMenuItems(applicationMenu: false))
+            let autoFocusID = submenu.flatMap { menu in
+                menu.autoFocusIndex.flatMap { menu.items.indices.contains($0) ? menu.items[$0].id : nil }
+            }
+            let preferred = submenus.preferredID(in: items, query: actionQuery, selectedID: actionSelectionID,
+                                                 filtersLocally: submenu?.filtersLocally == true, autoFocusID: autoFocusID,
+                                                 id: \.id, title: \.title, enabled: \.enabled)
+            return items.first { $0.id == preferred }
+        }
         guard let actionSelectionID else { return items.first(where: \.enabled) }
         return items.first { $0.id == actionSelectionID && $0.enabled }
     }
@@ -1589,6 +1617,7 @@ struct Launcher: View {
 
     private func actionListPanel(applicationMenu: Bool, items: [MenuAction]) -> some View {
         let configuration = !applicationMenu && submenuPath.first == CommandActionEditor.configureActionID
+        let submenu = applicationMenu || submenuPath.isEmpty ? nil : currentSubmenu(root: rootMenuItems(applicationMenu: false))
         let title: String
         if applicationMenu, page?.badgeActions != nil {
             title = page?.badgeTitle?() ?? page?.badge?.title ?? ""
@@ -1597,15 +1626,14 @@ struct Launcher: View {
             title = "Keylane " + version
         } else {
             let base = page?.actionContextTitle?() ?? page?.actionTitle ?? selectedEntry?.name ?? "操作"
-            let submenu = submenuPath.isEmpty ? nil : currentSubmenu(root: rootMenuItems(applicationMenu: false))
             title = submenu.map { configuration ? $0.title : base + " › " + $0.title } ?? base
         }
         let focus = focusToken
         let selectedID = selectedAction(in: items)?.id
-        return LauncherActionListPanel(title: title, back: configuration ? dismissSubmenu : nil,
+        return LauncherActionListPanel(title: title, back: configuration ? dismissSubmenu : nil, isLoading: submenu?.isLoading == true,
             items: items, rowLimit: applicationMenu ? nil : page?.actionMenuRowLimit, selectedID: selectedID,
             query: Binding(get: { actionQuery }, set: { query in
-                guard actionQuery != query else { return }
+                guard focusToken == focus, actionQuery != query else { return }
                 actionQuery = query; actionSelectionID = nil
                 if !applicationMenu {
                     currentSubmenu(root: rootMenuItems(applicationMenu: false))?.search?(query)
@@ -1616,7 +1644,14 @@ struct Launcher: View {
             submit: { activateSelectedMenuItem(applicationMenu: applicationMenu, focus: focus) },
             move: moveSelection, escape: escape,
             forward: { activateSelectedMenuItem(applicationMenu: applicationMenu, focus: focus, requiresSubmenu: true) },
-            reconcile: { actionSelectionID = LauncherActionSelection.reconcile(actionSelectionID, enabledIDs: $0) })
+            reconcile: { ids in
+                guard focusToken == focus else { return }
+                if submenus.isExtension {
+                    if let id = actionSelectionID, !ids.contains(id) { actionSelectionID = nil }
+                } else {
+                    actionSelectionID = LauncherActionSelection.reconcile(actionSelectionID, enabledIDs: ids)
+                }
+            })
 
     }
     private func toggleMenu(application: Bool) {
@@ -1644,10 +1679,15 @@ struct Launcher: View {
         return true
     }
 
+    private func clearSubmenus() {
+        for id in submenuPath.reversed() { submenuCloseCallbacks.removeValue(forKey: id)?() }
+        submenus = .init()
+    }
+
     private func closeMenus() {
         inlineEmojiTarget = nil
         menu = nil
-        submenuPath.removeAll()
+        clearSubmenus()
         menuContext = nil
         actionQuery = ""
         actionSelectionID = nil

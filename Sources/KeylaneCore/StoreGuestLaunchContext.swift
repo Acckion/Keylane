@@ -14,7 +14,13 @@ public struct StoreGuestLaunchContext: Sendable {
             case .text(let value): try single.encode(value)
             case .toggle(let value): try single.encode(value)
             case .number(let value): try single.encode(value)
-            case .application(let value): try single.encode(value)
+            case .application(let value):
+                // An unknown identifier is explicit on the preference wire only.
+                var app: [String: String?] = [
+                    "name": value.name, "path": value.path, "bundleId": value.bundleId,
+                ]
+                if let localized = value.localizedName { app["localizedName"] = localized }
+                try single.encode(app)
             }
         }
     }
@@ -24,8 +30,17 @@ public struct StoreGuestLaunchContext: Sendable {
     var passwordValues: [String: String] = [:]
     var invocation = MacOSReviewedCommandLifecycle.Input()
     var destinations: Set<String> = []
+    var isLocalTrialCommand = false
+    var refreshIntervalSeconds: Int?
+
+    var timerWindowSeconds: Int? {
+        guard isLocalTrialCommand, mode == .noView else { return nil }
+        return invocation.type == .background ? min(120, max(15, refreshIntervalSeconds ?? 120)) : 120
+    }
     var mode: RaycastExtensionManifest.Mode = .noView
     var packagedAssets: [String: Data]?
+    // Host-only inventory. Large bundles need not fit in the helper message.
+    var installationAssets: [String: Data]?
     let preferenceFields: [RaycastExtensionManifest.Field]
     public let ordinaryPreferences: [String: OrdinaryPreference]
 
@@ -90,7 +105,7 @@ public struct StoreGuestLaunchContext: Sendable {
         let preferences: [String: OrdinaryPreference]
     }
 
-    private static func validKey(_ value: String) -> Bool {
+    static func validKey(_ value: String) -> Bool {
         guard !value.isEmpty, value.utf8.count <= 64,
               !["__proto__", "constructor", "prototype"].contains(value) else { return false }
         return value.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) ||

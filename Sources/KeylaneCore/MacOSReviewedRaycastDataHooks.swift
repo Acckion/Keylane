@@ -253,9 +253,20 @@ enum MacOSReviewedRaycastDataHooks {
 
     export function useCachedState(key, initialState, { cacheNamespace: namespace = "" } = {}) {
       if (typeof key !== "string" || typeof namespace !== "string") throw new TypeError("Invalid cached state key");
-      const cache = useMemo(() => cacheNamespace("state", namespace), [namespace]);
       const identity = JSON.stringify([namespace, key]);
-      const index = lookupHash(identity);
+      const { cache, index, legacy } = useMemo(() => {
+        const old = cacheNamespace("state", namespace);
+        const hash = lookupHash(identity);
+        // Preserve pre-existing envelopes and keys that cannot fit the public wire format.
+        const existing = readCache(old, hash);
+        if (existing !== missing && existing?.identity === identity) {
+          return { cache: old, index: hash, legacy: true };
+        }
+        if (!Cache.__keylaneSupportsName(namespace) || !Cache.__keylaneSupportsName(key)) {
+          return { cache: old, index: hash, legacy: true };
+        }
+        return { cache: new Cache({ namespace }), index: key, legacy: false };
+      }, [namespace, key]);
       const [, refresh] = useState(0);
       useEffect(() => {
         try { return cache.subscribe(changed => { if (changed === undefined || changed === index) refresh(n => n + 1); }); }
@@ -263,17 +274,20 @@ enum MacOSReviewedRaycastDataHooks {
       }, [cache, index]);
       let text;
       try { text = cache.__keylanePeek(index); } catch { /* Cache may be ungranted. */ }
+      const decode = saved => {
+        if (saved === missing) return initialState;
+        if (!legacy) return saved;
+        return saved?.identity === identity ? saved.value : initialState;
+      };
       const value = useMemo(() => {
         if (text === undefined) return initialState;
-        try {
-          const saved = JSON.parse(text);
-          return saved?.identity === identity ? saved.value : initialState;
-        } catch { return initialState; }
-      }, [identity, text, initialState]);
+        try { return decode(JSON.parse(text)); } catch { return initialState; }
+      }, [identity, legacy, text, initialState]);
       return [value, next => {
-        const current = readCache(cache, index);
-        const previous = current !== missing && current?.identity === identity ? current.value : initialState;
-        remember(cache, index, { identity, value: typeof next === "function" ? next(previous) : next }, false);
+        const result = typeof next === "function" ? next(decode(readCache(cache, index))) : next;
+        if (legacy) remember(cache, index, { identity, value: result }, false);
+        else if (result === undefined) cache.remove(index);
+        else remember(cache, index, result, false);
       }];
     }
 

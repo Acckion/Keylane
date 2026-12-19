@@ -8,6 +8,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
     package let application: String?
     package let html: String?
     package let concealed: Bool?
+    package let copyAction: Bool?
 
     var capability: String {
         switch kind {
@@ -156,6 +157,8 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
         case browserTabs
         case browserText(MacOSReviewedBrowserSession.Read)
         case creation(Creation)
+        case launchApplication(String, with: String?)
+        case oauthAuthorize(MacOSOAuthRequest)
 
         package static let noViewCapabilities: Set<String> = ["clipboard.write", "clipboard.paste", "clipboard.clear",
             "clipboard.read", MacOSClipboardTextTransform.capability, "desktop.web.open", "files.selection.open", "desktop.applications.read",
@@ -163,9 +166,29 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
             Query.activeWindow.capability, Query.visibleWindows.capability, MacOSReviewedWindowChange.capability,
             MacOSReviewedBrowserSession.tabsCapability, MacOSReviewedBrowserSession.contentCapability]
 
+        static func isApplicationPath(_ path: String) -> Bool {
+            guard path.utf8.count <= 1024, path.hasSuffix(".app"), !path.contains("\\"),
+                  !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                  path.hasPrefix("/Applications/") || path.hasPrefix("/System/Applications/") ||
+                    path.hasPrefix(FileManager.default.homeDirectoryForCurrentUser.path + "/Applications/") else { return false }
+            return path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+                .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+        }
+
         init?(method: String?, payload: String?) {
             guard let payload else { return nil }
             switch method {
+            #if KEYLANE_LOCAL_STORE_TEST
+            case "launchApplication":
+                guard payload.utf8.count <= 4096,
+                      let paths = try? JSONDecoder().decode([String].self, from: Data(payload.utf8)),
+                      (1...2).contains(paths.count), Set(paths).count == paths.count,
+                      paths.allSatisfy(Self.isApplicationPath) else { return nil }
+                self = .launchApplication(paths[0], with: paths.count == 2 ? paths[1] : nil)
+            #endif
+            case "oauthAuthorize":
+                guard let request = try? MacOSOAuthRequest(payload) else { return nil }
+                self = .oauthAuthorize(request)
             case "clipboardHistory":
                 guard payload.utf8.count == 1, let offset = Int(payload), (1...5).contains(offset) else { return nil }
                 self = .clipboardHistory(offset)
@@ -215,6 +238,8 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
             case .setWindowBounds: MacOSReviewedWindowChange.capability
             case .browserTabs: MacOSReviewedBrowserSession.tabsCapability
             case .browserText: MacOSReviewedBrowserSession.contentCapability
+            case .launchApplication: "desktop.applications.launch"
+            case .oauthAuthorize: "oauth.authorize"
             case .creation(let draft): draft.capability
             }
         }
@@ -224,6 +249,7 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
             MacOSReviewedBrowserSession.tabsCapability, MacOSReviewedBrowserSession.contentCapability]
 
     var valid: Bool {
+        guard copyAction == nil || (copyAction == true && kind == .copy) else { return false }
         if let application {
             guard kind == .open, !application.isEmpty, application.utf8.count <= 256,
                   application.utf8.allSatisfy({ (45...46).contains($0) || (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) })

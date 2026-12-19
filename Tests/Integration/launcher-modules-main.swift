@@ -359,6 +359,152 @@ precondition(LauncherCommandSearch().results(for: dictionaryInput, registry: exp
     .map(\.commandID) == [dictionaryID, scriptID])
 print("PASS explicit dictionary result outranks matching commands")
 
+do {
+    let target = CommandID(rawValue: "extension:raycast:fixture/editor/recent")
+    let sibling = CommandID(rawValue: "extension:raycast:fixture/editor/open")
+    let owner = ModuleID(rawValue: "fixture.editor")
+    var hidden = Set<CommandID>()
+    let commands = [target, sibling].map { id in
+        LauncherModule.Command(declaration: .init(id: id, title: id == target ? "Recent" : "zqx",
+                                                detail: "Editor", symbol: "folder", keywords: []))
+    }
+    let registry = try LauncherModuleRegistry(modules: [.init(id: owner, commands: commands)],
+        preferences: extensionPreferences, commandEnabled: { !hidden.contains($0) })
+    let search = LauncherCommandSearch()
+    let updates = registry.searchUpdates.sink { search.invalidate() }
+    func matches(_ aliases: [String: String]) -> [CommandID] {
+        let input = LauncherCommandSearch.Input(query: "zqx", page: .root, aliases: aliases,
+            favorites: [], usage: [:], allowsFallback: false)
+        return search.results(for: input, registry: registry).map(\.commandID)
+    }
+    let alias = [target.rawValue: "zqx"]
+    precondition(matches([:]) == [sibling])
+    precondition(matches(alias).first == target)
+    precondition(matches([target.rawValue: "other"]) == [sibling])
+    hidden.insert(target)
+    search.invalidate()
+    precondition(matches(alias) == [sibling])
+    hidden.remove(target)
+    precondition(registry.setModuleEnabled(owner, false))
+    precondition(matches(alias).isEmpty)
+    precondition(registry.setModuleEnabled(owner, true))
+    precondition(matches(alias).first == target)
+    withExtendedLifetime(updates) {}
+    print("PASS extension command alias, reranking, hiding and restoration")
+}
+
+do {
+    let prefs = ExtensionBackgroundPreferences(defaults: extensionPreferences)
+    let visibility = ExtensionSearchVisibility(defaults: extensionPreferences)
+    let id = "extension:raycast:fixture/refresh/periodic"
+    let legacy = id + "-old"
+    extensionPreferences.set(true, forKey: "store-background." + legacy)
+    var updates = [Bool]()
+    let subscription = prefs.changes.sink { changed in
+        precondition(changed == id)
+        updates.append(prefs.enabled(changed))
+    }
+    precondition(!prefs.enabled(id) && prefs.enabled(legacy))
+    prefs.userRunSucceeded(id)
+    visibility.setShown(false, ids: [id])
+    precondition(prefs.enabled(id) && !visibility.publishes(id))
+    prefs.setEnabled(false, for: id)
+    prefs.userRunSucceeded(id)
+    let reopened = ExtensionBackgroundPreferences(defaults: extensionPreferences)
+    reopened.userRunSucceeded(id)
+    precondition(!reopened.enabled(id) && reopened.enabled(legacy))
+    prefs.setEnabled(true, for: id)
+    prefs.setEnabled(true, for: id)
+    precondition(updates == [true, false, true] && !visibility.publishes(id))
+    visibility.setShown(true, ids: [id])
+    prefs.forget([id])
+    prefs.forget([id])
+    precondition(!reopened.enabled(id) && reopened.enabled(legacy))
+    precondition(updates == [true, false, true, false])
+    reopened.userRunSucceeded(id)
+    precondition(prefs.enabled(id))
+    withExtendedLifetime(subscription) {}
+    print("PASS no-view refresh preferences, explicit opt-out, isolated visibility and change delivery")
+
+    let sibling = id + "-sibling"
+    let menus = [id, sibling]
+    for command in menus {
+        MacOSReviewedMenuActivation.remember(command, preferences: extensionPreferences)
+        extensionPreferences.set(false, forKey: "menuBar.visible.store-menu:" + command)
+        precondition(MacOSReviewedMenuActivation.shouldRestore(command, installationEnabled: true, preferences: extensionPreferences))
+        precondition(!MacOSReviewedMenuActivation.shouldRestore(command, installationEnabled: false, preferences: extensionPreferences))
+    }
+    MacOSReviewedMenuActivation.forget(id, preferences: extensionPreferences)
+    let restart = UserDefaults(suiteName: extensionSuite)!
+    precondition(!MacOSReviewedMenuActivation.shouldRestore(id, installationEnabled: true, preferences: restart))
+    precondition(restart.object(forKey: "menuBar.visible.store-menu:" + id) == nil)
+    precondition(MacOSReviewedMenuActivation.shouldRestore(sibling, installationEnabled: true, preferences: restart))
+    precondition(restart.object(forKey: "menuBar.visible.store-menu:" + sibling) as? Bool == false)
+    print("PASS menu activation, icon visibility and isolated uninstall cleanup")
+}
+
+do {
+    let visibility = ExtensionSearchVisibility(defaults: extensionPreferences)
+    let ids = ["recent", "open"].map { CommandID(rawValue: "extension:raycast:fixture/visibility/" + $0) }
+    let owner = ModuleID(rawValue: "store:" + UUID().uuidString)
+    let all = Set(ids.map(\.rawValue))
+    var calls = [CommandID](), disabled = Set<CommandID>()
+    var starts = 0, stops = 0, active = true
+    let state = PassthroughSubject<Void, Never>()
+    let commands = ids.map { id in
+        LauncherModule.Command(declaration: .init(id: id, title: "SearchFixture", detail: "", symbol: "folder", keywords: []),
+            acceptsFallbackQuery: true, fallbackExecute: { _ in calls.append(id); return true },
+            visibleInSearch: { visibility.publishes(id.rawValue) }, execute: { _ in calls.append(id) })
+    }
+    let module = LauncherModule(id: owner, origin: .installedExtension, commands: commands,
+        services: [.init(start: { starts += 1 }, stop: { stops += 1 })],
+        searchUpdates: [visibility.changes.map { _ in () }.eraseToAnyPublisher()],
+        registration: .init(isPresent: { true }, updates: state.eraseToAnyPublisher(), isEnabled: { active }, generation: { 1 }))
+    let registry = try LauncherModuleRegistry(modules: [module], preferences: extensionPreferences,
+        commandEnabled: { !disabled.contains($0) })
+    registry.startServices()
+    let search = LauncherCommandSearch()
+    let stream = registry.searchUpdates.sink { search.invalidate() }
+    func rows() -> Set<CommandID> {
+        let input = LauncherCommandSearch.Input(query: "SearchFixture", page: .root, aliases: [:],
+            favorites: [], usage: [:], allowsFallback: false)
+        return Set(search.results(for: input, registry: registry).map(\.commandID))
+    }
+    let first = ids[0], second = ids[1]
+    let scope = registry.shortcutScope(for: first)
+    precondition(scope != .unavailable && rows() == Set(ids) && starts == 1)
+    visibility.setShown(false, ids: [first.rawValue])
+    precondition(rows() == [second] && registry.fallbackCatalog().map(\.commandID) == [second])
+    precondition(registry.shortcutScope(for: first) == scope && registry.invoke(first, origin: .shortcut) { _ in })
+    precondition(calls == [first])
+    visibility.showsExtensions = false
+    let restored = ExtensionSearchVisibility(defaults: extensionPreferences)
+    precondition(!restored.showsExtensions && !restored.isShown(first.rawValue) && restored.isShown(second.rawValue))
+    precondition(rows().isEmpty && registry.fallbackCatalog().isEmpty && stops == 0)
+    visibility.showsExtensions = true
+    precondition(rows() == [second])
+    visibility.setShown(false, ids: all)
+    precondition(rows().isEmpty && stops == 0)
+    visibility.setShown(true, ids: all)
+    precondition(rows() == Set(ids))
+    disabled.insert(first)
+    precondition(registry.shortcutScope(for: first) == .unavailable && !registry.invoke(first, origin: .shortcut) { _ in })
+    disabled.remove(first)
+    precondition(registry.shortcutScope(for: first) == scope)
+    let queued = registry.resolve(first, origin: .shortcut) { _ in }
+    precondition(queued != nil)
+    active = false
+    state.send()
+    precondition(stops == 1 && rows().isEmpty && registry.shortcutScope(for: first) == .unavailable)
+    active = true
+    state.send()
+    queued?()
+    precondition(calls == [first] && starts == 2 && rows() == Set(ids))
+    registry.stopServices()
+    withExtendedLifetime(stream) {}
+    print("PASS extension search visibility independent of execution, shortcut registration, fallback and service lifetime")
+}
+
 let permissionSuite = "org.keylane.permission-activation-test." + UUID().uuidString
 let permissionDefaults = UserDefaults(suiteName: permissionSuite)!
 defer { permissionDefaults.removePersistentDomain(forName: permissionSuite) }
@@ -1167,6 +1313,24 @@ precondition(overlapSearch.displayResults(for: nextTextInput, registry: performa
     == LauncherCommandSearch().results(for: nextTextInput, registry: performanceRegistry).map(\.id))
 print("PASS display ordering, cancellation, module invalidation; submit_ms=\(submittedIn * 1000) snapshot_ms=\(snapshotSeconds * 1000)")
 
+do {
+    var requests: [String] = []
+    var runs = 0
+    let leaf = LauncherAction(id: "leaf", title: "Run", icon: "play", perform: { runs += 1 })
+    var group = LauncherAction(id: "group", title: "Choose", icon: "list.bullet",
+                               submenu: .init(title: "Choose", items: [leaf], open: { runs += 1 }),
+                               perform: { runs += 1 })
+    for items in [[group], [group, leaf]] {
+        items.first?.activatePrimary { requests.append($0) }
+    }
+    group.enabled = false
+    group.activatePrimary { requests.append($0) }
+    precondition(requests == ["group", "group"] && runs == 0)
+    leaf.activatePrimary { requests.append($0) }
+    precondition(requests.count == 2 && runs == 1)
+    print("PASS primary group requests menu without opening children or executing another action")
+}
+
 // Menu and primary invocation share one definition; refresh derives from live state.
 var actionReady = false
 var actionRuns = 0
@@ -1513,11 +1677,13 @@ do {
     let command = CommandID(rawValue: "fixture:lookup")
     let page = LauncherSettingsPage(id: id.rawValue, title: "Lookup", symbol: "gear", subtitle: "",
                                    order: 10000, items: [], content: { AnyView(EmptyView()) })
+    let runtime = PassthroughSubject<Void, Never>()
+    var connected = true
     func snapshot(_ enabled: Bool, _ generation: UInt64) -> LauncherModule {
         let declaration = LauncherCommandDeclaration(id: command, title: "Lookup", detail: "", symbol: "gear",
                                                     keywords: [], settingsPage: page.id)
         return .init(id: id, origin: .installedExtension, commands: enabled ? [.init(declaration: declaration)] : [],
-                     settings: [page], registration: .init(isPresent: { true }, updates: Empty().eraseToAnyPublisher(),
+                     settings: [page], registration: .init(isPresent: { connected }, updates: runtime.eraseToAnyPublisher(),
                                                           isEnabled: { enabled }, generation: { generation }))
     }
     try registry.install(snapshot(true, 1))
@@ -1528,6 +1694,16 @@ do {
     precondition(registry.shortcutCommandGroups.isEmpty && !registry.invoke(command, origin: .menu) { _ in })
     try registry.install(snapshot(true, 3))
     precondition(registry.isRegisteredCommandEnabled(command))
+    connected = false
+    runtime.send()
+    precondition(!registry.isRegisteredCommandEnabled(command))
+    precondition(!registry.invoke(command, origin: .menu) { _ in })
+    try registry.uninstall(id)
+    precondition(registry.shortcutCommandGroups.isEmpty)
+    connected = true
+    try registry.install(snapshot(true, 3))
+    precondition(registry.isRegisteredCommandEnabled(command))
+    print("PASS Global runtime pause revokes commands and reconnect restores the same generation")
     try registry.uninstall(id)
     precondition(registry.settingsCatalog.pages.isEmpty && registry.shortcutCommandGroups.isEmpty)
 }

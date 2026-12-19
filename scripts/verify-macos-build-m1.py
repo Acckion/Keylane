@@ -23,7 +23,7 @@ spec = importlib.util.spec_from_file_location('broker', ROOT/'scripts/verify-mac
 broker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(broker)
 m0, slots = broker.m0, broker.slots
-CASES = {'multifileExecutes', 'snapshotDependencyExecutes', 'repeatDeterministic', 'configIgnored',
+CASES = {'optionalHostRejected', 'requiredMissingRejected', 'multifileExecutes', 'computedRequireExecutes', 'snapshotDependencyExecutes', 'repeatDeterministic', 'configIgnored',
          'sourceNotExecuted', 'lifecycleRejected', 'unsafePathRejected', 'caseAliasRejected',
          'nativeRejected', 'unsupportedImportRejected', 'wrongProfileRejected',
          'escapedImportRejected', 'cancelStopsCompiler', 'cancelCleansScratch',
@@ -76,6 +76,10 @@ def main():
         rights.write_bytes(plistlib.dumps({'com.apple.security.app-sandbox':True,'com.apple.security.inherit':True}))
         m0.run(['swiftc','-package-name','Keylane','-parse-as-library','-DM1_FIXTURE','-target','arm64-apple-macos26.0','-O',
                 str(ROOT/'Sources/KeylaneCore/MacOSExtensionBuild.swift'),
+                str(ROOT/'Sources/KeylaneCore/MacOSNodeModule.swift'),
+                str(ROOT/'Sources/KeylaneCore/MacOSNodeConsole.swift'),
+                str(ROOT/'Sources/KeylaneCore/MacOSNodeAsyncHooks.swift'),
+                str(ROOT/'Sources/KeylaneExtensionBuildHelper/DynamicRequire.swift'),
                 str(ROOT/'Sources/KeylaneExtensionBuildHelper/Build.swift'),'-o',str(helper)], capture_output=True)
         for binary, entitlement in [(tool, rights), (app, broker.FIXTURE/'helper.entitlements')]:
             m0.run(['codesign','--force','--sign',identity,'--options','runtime','--timestamp=none',
@@ -154,6 +158,25 @@ def main():
                             'node_modules/example/index.js':'export const answer=42;'})
         code,body,_,_ = invoke(request(dependency))
         report['cases']['snapshotDependencyExecutes'] = code == 0 and evaluate(body)
+        computed = files({
+            'src/main.ts': '''const load = (id: string) => require(id);
+                const reader = load("./nested/read");
+                let denied = false;
+                try { reader("../../src/value.json"); } catch { denied = true; }
+                let optional = false;
+                try { require("absent-keylane-pkg"); }
+                catch (e) { optional = e.message.startsWith("Cannot find module 'absent-keylane-pkg'"); }
+                if (optional && denied && reader("./value") === load("./nested/value.json") &&
+                    load("fixture").partial === 5) globalThis.__m1Answer = reader("./value").answer;''',
+            'src/nested/read.cjs': 'module.exports = id => require(id);',
+            'src/nested/value.json': '{"answer":42}',
+            'src/value.json': '{"answer":7}',
+            'node_modules/fixture/package.json': '{"main":"index.cjs"}',
+            'node_modules/fixture/index.cjs': 'exports.n=5; exports.partial=require("./b.cjs").n;',
+            'node_modules/fixture/b.cjs': 'exports.n=require("./index.cjs").n;'
+        })
+        code,body,_,_ = invoke(request(computed))
+        report['cases']['computedRequireExecutes'] = code == 0 and evaluate(body)
         marker = task/'must-not-exist'
         code,body,_,_ = invoke(request(files({'esbuild.config.js':'require("fs").writeFileSync('+json.dumps(str(marker))+',"bad");',
                                              'tsconfig.json':'{"compilerOptions":{'})))
@@ -163,7 +186,9 @@ def main():
         code,_,audit,_ = invoke(request(files({'src/main.ts':'import fs from "node:fs";fs.writeFileSync('+json.dumps(str(marker))+',"bad");'})))
         report['cases']['unsupportedImportRejected'] = code == 70 and not marker.exists()
         report['cases']['failedBuildCleansScratch'] = audit == {'scratchRemoved':True,'cancelled':False}
-        negatives = [('lifecycleRejected',files({'package.json':'{"scripts":{"postinstall":"touch marker"}}'}),None),
+        negatives = [('optionalHostRejected',files({'src/main.ts':'try { require("node:child_process"); } catch {}'}),None),
+                     ('requiredMissingRejected',files({'src/main.ts':'require("missing-required");'}),None),
+                     ('lifecycleRejected',files({'package.json':'{"scripts":{"postinstall":"touch marker"}}'}),None),
                      ('unsafePathRejected',files({'../escape.ts':'bad'}),None),
                      ('caseAliasRejected',files({'SRC/other.ts':'bad'}),None),
                      ('nativeRejected',files({'assets/fake':b'\x7fELF'}),None),

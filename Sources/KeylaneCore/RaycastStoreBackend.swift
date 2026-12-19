@@ -83,10 +83,17 @@ public struct RaycastStoreInstallation: Sendable {
     package func canOptIn(_ command: RaycastExtensionManifest.Command) -> Bool {
         MacOSReviewedDefaultOffCommand.permitsOptIn(command, source: source)
     }
+    private let localArguments: [String: MacOSReviewedRaycastCommand.Entry]
+    package func argumentEntry(_ id: String) -> MacOSReviewedRaycastCommand.Entry? {
+        if let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: id) { return reviewed }
+        guard let entry = localArguments[id], entry.promptsForLocalText, entry.slug == source.slug, entry.revision == source.revision else { return nil }
+        return entry
+    }
     package let reviewedAICommands: Set<String>
     package let aiRequestAuthorizations: [String: AIRequestAuthorization]
     init(id: UUID, source: RaycastStoreSource, generation: UInt64,
          manifest: RaycastExtensionManifest, enabled: Bool, pendingOperation: Bool = false, tools: [Tool] = [],
+         localArguments: [String: MacOSReviewedRaycastCommand.Entry] = [:],
          reviewedAICommands: Set<String> = [], aiRequestAuthorizations: [String: AIRequestAuthorization] = [:],
          enabledDefaultOffCommands: Set<String> = []) {
         self.id = id
@@ -97,6 +104,7 @@ public struct RaycastStoreInstallation: Sendable {
         self.pendingOperation = pendingOperation
         self.tools = tools
         self.enabledDefaultOffCommands = enabledDefaultOffCommands
+        self.localArguments = localArguments
         self.reviewedAICommands = reviewedAICommands
         self.aiRequestAuthorizations = aiRequestAuthorizations
     }

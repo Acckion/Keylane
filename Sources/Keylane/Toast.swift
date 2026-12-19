@@ -28,18 +28,21 @@ struct ToastBubble: View {
     let message: String
     let style: ToastStyle
     let dismiss: () -> Void
+    var showsDismiss = true
 
     var body: some View {
         HStack(spacing: 10) {
-            Button(action: dismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 28, height: 28)
-                    .background(.primary.opacity(0.10), in: Circle())
-                    .contentShape(Circle())
+            if showsDismiss {
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 28, height: 28)
+                        .background(.primary.opacity(0.10), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭提示")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭提示")
 
             if let symbol = style.symbol {
                 Image(systemName: symbol)
@@ -53,9 +56,9 @@ struct ToastBubble: View {
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.leading, 9)
+        .padding(.leading, showsDismiss ? 9 : 18)
         .padding(.trailing, 18)
-        .padding(.vertical, 8)
+        .padding(.vertical, showsDismiss ? 8 : 12)
         .frame(maxWidth: 420)
         .glassEffect(.regular, in: Capsule())
     }
@@ -77,7 +80,21 @@ final class ToastPresenter {
     }
 
     func show(_ message: String, style: ToastStyle = .neutral, duration: TimeInterval = 3) {
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+        present(message, style: style, duration: duration, screen: nil, isHUD: false)
+    }
+
+    func showHUD(_ message: String, style: ToastStyle = .neutral, screen: NSScreen? = nil) {
+        present(message, style: style, duration: 2.5, screen: screen, isHUD: true)
+    }
+
+    static func frame(size: NSSize, visibleArea: NSRect, isHUD: Bool) -> NSRect {
+        let inset = isHUD ? min(160, max(48, visibleArea.height * 0.13)) : 28
+        return NSRect(x: visibleArea.midX - size.width / 2, y: visibleArea.minY + inset,
+                      width: size.width, height: size.height)
+    }
+
+    private func present(_ message: String, style: ToastStyle, duration: TimeInterval, screen preferred: NSScreen?, isHUD: Bool) {
+        guard let screen = preferred ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
         dismissal?.cancel()
 
         let panel = self.panel ?? ToastPanel(
@@ -95,12 +112,11 @@ final class ToastPresenter {
         panel.level = .floating
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
 
-        let host = NSHostingView(rootView: ToastBubble(message: message, style: style, dismiss: { [weak self] in self?.hide() }))
+        panel.ignoresMouseEvents = isHUD
+        let host = NSHostingView(rootView: ToastBubble(message: message, style: style,
+            dismiss: { [weak self] in self?.hide() }, showsDismiss: !isHUD))
         panel.contentView = host
-        let size = host.fittingSize
-        let area = screen.visibleFrame
-        panel.setFrame(NSRect(x: area.midX - size.width / 2, y: area.minY + 28,
-                              width: size.width, height: size.height), display: true)
+        panel.setFrame(Self.frame(size: host.fittingSize, visibleArea: screen.visibleFrame, isHUD: isHUD), display: true)
         panel.orderFrontRegardless()
         NSAccessibility.post(element: host, notification: .announcementRequested,
                              userInfo: [.announcement: message])

@@ -8,6 +8,8 @@ final class ExtensionStoreController: ObservableObject {
     private static let pageID = PageID(rawValue: "ExtensionStore")
     private static let symbol = "storefront"
 
+    let background = ExtensionBackgroundPreferences()
+    let searchVisibility = ExtensionSearchVisibility()
     fileprivate let catalog = RaycastPublicCatalog()
     @Published private var index: RaycastPublicCatalog.Index?
     private let details = RaycastPublicCatalog.DetailCache()
@@ -25,16 +27,72 @@ final class ExtensionStoreController: ObservableObject {
         if detail == slug { detailIcon = image }
     }
     @Published private(set) var query = ""
-    @Published private(set) var category = "all"
+    @Published private(set) var category = "all" {
+        didSet { leaveUpdateList() }
+    }
     @Published private(set) var status: String?
     @Published private(set) var refresh = 0
     private var loadedDirectory = false
     private var installer = RaycastStoreInstaller()
-    private(set) var backend: RaycastStoreInstallCoordinator?
+    private(set) var backend: RaycastStoreInstallCoordinator? {
+        didSet { leaveUpdateList() }
+    }
     var backendReady: Bool { backend != nil }
+    var runtimePreference: ExtensionRuntimePreference {
+        .init(defaults: .standard, selector: profilePreferenceKey)
+    }
+    private(set) var runtimeID = UUID()
+    let runtimeChanges = PassthroughSubject<Void, Never>()
+    var canPauseRuntime: Bool {
+        backendReady && !configuring && pendingInstallations.isEmpty && !updating &&
+            savingToolAuthorization == nil && savingAIRequestAuthorization == nil
+    }
+
+    @MainActor func pauseRuntime() async {
+        guard canPauseRuntime, let retiring = backend else { return }
+        configuring = true
+        defer { configuring = false }
+        runtimePreference.setPaused(true)
+        runtimeID = UUID()
+        backend = nil
+        installer = RaycastStoreInstaller()
+        #if KEYLANE_LOCAL_STORE_TEST
+        stopTrial()
+        #endif
+        runtimeChanges.send()
+        let modules = launcherModules
+        launcherModules.removeAll()
+        installed.removeAll()
+        presentation = .init()
+        inventoryStatus = nil
+        configurationError = nil
+        if let registry = model?.launcherModules {
+            for (id, state) in modules where state.installed {
+                let key = ModuleID(rawValue: Self.settingsID(id))
+                do { try registry.uninstall(key) }
+                catch {
+                    // Activation already revoked. Let any current catalog transaction finish.
+                    await Task.yield()
+                    do { try registry.uninstall(key) }
+                    catch { configurationError = "扩展已停用，部分列表将在重启后刷新。" }
+                }
+            }
+        }
+        await retiring.retireRuntimeAndWait()
+    }
     @Published var configuring = false
     @Published var configurationError: String?
     @Published var canReplaceIncompatibleProfile = false
+    #if KEYLANE_LOCAL_STORE_TEST
+    @Published private(set) var trial = PrebuiltTrial()
+    private var trialTask: Task<Void, Never>?
+    private var packageDownload: Task<Void, Never>?
+    @Published private var packageStatus = [String: String]()
+    @MainActor lazy var prebuiltInbox = PrebuiltExtensionInbox(
+        inbox: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Keylane/PrebuiltInbox", isDirectory: true),
+        config: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config", isDirectory: true))
+    #endif
     static let developerModeKey = "extensionStore.developerToolsEnabled"
     @Published private(set) var developerMode = UserDefaults.standard.bool(forKey: developerModeKey)
     @Published private(set) var developerDiagnostic: String?
@@ -47,8 +105,24 @@ final class ExtensionStoreController: ObservableObject {
             await mutate(receipt.source, operation: .toggle(enabled))
             guard developerExamples?.enabled == enabled else { return }
         }
+        #if KEYLANE_LOCAL_STORE_TEST
+        if !enabled { TrialProcesses.enabled = false; TrialFetch.enabled = false; stopTrial() }
+        #endif
         developerMode = enabled
         UserDefaults.standard.set(enabled, forKey: Self.developerModeKey)
+    }
+
+    @Published var requestedExampleImport = false
+    @MainActor func requestExampleImport() {
+        guard developerMode, developerExamples == nil else { return }
+        if backendReady { Task { await importDeveloperExamples() } }
+        else if canConfigure && !canReplaceIncompatibleProfile {
+            if runtimePreference.shouldConnect {
+                (NSApp.delegate as? Delegate)?.connectInstalledMacOSExtensions {
+                    Task { await self.importDeveloperExamples() }
+                }
+            } else { requestedExampleImport = true }
+        }
     }
 
     @MainActor func importDeveloperExamples() async {
@@ -63,7 +137,7 @@ final class ExtensionStoreController: ObservableObject {
 
     @MainActor func inspectDeveloperExamples() async {
         guard let backend, let receipt = developerExamples, receipt.enabled else {
-            developerDiagnostic = !backendReady ? "扩展运行环境尚未配置。" : "API Examples 尚未导入或未启用。"
+            developerDiagnostic = !backendReady ? "请先启用扩展。" : "API Examples 尚未导入或未启用。"
             return
         }
         var ready = 0
@@ -79,17 +153,32 @@ final class ExtensionStoreController: ObservableObject {
     ).flatMap { try? Data(contentsOf: $0) }.flatMap {
         try? JSONDecoder().decode(MacOSBuildProfile.Configuration.self, from: $0)
     }
+    func canReplaceMissingPreview(_ error: Error, creating: Bool) -> Bool {
+        MacOSBuildProfile.canReplaceMissingPreview(error, storage: runtimeConfiguration?.storage, creating: creating)
+    }
+
     var profilePreferenceKey: String {
+        #if KEYLANE_LOCAL_STORE_TEST
+        // Keep trial receipts separate from the enrolled daily helper recipe.
+        return "extensionStore.localCatalogTrialProfile.v1"
+        #else
         runtimeConfiguration?.storage == "legacy-login-keychain-preview-v1"
             ? "extensionStore.activeMacOSPreviewProfile"
             : "extensionStore.activeMacOSProfile"
+        #endif
     }
     var canConfigure: Bool { runtimeConfiguration?.runHelperSHA256 != nil && !configuring && !backendReady }
-    @Published fileprivate private(set) var pendingInstallations: Set<String> = []
-    @Published private(set) var inventoryStatus: String?
+    @Published fileprivate private(set) var pendingInstallations: Set<String> = [] {
+        didSet { cancelUpdateCheck() }
+    }
+    @Published private(set) var inventoryStatus: String? {
+        didSet { cancelUpdateCheck() }
+    }
     @Published private var presentation = RaycastStorePresentationState()
     var readinessMessages: [String: String] { presentation.readinessMessages }
-    @Published fileprivate private(set) var installed: [String: RaycastStoreInstallation] = [:]
+    @Published fileprivate private(set) var installed: [String: RaycastStoreInstallation] = [:] {
+        didSet { cancelUpdateCheck() }
+    }
     private typealias MCPDeclaration = MacOSReviewedDesktopAction.Creation.MCPServerDeclaration
     private struct SavedMCPDeclaration: Codable, Identifiable {
         let id: UUID
@@ -122,12 +211,23 @@ final class ExtensionStoreController: ObservableObject {
     let metadataUpdates = PassthroughSubject<UUID, Never>()
     private var commandMetadata: [String: (installationID: String, generation: UInt64, subtitle: String)] = [:]
 
+    func extensionLink(_ url: URL) -> MacOSReviewedCommandLifecycle.Link.Destination? {
+        MacOSReviewedCommandLifecycle.Link.destination(url, installedIDs:
+            installed.values.flatMap { $0.manifest.commands.map(\.id) })
+    }
+
     func activeInstallation(commandID: String, id: String? = nil, generation: UInt64? = nil) -> RaycastStoreInstallation? {
         installed.values.first { installation in
             installation.enabled && (id == nil || id == installation.id.uuidString) &&
               (generation == nil || generation == installation.generation) &&
               installation.manifest.commands.contains { $0.id == commandID && installation.allowsCommand($0) }
         }
+    }
+
+    func launchTarget(_ launch: MacOSReviewedCommandLifecycle.Launch, source: String) -> String? {
+        launch.target(source: source, candidates: installed.values.filter { !$0.pendingOperation && $0.enabled }.flatMap { item in
+            item.manifest.commands.filter { item.allowsCommand($0) }.map(\.id)
+        })
     }
 
     func recordMetadata(installationID: String, generation: UInt64, commandID: String, metadata: MacOSReviewedCommandLifecycle.Metadata) {
@@ -151,6 +251,10 @@ final class ExtensionStoreController: ObservableObject {
     var launcherModules: [UUID: (generation: UInt64, installed: Bool)] = [:]
 
     @MainActor func attach(_ backend: RaycastStoreInstallCoordinator) {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if self.backend !== backend { stopTrial() }
+        #endif
+        runtimePreference.setPaused(false)
         self.backend = backend
         installer = RaycastStoreInstaller(backend: backend)
         configurationError = nil
@@ -173,6 +277,34 @@ final class ExtensionStoreController: ObservableObject {
         return current?.id == receipt.id && current?.generation == receipt.generation && current?.enabled == receipt.enabled
     }
 
+    // Menu images outlive an invocation, so gate them on the current receipt
+    // and on any in-progress installation mutation, not the retired run ticket.
+    static func menuArtworkAllowed(_ receipt: RaycastStoreInstallation,
+                                   installed: [String: RaycastStoreInstallation], pending: Set<String>) -> Bool {
+        guard !pending.contains(receipt.source.slug), let current = installed[receipt.source.slug] else { return false }
+        return receipt.enabled && !receipt.pendingOperation && current.enabled && !current.pendingOperation &&
+            current.id == receipt.id && current.generation == receipt.generation
+    }
+
+    func menuArtworkAllowed(_ receipt: RaycastStoreInstallation) -> Bool {
+        inventoryStatus == nil && Self.menuArtworkAllowed(receipt, installed: installed, pending: pendingInstallations)
+    }
+
+    static func menuArtworkAvailability(_ receipt: RaycastStoreInstallation,
+                                       installed: AnyPublisher<[String: RaycastStoreInstallation], Never>,
+                                       pending: AnyPublisher<Set<String>, Never>,
+                                       inventory: AnyPublisher<String?, Never> = Just(nil).eraseToAnyPublisher()) -> AnyPublisher<Bool, Never> {
+        Publishers.CombineLatest3(installed, pending, inventory)
+            .map { installed, pending, status in status == nil && Self.menuArtworkAllowed(receipt, installed: installed, pending: pending) }
+            .removeDuplicates().eraseToAnyPublisher()
+    }
+
+    func menuArtworkAvailability(_ receipt: RaycastStoreInstallation) -> AnyPublisher<Bool, Never> {
+        Self.menuArtworkAvailability(receipt, installed: $installed.eraseToAnyPublisher(),
+                                     pending: $pendingInstallations.eraseToAnyPublisher(),
+                                     inventory: $inventoryStatus.eraseToAnyPublisher())
+    }
+
     @MainActor func settingsPage(for receipt: RaycastStoreInstallation, commands: [LauncherModule.Command],
                                  model: Model) -> LauncherSettingsPage {
         let id = Self.settingsID(receipt.id)
@@ -191,7 +323,7 @@ final class ExtensionStoreController: ObservableObject {
                 .removeDuplicates().eraseToAnyPublisher()), sidebarGroup: .installedExtension) { [weak model] in
             guard let model else { return AnyView(EmptyView()) }
             return AnyView(InstalledExtensionSettings(store: self, model: model, slug: slug,
-                                                      commands: commands).settingsAnchor(item))
+                                                      commands: commands, receipt: receipt).settingsAnchor(item))
         }
     }
 
@@ -395,25 +527,63 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     private func catalogAdmission(_ source: RaycastStoreSource) -> RaycastStorePresentationState.CatalogAdmission {
-        RaycastStorePresentationState.catalogAdmission(source: source, supportsMacOS: metadata[source.slug]?.supportsMacOS)
+        RaycastStorePresentationState.catalogAdmission(source: source, supportsMacOS: metadata[source.slug]?.supportsMacOS, catalog: index)
     }
 
     func canInstall(_ slug: String) -> Bool {
-        guard let source = source(slug), case .reviewed = catalogAdmission(source) else { return false }
+        guard let source = source(slug), catalogAdmission(source).permitsAttempt else { return false }
         return true
     }
 
     func installationStatus(_ slug: String) -> String? {
+        #if KEYLANE_LOCAL_STORE_TEST
+        if installed[slug] == nil, !pendingInstallations.contains(slug), let message = packageStatus[slug] {
+            return message
+        }
+        #endif
         if let message = presentation.installationMessages[slug] { return message }
         if let receipt = installed[slug] { return receipt.enabled ? "已安装并启用" : "已安装，已停用" }
         guard let source = source(slug) else { return nil }
         switch catalogAdmission(source) {
         case .unsupportedPlatform: return "此扩展不支持 macOS。"
         case .browseOnly: return "暂不支持安装"
+        case .testAttempt: return "本地测试 · 可尝试安装，兼容性未验证"
         case .reviewed(let commands, let tools):
             let parts = [commands > 0 ? "\(commands) 条命令" : nil, tools > 0 ? "\(tools) 个 AI 工具" : nil].compactMap { $0 }
             return "可安装 · " + parts.joined(separator: "、")
         }
+    }
+
+    @MainActor private func reviewPendingUpdate(_ receipt: RaycastStoreInstallation) async {
+        let slug = receipt.source.slug
+        guard let backend, receipt.pendingOperation, isCurrent(receipt) else { return }
+        let target = try? await backend.pendingUpdateSource(replacing: receipt)
+        guard self.backend === backend, isCurrent(receipt), !pendingInstallations.contains(slug),
+              detail == slug || (detail == nil && selection == slug) else { return }
+        guard let target else {
+            presentation.installationMessages[slug] = "没有可安全继续的更新，请核对安装记录。"
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "继续更新“" + slug + "”？"
+        alert.informativeText = "仅完成上次中断的版本 " + target.revision.prefix(10) + "。不会下载其他版本。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "继续更新")
+        guard alert.runModal() == .alertSecondButtonReturn, self.backend === backend, isCurrent(receipt) else { return }
+        await mutate(target, operation: .reviewedUpdate(receipt))
+    }
+
+    struct InstallIntent {
+        let source: RaycastStoreSource
+        let actionID: String
+    }
+    fileprivate let enableForInstall = PassthroughSubject<InstallIntent, Never>()
+
+    @MainActor fileprivate func resumeInstall(_ intent: InstallIntent) {
+        let slug = intent.source.slug
+        guard backendReady, (detail ?? selection) == slug, source(slug) == intent.source, installed[slug] == nil,
+              let action = installationActions(slug).first(where: { $0.id == intent.actionID }) else { return }
+        _ = action.invoke()
     }
 
     func installationActions(_ slug: String) -> [LauncherAction] {
@@ -426,26 +596,33 @@ final class ExtensionStoreController: ObservableObject {
         }
         if let receipt = installed[slug] {
             let commands: [LauncherAction] = receipt.manifest.commands.map { command in
-                let reviewed = MacOSReviewedRaycastCommand.entry(forCommandID: command.id)
+                let reviewed = receipt.argumentEntry(command.id)
                 return .init(id: "store-run-" + command.name, title: command.title, icon: "play",
                       enabled: available && receipt.enabled && (NSApp.delegate as? Delegate)?.model.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: command.id)) == true
                         && presentation.launchReady.contains(receipt.id.uuidString + "/" + command.id)) {
                     let run: ([String]) -> Void = { values in
-                        guard self.isCurrent(receipt), self.model?.runCommand(.init(rawValue: command.id),
+                        guard self.isCurrent(receipt),
+                              reviewed?.promptsForLocalText != true || reviewed?.namedArguments(values) != nil,
+                              self.model?.runCommand(.init(rawValue: command.id),
                             origin: .menu, arguments: values) == true else {
                             self.presentation.installationMessages[slug] = "扩展命令未能启动，请检查参数和安装状态。"
                             return
                         }
                         self.presentation.installationMessages[slug] = nil
                     }
-                    if let reviewed, reviewed.argumentCount.lowerBound > 0 || !reviewed.argumentChoices.isEmpty {
+                    if let reviewed, reviewed.promptsForLocalText || reviewed.argumentCount.lowerBound > 0 || !reviewed.argumentChoices.isEmpty {
                         self.commandFormRequests.send(.init(title: command.title,
                             singleValueLabel: reviewed.argumentNames.count == 1 ? reviewed.argumentLabel : nil,
-                            argumentHint: reviewed.argumentNames.joined(separator: " "), choices: reviewed.argumentChoices, submit: run))
+                            allowsEmptyValue: reviewed.promptsForLocalText && reviewed.argumentIsOptional,
+                            argumentHint: reviewed.localArgumentHint ?? reviewed.argumentNames.joined(separator: " "), choices: reviewed.argumentChoices, submit: run))
                     } else { run([]) }
                 }
             }
-            let refresh: [LauncherAction] = MacOSReviewedStoreUpdates.additions(receipt).isEmpty ? [] : [
+            let refresh: [LauncherAction] = receipt.pendingOperation ? [
+                .init(id: "store-resume-update", title: "核对中断的更新", icon: "arrow.clockwise", enabled: available) {
+                    Task { @MainActor in await self.reviewPendingUpdate(receipt) }
+                }
+            ] : MacOSReviewedStoreUpdates.additions(receipt).isEmpty ? [] : [
                 .init(id: "store-refresh-reviewed-commands", title: "更新此版本的命令", icon: "arrow.trianglehead.clockwise", enabled: available) {
                     guard self.isCurrent(receipt) else { return }
                     let alert = NSAlert()
@@ -470,6 +647,7 @@ final class ExtensionStoreController: ObservableObject {
                       enabled: available, destructive: true) {
                     guard self.isCurrent(receipt) else { return }
                     let alert = NSAlert()
+                    alert.informativeText = "将删除此扩展的偏好、缓存、存储及命令设置，包括别名、快捷键、收藏和搜索排序记录。"
                     alert.messageText = "卸载“" + receipt.manifest.title + "”？"
                     alert.addButton(withTitle: "取消")
                     alert.addButton(withTitle: "卸载")
@@ -478,31 +656,196 @@ final class ExtensionStoreController: ObservableObject {
                 }
             ]
         }
-        guard case .reviewed = catalogAdmission(source) else { return [] }
-        return [.init(id: "store-install", title: "安装扩展", icon: "arrow.down.circle", enabled: available) {
-            Task { @MainActor in await self.mutate(source, operation: .install) }
+        let admission = catalogAdmission(source)
+        guard admission.permitsAttempt else { return [] }
+        var choices: [LauncherAction] = [.init(id: "store-install", title: admission == .testAttempt ? "尝试安装扩展" : "安装扩展", icon: "arrow.down.circle", enabled: available) {
+            MainActor.assumeIsolated { self.startStoreInstall(source) }
         }]
+        #if KEYLANE_LOCAL_STORE_TEST
+        if admission == .testAttempt, source.slug != MacOSLocalTrialSource.vscode.slug {
+            let owner = metadata[slug]?.owner ?? metadata[slug]?.author
+            choices[0] = .init(id: "store-install", title: "安装官方预构建包", icon: "shippingbox", enabled: available) {
+                MainActor.assumeIsolated {
+                    self.startStoreInstall(source, preparation: .init(alternative: .official(owner: owner)))
+                }
+            }
+            choices.append(.init(id: "store-pinned", title: "从固定源码安装", icon: "arrow.down.circle", enabled: available) {
+                MainActor.assumeIsolated { self.startStoreInstall(source) }
+            })
+            choices.append(.init(id: "store-build", title: "用本机包管理器构建并安装…", icon: "hammer", enabled: available) {
+                MainActor.assumeIsolated { self.chooseBuildTool(source) }
+            })
+        }
+        choices.append(.init(id: "store-prebuilt", title: "下载官方预构建包到本地扩展", icon: "shippingbox",
+                             enabled: packageDownload == nil && !pendingInstallations.contains(slug)) {
+            Task { @MainActor in self.downloadPackage(source) }
+        })
+        #endif
+        if canConfigure && !canReplaceIncompatibleProfile && !pendingInstallations.contains(slug) {
+            for index in choices.indices where choices[index].id != "store-prebuilt" {
+                let intent = InstallIntent(source: source, actionID: choices[index].id)
+                choices[index].enabled = true
+                choices[index].perform = { [weak self] in self?.enableForInstall.send(intent) }
+            }
+        }
+        return choices
+    }
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    @MainActor func buildGitHub(_ input: String) async -> String {
+        guard developerMode, backendReady else { return "请先启用开发者模式和扩展运行服务。" }
+        do {
+            let github = try TrialGitHubProject(input)
+            let snapshot = try await github.resolve(RaycastPublicCatalog())
+            let source = snapshot.source
+            try Task.checkCancellation()
+            guard developerMode, installed[source.slug] == nil, !pendingInstallations.contains(source.slug),
+                  index?.slugs.contains(source.slug) != true else { return "已安装该来源或该来源不可用。" }
+            guard let tool = selectedTool(github.label, source: source) else { return "已取消构建。" }
+            try Task.checkCancellation()
+            let preparation = StoreInstallPreparation(alternative: .build(tool, github: github, snapshot: snapshot))
+            let ok = await StoreInstallPreparation.$current.withValue(preparation) {
+                await mutate(source, operation: .installGitHub)
+            }
+            return ok ? "已安装 " + github.label : presentation.installationMessages[source.slug] ?? "构建或安装失败。"
+        } catch is CancellationError { return "已取消构建。" }
+        catch { return "请检查 GitHub 地址、版本、扩展目录和网络连接。" }
+    }
+
+    @MainActor private func chooseBuildTool(_ requested: RaycastStoreSource) {
+        guard let tool = selectedTool("raycast/extensions/extensions/" + requested.slug, source: requested),
+              source(requested.slug) == requested, catalogAdmission(requested) == .testAttempt,
+              installed[requested.slug] == nil else { return }
+        startStoreInstall(requested, preparation: .init(alternative: .build(tool)))
+    }
+
+    @MainActor private func selectedTool(_ location: String, source requested: RaycastStoreSource) -> TrialBuildTool? {
+        let tools = TrialBuildTool.available()
+        let alert = NSAlert()
+        guard let first = tools.first else {
+            alert.messageText = "未找到可用的包管理器"
+            alert.informativeText = "请安装 Node.js 和 pnpm、Bun、Yarn 或 npm。"
+            alert.runModal()
+            return nil
+        }
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 28))
+        popup.addItems(withTitles: ["自动（" + first.rawValue + "）"] + tools.map { $0.rawValue })
+        alert.accessoryView = popup
+        alert.messageText = "在此 Mac 上构建 “" + location + "”？"
+        alert.informativeText = "固定提交 @" + String(requested.revision.prefix(10)) +
+            "。将在临时目录安装依赖并运行 ray build 或项目的 build 脚本。仓库代码可访问你的文件和网络，请仅构建信任的项目。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "构建并安装")
+        guard alert.runModal() == .alertSecondButtonReturn else { return nil }
+        return popup.indexOfSelectedItem > 0 ? tools[popup.indexOfSelectedItem - 1] : first
+    }
+
+    @MainActor private func downloadPackage(_ requested: RaycastStoreSource) {
+        let slug = requested.slug
+        guard packageDownload == nil, !prebuiltInbox.busy, installed[slug] == nil,
+              !pendingInstallations.contains(slug), source(slug) == requested,
+              catalogAdmission(requested).permitsAttempt else { return }
+        let owner = metadata[slug]?.owner ?? metadata[slug]?.author
+        packageStatus[slug] = "正在下载预构建包…"
+        packageDownload = Task { @MainActor in
+            defer { packageDownload = nil }
+            do {
+                _ = try await prebuiltInbox.download(slug: slug, owner: owner)
+                packageStatus[slug] = "已下载，未启用。请前往设置 → 开发者 → 本地扩展试用。"
+                (NSApp.delegate as? Delegate)?.showLauncherFeedback("预构建包已下载到本地扩展", style: .success)
+            } catch is CancellationError {
+                packageStatus[slug] = nil
+            } catch {
+                let reason = (error as? LocalizedError)?.errorDescription ?? "下载失败、包无效或已有同名扩展。"
+                packageStatus[slug] = reason
+                (NSApp.delegate as? Delegate)?.showLauncherFeedback(reason, style: .failure)
+            }
+        }
+    }
+    #endif
+
+    @MainActor private var storeInstalls: [String: (StoreInstallPreparation, Task<Void, Never>)] = [:]
+
+    @MainActor private func startStoreInstall(_ source: RaycastStoreSource, preparation: StoreInstallPreparation = .init()) {
+        guard storeInstalls[source.slug] == nil else { return }
+        #if KEYLANE_LOCAL_STORE_TEST
+        packageStatus[source.slug] = nil
+        #endif
+        let task = Task { @MainActor in
+            defer { storeInstalls.removeValue(forKey: source.slug) }
+            await StoreInstallPreparation.$current.withValue(preparation) {
+                _ = await mutate(source, operation: .install)
+            }
+        }
+        storeInstalls[source.slug] = (preparation, task)
+    }
+
+    @MainActor func cancelStoreInstallPreparations() {
+        #if KEYLANE_LOCAL_STORE_TEST
+        packageDownload?.cancel()
+        #endif
+        leaveUpdateList()
+        for (preparation, task) in Array(storeInstalls.values) where preparation.requestCancellation() {
+            task.cancel()
+        }
     }
 
     private enum Mutation {
+        #if KEYLANE_LOCAL_STORE_TEST
+        case installGitHub
+        #endif
         case install, installDeveloperExamples, reviewedUpdate(RaycastStoreInstallation), toggle(Bool), uninstall, reconcile
         case toggleCommand(RaycastStoreInstallation, String, Bool)
     }
 
-    @MainActor private func mutate(_ source: RaycastStoreSource, operation: Mutation) async {
-        guard pendingInstallations.insert(source.slug).inserted else { return }
-        defer { pendingInstallations.remove(source.slug) }
+    @MainActor private var commandCleanup: ExtensionCommandCleanup {
+        let key = profilePreferenceKey
+        return .init(defaults: .standard, profile: key + "." + (UserDefaults.standard.string(forKey: key) ?? ""))
+    }
+
+    @MainActor private func finishCommandCleanup() {
+        guard let model else { return }
+        let live = Set(installed.values.flatMap { $0.manifest.commands.map(\.id) })
+        commandCleanup.replay(keeping: live) { ids in
+            background.forget(ids)
+            searchVisibility.setShown(true, ids: ids)
+            return model.forgetUninstalledCommands(ids)
+        }
+    }
+
+    @discardableResult @MainActor private func mutate(_ source: RaycastStoreSource, operation: Mutation) async -> Bool {
+        guard backendReady, pendingInstallations.insert(source.slug).inserted else { return false }
+        let installer = self.installer
+        defer {
+            pendingInstallations.remove(source.slug)
+            if pendingInstallations.isEmpty, self.installer === installer, inventoryStatus == nil,
+               presentation.needsReconciliation.isEmpty { finishCommandCleanup() }
+        }
         if source == MacOSReviewedDeveloperExamples.source { developerDiagnostic = nil }
+        let previous = installed[source.slug]
+        if let previous {
+            switch operation {
+            case .uninstall, .reviewedUpdate, .reconcile: commandCleanup.stage(previous)
+            default: break
+            }
+        }
         let previousID = installed[source.slug]?.id
         presentation.invalidateReadiness(installationID: previousID, slug: source.slug)
         presentation.installationMessages[source.slug] = "正在处理…"
         do {
             switch operation {
             case .install:
-                guard case .reviewed = catalogAdmission(source) else {
+                guard catalogAdmission(source).permitsAttempt else {
                     throw RaycastStoreInstaller.Failure.noRunnableCommands
                 }
                 _ = try await installer.prepareAndInstall(source)
+            #if KEYLANE_LOCAL_STORE_TEST
+            case .installGitHub:
+                guard developerMode, installed[source.slug] == nil,
+                      case .build(_, .some, let snapshot?) = StoreInstallPreparation.current?.alternative,
+                      snapshot.source == source else { throw RaycastStoreInstaller.Failure.invalidArtifact }
+                _ = try await installer.prepareAndInstall(source)
+            #endif
             case .installDeveloperExamples:
                 guard developerMode, source == MacOSReviewedDeveloperExamples.source else {
                     throw RaycastStoreInstaller.Failure.noRunnableCommands
@@ -515,7 +858,12 @@ final class ExtensionStoreController: ObservableObject {
             case .uninstall: try await installer.uninstall(slug: source.slug)
             case .reconcile: try await installer.reconcile(slug: source.slug)
             }
-            if case .installed(let receipt) = await installer.state(for: source.slug) { installed[source.slug] = receipt }
+            let state = await installer.state(for: source.slug)
+            guard self.installer === installer else { return false }
+            if case .installed(let receipt) = state {
+                if let previous, previous.source != receipt.source { details.invalidate(source.slug) }
+                installed[source.slug] = receipt
+            }
             else {
                 installed.removeValue(forKey: source.slug)
                 if let previousID { diagnosticsByInstallation.removeValue(forKey: previousID) }
@@ -524,7 +872,9 @@ final class ExtensionStoreController: ObservableObject {
             presentation.needsReconciliation.remove(source.slug)
             presentation.installationMessages.removeValue(forKey: source.slug)
             await refreshReadiness(source.slug)
+            return self.installer === installer
         } catch {
+            guard self.installer === installer else { return false }
             if let failure = error as? RaycastStoreInstaller.Failure,
                [.installationOutcomeUnknown, .operationOutcomeUnknown, .invalidReceipt, .existingDifferentRevision, .reconciliationFailed].contains(failure) {
                 presentation.needsReconciliation.insert(source.slug)
@@ -532,6 +882,7 @@ final class ExtensionStoreController: ObservableObject {
             // Do not display arbitrary build output, which may contain user secrets.
             presentation.installationMessages[source.slug] = (error as? RaycastStoreInstaller.Failure)?.errorDescription
                 ?? "操作未确认完成，请检查安装服务。"
+            return false
         }
     }
 
@@ -545,10 +896,15 @@ final class ExtensionStoreController: ObservableObject {
     func pages(model: Model) -> [LauncherPage] {
         self.model = model
         let width: CGFloat = 170
+        let leaveStore: () -> Void = { [weak self, weak model] in
+            guard let self, model?.pageID != Self.pageID, model?.pageID != Self.detailID else { return }
+            MainActor.assumeIsolated { self.cancelStoreInstallPreparations() }
+            self.closeDetail()
+        }
         let directory = LauncherPage(
             id: Self.pageID, placeholder: "搜索商店扩展…", badge: ("Store", Self.symbol),
             contentPlacement: .underChrome, content: { AnyView(ExtensionStoreView(store: self)) },
-            queryChanged: { self.setQuery($0) },
+            queryChanged: { self.setQuery($0) }, leave: leaveStore,
             back: { [weak model] in
                 model?.pageID = .root
             },
@@ -579,9 +935,7 @@ final class ExtensionStoreController: ObservableObject {
         )
         let overview = LauncherPage(id: Self.detailID, placeholder: "", badge: ("扩展", "puzzlepiece.extension"),
             contentPlacement: .underChrome, content: { AnyView(ExtensionStoreView(store: self, showsDetail: true)) },
-            leave: { [weak model] in
-                if model?.pageID != Self.pageID && model?.pageID != Self.detailID { self.closeDetail() }
-            }, keepsStateWhenHidden: true, parent: Self.pageID, submit: { self.submit() }, returnBindings: .init(primary: .plain),
+            leave: leaveStore, keepsStateWhenHidden: true, parent: Self.pageID, submit: { self.submit() }, returnBindings: .init(primary: .plain),
             actionSelectionID: { self.detail }, actionContextTitle: { self.detail.map(self.title) }, primaryTitle: { self.detail.flatMap { self.primaryAction($0)?.title } ?? "" },
             primaryEnabled: { self.detail.flatMap { self.primaryAction($0)?.enabled } == true }, actions: { self.actions() },
             updates: objectWillChange.eraseToAnyPublisher(), headerInput: .backOnly,
@@ -590,33 +944,36 @@ final class ExtensionStoreController: ObservableObject {
     }
 
     @MainActor func restoreInstalled() async {
-        guard backendReady, pendingInstallations.isEmpty, savingToolAuthorization == nil else { return }
+        guard let backend, pendingInstallations.isEmpty, savingToolAuthorization == nil else { return }
         let authorizationRevision = toolAuthorizationRevision
         presentation.launchReady.removeAll()
         do {
             let receipts = try await installer.refreshInstalled()
-            guard pendingInstallations.isEmpty, savingToolAuthorization == nil,
+            guard self.backend === backend, pendingInstallations.isEmpty, savingToolAuthorization == nil,
                   toolAuthorizationRevision == authorizationRevision, !Task.isCancelled else { return }
             for receipt in receipts where source(receipt.source.slug)?.revision != receipt.source.revision {
                 details.invalidate(receipt.source.slug)
             }
             installed = Dictionary(uniqueKeysWithValues: receipts.map { ($0.source.slug, $0) })
             presentation.inventoryRestored()
+            finishCommandCleanup()
             inventoryStatus = nil
             if let detail { await refreshReadiness(detail) }
         } catch {
+            guard self.backend === backend else { return }
             inventoryStatus = "无法刷新安装记录；保留上次已确认列表，运行入口暂不可用。"
         }
     }
 
     @MainActor func refreshReadiness(_ slug: String) async {
-        guard let receipt = installed[slug], receipt.enabled else { return }
+        guard let backend, let receipt = installed[slug], receipt.enabled else { return }
         var unavailable: [String] = []
         for command in receipt.manifest.commands {
             let key = receipt.id.uuidString + "/" + command.id
             presentation.launchReady.remove(key)
             guard receipt.allowsCommand(command) else { continue }
             let state = try? await installer.launchReadiness(slug: slug, commandID: command.id)
+            guard self.backend === backend else { return }
             if state == .ready, installed[slug]?.id == receipt.id, installed[slug]?.generation == receipt.generation, installed[slug]?.enabled == true { presentation.launchReady.insert(key) }
             else {
                 let reason: String
@@ -646,11 +1003,16 @@ final class ExtensionStoreController: ObservableObject {
     }()
 
     @MainActor fileprivate func listing(for slug: String, owner: String) async -> RaycastPublicCatalog.Listing? {
-        let key = (owner + "/" + slug) as NSString
+        guard let identity = RaycastPublicCatalog.ListingIdentity(owner: owner, name: slug) else { return nil }
+        return await listing(identity: identity)
+    }
+
+    @MainActor fileprivate func listing(identity: RaycastPublicCatalog.ListingIdentity) async -> RaycastPublicCatalog.Listing? {
+        let key = identity.cacheKey as NSString
         if let cached = listingCache.object(forKey: key) { return cached }
         // Rows leaving the viewport during a quick scroll never start a network request.
         guard (try? await Task.sleep(for: .milliseconds(120))) != nil,
-              let listing = try? await catalog.listing(slug: slug, author: owner), !Task.isCancelled else { return nil }
+              let listing = try? await catalog.listing(identity: identity), !Task.isCancelled else { return nil }
         listingCache.setObject(listing, forKey: key)
         return listing
     }
@@ -711,11 +1073,10 @@ final class ExtensionStoreController: ObservableObject {
             : Set((index?.slugs ?? []) + installed.keys + reviewed).sorted()
         return names.filter { slug in
             guard slug != MacOSReviewedDeveloperExamples.slug else { return false }
-            let info = metadata[slug]
             guard matchesCategory(slug) else { return false }
             guard !query.isEmpty else { return true }
-            return ([slug, title(slug)] + [info?.description, info?.author].compactMap { $0 } + (info?.keywords ?? []))
-                .contains { $0.localizedStandardContains(query) }
+            return RaycastStorePresentationState.matchesSearch(query, slug: slug, title: title(slug),
+                details: metadata[slug], installed: installed[slug]?.manifest)
         }
     }
 
@@ -749,6 +1110,7 @@ final class ExtensionStoreController: ObservableObject {
     func showDetails(_ slug: String) {
         focusedPreferences = nil
         guard let pinned = source(slug) else { return }
+        leaveUpdateList()
         selected = slug
         detailSource = pinned
         detailIcon = nil
@@ -835,7 +1197,128 @@ final class ExtensionStoreController: ObservableObject {
         return actions
     }
 
+    @Published fileprivate private(set) var updateMessage: String?
+    fileprivate struct UpdateReview: Identifiable {
+        let id: UUID
+        let items: [RaycastPublicCatalog.UpdatePlan.Item]
+        var message: String {
+            let targets = items.map {
+                let prefix = $0.replacing.pendingOperation ? "继续上次更新（本地） " : ""
+                return prefix + "\($0.target.slug)  \($0.replacing.source.revision.prefix(10)) → \($0.target.revision.prefix(10))"
+            }.joined(separator: "\n")
+            return targets + "\n\n保留兼容的普通偏好和本地存储。已选文件、目录和应用在新版仍有相应权限时沿用，否则需重选。密码、工具与 AI 授权和默认关闭的命令需重新配置。各项独立更新，离开列表将停止后续更新。"
+        }
+    }
+
+    @Published private var discoveredUpdates: RaycastPublicCatalog.UpdatePlan?
+    private var discoveryID = UUID()
+    private var listSession = UUID()
+    @Published fileprivate private(set) var updating = false
+
+    fileprivate func leaveUpdateList() {
+        listSession = UUID()
+        cancelUpdateCheck()
+    }
+
+    fileprivate func reviewUpdates(for slug: String? = nil) -> UpdateReview? {
+        guard let plan = discoveredUpdates, canCheckUpdates else { return nil }
+        if let slug {
+            guard let receipt = installed[slug], let item = plan.one(receipt.id) else { return nil }
+            return UpdateReview(id: discoveryID, items: [item])
+        }
+        return plan.all.isEmpty ? nil : UpdateReview(id: discoveryID, items: plan.all)
+    }
+
+    @MainActor fileprivate func confirmUpdates(_ review: UpdateReview) {
+        guard review.id == discoveryID, canCheckUpdates, let backend else { return }
+        // Inventory writes invalidate discovery. Only this confirmed snapshot survives them.
+        let session = listSession
+        let items = review.items
+        cancelUpdateCheck()
+        updating = true
+        Task { @MainActor in
+            defer { updating = false }
+            var failures: [String] = []
+            let result = await RaycastPublicCatalog.UpdatePlan.run(items, whileCurrent: {
+                self.listSession == session && self.backend === backend
+            }) { item in
+                let slug = item.target.slug
+                let expected = item.replacing
+                if expected.pendingOperation {
+                    guard let verified = try? await backend.pendingUpdateSource(replacing: expected),
+                          verified == item.target else {
+                        failures.append(slug)
+                        return false
+                    }
+                }
+                guard self.listSession == session, self.backend === backend, !Task.isCancelled,
+                      self.inventoryStatus == nil, !self.configuring,
+                      self.savingToolAuthorization == nil, self.savingAIRequestAuthorization == nil,
+                      !self.presentation.needsReconciliation.contains(slug),
+                      let current = self.installed[slug], current.id == expected.id,
+                      current.generation == expected.generation, current.enabled == expected.enabled,
+                      current.source == expected.source, current.pendingOperation == expected.pendingOperation,
+                      current.pendingOperation || current.source != item.target,
+                      await self.mutate(item.target, operation: .reviewedUpdate(expected)),
+                      self.backend === backend, let updated = self.installed[slug], updated.id == expected.id,
+                      updated.source == item.target, !updated.pendingOperation else {
+                    failures.append(slug)
+                    return false
+                }
+                return true
+            }
+            guard session == listSession, self.backend === backend else { return }
+            let names = failures.isEmpty ? "" : "（" + failures.joined(separator: "、") + "）"
+            updateMessage = "更新成功 \(result.succeeded) 个，失败 \(result.failed) 个\(names)，跳过 \(result.skipped) 个。"
+        }
+    }
+    @Published fileprivate private(set) var updateCheck: Task<Void, Never>?
+
+    fileprivate var canCheckUpdates: Bool {
+        category == "__installed" && !updating && detail == nil && backendReady && inventoryStatus == nil && !configuring
+            && pendingInstallations.isEmpty && updateCheck == nil
+            && installed.keys.contains { $0 != MacOSReviewedDeveloperExamples.slug }
+    }
+
+    fileprivate func cancelUpdateCheck() {
+        guard updateCheck != nil || updateMessage != nil || discoveredUpdates != nil else { return }
+        updateCheck?.cancel()
+        updateCheck = nil
+        updateMessage = nil
+        discoveryID = UUID()
+        discoveredUpdates = nil
+    }
+
+    @MainActor fileprivate func checkUpdates() {
+        guard canCheckUpdates, let backend else { return }
+        cancelUpdateCheck()
+        let receipts = installed.values.filter { $0.source.slug != MacOSReviewedDeveloperExamples.slug }
+        // An inventory write cancels this task, even if a later write restores the same IDs.
+        // Keep the discovery index separate from the directory and its installation pins.
+        updateCheck = Task { @MainActor [weak self, catalog] in
+            guard !Task.isCancelled else { return }
+            do {
+                let plan = try await catalog.updatePlan(for: receipts) {
+                    try await backend.pendingUpdateSource(replacing: $0)
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.discoveredUpdates = plan
+                let resumable = plan.all.filter { $0.replacing.pendingOperation }.count
+                var messages = [String]()
+                if plan.all.count > resumable { messages.append("\(plan.all.count - resumable) 个扩展有上游变化") }
+                if resumable > 0 { messages.append("\(resumable) 个可继续上次更新") }
+                if !plan.unchecked.isEmpty { messages.append("\(plan.unchecked.count) 个未能核实") }
+                self.updateMessage = messages.isEmpty ? "未发现上游变化。" : messages.joined(separator: "，") + "。"
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.updateMessage = "无法检查扩展更新，请稍后重试。"
+            }
+            self?.updateCheck = nil
+        }
+    }
+
     func refreshDirectory() {
+        cancelUpdateCheck()
         listingCache.removeAllObjects()
         rowIcons.removeAllObjects()
         loadedDirectory = false
@@ -935,11 +1418,65 @@ private struct ExtensionAIRequestSettings: View {
     }
 }
 
+private struct InstalledExtensionSearchSettings: View {
+    @ObservedObject var background: ExtensionBackgroundPreferences
+    let refreshBinding: (String) -> Binding<Bool>?
+    @ObservedObject var visibility: ExtensionSearchVisibility
+    let model: Model
+    let commands: [LauncherModule.Command]
+    @State private var expanded = Set<String>()
+
+    var body: some View {
+        let ids = Set(commands.map { $0.declaration.id.rawValue })
+        SettingsGroup {
+            SettingsRow("在主搜索中显示", detail: visibility.showsExtensions
+                ? "展开命令可单独设置。隐藏不影响快捷键和后台运行。" : "已在启动器设置中隐藏全部扩展命令。") {
+                Toggle("显示此扩展的命令", isOn: Binding(
+                    get: { ids.contains(where: visibility.isShown) },
+                    set: { visibility.setShown($0, ids: ids) }
+                )).labelsHidden().toggleStyle(SettingsSwitchStyle())
+            }
+        }
+        ExtensionCommandPreferences(model: model, commands: commands) { command in
+            let id = command.declaration.id.rawValue
+            return CommandSettingsDisclosure(isExpanded: Binding(get: { expanded.contains(id) }, set: {
+                if $0 { expanded.insert(id) } else { expanded.remove(id) }
+            })) {
+                AnyView(VStack {
+                    SettingsRow("在主搜索中显示") {
+                        Toggle("显示" + command.declaration.title, isOn: Binding(
+                            get: { visibility.isShown(id) }, set: { visibility.setShown($0, ids: [id]) }
+                        )).labelsHidden().toggleStyle(SettingsSwitchStyle())
+                    }
+                    if let binding = refreshBinding(id) {
+                        SettingsRow("后台刷新", detail: "首次手动运行成功后自动开启。手动关闭后保持关闭。") {
+                            Toggle("后台刷新", isOn: binding).labelsHidden().toggleStyle(SettingsSwitchStyle())
+                        }
+                    }
+                })
+            }
+        }
+    }
+}
+
 private struct InstalledExtensionSettings: View {
     @ObservedObject var store: ExtensionStoreController
     let model: Model
     let slug: String
     let commands: [LauncherModule.Command]
+
+    let receipt: RaycastStoreInstallation
+
+    private func refreshBinding(_ id: String) -> Binding<Bool>? {
+        guard commands.contains(where: { $0.declaration.id.rawValue == id }),
+              receipt.manifest.commands.contains(where: { $0.id == id && $0.supportsNoViewRefresh && receipt.allowsCommand($0) })
+        else { return nil }
+        return Binding(get: { store.background.enabled(id) }, set: { value in
+            guard receipt.enabled, store.isCurrent(receipt), store.inventoryStatus == nil,
+                  !store.pendingInstallations.contains(slug) else { return }
+            store.background.setEnabled(value, for: id)
+        })
+    }
 
     private var commandRows: [LauncherModule.Command] {
         guard let receipt = store.installed[slug] else { return commands }
@@ -960,7 +1497,8 @@ private struct InstalledExtensionSettings: View {
             if let message = store.operationMessage(slug) { SettingsDescription(message) }
             let settingsCommands = commandRows
             if !settingsCommands.isEmpty {
-                ExtensionCommandPreferences(model: model, commands: settingsCommands)
+                InstalledExtensionSearchSettings(background: store.background, refreshBinding: refreshBinding,
+                                                 visibility: store.searchVisibility, model: model, commands: settingsCommands)
                     .disabled(store.installed[slug]?.enabled != true || store.pendingInstallations.contains(slug))
             }
             if let preferences = store.preferencesView(slug) { preferences }
@@ -994,6 +1532,8 @@ private struct ExtensionStoreView: View {
     @ObservedObject var store: ExtensionStoreController
     var showsDetail = false
     @State private var confirmsSetup = false
+    @State private var intent: ExtensionStoreController.InstallIntent?
+    @State private var review: ExtensionStoreController.UpdateReview?
 
     var body: some View {
         Group {
@@ -1001,7 +1541,25 @@ private struct ExtensionStoreView: View {
             else { directory }
         }
         .task(id: store.refresh) { if !showsDetail { await store.restoreInstalled(); await store.loadDirectory() } }
-        .extensionRuntimeSetupConfirmation(store: store, isPresented: $confirmsSetup)
+        .onDisappear { if !showsDetail { store.leaveUpdateList() } }
+        .alert(item: $review) { request in
+            Alert(title: Text("确认更新 \(request.items.count) 个扩展？"), message: Text(request.message),
+                  primaryButton: .default(Text("更新")) { store.confirmUpdates(request) },
+                  secondaryButton: .cancel(Text("取消")))
+        }
+        .onReceive(store.enableForInstall) { request in
+            guard showsDetail == (store.detail != nil), (store.detail ?? store.selection) == request.source.slug,
+                  store.canConfigure else { return }
+            if store.runtimePreference.shouldConnect {
+                (NSApp.delegate as? Delegate)?.connectInstalledMacOSExtensions {
+                    store.resumeInstall(request)
+                }
+            } else {
+                intent = request
+                confirmsSetup = true
+            }
+        }
+        .extensionRuntimeSetupConfirmation(store: store, isPresented: $confirmsSetup, intent: intent)
     }
 
     @ViewBuilder private var runtimeSetup: some View {
@@ -1010,11 +1568,10 @@ private struct ExtensionStoreView: View {
                 Text(error).font(.caption).foregroundStyle(.secondary)
             }
             if store.configuring {
-                ProgressView("正在打开扩展运行配置…")
-            } else if store.canConfigure {
-                Button(store.canReplaceIncompatibleProfile ? "重新配置扩展运行" : "配置扩展运行",
-                       systemImage: "puzzlepiece.extension") { confirmsSetup = true }
-            } else {
+                ProgressView().controlSize(.small)
+            } else if store.canReplaceIncompatibleProfile {
+                Button("恢复扩展…") { intent = nil; confirmsSetup = true }
+            } else if !store.canConfigure {
                 Text("此安装包仅提供目录浏览。").font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -1030,9 +1587,25 @@ private struct ExtensionStoreView: View {
                     .font(VisualStyle.sectionText).foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("刷新目录", action: store.refreshDirectory).controlSize(.small)
+                if store.category == "__installed" {
+                    if store.updating {
+                        ProgressView("正在更新…").controlSize(.small)
+                    } else if store.updateCheck != nil {
+                        Button("取消检查", action: store.cancelUpdateCheck).controlSize(.small)
+                    } else {
+                        if let all = store.reviewUpdates() {
+                            Button("全部更新（\(all.items.count)）") { review = all }.controlSize(.small)
+                        }
+                        Button("检查扩展更新") { store.checkUpdates() }
+                            .controlSize(.small).disabled(!store.canCheckUpdates)
+                    }
+                }
+                Button("刷新目录", action: store.refreshDirectory).controlSize(.small).disabled(store.updating)
             }
             .padding(.horizontal, 9).padding(.top, 8).padding(.bottom, 7)
+            if store.category == "__installed", let message = store.updateMessage {
+                Text(message).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9)
+            }
             if let status = store.inventoryStatus {
                 Text(status).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9)
             }
@@ -1044,7 +1617,13 @@ private struct ExtensionStoreView: View {
                 Text(store.category == "__installed" ? "暂无匹配的已安装扩展" : (store.category == "all" && store.query.isEmpty ? "目录加载中或暂不可用" : "没有匹配的扩展")).foregroundStyle(.secondary).padding(9)
             }
             ForEach(results, id: \.self) { slug in
-                row(slug, selected: slug == selection)
+                HStack(spacing: 6) {
+                    row(slug, selected: slug == selection)
+                    if let item = store.reviewUpdates(for: slug) {
+                        Button("更新") { review = item }.controlSize(.small)
+                            .accessibilityLabel("更新 \(slug)")
+                    }
+                }
             }
         }
     }
@@ -1302,17 +1881,135 @@ private struct StoreMedia: View {
 }
 
 extension View {
-    func extensionRuntimeSetupConfirmation(store: ExtensionStoreController, isPresented: Binding<Bool>) -> some View {
-        alert(store.canReplaceIncompatibleProfile ? "重新配置扩展运行？" : "启用扩展运行？", isPresented: isPresented) {
+    func extensionRuntimeSetupConfirmation(store: ExtensionStoreController, isPresented: Binding<Bool>,
+                                           intent: ExtensionStoreController.InstallIntent? = nil,
+                                           importExamples: Bool = false) -> some View {
+        let recovery = store.canReplaceIncompatibleProfile
+        return alert(recovery ? "创建新的扩展空间？" : "启用扩展？", isPresented: isPresented) {
             Button("取消", role: .cancel) {}
-            Button(store.canReplaceIncompatibleProfile ? "创建新配置" : "启用") {
+            Button(recovery ? "创建" : (importExamples ? "启用并导入" : (intent == nil ? "启用" : "启用并继续安装"))) {
+                guard recovery == store.canReplaceIncompatibleProfile else { return }
                 (NSApp.delegate as? Delegate)?.connectInstalledMacOSExtensions(
-                    createIfMissing: true, replaceIncompatibleProfile: store.canReplaceIncompatibleProfile)
+                    createIfMissing: true, replaceIncompatibleProfile: recovery) {
+                        if let intent { store.resumeInstall(intent) }
+                        else if importExamples { Task { await store.importDeveloperExamples() } }
+                    }
             }
         } message: {
-            Text(store.canReplaceIncompatibleProfile
-                 ? "旧配置和已安装扩展数据会保留。新配置起初为空，需要重新安装要用的扩展。"
-                 : "Keylane 将在此 Mac 创建扩展运行配置。安装扩展时会下载并构建所选版本。")
+            Text(recovery
+                 ? "旧空间和数据会保留。新空间起初为空，需要重新安装扩展。"
+                 : store.runtimePreference.paused
+                    ? "将恢复已安装的第三方扩展、快捷键和后台任务，并沿用原有授权。"
+                    : "第三方扩展会在这台 Mac 上运行代码。你可以在开发者设置中随时停用扩展。")
         }
     }
 }
+
+#if KEYLANE_LOCAL_STORE_TEST
+struct PrebuiltTrial {
+    let id = UUID()
+    var name: String?
+    var session: RaycastPrebuiltSession?
+    var busy = false
+    var active = false
+    var status = ""
+    var module: ModuleID { ModuleID(rawValue: "prebuilt:" + id.uuidString) }
+    func commandID(_ name: String) -> String { module.rawValue + ":" + name }
+
+    static func label(_ text: String) -> String {
+        String(text.unicodeScalars.prefix(160).filter { !CharacterSet.controlCharacters.contains($0) })
+    }
+}
+
+extension ExtensionStoreController {
+    @MainActor func stopTrial() {
+        trial.session?.revoke()
+        trialTask?.cancel()
+        trialTask = nil
+        let previous = trial
+        trial = PrebuiltTrial()
+        guard previous.active, let model, let registry = model.launcherModules else { return }
+        let ids = Set(previous.session?.commands.map { previous.commandID($0.name) } ?? [])
+        model.forgetUninstalledCommands(ids)
+        do { try registry.uninstall(previous.module) }
+        catch {
+            // Reentrant catalog updates reject mutation. The revoked ID is already unavailable.
+            Task { @MainActor in try? registry.uninstall(previous.module) }
+        }
+    }
+
+    @MainActor func prepareTrial(_ item: RaycastPrebuiltImport.Item) {
+        guard trial.name == nil, developerMode, let backend, prebuiltInbox.packages.contains(item) else { return }
+        let source = prebuiltInbox.inbox.appendingPathComponent(item.name, isDirectory: true)
+        trial = PrebuiltTrial(name: item.name, busy: true, status: "正在检查可试用命令…")
+        let id = trial.id
+        trialTask = Task {
+            defer { if trial.id == id { trial.busy = false } }
+            do {
+                let session = try await backend.preparePrebuilt(source)
+                guard trial.id == id, self.backend === backend, developerMode else { session.revoke(); return }
+                guard !session.commands.isEmpty else { session.revoke(); trial.status = "没有符合条件的命令。"; return }
+                trial.session = session
+                trial.status = "可试用的无界面命令（\(session.commands.count)）"
+            } catch {
+                if trial.id == id { trial.status = "检查失败或没有符合条件的无界面命令。" }
+            }
+        }
+    }
+
+    @MainActor func confirmTrial(_ id: UUID) {
+        guard trial.id == id, developerMode, let backend, let registry = model?.launcherModules,
+              let session = trial.session, !trial.active, !trial.busy else { return }
+        trial.busy = true
+        trial.status = "正在复核扩展内容…"
+        trialTask = Task {
+            defer { if trial.id == id { trial.busy = false } }
+            do {
+                try await Task.detached(priority: .userInitiated) { try session.checkCurrent() }.value
+                guard trial.id == id, self.backend === backend, developerMode else { return }
+                let current = { [weak self] in self?.trial.id == id && self?.developerMode == true }
+                let commands = session.commands.map { command in
+                    LauncherModule.Command(declaration: .init(id: .init(rawValue: trial.commandID(command.name)),
+                        title: "本地试用 · " + PrebuiltTrial.label(command.title),
+                        detail: (trial.name ?? "") + " · " + command.name, symbol: "shippingbox",
+                        keywords: [command.name, command.title], destination: .action, settingsPage: ExtensionDeveloperModule.id),
+                        available: current, execute: { [weak self] _ in
+                            Task { @MainActor in self?.runTrial(id, command.name) }
+                        })
+                }
+                try registry.install(LauncherModule(id: trial.module, origin: .installedExtension,
+                    title: "本地试用 · " + (trial.name ?? ""), commands: commands,
+                    registration: .init(isPresent: current, updates: Empty<Void, Never>().eraseToAnyPublisher())))
+                trial.active = true
+                trial.status = "已加入搜索（\(commands.count) 个命令）"
+            } catch {
+                guard trial.id == id else { return }
+                session.revoke()
+                trial.session = nil
+                trial.status = "复核或注册失败，请取消后重新检查。"
+            }
+        }
+    }
+
+    @MainActor private func runTrial(_ id: UUID, _ name: String) {
+        guard developerMode, trial.id == id, trial.active, !trial.busy, let backend,
+              let session = trial.session, session.commands.contains(where: { $0.name == name }),
+              model?.launcherModules?.isRegisteredCommandEnabled(.init(rawValue: trial.commandID(name))) == true else { return }
+        trial.busy = true
+        trialTask = Task {
+            defer { if trial.id == id { trial.busy = false } }
+            guard trial.id == id, !Task.isCancelled else { return }
+            do {
+                let message = try await backend.runPrebuilt(session, command: name)
+                guard trial.id == id else { return }
+                let feedback = message.map { "本地扩展消息 · " + PrebuiltTrial.label($0) } ?? "本地试用命令已完成。"
+                (NSApp.delegate as? Delegate)?.showLauncherFeedback(feedback, style: .neutral)
+            } catch {
+                guard trial.id == id else { return }
+                if session.isRevoked { stopTrial() }
+                (NSApp.delegate as? Delegate)?.showLauncherFeedback("本地试用运行失败，请重新检查扩展。", style: .failure)
+            }
+        }
+    }
+}
+#endif

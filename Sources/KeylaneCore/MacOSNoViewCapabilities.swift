@@ -1,4 +1,5 @@
 import Foundation
+import KeylaneBootstrapWire
 import OSLog
 
 package enum MacOSNoViewCapabilities {
@@ -16,6 +17,11 @@ package enum MacOSNoViewCapabilities {
     static let popToRoot = "navigation.popToRoot"
     static let openPreferences = "preferences.open"
     static let diagnostics = "diagnostics.capture"
+    static let processIdentity = "runtime.process.identity"
+    static let osProfile = "runtime.os.profile"
+    static let osCPU = "runtime.os.cpu"
+    static let osInterfaces = "runtime.os.interfaces"
+    static let osMetrics = "runtime.os.metrics"
     static let commandLaunch = "command.launch"
     static let commandMetadata = "command.metadata"
     static let lifecycle: Set<String> = [commandLaunch, commandMetadata]
@@ -37,7 +43,12 @@ package enum MacOSNoViewCapabilities {
     @TaskLocal package static var displayPreferences: DisplayPreferences?
     package typealias Desktop = @MainActor @Sendable (MacOSReviewedDesktopAction.Interaction, @escaping @Sendable () -> Bool) async -> Data?
     @TaskLocal package static var desktop: Desktop?
-    static let supported = navigation.union(lifecycle).union(MacOSReviewedDesktopAction.Interaction.noViewCapabilities).union([preferences, selectedPreferences, secretPreferences, toast, liveToast, timers, clipboard, openPreferences, diagnostics, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
+    #if KEYLANE_LOCAL_STORE_TEST
+    static let signIn: Set<String> = ["oauth.authorize"]
+    #else
+    static let signIn: Set<String> = []
+    #endif
+    static let supported = signIn.union(navigation).union(lifecycle).union(MacOSReviewedDesktopAction.Interaction.noViewCapabilities).union([preferences, selectedPreferences, secretPreferences, toast, liveToast, timers, clipboard, openPreferences, diagnostics, osMetrics, osProfile, osCPU, osInterfaces, processIdentity, MacOSReviewedRaycastAssets.capability, MacOSReviewedRaycastAssets.supportCapability, MacOSReviewedRaycastCache.capability,
                                              MacOSReviewedRaycastLocalStorage.capability, sqlite])
 
     struct Request: Encodable {
@@ -51,8 +62,10 @@ package enum MacOSNoViewCapabilities {
         let packagedAssets: [String: Data]?
         var sqlite: Bool? = nil
         let supportFiles: [String: Data]?
+        var supportMetadata: [String: SupportFileAttributes]? = nil
         let toast: Bool
         var shortTimers: Bool? = nil
+        var timerWindowSeconds: Int? = nil
         var liveToast: Bool? = nil
         let clipboard: Bool
         let closeWindow: Bool
@@ -60,6 +73,11 @@ package enum MacOSNoViewCapabilities {
         let popToRoot: Bool
         let openPreferences: Bool
         let diagnostics: Bool
+        var processIdentity: Bool? = nil
+        var osProfile: Bool? = nil
+        var osCPU: Bool? = nil
+        var osInterfaces: Bool? = nil
+        var osMetrics: Bool? = nil
         var invocation: MacOSReviewedCommandLifecycle.Input? = nil
         var commandLaunch: Bool? = nil
         var commandMetadata: Bool? = nil
@@ -72,17 +90,20 @@ package enum MacOSNoViewCapabilities {
         let localStorage: Data?
         let diagnostics: [Diagnostic]?
         let supportFiles: Data?
+        let supportMetadata: [String: SupportFileAttributes]?
 
-        init(effects: [Effect], cache: Data? = nil, localStorage: Data? = nil, diagnostics: [Diagnostic]? = nil, supportFiles: Data? = nil) {
+        init(effects: [Effect], cache: Data? = nil, localStorage: Data? = nil, diagnostics: [Diagnostic]? = nil, supportFiles: Data? = nil,
+             supportMetadata: [String: SupportFileAttributes]? = nil) {
             self.effects = effects
             self.cache = cache
             self.localStorage = localStorage
             self.diagnostics = diagnostics
             self.supportFiles = supportFiles
+            self.supportMetadata = supportMetadata
         }
     }
 
-    package struct Diagnostic: Codable, Sendable {
+    package struct Diagnostic: Codable, Equatable, Sendable {
         package enum Category: String, Codable, Sendable {
             case undefined, boolean, number, string, bigint, symbol, object, function
         }
@@ -109,7 +130,7 @@ package enum MacOSNoViewCapabilities {
     }
 
     struct Effect: Decodable, Equatable, Sendable {
-        enum Kind: String, Decodable, Sendable { case desktop, toast, copy, close, clearSearch, popToRoot, openPreferences, launchCommand, commandMetadata }
+        enum Kind: String, Decodable, Sendable { case celebrate, playAsset, desktop, toast, copy, close, clearSearch, popToRoot, openPreferences, launchCommand, commandMetadata }
         let kind: Kind
         let value: String
     }
@@ -140,7 +161,10 @@ package enum MacOSNoViewCapabilities {
     }
 
     package enum Presentation: Sendable {
+        case celebrate
+        case playAsset(Data)
         case toast(RaycastStoreToastState.Presentation)
+        case interactiveToast(UUID, RaycastStoreToastState.Presentation, String?, String?, @MainActor @Sendable (Int) -> Void)
         case liveToast(UUID, RaycastStoreToastState.Presentation?, starts: Bool)
         case finishLiveToast(UUID, keepFinal: Bool, settings: FeedbackSettingsLink? = nil)
         case copy(String)
@@ -154,6 +178,13 @@ package enum MacOSNoViewCapabilities {
         case openPreferences(installationID: String, generation: UInt64, commandID: String?)
     }
 
+    static func packagedWave(_ name: String, assets: [String: Data]?) -> Data? {
+        guard name.utf8.count <= 255, name.lowercased().hasSuffix(".wav"), !name.contains("/"), !name.contains("\\"),
+              let bytes = assets?["/assets/" + name], (44...4_194_304).contains(bytes.count),
+              bytes.starts(with: "RIFF".utf8), bytes.dropFirst(8).starts(with: "WAVE".utf8) else { return nil }
+        return bytes
+    }
+
     static func validate(_ response: Response, ticket: StoreGuestRunTicket) throws -> ([Presentation], Set<String>) {
         guard response.effects.count <= 8 else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
         var toastState = RaycastStoreToastState()
@@ -162,6 +193,23 @@ package enum MacOSNoViewCapabilities {
         var pendingToastIndex: Int?
         for effect in response.effects {
             switch effect.kind {
+            case .celebrate, .playAsset:
+                #if KEYLANE_LOCAL_STORE_TEST
+                guard ticket.launchContext.isLocalTrialCommand, ticket.launchContext.invocation.type == .userInitiated,
+                      !ticket.launchContext.invocation.forwarded else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+                needed.insert(toast)
+                if effect.kind == .celebrate {
+                    guard effect.value.isEmpty else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+                    presentations.append(.celebrate)
+                } else {
+                    needed.insert(MacOSReviewedRaycastAssets.capability)
+                    guard let sound = packagedWave(effect.value, assets: ticket.launchContext.installationAssets)
+                    else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+                    presentations.append(.playAsset(sound))
+                }
+                #else
+                throw MacOSRestrictedNoViewDriver.Failure.rejected
+                #endif
             case .toast:
                 needed.insert(toast)
                 if let index = pendingToastIndex {
@@ -207,10 +255,12 @@ package enum MacOSNoViewCapabilities {
                     commandID: effect.value == "command" ? ticket.commandID : nil))
             case .launchCommand:
                 let prefix = ticket.commandID.split(separator: "/").dropLast().joined(separator: "/") + "/"
-                guard ticket.launchContext.invocation.type == .userInitiated, ticket.launchContext.invocation.depth == 0,
-                      effect.value.utf8.count <= 8192, !presentations.contains(where: { if case .launchCommand = $0 { true } else { false } }),
-                      let launch = try? JSONDecoder().decode(MacOSReviewedCommandLifecycle.Launch.self, from: Data(effect.value.utf8)),
-                      launch.valid, ticket.launchContext.destinations.contains(prefix + launch.command), prefix + launch.command != ticket.commandID else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
+                guard effect.value.utf8.count <= 8192, !presentations.contains(where: { if case .launchCommand = $0 { true } else { false } }),
+                      let decoded = try? JSONDecoder().decode(MacOSReviewedCommandLifecycle.Launch.self, from: Data(effect.value.utf8)),
+                      let launch = decoded.forwarding(from: ticket.commandID, invocation: ticket.launchContext.invocation,
+                                                      trial: ticket.launchContext.isLocalTrialCommand),
+                      launch.valid, launch.extensionName != nil ? ticket.launchContext.isLocalTrialCommand :
+                        (ticket.launchContext.destinations.contains(prefix + launch.command) && prefix + launch.command != ticket.commandID) else { throw MacOSRestrictedNoViewDriver.Failure.rejected }
                 needed.insert(commandLaunch)
                 presentations.append(.launchCommand(installationID: ticket.installation.id, generation: ticket.installation.generation,
                                                      source: ticket.commandID, launch: launch))

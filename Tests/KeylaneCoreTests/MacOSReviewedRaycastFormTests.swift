@@ -20,6 +20,42 @@ final class MacOSReviewedRaycastFormTests: XCTestCase {
     ]}}
     """
 
+    #if KEYLANE_LOCAL_STORE_TEST
+    func testTrialPasswordRequiresForegroundLaunchAndDeclaredHandlers() throws {
+        func snapshot(_ kind: String = "password", change: Bool = true, seed: String = "seed", mount: Int = 1) throws -> Session.Detail {
+            try decode(#"""
+            {"pageID":1,"markdown":"","actions":[],"form":{"fields":[
+              {"id":"p","kind":"\#(kind)","secure":{"mount":\#(mount),"seed":"\#(seed)","controlled":false},
+               "observesChange":\#(change),"observesFocus":true,"observesBlur":false}
+            ]}}
+            """#)
+        }
+        let frame = try snapshot()
+        let form = try XCTUnwrap(frame.form)
+        XCTAssertTrue(form.valid)
+        XCTAssertNil(form.fields.first?.value)
+        XCTAssertEqual(form.fields.first?.initial, .text("seed"))
+        let remounted = try XCTUnwrap(try snapshot(mount: 2).form?.fields.first)
+        XCTAssertTrue(remounted.resetsDraft(after: form.fields.first))
+        XCTAssertFalse(remounted.resetsDraft(after: remounted))
+        var launch = StoreGuestLaunchContext()
+        launch.mode = .view
+        XCTAssertFalse(form.allowsSecureInputs(for: launch))
+        launch.isLocalTrialCommand = true
+        XCTAssertTrue(form.allowsSecureInputs(for: launch))
+        launch.invocation.type = .background
+        XCTAssertFalse(form.allowsSecureInputs(for: launch))
+        let edit = Session.Event.formEdit("p", value: .text("edited"))
+        XCTAssertTrue(edit.allowed(in: frame))
+        XCTAssertFalse(edit.allowed(in: try snapshot(change: false)))
+        XCTAssertTrue(Session.Event.formFocus("p", value: .text("seed")).allowed(in: frame))
+        XCTAssertFalse(Session.Event.formEdit("p", value: .text("edited"), blur: true).allowed(in: frame))
+        XCTAssertFalse(Session.Event.formEdit("p", value: .toggle(true)).allowed(in: frame))
+        XCTAssertFalse(try snapshot("text").form?.valid == true)
+        XCTAssertFalse(try snapshot(seed: String(repeating: "中", count: 342)).form?.valid == true)
+    }
+    #endif
+
     func testOnlyCurrentTypedFormActionsCanDeliverValues() throws {
         let frame = try decode(fixture)
         XCTAssertTrue(frame.form?.valid == true)
@@ -68,6 +104,46 @@ final class MacOSReviewedRaycastFormTests: XCTestCase {
         let date = try XCTUnwrap(frame.actions.last?.date)
         let parsed = try XCTUnwrap(date.parse("2026-11-23"))
         XCTAssertEqual(date.string(parsed), "2026-11-23")
+    }
+
+    func testPasswordDraftIsolationOnReusedFieldID() throws {
+        typealias Field = Session.FormSnapshot.Field
+        func field(_ kind: String, reset: Int? = nil) throws -> Field {
+            var properties: [String: Any] = ["id": "shared", "kind": kind, "observesChange": false, "observesBlur": false]
+            properties["resetRequest"] = reset
+            return try JSONDecoder().decode(Field.self, from: JSONSerialization.data(withJSONObject: properties))
+        }
+
+        let secure = try field("password")
+        let reset = try field("password", reset: 1)
+        for kind in ["text", "checkbox", "area", "tags"] {
+            let plain = try field(kind)
+            XCTAssertTrue(secure.resetsDraft(after: plain))
+            XCTAssertTrue(plain.resetsDraft(after: secure))
+            XCTAssertFalse(plain.resetsDraft(after: plain))
+        }
+        XCTAssertEqual(secure.initial, .text(""))
+        XCTAssertFalse(secure.resetsDraft(after: secure))
+        XCTAssertTrue(reset.resetsDraft(after: secure))
+        XCTAssertFalse(reset.resetsDraft(after: reset))
+        XCTAssertTrue(reset.resetsDraft(after: nil))
+    }
+
+    func testPasswordOnlyAllowsExplicitSubmissionWithinUTF8Limit() throws {
+        let frame = try decode(fixture)
+        let field = try XCTUnwrap(frame.form?.fields.first { $0.id == "secret" })
+        func allowed(_ value: Session.FieldValue) -> Bool {
+            Session.Event.formSubmit("save", values: [
+                "title": .text(""), "secret": value, "pick": .text("2026-11-01")
+            ]).allowed(in: frame)
+        }
+        guard case .text("") = field.initial else { return XCTFail("Expected empty initial field") }
+        XCTAssertTrue(allowed(field.initial))
+        let boundary = String(repeating: "🔒", count: 256)
+        XCTAssertTrue(allowed(.text(boundary)))
+        XCTAssertFalse(allowed(.text(boundary + "a")))
+        XCTAssertFalse(allowed(.toggle(false)))
+        XCTAssertFalse(Session.Event.formEdit("secret", value: .text(boundary), blur: true).allowed(in: frame))
     }
 
     func testPasswordValueIsNotAcceptedFromGuestSnapshot() throws {

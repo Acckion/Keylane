@@ -1,4 +1,39 @@
 import Foundation
+import Synchronization
+
+/// One store window request. Closing and starting durable publication compete
+/// for a single transition. Never run cancellation handlers under the lock.
+package final class StoreInstallPreparation: Sendable {
+    @TaskLocal package static var current: StoreInstallPreparation?
+    private enum Phase { case preparing, cancelled, publishing }
+    private let phase = Mutex(Phase.preparing)
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    package enum Input: Sendable {
+        case official(owner: String?)
+        case build(TrialBuildTool, github: TrialGitHubProject? = nil, snapshot: RaycastStoreSnapshot? = nil)
+    }
+    package let alternative: Input?
+    package init(alternative: Input? = nil) { self.alternative = alternative }
+    #else
+    package init() {}
+    #endif
+
+    package func requestCancellation() -> Bool {
+        phase.withLock {
+            guard $0 == .preparing else { return false }
+            $0 = .cancelled
+            return true
+        }
+    }
+
+    func beginPublication() throws {
+        try phase.withLock {
+            guard $0 != .cancelled else { throw CancellationError() }
+            $0 = .publishing
+        }
+    }
+}
 
 /// Serializes mutations for each catalogue identity. The backend owns the durable
 /// transaction and session revocation. This actor never calls a host shell and never
@@ -105,7 +140,7 @@ public actor RaycastStoreInstaller {
                 guard existing.id == expected.id, existing.source == expected.source,
                       existing.generation == expected.generation, existing.enabled == expected.enabled,
                       existing.pendingOperation == expected.pendingOperation else { throw Failure.invalidReceipt }
-                if existing.source == source, MacOSReviewedStoreUpdates.additions(existing).isEmpty { return existing }
+                if !existing.pendingOperation, existing.source == source, MacOSReviewedStoreUpdates.additions(existing).isEmpty { return existing }
             } else {
                 guard existing.source == source else { throw Failure.existingDifferentRevision }; return existing
             }
@@ -117,7 +152,11 @@ public actor RaycastStoreInstaller {
         do {
             try Task.checkCancellation()
             if let expected { artifact = try await backend.prepareUpdate(source, replacing: expected) }
-            else { artifact = try await backend.prepare(source) }
+            else {
+                artifact = try await backend.prepare(source)
+                // Recovered stages and alternate backends may skip staging.
+                try StoreInstallPreparation.current?.beginPublication()
+            }
             try Task.checkCancellation()
         } catch RaycastStoreDiskRegistry.Failure.protectedStateRecovery(.protectedWriteIndeterminate) {
             markUnresolved(source.slug)
@@ -126,6 +165,7 @@ public actor RaycastStoreInstaller {
             let failure: Failure
             switch error {
             case is CancellationError: failure = .cancelled
+            case _ where Task.isCancelled && StoreInstallPreparation.current != nil: failure = .cancelled
             case Failure.buildFailed: failure = .buildFailed
             case Failure.noRunnableCommands: failure = .noRunnableCommands
             case RaycastStoreSourcePackage.Failure.unsupportedPlatform,

@@ -78,9 +78,14 @@ final class MacOSIdentifierGenerationFoundationTests: XCTestCase {
             throw XCTSkip("Set the offline React fixture root")
         }
         let archives = try Dictionary(uniqueKeysWithValues: staging.archives.map { entry in
-            let path = MacOSReviewedRaycastViewAdapter.dependencies.contains(where: { $0.path == entry.path })
-                ? URL(fileURLWithPath: react, isDirectory: true).appendingPathComponent(entry.name + ".tgz")
-                : root.appendingPathComponent("archives/" + entry.path.dropFirst("node_modules/".count) + "/archive.tgz")
+            let path: URL
+            if MacOSNodeWebURL.dependencies.contains(where: { $0.path == entry.path }) {
+                path = try MacOSNodeWebURLArchiveTests.archiveURL(for: entry)
+            } else if MacOSReviewedRaycastViewAdapter.dependencies.contains(where: { $0.path == entry.path }) {
+                path = URL(fileURLWithPath: react, isDirectory: true).appendingPathComponent(entry.name + ".tgz")
+            } else {
+                path = root.appendingPathComponent("archives/" + entry.path.dropFirst("node_modules/".count) + "/archive.tgz")
+            }
             return (entry.path, try Data(contentsOf: path))
         })
         let project = try RaycastStoreBuildProject(source: package, supportedRuntimeAPIVersions: versions, tarballs: archives, target: .macOSArm64)

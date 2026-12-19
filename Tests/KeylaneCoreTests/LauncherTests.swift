@@ -1,6 +1,62 @@
 import XCTest
 @testable import KeylaneCore
 final class LauncherTests: XCTestCase {
+    func testSubmenuAutoSelectionAndNestedEscape() throws {
+        struct Row {
+            let id: String
+            let title: String
+            var enabled = true
+        }
+        var path = LauncherActionSelection.SubmenuPath()
+        var rows = [Row(id: "back", title: "返回"), Row(id: "disabled", title: "ab", enabled: false)]
+        func highlight(_ query: String = "", manual: String? = nil, local: Bool = true) -> String? {
+            path.preferredID(in: rows, query: query, selectedID: manual, filtersLocally: local, id: \.id, title: \.title, enabled: \.enabled)
+        }
+        path.enter(id: "outer", query: "Out", filtersLocally: true)
+        XCTAssertTrue(path.isExtension)
+        XCTAssertNil(highlight())
+        rows.append(Row(id: "nested", title: "Alpha Beta"))
+        XCTAssertEqual(highlight(), "nested")
+        XCTAssertEqual(highlight("ab"), "nested")
+        rows.append(Row(id: "prefix", title: "Abacus"))
+        rows.append(Row(id: "exact", title: "AB"))
+        rows.append(Row(id: "tie", title: "ab"))
+        XCTAssertEqual(highlight("ab"), "exact")
+        XCTAssertEqual(path.preferredID(in: rows, query: "", selectedID: nil, filtersLocally: true,
+                                        autoFocusID: "prefix", id: \.id, title: \.title, enabled: \.enabled), "prefix")
+        XCTAssertEqual(highlight("ab", manual: "nested"), "nested")
+        XCTAssertNil(highlight("ab", manual: "stale"))
+        XCTAssertNil(highlight("zzz"))
+        XCTAssertEqual(highlight(manual: "back"), "back")
+        path.enter(id: "nested", query: "ab", filtersLocally: false)
+        XCTAssertEqual(highlight("zzz", local: false), "nested", "Remote search owns its result order")
+        XCTAssertEqual(path.ids, ["outer", "nested"])
+        let parent = try XCTUnwrap(path.leave())
+        XCTAssertEqual(parent.parentQuery, "ab")
+        XCTAssertEqual(highlight(try XCTUnwrap(parent.parentQuery), manual: parent.id), "nested")
+        let root = try XCTUnwrap(path.leave())
+        XCTAssertEqual(root.id, "outer")
+        XCTAssertEqual(root.parentQuery, "Out")
+        XCTAssertFalse(path.isExtension)
+        XCTAssertNil(path.leave())
+        path.enter(id: "builtin", query: "ignored", filtersLocally: nil)
+        XCTAssertFalse(path.isExtension)
+        XCTAssertNil(path.leave()?.parentQuery)
+    }
+
+    func testSubmenuLiteralRankingKeepsFallbackMatches() throws {
+        let query = SearchRanker.Query("  AB  ")
+        func rank(_ title: String) throws -> (Int, Int) {
+            try XCTUnwrap(SearchRanker.submenuRank(SearchRanker.prepareName(title), query: query))
+        }
+        let titles = ["ab", "abc", "abacus", "cab", "Alpha Beta"]
+        let ranks = try titles.map(rank)
+        for (higher, lower) in zip(ranks, ranks.dropFirst()) { XCTAssertTrue(higher > lower) }
+        XCTAssertTrue(try rank("ＡＢ") == rank("ab"))
+        XCTAssertNil(SearchRanker.submenuRank(SearchRanker.prepareName("Exit"), query: query))
+        XCTAssertNotNil(SearchRanker.submenuRank(SearchRanker.prepareName("系统设置"), query: .init("xtsz")))
+    }
+
     func testPageEntryConsumesExplicitQueryOrPreservesRejectedDraft() {
         // Ordinary entry defaults (empty or stale) must not replace a fallback search.
         XCTAssertEqual(LauncherPagePresentation.entryQuery(explicit: "hello", pageResult: "", restored: nil), "hello")
@@ -165,6 +221,21 @@ final class LauncherTests: XCTestCase {
         XCTAssertNil(history.transition(from: detail, to: .root, parentOfCurrent: nil, query: ""))
         XCTAssertNil(history.transition(from: .root, to: detail, parentOfCurrent: list, query: "root filter"))
         XCTAssertNil(history.transition(from: detail, to: list, parentOfCurrent: nil, query: ""))
+    }
+
+    func testMenuScrollFollowsBestMatchAcrossSearchAndReorder() {
+        typealias Request = LauncherActionSelection.ScrollRequest
+        let ids = (0..<50).map(String.init)
+        let best = Request(query: "ab", ids: ids, selectedID: "49")
+        XCTAssertEqual(best.target, "49")
+        XCTAssertEqual(best, Request(query: "ab", ids: ids, selectedID: "49"))
+        XCTAssertNotEqual(best, Request(query: "a", ids: ids, selectedID: "49"))
+        XCTAssertNotEqual(best, Request(query: "ab", ids: ids, selectedID: "48"))
+        let reordered = Request(query: "ab", ids: ids.reversed(), selectedID: "49")
+        XCTAssertNotEqual(best, reordered)
+        XCTAssertEqual(reordered.target, "49")
+        XCTAssertEqual(Request(query: "ab", ids: ids, selectedID: "gone").target, "0")
+        XCTAssertNil(Request(query: "", ids: [], selectedID: nil).target)
     }
 
     func testMenuSelectionKeepsAvailableActionOrFallsBackWhenItDisappears() {

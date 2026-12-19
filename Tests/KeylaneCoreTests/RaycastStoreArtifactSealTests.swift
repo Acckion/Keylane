@@ -57,6 +57,25 @@ final class RaycastStoreArtifactSealTests: XCTestCase {
     private let commandID = "extension:raycast:fixture/seal-fixture/hello"
 
     @MainActor
+    func testLegacyScopedPayloadEncodingIsUnchangedAndStillVerified() async throws {
+        let (seal, issued, source, installation, publicKey) = try await fixture(scoped: [commandID: ["toast"]])
+        struct Envelope: Decodable { let schema: Int; let payload: Data }
+        let envelope = try JSONDecoder().decode(Envelope.self, from: issued.bytes)
+        XCTAssertEqual(envelope.schema, 3)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: envelope.payload) as? [String: Any])
+        XCTAssertNil(payload["rendererIdentity"])
+        let canonicalLegacy = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes])
+        XCTAssertEqual(envelope.payload, canonicalLegacy)
+        _ = try seal.verify(bytes: issued.bytes, source: source, installationID: installation)
+        let buildRecipe = try MacOSExtensionBuild.Recipe(compilerSHA256:String(repeating:"1",count:64),helperSHA256:String(repeating:"2",count:64))
+        let alternate = RaycastStoreArtifactSeal.Recipe(identifier:"test-only",runtimeDigest:digest,qualifiedAPIVersions:[],buildRecipe:buildRecipe,rendererIdentity:.react1931)
+        let alternateSeal = try RaycastStoreArtifactSeal(publicKey:publicKey,recipe:alternate)
+        XCTAssertThrowsError(try alternateSeal.verify(bytes:issued.bytes,source:source,installationID:installation)) {
+            XCTAssertEqual($0 as? RaycastStoreArtifactSeal.Failure,.recipe)
+        }
+    }
+
+    @MainActor
     private func fixture(scoped: [String: Set<String>]? = nil, additionalViewGrants: Set<String> = [], second: Bool = false, buildSecond: Bool = true) async throws -> (RaycastStoreArtifactSeal, RaycastStoreInstallCoordinator.BuiltArtifact,
                                              RaycastStoreSource, UUID, P256.Signing.PublicKey) {
         let privateKey = P256.Signing.PrivateKey() // Disposable in-memory test only.
@@ -213,6 +232,42 @@ final class RaycastStoreArtifactSealTests: XCTestCase {
         }
     }
 
+    #if KEYLANE_LOCAL_STORE_TEST
+    func testLocalViewEntriesPreserveImportedCommandsAndAuthenticateWrappers() throws {
+        typealias Build = MacOSExtensionBuild
+        let first = "src/sub/extensions.tsx", second = "src/sub/install.tsx", plain = "src/run.ts"
+        let original = Data("export const useLocalExtensions = () => 7; export default () => 1".utf8)
+        let files: [Build.File] = [
+            .init(path: "package.json", body: Data("{}".utf8)),
+            .init(path: first, body: original),
+            .init(path: second, body: Data(#"import { useLocalExtensions } from "./extensions"; export default useLocalExtensions"#.utf8)),
+            .init(path: plain, body: Data("export default () => 3".utf8)),
+            .init(path: Build.reactViewRuntimeModule, body: Data()),
+            .init(path: Build.viewAPIAdapterPath, body: Data()),
+            .init(path: Build.viewUtilsAdapterPath, body: Data())
+        ]
+        let entries = [first, second, plain]
+        let plan = try Build.Plan.localViews(files: files, entries: entries, views: [first, second], timerViews: [])
+        let decoded = try JSONDecoder().decode(Build.Plan.self, from: Build.encode(plan))
+        XCTAssertEqual(try decoded.digest, try plan.digest)
+        XCTAssertEqual(decoded.entries, entries.sorted())
+        XCTAssertEqual(decoded.compilerEntry(plain), plain)
+        XCTAssertEqual(decoded.files.first { $0.path == first }?.body, original)
+        let path = "src/sub/__keylane-start-extensions.tsx"
+        XCTAssertEqual(decoded.compilerEntry(first), path)
+        XCTAssertEqual(decoded.files.first { $0.path == path }?.body,
+                       MacOSReviewedRaycastViewAdapter.wrapper(command: "extensions.tsx"))
+        let missing = plan.files.filter { $0.path != path }
+        let forged = Build.File(path: path, body: original)
+        for invalid in [missing, missing + [forged]] {
+            XCTAssertThrowsError(try Build.Plan(files: invalid, entries: entries, viewEntries: [first, second],
+                                               localViewWrappers: true))
+        }
+        XCTAssertThrowsError(try Build.Plan.localViews(files: files + [forged], entries: entries,
+                                                      views: [first, second], timerViews: []))
+    }
+    #endif
+
     func testMixedBuildPlanWrapsOnlyViewAndMenuEntries() throws {
         let source = Data("export default () => {}".utf8)
         let files: [MacOSExtensionBuild.File] = [
@@ -280,7 +335,11 @@ final class RaycastStoreArtifactSealTests: XCTestCase {
         let oldRecipe = RaycastStoreArtifactSeal.Recipe(identifier: "test-only", runtimeDigest: digest, qualifiedAPIVersions: oldVersions)
         let newRecipe = RaycastStoreArtifactSeal.Recipe(identifier: "test-only", runtimeDigest: digest,
                                                        qualifiedAPIVersions: MacOSBuildProfile.qualifiedRuntimeSDKVersions)
+        #if KEYLANE_LOCAL_STORE_TEST
+        XCTAssertEqual(newRecipe.qualifiedAPIVersions, oldVersions.union(["1.81.2", "2.15.1"]))
+        #else
         XCTAssertEqual(newRecipe.qualifiedAPIVersions, oldVersions.union(["1.81.2"]))
+        #endif
         let before = try RaycastStoreProtectedReceiptState(storage: storage, registryID: registryID, publicKey: key, recipe: oldRecipe)
         try before.initializeNewRegistry(observedRegistryDigest: nil)
         let oldRegistry = try RaycastStoreDiskRegistry(root: root, trust: FixtureSealTrust(seal: oldSeal), anchor: before)

@@ -3,6 +3,8 @@ enum MacOSReviewedRaycastValues {
     static let source = randomSource + "\n" + pureSource
 
     private static let randomSource = #"""
+    import { randomBytes as oauthRandom, createHash as oauthHash } from '@keylane/node-crypto/index.js';
+    import { Buffer as OAuthBuffer } from '@keylane/node-buffer/index.js';
     export function randomId(size = 21) {
       if (!Number.isSafeInteger(size) || size < 0 || size > 65536) {
         throw new RangeError("Expected an integer ID length between 0 and 65536");
@@ -14,7 +16,104 @@ enum MacOSReviewedRaycastValues {
 
     """#
 
-    static let pureSource = #"""
+    static let pureSource = pureSource(for: .node)
+
+    static func source(for profile: MacOSNodeSemantics) -> String {
+        randomSource + "\n" + pureSource(for: profile)
+    }
+
+    static func pureSource(for profile: MacOSNodeSemantics) -> String {
+        let keyboard: String
+        #if KEYLANE_LOCAL_STORE_TEST
+        switch profile {
+        case .node: keyboard = platformKeyboard
+        case .tinycast:
+            // Only the local trial exports individual, independently mutable chords.
+            keyboard = #"""
+            const direct = {};
+            for (const [name, value] of Object.entries(common)) {
+              direct[name] = { modifiers: [...value.modifiers], key: value.key };
+            }
+            for (const [name, key] of Object.entries({
+              CopyName: ".", CopyPath: ",", MoveDown: "arrowDown", MoveUp: "arrowUp", Pin: "p"
+            })) {
+              direct[name] = { modifiers: ["cmd", "shift"], key };
+            }
+            export const Keyboard = { Shortcut: { Common: direct } };
+            """#
+        }
+        #else
+        keyboard = platformKeyboard
+        #endif
+        return #"""
+    // Offline requests. Storage grants add token methods separately.
+    function oauthRedirect(method) {
+      switch (method) {
+        case "appURI": return "com.raycast:/oauth?package_name=Extension";
+        case "app": return "raycast://oauth?package_name=Extension";
+        case "web": return "https://raycast.com/redirect?packageName=Extension";
+        case "clientIdMetadataDocument": return "com.raycast:/oauth";
+        default: throw new Error("Unknown redirect method: " + method);
+      }
+    }
+
+    class PKCEClient {
+      constructor({ providerName, providerIcon, description, redirectMethod, providerId }) {
+        oauthRedirect(redirectMethod);
+        Object.assign(this, { redirectMethod, providerName, providerIcon, providerId: providerId ?? providerName, description });
+      }
+
+      async authorizationRequest(options) {
+        const { endpoint, scope, extraParameters } = options;
+        const redirectURI = oauthRedirect(this.redirectMethod);
+        const clientId = options.clientId ?? (this.redirectMethod === OAuth.RedirectMethod.ClientIdMetadataDocument
+          ? OAuth.clientIdMetadataDocument : undefined);
+        const codeVerifier = oauthRandom(32).toString("base64url");
+        const codeChallenge = oauthHash("sha256").update(codeVerifier).digest("base64url");
+        const nonce = oauthRandom(16).toString("base64url");
+        const state = this.redirectMethod === OAuth.RedirectMethod.Web
+          ? OAuthBuffer.from(JSON.stringify({ nonce, providerName: this.providerName, scheme: "raycast" })).toString("base64url")
+          : nonce;
+        const fields = Object.entries({
+          response_type: "code", client_id: clientId, redirect_uri: redirectURI, scope, state,
+          code_challenge: codeChallenge, code_challenge_method: "S256", ...extraParameters
+        });
+        function toURL() {
+          const target = new URL(endpoint);
+          for (const [name, value] of fields) {
+            if (value !== undefined) target.searchParams.set(name, value);
+          }
+          return target.href;
+        }
+        return { clientId, codeVerifier, codeChallenge, state, redirectURI, toURL };
+      }
+    }
+
+    function installAuthorization(authorize) {
+      PKCEClient.prototype.authorize = async function(request) {
+        const url = typeof request?.toURL === "function" ? request.toURL() : request?.url;
+        if (typeof url !== "string") throw new TypeError("Missing OAuth request URL");
+        const state = new URL(url).searchParams.getAll("state");
+        if (state.length !== 1 || !state[0]) throw new Error("Invalid OAuth request state");
+        if (request.state !== undefined && request.state !== state[0]) throw new Error("OAuth request state mismatch");
+        const callback = await authorize(url);
+        if (typeof callback !== "string") throw new Error("Invalid OAuth response");
+        const params = new URL(callback).searchParams;
+        const returned = params.getAll("state");
+        if (returned.length !== 1 || returned[0] !== state[0]) throw new Error("OAuth response state mismatch");
+        if (params.has("error")) throw new Error("OAuth authorization denied");
+        const codes = params.getAll("code");
+        if (codes.length !== 1 || !codes[0]) throw new Error("Invalid OAuth authorization code");
+        return { authorizationCode: codes[0] };
+      };
+    }
+
+    export const OAuth = Object.freeze({
+      PKCEClient,
+      RedirectMethod: Object.freeze({ Web: "web", App: "app", AppURI: "appURI", ClientIdMetadataDocument: "clientIdMetadataDocument" }),
+      clientIdMetadataDocument: "https://www.raycast.com/.well-known/oauth-client-metadata/raycast.json",
+    });
+
     export const AlertActionStyle = Object.freeze({ Default: "default", Cancel: "cancel", Destructive: "destructive" });
     export const Alert = Object.freeze({ ActionStyle: AlertActionStyle });
 
@@ -550,7 +649,12 @@ enum MacOSReviewedRaycastValues {
     }
 
     function shortcut(macOS, Windows) {
-      return Object.freeze({ macOS, Windows });
+      const value = { macOS, Windows };
+      Object.defineProperties(value, {
+        key: { value: macOS.key },
+        modifiers: { value: macOS.modifiers },
+      });
+      return Object.freeze(value);
     }
 
     const copy = shortcut(chord("c", "cmd", "shift"), chord("c", "ctrl", "shift"));
@@ -573,8 +677,13 @@ enum MacOSReviewedRaycastValues {
       RemoveAll: shortcut(chord("x", "ctrl", "shift"), chord("d", "ctrl", "alt")),
       ToggleQuickLook: shortcut(chord("y", "cmd"), chord("y", "ctrl")),
     });
-    export const Keyboard = Object.freeze({ Shortcut: Object.freeze({ Common: common }) });
+    \#(keyboard)
 
     export const LaunchType = Object.freeze({ UserInitiated: "userInitiated", Background: "background" });
+    """#
+    }
+
+    private static let platformKeyboard = #"""
+    export const Keyboard = Object.freeze({ Shortcut: Object.freeze({ Common: common }) });
     """#
 }

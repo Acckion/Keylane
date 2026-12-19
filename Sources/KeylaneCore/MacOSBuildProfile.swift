@@ -8,6 +8,12 @@ import MachO
 /// repair, Keychain enumeration or credential forwarding to a child process.
 package final class MacOSBuildProfile: @unchecked Sendable {
     package enum Failure: Error { case unavailable, signature, identity, buildRecipeChanged, missing, pending, store(OSStatus), unsafeRoot }
+    package static func canReplaceMissingPreview(_ error: Error, storage: String?, creating: Bool) -> Bool {
+        guard !creating, storage == "legacy-login-keychain-preview-v1",
+              case Failure.missing = error else { return false }
+        return true
+    }
+
     package struct Configuration: Codable, Sendable {
         package let schema: Int
         package let mode: String
@@ -42,6 +48,20 @@ package final class MacOSBuildProfile: @unchecked Sendable {
         case dataProtection(group: String)
         case legacy(service: String)
     }
+    // A separate protected slot keeps the original enrollment immutable. Only
+    // the app that verified the registry can record a successor toolchain.
+    struct ToolchainHistory: Codable {
+        let build: MacOSExtensionBuild.Recipe
+        let runtime: String
+        var older: Set<String>
+
+        func recipe(versions: Set<String>) throws -> RaycastStoreArtifactSeal.Recipe {
+            .init(identifier: "macos-build-v1-" + (try build.digest), runtimeDigest: runtime,
+                  qualifiedAPIVersions: versions, buildRecipe: build)
+        }
+    }
+    private let history: ToolchainHistory?
+    private let savedHistory: Data?
     private let record: Record
     package let configuration: Configuration
     package let application: Bundle
@@ -58,10 +78,21 @@ package final class MacOSBuildProfile: @unchecked Sendable {
     static let sdkVersionsBeforeCHMOD = sdkVersionsBefore1432.union(["1.43.2"])
     static let sdkVersionsBeforeDuckTool = sdkVersionsBeforeCHMOD.union(["1.104.24"])
     static let sdkVersionsBeforeJSONFormat = sdkVersionsBeforeDuckTool.union(["1.104.25"])
-    static let previousQualifiedRuntimeSDKVersions: Set<Set<String>> =
+    private static let historicalRuntimeSDKVersions: Set<Set<String>> =
         [sdkVersionsBefore1432, sdkVersionsBeforeCHMOD, sdkVersionsBeforeDuckTool, sdkVersionsBeforeJSONFormat]
-    static let qualifiedRuntimeSDKVersions = Set(MacOSReviewedRaycastCommand.entries.map(\.apiVersion))
+    static let productionRuntimeSDKVersions = Set(MacOSReviewedRaycastCommand.entries.map(\.apiVersion))
         .union(["1.43.2"]).union(MacOSReviewedStoreTool.production.compactMap(\.sdkVersion))
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    // The pre-trial receipt binding is frozen. Only the local catalog trial adds
+    // this exact SDK, with command identity and grants checked independently.
+    static let previousQualifiedRuntimeSDKVersions = historicalRuntimeSDKVersions
+        .union([sdkVersionsBeforeJSONFormat.union(["1.81.2"])])
+    static let qualifiedRuntimeSDKVersions = productionRuntimeSDKVersions.union(["2.15.1"])
+    #else
+    static let previousQualifiedRuntimeSDKVersions = historicalRuntimeSDKVersions
+    static let qualifiedRuntimeSDKVersions = productionRuntimeSDKVersions
+    #endif
 
     package var sealRecipe: RaycastStoreArtifactSeal.Recipe {
         get throws {
@@ -71,6 +102,28 @@ package final class MacOSBuildProfile: @unchecked Sendable {
                   buildRecipe: configuration.recipe)
         }
     }
+    var priorToolchains: Set<String> {
+        get throws {
+            guard let history else { return [] }
+            var result = history.older
+            result.insert(try history.recipe(versions: []).toolchainID)
+            result.remove(try sealRecipe.toolchainID)
+            return result
+        }
+    }
+
+    // Called while holding exclusive store ownership, after registry verification.
+    func rememberVerifiedToolchain() throws {
+        guard let runtime = configuration.runHelperSHA256 else { return }
+        let slot = Slot(id: id, suffix: "verified-toolchains-v1", backend: backend)
+        guard try slot.readExisting() == savedHistory else { throw Failure.identity }
+        if savedHistory != nil, history?.build == configuration.recipe, history?.runtime == runtime { return }
+        let current = ToolchainHistory(build: configuration.recipe, runtime: runtime, older: try priorToolchains)
+        let bytes = try MacOSExtensionBuild.encode(current)
+        guard bytes.count <= 16384 else { throw Failure.unavailable }
+        if savedHistory == nil { try slot.create(bytes) } else { try slot.replaceExisting(with: bytes) }
+    }
+
     package var anchor: RaycastStoreProtectedReceiptState {
         get throws {
             guard let identity = record.receiptLock, let directory = record.directory, let owner = record.owner else { throw Failure.pending }
@@ -83,12 +136,26 @@ package final class MacOSBuildProfile: @unchecked Sendable {
             let previous: Set<Set<String>> = recipe.qualifiedAPIVersions == Self.qualifiedRuntimeSDKVersions
                 ? Self.previousQualifiedRuntimeSDKVersions : []
             return try .init(storage: storage, registryID: id, publicKey: publicKey, recipe: recipe,
-                             owner: binding, previousQualifiedAPIVersions: previous)
+                             owner: binding, previousQualifiedAPIVersions: previous,
+                             previousToolchain: history?.recipe(versions: recipe.qualifiedAPIVersions))
         }
     }
 
-    private init(application: Bundle, record: Record, configuration: Configuration, requirement: String, backend: KeychainBackend) throws {
+    private init(application: Bundle, record: Record, configuration: Configuration, requirement: String, backend: KeychainBackend, legacyRuntime: String? = nil) throws {
         self.application = application; self.record = record; self.configuration = configuration; self.requirement = requirement; self.backend = backend
+        if record.phase == "enrolled", let runtime = configuration.runHelperSHA256 {
+            savedHistory = try Slot(id: record.id, suffix: "verified-toolchains-v1", backend: backend).readExisting()
+            if let savedHistory {
+                history = try JSONDecoder().decode(ToolchainHistory.self, from: savedHistory)
+            } else {
+                // Older profiles pinned the build helper only. The protected
+                // head must independently match this exact runtime digest.
+                history = .init(build: record.recipe, runtime: legacyRuntime ?? runtime, older: [])
+            }
+        } else {
+            savedHistory = nil
+            history = nil
+        }
         helper = application.bundleURL.resolvingSymlinksInPath().appendingPathComponent("Contents/Helpers/KeylaneExtensionBuild.app/Contents/MacOS/keylane-extension-build")
         compiler = helper.deletingLastPathComponent().appendingPathComponent("esbuild")
         try verify()
@@ -101,7 +168,21 @@ package final class MacOSBuildProfile: @unchecked Sendable {
         guard let data = try Slot(id: id, suffix: "profile", backend: backend).readExisting(), data.count <= 16384 else { throw Failure.missing }
         let record = try JSONDecoder().decode(Record.self, from: data)
         guard record.id == id, record.phase == "enrolled" else { throw Failure.pending }
-        return try .init(application: application, record: record, configuration: configuration, requirement: requirement, backend: backend)
+        let profile = try Self(application: application, record: record, configuration: configuration, requirement: requirement, backend: backend)
+        guard profile.savedHistory == nil, let prior = profile.history else { return profile }
+        do {
+            _ = try profile.anchor.predecessorForMigration()
+            return profile
+        } catch RaycastStoreProtectedReceiptState.Failure.review(.migrationRequired) {
+            guard let bytes = try RaycastStoreDiskRegistry.legacyArtifact(root: profile.root) else {
+                throw Failure.buildRecipeChanged
+            }
+            let reader = try RaycastStoreArtifactSeal(publicKey: profile.publicKey, recipe: prior.recipe(versions: qualifiedRuntimeSDKVersions))
+            let candidate = try Self(application: application, record: record, configuration: configuration,
+                                     requirement: requirement, backend: backend, legacyRuntime: reader.legacyRuntimeHint(bytes))
+            guard try candidate.anchor.predecessorForMigration() != nil else { throw Failure.buildRecipeChanged }
+            return candidate
+        }
     }
 
     package static func verifyRuntimeConfiguration(application: Bundle, hostIdentifier: String = "org.keylane.launcher") throws {
@@ -166,9 +247,19 @@ package final class MacOSBuildProfile: @unchecked Sendable {
         guard let digest = configuration.runHelperSHA256, let identifier = application.bundleIdentifier else { return nil }
         let runRequirement = requirement.replacingOccurrences(of: "identifier \""+identifier+"\"",
                                                               with: "identifier \"org.keylane.extension-run\"")
+        let vault = Slot(id: record.id, suffix: "oauth-storage-v1", backend: backend)
         return MacOSRestrictedNoViewDriver(application: application, expectedDigest: digest,
                                            signingRequirement: runRequirement, ownership: ownership, deliver: deliver,
-                                           storage: MacOSReviewedRaycastStorage(root: root))
+                                           storage: MacOSReviewedRaycastStorage(root: root) { create in
+            if let bytes = try vault.readExisting() {
+                guard bytes.count == 32 else { throw Failure.missing }
+                return SymmetricKey(data: bytes)
+            }
+            guard create else { throw Failure.missing }
+            let key = SymmetricKey(size: .bits256)
+            try vault.create(key.withUnsafeBytes { Data($0) })
+            return key
+        })
     }
 
     package func acquireBuildLock() throws -> Int32 {
@@ -184,7 +275,10 @@ package final class MacOSBuildProfile: @unchecked Sendable {
     }
     package func verify() throws {
         guard try Self.executablePath() == record.host else { throw Failure.identity }
-        guard record.recipe == configuration.recipe else { throw Failure.buildRecipeChanged }
+        if record.recipe != configuration.recipe {
+            guard history != nil else { throw Failure.buildRecipeChanged }
+            try record.recipe.validate()
+        }
         try Self.check(application.bundleURL, requirement: requirement, entitlements: nil)
         guard let identifier = application.bundleIdentifier else { throw Failure.identity }
         let helperApp = helper.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

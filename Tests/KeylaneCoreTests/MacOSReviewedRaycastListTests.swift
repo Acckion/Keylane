@@ -32,6 +32,18 @@ final class MacOSReviewedRaycastListTests: XCTestCase {
         XCTAssertEqual(unfiltered.matchingSections("unrelated").flatMap(\.rows).count, 2)
     }
 
+    func testEmptyListSectionsAreNotPresentedInEitherFilteringMode() throws {
+        for filters in [true, false] {
+            let withEmpty = fixture
+                .replacingOccurrences(of: "\"sections\":[\n", with: #""sections":[{"title":"Empty","subtitle":"Not shown","rows":[]},"#)
+                .replacingOccurrences(of: "\"filtering\":true", with: "\"filtering\":\(filters)")
+            let list = try XCTUnwrap(decode(withEmpty).list)
+            XCTAssertTrue(list.valid)
+            XCTAssertEqual(list.matchingSections("").compactMap(\.title), ["Local", "Other"])
+            XCTAssertEqual(list.matchingSections("dcmnt").compactMap(\.title), filters ? ["Other"] : ["Local", "Other"])
+        }
+    }
+
     func testInteractiveEventsAreBoundToCurrentVisibleFrame() throws {
         let snapshot = try decode(fixture)
         XCTAssertTrue(View.Event.listSelect("two").allowed(in: snapshot))
@@ -61,6 +73,42 @@ final class MacOSReviewedRaycastListTests: XCTestCase {
             fixture.replacingOccurrences(of: #""pageSize":2"#, with: #""pageSize":31"#),
             fixture.replacingOccurrences(of: #""value":"all"}"#, with: #""value":"missing"}"#)
         ] { XCTAssertEqual(try decode(bad).list?.valid, false) }
+    }
+
+    func testMetadataLabelColorAndDateStayWithinLabelContract() throws {
+        func row(_ json: String) throws -> View.Metadata {
+            try JSONDecoder().decode(View.Metadata.self, from: Data(json.utf8))
+        }
+        let date = try row(#"{"kind":"label","title":"Date","text":"2020-01-02T03:04:05.000Z","dateMilliseconds":1577934245000}"#)
+        XCTAssertTrue(date.valid)
+        XCTAssertEqual(date.labelDate?.timeIntervalSince1970, 1_577_934_245)
+        let color = try row(##"{"kind":"label","title":"Color","text":"Value","color":"raycast-blue","darkColor":"#704010"}"##)
+        XCTAssertTrue(color.valid)
+        XCTAssertEqual(color.darkColor, "#704010")
+        XCTAssertNil(color.labelDate)
+        let iconOnly = try row(#"{"kind":"label","title":"Icon","icon":{"source":"star-16"}}"#)
+        XCTAssertTrue(iconOnly.valid)
+        for json in [
+            #"{"kind":"label","title":"Invalid date","text":"Value","dateMilliseconds":9e16}"#,
+            #"{"kind":"label","title":"Only color","color":"red"}"#,
+            #"{"kind":"separator","color":"raycast-blue"}"#,
+            #"{"kind":"link","title":"Link","target":"https://example.invalid","text":"Value","dateMilliseconds":0}"#
+        ] { XCTAssertFalse(try row(json).valid) }
+    }
+
+    func testMetadataTagAcceptsAnIconWithoutTextButNotAnEmptyItem() throws {
+        func row(_ tag: String) throws -> View.Metadata {
+            try JSONDecoder().decode(View.Metadata.self, from: Data(
+                "{\"kind\":\"tags\",\"title\":\"Fixture\",\"tags\":[\(tag)]}".utf8
+            ))
+        }
+        let iconOnly = try row(##"{"text":"","icon":{"source":"star-16"},"actionID":"icon-tag","color":"#112233","darkColor":"#aabbcc"}"##)
+        XCTAssertTrue(iconOnly.valid)
+        XCTAssertEqual(iconOnly.tags?.first?.actionID, "icon-tag")
+        XCTAssertEqual(iconOnly.tags?.first?.color, "#112233")
+        XCTAssertEqual(iconOnly.tags?.first?.darkColor, "#aabbcc")
+        XCTAssertFalse(try row(#"{"text":"","actionID":"empty-tag"}"#).valid)
+        XCTAssertFalse(try row(#"{"text":"","icon":{"source":""}}"#).valid)
     }
 
     func testExternalLinksRejectFileAndOtherSchemes() {

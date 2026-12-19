@@ -8,6 +8,7 @@ struct ResultGridSection<Item: Identifiable>: Identifiable {
     var columns: Int? = nil
     var inset: CGFloat? = nil
     var aspectRatio: CGFloat? = nil
+    var subtitle: String? = nil
 }
 
 /// Includes the section so an item can appear in both Recents and a category.
@@ -62,9 +63,12 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
     var contentInset: CGFloat = 8
     var tileAspectRatio: CGFloat = 1
     var reachedEnd: ((Item) -> Void)? = nil
-    var caption: ((Item) -> String)? = nil
+    var caption: ((Item) -> String?)? = nil
+    var captionSubtitle: ((Item) -> String?)? = nil
     let itemTitle: (Item) -> String
+    var itemTooltip: ((Item) -> String?)? = nil
     var activate: ((Item) -> Void)? = nil
+    var onPointerClick: ((Item) -> Void)? = nil
     @ViewBuilder let tile: (Item) -> Tile
     @ViewBuilder let emptyState: () -> EmptyState
 
@@ -79,8 +83,12 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
                 }
                 ForEach(visibleSections) { section in
                     VStack(alignment: .leading, spacing: spacing) {
-                        if !section.title.isEmpty || showsCounts { HStack(spacing: 10) {
+                        if !section.title.isEmpty || !(section.subtitle ?? "").isEmpty || showsCounts { HStack(spacing: 10) {
                             Text(section.title)
+                            if let subtitle = section.subtitle, !subtitle.isEmpty {
+                                Spacer(minLength: 0)
+                                Text(subtitle).lineLimit(1)
+                            }
                             if showsCounts {
                                 Text(section.items.count.formatted())
                                     .monospacedDigit()
@@ -98,18 +106,24 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
                                 let id = ResultGridSelection(sectionID: section.id, itemID: item.id)
                                 VStack(alignment: .leading, spacing: 7) {
                                     ResultGridTile(selected: selection == id, inset: section.inset ?? contentInset, aspectRatio: section.aspectRatio ?? tileAspectRatio) {
-                                        if selection != id { selection = id }
-                                        activate?(item)
+                                        if let onPointerClick { onPointerClick(item) }
+                                        else {
+                                            if selection != id { selection = id }
+                                            activate?(item)
+                                        }
                                     } content: {
                                         tile(item)
                                     }
                                     .accessibilityLabel(itemTitle(item))
-                                    if let caption {
-                                        Text(caption(item)).font(VisualStyle.rowText).lineLimit(1)
+                                    if let title = caption?(item), !title.isEmpty {
+                                        Text(title).font(VisualStyle.rowText).lineLimit(1).accessibilityHidden(true)
+                                    }
+                                    if let subtitle = captionSubtitle?(item), !subtitle.isEmpty {
+                                        Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                             .accessibilityHidden(true)
                                     }
                                 }
-                                .help(itemTitle(item))
+                                .help(itemTooltip?(item) ?? itemTitle(item))
                                 .id(id)
                                 .onAppear {
                                     if section.id == visibleSections.last?.id, item.id == section.items.last?.id {

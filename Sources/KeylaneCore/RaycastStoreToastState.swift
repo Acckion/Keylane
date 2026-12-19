@@ -9,9 +9,10 @@ package struct RaycastStoreToastState {
         package let title: String
         package let message: String?
         package let style: Style
+        package fileprivate(set) var isHUD = false
     }
     private struct Event: Decodable {
-        enum Operation: String, Decodable { case show, update }
+        enum Operation: String, Decodable { case show, update, hud }
         let operation: Operation
         let id: Int
         let title: String
@@ -32,15 +33,20 @@ package struct RaycastStoreToastState {
         let event = try JSONDecoder().decode(Event.self, from: Data(input.utf8))
         guard event.id > 0, event.title.utf8.count + (event.message?.utf8.count ?? 0) <= 2048 else { throw Failure.denied }
         switch event.operation {
-        case .show:
+        case .show, .hud:
+            if event.operation == .hud {
+                guard event.style == .success, event.message == nil, !event.title.isEmpty else { throw Failure.denied }
+            }
             let previousID = lastIDs[ticket]
             guard event.id > (previousID ?? 0), previousID != nil || lastIDs.count < 64 else { throw Failure.denied }
-            owner = ticket
+            owner = event.operation == .hud ? nil : ticket
             lastIDs[ticket] = event.id
         case .update:
             guard owner == ticket, event.id == lastIDs[ticket] else { throw Failure.denied }
         }
-        return .init(title: event.title, message: event.message, style: event.style)
+        var presentation = Presentation(title: event.title, message: event.message, style: event.style)
+        presentation.isHUD = event.operation == .hud
+        return presentation
     }
 
     mutating func withdraw(_ input: String, from ticket: UUID) throws {

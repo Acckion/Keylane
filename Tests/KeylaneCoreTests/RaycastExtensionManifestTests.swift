@@ -23,6 +23,23 @@ final class RaycastExtensionManifestTests: XCTestCase {
         ["name": name, "title": "Command", "mode": mode]
     }
 
+    func testNoViewRefreshEligibility() throws {
+        try fixture { root in
+            var rows = [command("run"), command("off"), command("input"), command("menu", mode: "menu-bar"),
+                        command("detail", mode: "view"), command("missing")]
+            for index in rows.indices {
+                let name = try XCTUnwrap(rows[index]["name"] as? String)
+                try Data().write(to: root.appendingPathComponent("src/" + name + ".ts"))
+                if name != "missing" { rows[index]["interval"] = "1m" }
+            }
+            rows[1]["disabledByDefault"] = true
+            rows[2]["arguments"] = [["name": "count", "type": "text", "required": true]]
+            try manifest(root, commands: rows)
+            let parsed = try RaycastExtensionManifest.read(directory: root)
+            XCTAssertEqual(parsed.commands.map(\.supportsNoViewRefresh), [true, false, false, false, false, false])
+        }
+    }
+
     func testEnumeratesModesAndDoesNotExecuteCode() throws {
         try fixture { root in
             let marker = root.appendingPathComponent("executed")

@@ -97,6 +97,7 @@ private struct CommandSettingsRow<Icon: View>: View {
             TextField(entry.available ? "别名" : "未实现", text: entry.alias)
                 .font(.system(size: 12))
                 .textFieldStyle(.plain)
+                .opacity(entry.isEnabled?.wrappedValue == false ? 0.5 : 1)
                 .focused($aliasFocused)
                 .padding(.horizontal, 9).padding(.vertical, 5)
                 .frame(width: CommandSettingsColumns.aliasWidth)

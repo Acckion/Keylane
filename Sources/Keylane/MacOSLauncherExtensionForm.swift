@@ -2,6 +2,27 @@ import AppKit
 import KeylaneCore
 import SwiftUI
 
+extension MacOSReviewedViewSession.FormSnapshot.Field.Option {
+    var menuTitle: String {
+        guard let group, !group.isEmpty else { return title }
+        return group + " · " + title
+    }
+}
+
+extension MacOSReviewedViewSession.FormSnapshot.Field {
+    func choiceLabel(_ selection: MacOSReviewedViewSession.FieldValue) -> String {
+        let choices = options ?? []
+        switch selection {
+        case .tags(let ids):
+            let titles = Dictionary(uniqueKeysWithValues: choices.map { ($0.value, $0.title) })
+            let selected = ids.compactMap { titles[$0] }
+            return selected.isEmpty ? placeholder ?? "选择标签" : selected.joined(separator: "、")
+        default:
+            return choices.first { $0.value == selection.text }?.menuTitle ?? placeholder ?? "请选择"
+        }
+    }
+}
+
 struct MacOSLauncherExtensionForm: View {
     typealias Session = MacOSReviewedViewSession
     let form: Session.FormSnapshot
@@ -36,7 +57,7 @@ struct MacOSLauncherExtensionForm: View {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(form.fields) { field in
                         VStack(alignment: .leading, spacing: 5) {
-                            if field.kind != .checkbox, let title = field.title { Text(title).font(VisualStyle.rowText.weight(.medium)) }
+                            if let title = field.kind == .checkbox ? field.checkboxGroupTitle : (field.kind == .description ? nil : field.title) { Text(title).font(VisualStyle.rowText.weight(.medium)) }
                             control(field)
                             if field.kind != .description, let info = field.info {
                                 Text(info).foregroundStyle(.secondary).font(.caption)
@@ -83,7 +104,7 @@ struct MacOSLauncherExtensionForm: View {
         case .text: TextField(field.placeholder ?? "", text: text(field)).focused($focused, equals: field.id)
         case .password: SecureField(field.placeholder ?? "", text: text(field)).focused($focused, equals: field.id)
         case .area:
-            ExtensionFormTextArea(text: text(field), markdown: field.enableMarkdown == true)
+            ExtensionFormTextArea(text: text(field), placeholder: field.placeholder, markdown: field.enableMarkdown == true)
                 .font(VisualStyle.rowText).frame(minHeight: 76, maxHeight: 130)
                 .focused($focused, equals: field.id).accessibilityLabel(field.title ?? "多行文本")
         case .checkbox:
@@ -92,16 +113,29 @@ struct MacOSLauncherExtensionForm: View {
                 return false
             }, set: { change(field.id, .toggle($0)) })).focused($focused, equals: field.id)
         case .dropdown:
-            Picker(field.title ?? "", selection: text(field)) {
-                Text("未选择").tag("")
+            let selection = value(field)
+            Menu {
                 ForEach(field.options ?? []) { option in
-                    Text(option.group.map { $0 + " · " + option.title } ?? option.title).tag(option.value)
+                    Button {
+                        if selection.text != option.value { change(field.id, .text(option.value)) }
+                    } label: {
+                        if selection.text == option.value {
+                            Label(option.menuTitle, systemImage: "checkmark")
+                        } else {
+                            Text(option.menuTitle)
+                        }
+                    }
                 }
-            }.labelsHidden().focused($focused, equals: field.id)
+            } label: {
+                Text(field.choiceLabel(selection))
+            }
+            .accessibilityLabel(field.title ?? "请选择")
+            .accessibilityValue(field.choiceLabel(selection))
+            .focused($focused, equals: field.id)
         case .tags:
             Menu {
                 ForEach(field.options ?? []) { option in
-                    Toggle(option.title, isOn: Binding(get: {
+                    Toggle(option.menuTitle, isOn: Binding(get: {
                         if case .tags(let ids) = value(field) { return ids.contains(option.value) }
                         return false
                     }, set: { enabled in
@@ -113,14 +147,20 @@ struct MacOSLauncherExtensionForm: View {
                     }))
                 }
             } label: {
-                let ids = if case .tags(let ids) = value(field) { ids } else { [String]() }
-                Text(ids.isEmpty ? field.placeholder ?? "选择标签" : (field.options ?? []).filter { ids.contains($0.value) }.map(\.title).joined(separator: "、"))
+                Text(field.choiceLabel(value(field)))
             }.focused($focused, equals: field.id)
         case .date:
             if let date = field.date {
                 ExtensionDateControl(date: date, value: text(field), focus: $focused, fieldID: field.id)
             }
-        case .description: if let info = field.info { AIConversationMarkdownBody(text: info, allowsLinks: false) }
+        case .description:
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                if let title = field.title {
+                    Text(verbatim: title).font(VisualStyle.sectionText).foregroundStyle(.secondary)
+                }
+                Text(verbatim: field.info ?? "").font(VisualStyle.rowText).foregroundStyle(.secondary)
+                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }
         case .separator: Divider()
         case .file:
             if field.filePicker != nil {
@@ -142,11 +182,22 @@ struct MacOSLauncherExtensionForm: View {
 
 private struct ExtensionFormTextArea: View {
     @Binding var text: String
+    let placeholder: String?
     let markdown: Bool
     @State private var selection: TextSelection?
 
     var body: some View {
         TextEditor(text: $text, selection: $selection)
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty, let placeholder, !placeholder.isEmpty {
+                    Text(placeholder)
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 8)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
             .onKeyPress(keys: ["b", "i"], phases: .down) { key in
                 guard markdown, key.modifiers == .command,
                       (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true,

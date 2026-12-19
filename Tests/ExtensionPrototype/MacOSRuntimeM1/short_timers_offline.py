@@ -62,6 +62,34 @@ class ShortTimersTests(unittest.TestCase):
         self.assertEqual([(e["operation"], e["title"]) for e in effects],
                          [("show", "Tossing coin"), ("update", "Heads")])
 
+    def test_timer_return_values_do_not_trigger_thenable_assimilation(self):
+        status, output, _, error = run(command("""
+            let read = false;
+            await new Promise(resolve => {
+                setImmediate(() => {
+                    setImmediate(resolve);
+                    return {get then() { read = true; }};
+                });
+            });
+            if (read) throw Error("callback return inspected");
+        """))
+        self.assertEqual(status, 0, error)
+        self.assertEqual(json.loads(output)["effects"], [])
+
+    def test_falsy_timer_exceptions_discard_pending_effects(self):
+        for thrown in ("false", "null", "undefined", "0", "NaN", "''"):
+            with self.subTest(thrown=thrown):
+                status, output, _, error = run(command("""
+                    keylane.toast(JSON.stringify({operation:"show", id:1, title:"pending", style:"SUCCESS"}));
+                    await new Promise(resolve => {
+                        setImmediate(() => { throw %s; });
+                        setTimeout(resolve, 10);
+                    });
+                """ % thrown))
+                self.assertEqual(status, 71, error)
+                self.assertEqual(output, b"")
+                self.assertEqual(error, b"")
+
     def test_clear_and_no_work_after_completion(self):
         status, output, _, error = run(command("""
             const future = setTimeout(() => keylane.toast("cancelled"), 0);
@@ -69,6 +97,69 @@ class ShortTimersTests(unittest.TestCase):
             await new Promise(resolve => setTimeout(resolve, 10, "argument"));
             setTimeout(() => keylane.toast("after completion"), 1000);
         """))
+        self.assertEqual(status, 0, error)
+        self.assertEqual(json.loads(output)["effects"], [])
+
+    def test_shared_handles_and_repeat_cancellation(self):
+        status, output, _, error = run(command("""
+            const seen = [];
+            const keep = setTimeout(() => seen.push("keep"), 0);
+            const drop = setImmediate(() => seen.push("wrong"));
+            let conversions = 0;
+            clearInterval({ valueOf() { conversions++; return drop; } });
+            clearTimeout(String(drop));
+            if (conversions !== 1 || keep === drop) throw Error("handle");
+            await new Promise(resolve => {
+                let ticks = 0;
+                const id = setInterval(label => {
+                    seen.push(label);
+                    if (++ticks === 2) {
+                        clearImmediate(String(id));
+                        setTimeout(resolve, 10);
+                    }
+                }, 1, "tick");
+            });
+            if (seen.join() !== "keep,tick,tick") throw Error("events");
+        """))
+        self.assertEqual(status, 0, error)
+        self.assertEqual(json.loads(output)["effects"], [])
+
+    def test_reentrant_timer_and_repeat_use_public_handles_only(self):
+        status, output, _, error = run(command("""
+            let inner;
+            const outer = setTimeout(() => { throw Error("cancelled"); }, {
+                valueOf() {
+                    inner = setImmediate(() => {});
+                    clearTimeout(inner - 1);
+                    return 0;
+                }
+            });
+            if (inner !== outer + 1) throw Error("reservation");
+            await new Promise((resolve, reject) => {
+                let first = true;
+                const interval = setInterval(function (arg) {
+                    if (first) {
+                        first = false;
+                        this.args = new Set(["again"]);
+                        return;
+                    }
+                    clearInterval(interval);
+                    if (arg !== "again" || setImmediate(resolve) !== interval + 1)
+                        reject(Error("interval"));
+                }, 2);
+            });
+        """))
+        self.assertEqual(status, 0, error)
+        self.assertEqual(json.loads(output)["effects"], [])
+
+    def test_all_timer_globals_require_grant(self):
+        status, output, _, error = run(command("""
+            for (const kind of ["Timeout", "Interval", "Immediate"]) {
+                for (const prefix of ["set", "clear"]) {
+                    if (typeof globalThis[prefix + kind] !== "undefined") throw Error("exposed");
+                }
+            }
+        """), grant=False)
         self.assertEqual(status, 0, error)
         self.assertEqual(json.loads(output)["effects"], [])
 

@@ -19,8 +19,8 @@ extension RaycastStoreInstallationService {
     public var buildTarget: RaycastStoreBuildDependencies.Target { .linuxArm64 }
 }
 
-/// The common Store backend. Its only executable boundary is the injected
-/// app-owned service; there is no alternate host runner or fixture fallback.
+/// Store publication always uses the injected service. Trial source preparation
+/// can invoke the explicitly selected package manager before publication.
 public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePreferencePersistence {
     public struct BuiltArtifact: Sendable {
         public let bytes: Data
@@ -34,7 +34,20 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         }
     }
 
+    struct LaunchRequest: Sendable {
+        let installation: RaycastStoreInstallation
+        let commandID: String
+        let registry: RaycastStoreDiskRegistry
+        let arguments: [String: String]
+        let input: MacOSReviewedCommandLifecycle.Input
+        let expected: RaycastStoreDiskRegistry.LaunchArtifact?
+    }
+
     public struct RunContext: Sendable {
+        var request: LaunchRequest {
+            .init(installation: installation, commandID: commandID, registry: registry,
+                  arguments: arguments, input: input, expected: artifact)
+        }
         public let installation: RaycastStoreInstallation
         public let commandID: String
         public let artifact: RaycastStoreDiskRegistry.LaunchArtifact
@@ -58,6 +71,13 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
     private let acquireProject: @Sendable (RaycastStoreSource, Set<String>) async throws -> RaycastStoreBuildProject
     private let validateSource: @Sendable (RaycastStoreSource) throws -> Void
     private var building: Set<String> = []
+    private var runtimeRetired = false
+
+    /// Stop execution without changing receipts, permissions or profile ownership.
+    package func retireRuntimeAndWait() async {
+        runtimeRetired = true
+        await (service as? MacOSStoreBuildInstallationService)?.retireRuntimeAndWait()
+    }
 
     public init(root: URL, service: any RaycastStoreInstallationService, anchor: any RaycastStoreRegistryAnchor) throws {
         try self.init(root: root, service: service, anchor: anchor, requiresExistingRoot: false)
@@ -76,8 +96,20 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
                 return try await catalog.prepareDeveloperExamples(supportedRuntimeAPIVersions: versions)
             }
             let allowsToolOnly = (service as? MacOSStoreBuildInstallationService)?.allowsToolOnlySource(source) == true
-            let package = try await catalog.prepareSource(source, allowsToolOnly: allowsToolOnly)
-            return try await catalog.prepareBuildProject(package, supportedRuntimeAPIVersions: versions, target: service.buildTarget)
+            let package: RaycastStoreSourcePackage
+            #if KEYLANE_LOCAL_STORE_TEST
+            if let alternative = StoreInstallPreparation.current?.alternative {
+                guard service.buildTarget == .macOSArm64, !allowsToolOnly else { throw RaycastStoreInstaller.Failure.unsupportedBuild }
+                package = try await TrialPackageInstaller.acquire(source, via: alternative, catalog: catalog)
+            } else {
+                package = try await catalog.prepareSource(source, allowsToolOnly: allowsToolOnly)
+            }
+            #else
+            package = try await catalog.prepareSource(source, allowsToolOnly: allowsToolOnly)
+            #endif
+            let policy = (service as? any MacOSRendererInstallPolicyProviding)?.rendererInstallPolicy ?? .legacy
+            return try await catalog.prepareBuildProject(package, supportedRuntimeAPIVersions: versions, target: service.buildTarget,
+                                                         rendererProfile: policy.profile(for: source))
         }
     }
 
@@ -106,6 +138,12 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
     public func prepare(_ source: RaycastStoreSource) async throws -> RaycastStorePreparedArtifact {
         try await prepare(source, replacing: nil)
     }
+    package func pendingUpdateSource(replacing expected: RaycastStoreInstallation) async throws -> RaycastStoreSource? {
+        guard let source = try await registry.pendingUpdateSource(replacing: expected) else { return nil }
+        try validateSource(source)
+        return source
+    }
+
     public func prepareUpdate(_ source: RaycastStoreSource, replacing expected: RaycastStoreInstallation) async throws -> RaycastStorePreparedArtifact {
         try await prepare(source, replacing: expected)
     }
@@ -115,6 +153,13 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         guard building.insert(key).inserted else { throw RaycastStoreInstaller.Failure.busy }
         defer { building.remove(key) }
         let before = try await registry.installations().first { $0.source.slug == source.slug }
+        let policy = (service as? any MacOSRendererInstallPolicyProviding)?.rendererInstallPolicy ?? .legacy
+        // No automatic profile migration or resumption of an old prepared receipt.
+        if policy.identity(for: source) != nil {
+            guard before == nil, expected == nil, try await registry.initialStage(for: source.slug) == nil else {
+                throw RaycastStoreInstaller.Failure.invalidArtifact
+            }
+        }
         if let expected {
             guard expected.source.slug == source.slug, Self.sameInstallation(before, expected) else { throw RaycastStoreDiskRegistry.Failure.stale }
         } else if before != nil { throw RaycastStoreInstaller.Failure.existingDifferentRevision }
@@ -128,7 +173,13 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         } else {
             previousCandidate = nil
             previousStage = try await registry.initialStage(for: source.slug)
-            if let previousStage, previousStage.source == source { return previousStage }
+            if let previousStage, previousStage.source == source {
+                #if KEYLANE_LOCAL_STORE_TEST
+                if StoreInstallPreparation.current?.alternative == nil { return previousStage }
+                #else
+                return previousStage
+                #endif
+            }
         }
         try Task.checkCancellation()
         let project = try await acquireProject(source, versions)
@@ -146,6 +197,8 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
             return try await registry.replaceUpdateCandidate(previousCandidate, replacing: expected,
                 bytes: built.bytes, expectedDigest: built.digest, source: source, grantedCapabilities: built.capabilities)
         }
+        // Staging may replace an earlier receipt. Do not abandon a durable write.
+        try StoreInstallPreparation.current?.beginPublication()
         if let previousStage {
             return try await registry.replaceInitialStage(previousStage, bytes: built.bytes, expectedDigest: built.digest,
                 source: source, grantedCapabilities: built.capabilities, installationID: id)
@@ -192,8 +245,10 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
 
     package func isAIRequestCurrent(_ installation: RaycastStoreInstallation, commandID: String,
                                     authorization: RaycastStoreInstallation.AIRequestAuthorization) async -> Bool {
-        (try? await registry.validateAIRequestAuthorization(installation: installation, commandID: commandID,
+        guard !runtimeRetired else { return false }
+        let valid = (try? await registry.validateAIRequestAuthorization(installation: installation, commandID: commandID,
                                                              authorization: authorization)) != nil
+        return valid && !runtimeRetired
     }
 
     package func setToolAuthorization(_ installation: RaycastStoreInstallation, name: String,
@@ -206,27 +261,28 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
     }
 
     package func isToolCurrent(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool) async -> Bool {
-        guard let authorization = tool.authorization else { return false }
-        return (try? await registry.validateToolAuthorization(installationID: installation.id, generation: installation.generation,
+        guard !runtimeRetired, let authorization = tool.authorization else { return false }
+        let valid = (try? await registry.validateToolAuthorization(installationID: installation.id, generation: installation.generation,
                                                               name: tool.name, authorization: authorization)) != nil
+        return valid && !runtimeRetired
     }
 
     package func runTool(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
                          call: AIToolCall, approvedPrompt: String? = nil,
                          generate: (@Sendable () async throws -> String)? = nil) async throws -> AIToolResult {
-        guard let service = service as? MacOSStoreBuildInstallationService else { throw AIToolContractError.unavailable }
+        guard !runtimeRetired, let service = service as? MacOSStoreBuildInstallationService else { throw AIToolContractError.unavailable }
         return try await service.runTool(installation, tool: tool, call: call, registry: registry, approvedPrompt: approvedPrompt, generate: generate)
     }
 
     package func prepareToolAI(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
                                call: AIToolCall) async throws -> String {
-        guard let service = service as? MacOSStoreBuildInstallationService else { throw AIToolContractError.unavailable }
+        guard !runtimeRetired, let service = service as? MacOSStoreBuildInstallationService else { throw AIToolContractError.unavailable }
         return try await service.prepareToolAI(installation, tool: tool, call: call, registry: registry)
     }
 
     package func toolConfirmation(_ installation: RaycastStoreInstallation, tool: RaycastStoreInstallation.Tool,
                                   call: AIToolCall) async throws -> String? {
-        guard let service = service as? MacOSStoreBuildInstallationService else { throw AIToolContractError.unavailable }
+        guard !runtimeRetired, let service = service as? MacOSStoreBuildInstallationService else { throw AIToolContractError.unavailable }
         return try await service.toolConfirmation(installation, tool: tool, call: call, registry: registry)
     }
 
@@ -246,21 +302,27 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
     }
 
     package func isFeedbackSettingsCurrent(_ link: MacOSNoViewCapabilities.FeedbackSettingsLink) async -> Bool {
-        await link.isCurrent(in: registry)
+        guard !runtimeRetired else { return false }
+        let valid = await link.isCurrent(in: registry)
+        return valid && !runtimeRetired
     }
 
     public func launchReadiness(installationID: UUID, commandID: String) async throws -> RaycastStoreLaunchReadiness {
+        guard !runtimeRetired else { return .runtimeUnavailable }
         do {
             let context = try await runContext(installationID: installationID, commandID: commandID)
-            return try await service.readiness(context)
+            let readiness = try await service.readiness(context)
+            return runtimeRetired ? .runtimeUnavailable : readiness
         } catch RaycastStoreDiskRegistry.Failure.inactive {
             return .runtimeUnavailable
         }
     }
 
     public func launch(installationID: UUID, commandID: String) async throws {
+        guard !runtimeRetired else { throw MacOSExtensionRunAdmission.Failure.retired }
         let context = try await runContext(installationID: installationID, commandID: commandID)
         try Task.checkCancellation()
+        guard !runtimeRetired else { throw MacOSExtensionRunAdmission.Failure.retired }
         try await service.runCurrent(context)
     }
 
@@ -268,9 +330,18 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
     /// must never turn a shortcut for an old declaration into a different run.
     package func launch(_ installation: RaycastStoreInstallation, commandID: String, arguments: [String: String] = [:],
                         input: MacOSReviewedCommandLifecycle.Input = .init()) async throws {
+        guard !runtimeRetired else { throw MacOSExtensionRunAdmission.Failure.retired }
+        // The native runner can select the signed bytes and admit the lease in
+        // one anchored transaction. Other services still receive a validated artifact.
+        if let native = service as? MacOSStoreBuildInstallationService {
+            try Task.checkCancellation()
+            return try await native.runRequest(.init(installation: installation, commandID: commandID,
+                registry: registry, arguments: arguments, input: input, expected: nil))
+        }
         let artifact = try await registry.validate(installationID: installation.id, generation: installation.generation,
                                                    commandID: commandID, capabilities: [])
         try Task.checkCancellation()
+        guard !runtimeRetired else { throw MacOSExtensionRunAdmission.Failure.retired }
         try await service.runCurrent(.init(installation: installation, commandID: commandID, artifact: artifact, registry: registry, arguments: arguments, input: input))
     }
 
@@ -290,3 +361,25 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         return .init(installation: receipt, commandID: commandID, artifact: artifact, registry: registry)
     }
 }
+
+#if KEYLANE_LOCAL_STORE_TEST
+extension RaycastStoreInstallCoordinator {
+    package func preparePrebuilt(_ source: URL) async throws -> RaycastPrebuiltSession {
+        guard !runtimeRetired, let service = service as? MacOSStoreBuildInstallationService else {
+            throw RaycastStoreInstaller.Failure.unavailable
+        }
+        let session = try await service.preparePrebuilt(source)
+        guard !runtimeRetired else { session.revoke(); throw MacOSExtensionRunAdmission.Failure.retired }
+        return session
+    }
+
+    package func runPrebuilt(_ session: RaycastPrebuiltSession, command: String) async throws -> String? {
+        guard !runtimeRetired, let service = service as? MacOSStoreBuildInstallationService else {
+            throw RaycastStoreInstaller.Failure.unavailable
+        }
+        let message = try await service.runPrebuilt(session, command: command)
+        guard !runtimeRetired else { throw MacOSExtensionRunAdmission.Failure.retired }
+        return message
+    }
+}
+#endif

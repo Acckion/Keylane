@@ -1,3 +1,4 @@
+import CFNetwork
 import Darwin
 import Foundation
 import Network
@@ -5,7 +6,8 @@ import Security
 
 /// Small app-owned transport for reviewed public origins. The socket dials the
 /// exact address screened by policy. The original name remains the HTTP Host,
-/// SNI and TLS trust name. No ambient cookies, credentials or proxies are used.
+/// SNI and TLS trust name. No ambient cookies or credentials are used.
+/// Trial fetch can instead entrust final resolution to a local CONNECT proxy.
 struct MacOSReviewedHTTP: Sendable {
     static let capability = "data.http.read"
     static let writeCapability = "data.http.write"
@@ -81,18 +83,64 @@ struct MacOSReviewedHTTP: Sendable {
     typealias Resolve = @Sendable (String) async throws -> [IPv4Address]
     typealias OpenStream = @Sendable (Destination, IPv4Address, Data) async throws -> MacOSReviewedHTTPBodyStream.Source
     typealias ExchangeBytes = @Sendable (Destination, IPv4Address, Data) async throws -> Data
+    #if KEYLANE_LOCAL_STORE_TEST
+    var trialAuthentication = false
+    var localProxy: (@Sendable (URL) -> NWEndpoint?)?
+
+    static func trialTransport(host: String) -> Self {
+        var client = Self(hosts: [host], resolve: { try await resolvePublicIPv4($0, checkIPv6: true) })
+        client.localProxy = systemProxy
+        return client
+    }
+
+    static func systemProxy(_ url: URL) -> NWEndpoint? {
+        guard url.scheme?.lowercased() == "https",
+              let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue(),
+              let proxies = CFNetworkCopyProxiesForURL(url as CFURL, settings).takeRetainedValue() as? [[String: Any]],
+              let first = proxies.first,
+              first[kCFProxyTypeKey as String] as? String == kCFProxyTypeHTTPS as String,
+              let name = first[kCFProxyHostNameKey as String] as? String,
+              let number = first[kCFProxyPortNumberKey as String] as? Int,
+              let raw = UInt16(exactly: number), raw > 0, let port = NWEndpoint.Port(rawValue: raw) else { return nil }
+        switch name.lowercased() {
+        case "localhost", "127.0.0.1": return .hostPort(host: .ipv4(.loopback), port: port)
+        case "::1": return .hostPort(host: .ipv6(.loopback), port: port)
+        default: return nil
+        }
+    }
+
+    static func proxyAnswersAllowed(_ answers: [IPv4Address]) -> Bool {
+        guard (1...16).contains(answers.count) else { return false }
+        let fake = answers.filter { ip in
+            let bytes = Array(ip.rawValue)
+            return bytes[0] == 198 && (18...19).contains(bytes[1])
+        }
+        return fake.count == answers.count || answers.allSatisfy(isPublic)
+    }
+    #endif
     private let hosts: Set<String>
     private let resolve: Resolve
     private let exchange: ExchangeBytes
     private let openStream: OpenStream
 
     init(hosts: Set<String>, resolve: @escaping Resolve = { try await resolvePublicIPv4($0) },
-         exchange: @escaping ExchangeBytes = { try await Connection.request($0, address: $1, bytes: $2) },
+         exchange: @escaping ExchangeBytes = { try await Connection.request($0, address: .ipv4($1), bytes: $2) },
          openStream: @escaping OpenStream = { try await Connection.open($0, address: $1, bytes: $2) }) {
         self.hosts = hosts
         self.resolve = resolve
         self.exchange = exchange
         self.openStream = openStream
+    }
+
+    func socketEndpoint(_ raw: String, allowed: @Sendable () -> Bool) async throws -> (Destination, IPv4Address) {
+        guard raw.prefix(6).lowercased() == "wss://", allowed() else { throw Failure.denied }
+        let destination = try Destination("https://" + raw.dropFirst(6), allowing: hosts)
+        try Task.checkCancellation()
+        let addresses = try await resolve(destination.host)
+        try Task.checkCancellation()
+        guard allowed(), addresses.count <= 16, addresses.allSatisfy(Self.isPublic),
+              let address = addresses.first else { throw Failure.denied }
+        return (destination, address)
     }
 
     private static func validAuthorization(_ value: String) -> Bool {
@@ -118,7 +166,7 @@ struct MacOSReviewedHTTP: Sendable {
               input.body == nil || input.writes,
               input.redirect == nil || input.redirect == "follow" || input.redirect == "error" else { throw Failure.denied }
         guard (input.body?.count ?? 0) <= Self.requestBodyLimit else { throw Failure.limit }
-        var headers = try Self.checkedHeaders(input, allowAuthentication: allowAuthentication)
+        var headers = try checkedHeaders(input, allowAuthentication: allowAuthentication)
         var destination = try Destination(input.url, allowing: hosts)
         let origin = destination.host
         guard !(input.writes || input.authenticated) || destination.scheme == "https" else { throw Failure.denied }
@@ -129,9 +177,19 @@ struct MacOSReviewedHTTP: Sendable {
             guard authorized() else { throw Failure.denied }
             let answers = try await resolve(destination.host)
             try Task.checkCancellation()
-            guard authorized(), !answers.isEmpty, answers.count <= 16, answers.allSatisfy(Self.isPublic),
-                  let address = answers.first else { throw Failure.denied }
-            let wire = try await exchange(destination, address, destination.wire(method: method, headers: headers, body: body))
+            let bytes = destination.wire(method: method, headers: headers, body: body)
+            let wire: Data
+            #if KEYLANE_LOCAL_STORE_TEST
+            if destination.scheme == "https", let endpoint = localProxy?(destination.url) {
+                guard authorized(), Self.proxyAnswersAllowed(answers) else { throw Failure.denied }
+                wire = try await Connection.request(destination, address: .name(destination.host, nil),
+                                                    bytes: bytes, proxy: endpoint)
+            } else {
+                wire = try await directExchange(destination, answers, bytes, authorized)
+            }
+            #else
+            wire = try await directExchange(destination, answers, bytes, authorized)
+            #endif
             try Task.checkCancellation()
             let reply = try Self.decode(wire, url: destination.url.absoluteString, head: method == "HEAD")
             guard [301, 302, 303, 307, 308].contains(reply.status) else { return reply }
@@ -152,13 +210,29 @@ struct MacOSReviewedHTTP: Sendable {
         throw Failure.denied
     }
 
-    private static func checkedHeaders(_ input: Request, allowAuthentication: Bool) throws -> [String: String] {
-        guard input.headers.count <= requestHeaderLimit else { throw Failure.denied }
+    private func directExchange(_ destination: Destination, _ answers: [IPv4Address], _ bytes: Data,
+                                _ authorized: @Sendable () -> Bool) async throws -> Data {
+        guard authorized(), answers.count <= 16, answers.allSatisfy(Self.isPublic),
+              let address = answers.first else { throw Failure.denied }
+        return try await exchange(destination, address, bytes)
+    }
+
+    private func checkedHeaders(_ input: Request, allowAuthentication: Bool) throws -> [String: String] {
+        guard input.headers.count <= Self.requestHeaderLimit else { throw Failure.denied }
         var headers: [String: String] = [:]
         for (name, value) in input.headers {
             let lower = name.lowercased()
             guard headers[lower] == nil, value.utf8.count <= 512,
                   value.utf8.allSatisfy({ (32...126).contains($0) }) else { throw Failure.denied }
+            #if KEYLANE_LOCAL_STORE_TEST
+            if trialAuthentication && ["authorization", "x-api-key", "api-key"].contains(lower) {
+                guard !value.isEmpty, URLComponents(string: input.url)?.scheme?.lowercased() == "https" else {
+                    throw Failure.denied
+                }
+                headers[lower] = value
+                continue
+            }
+            #endif
             if lower == "authorization" {
                 guard allowAuthentication, Self.validAuthorization(value) else { throw Failure.denied }
             } else if !Self.requestHeaders.contains(lower) { throw Failure.denied }
@@ -171,7 +245,7 @@ struct MacOSReviewedHTTP: Sendable {
                   authorized: @escaping @Sendable () -> Bool) async throws -> MacOSReviewedHTTPBodyStream {
         guard input.method == "GET", input.body == nil,
               input.redirect == nil || input.redirect == "follow" || input.redirect == "error" else { throw Failure.denied }
-        let headers = try Self.checkedHeaders(input, allowAuthentication: allowAuthentication)
+        let headers = try checkedHeaders(input, allowAuthentication: allowAuthentication)
         var destination = try Destination(input.url, allowing: hosts)
         let host = destination.host
         guard !input.authenticated || destination.scheme == "https" else { throw Failure.denied }
@@ -217,9 +291,17 @@ struct MacOSReviewedHTTP: Sendable {
         return true
     }
 
+    static func permitsIPv6Answer(_ address: IPv6Address) -> Bool {
+        let bytes = Array(address.rawValue)
+        // The proxy may resolve AAAA even when the direct transport uses IPv4.
+        // Permit dual-stack Fake-IP (2001:2::/48), reject local and transition addresses.
+        return bytes[0] & 0xe0 == 0x20 && !bytes.starts(with: [0x20, 1, 0x0d, 0xb8])
+            && !bytes.starts(with: [0x20, 2]) && !bytes.starts(with: [0x20, 1, 0, 0])
+    }
+
     private static let resolverSlots = DispatchSemaphore(value: 4)
 
-    private static func resolvePublicIPv4(_ host: String) async throws -> [IPv4Address] {
+    private static func resolvePublicIPv4(_ host: String, checkIPv6: Bool = false) async throws -> [IPv4Address] {
         let pending = OneShot<[IPv4Address]>()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -233,7 +315,7 @@ struct MacOSReviewedHTTP: Sendable {
                 DispatchQueue.global(qos: .utility).async {
                     defer { resolverSlots.signal() }
                     var hints = addrinfo()
-                    hints.ai_family = AF_INET
+                    hints.ai_family = checkIPv6 ? AF_UNSPEC : AF_INET
                     hints.ai_socktype = SOCK_STREAM
                     var head: UnsafeMutablePointer<addrinfo>?
                     guard getaddrinfo(host, nil, &hints, &head) == 0, let first = head else {
@@ -243,6 +325,18 @@ struct MacOSReviewedHTTP: Sendable {
                     var list: [IPv4Address] = []
                     var cursor: UnsafeMutablePointer<addrinfo>? = first
                     while let info = cursor?.pointee {
+                        if checkIPv6 && info.ai_family == AF_INET6 {
+                            guard info.ai_addrlen >= socklen_t(MemoryLayout<sockaddr_in6>.size), let addr = info.ai_addr else {
+                                pending.finish(.failure(Failure.denied)); return
+                            }
+                            var ip = addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
+                            guard let address = IPv6Address(withUnsafeBytes(of: &ip) { Data($0) }),
+                                  permitsIPv6Answer(address) else {
+                                pending.finish(.failure(Failure.denied)); return
+                            }
+                            cursor = info.ai_next
+                            continue
+                        }
                         guard list.count < 16, info.ai_family == AF_INET,
                               info.ai_addrlen >= socklen_t(MemoryLayout<sockaddr_in>.size), let addr = info.ai_addr else {
                             pending.finish(.failure(Failure.denied)); return
@@ -363,7 +457,7 @@ struct MacOSReviewedHTTP: Sendable {
         private let latch = OneShot<Data>()
         private var accumulated = Data()
 
-        init(_ destination: Destination, address: IPv4Address) {
+        init(_ destination: Destination, address: NWEndpoint.Host, proxy: NWEndpoint? = nil) {
             let parameters: NWParameters
             if destination.scheme == "https" {
                 let tls = NWProtocolTLS.Options()
@@ -380,11 +474,20 @@ struct MacOSReviewedHTTP: Sendable {
                 }, queue)
                 parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
             } else { parameters = .tcp }
-            link = NWConnection(host: .ipv4(address), port: NWEndpoint.Port(rawValue: destination.port)!, using: parameters)
+            #if KEYLANE_LOCAL_STORE_TEST
+            if let proxy {
+                let context = NWParameters.PrivacyContext(description: "Extension HTTPS")
+                var configuration = ProxyConfiguration(httpCONNECTProxy: proxy)
+                configuration.allowFailover = false
+                context.proxyConfigurations = [configuration]
+                parameters.setPrivacyContext(context)
+            }
+            #endif
+            link = NWConnection(host: address, port: NWEndpoint.Port(rawValue: destination.port)!, using: parameters)
         }
 
-        static func request(_ destination: Destination, address: IPv4Address, bytes: Data) async throws -> Data {
-            let stream = Connection(destination, address: address)
+        static func request(_ destination: Destination, address: NWEndpoint.Host, bytes: Data, proxy: NWEndpoint? = nil) async throws -> Data {
+            let stream = Connection(destination, address: address, proxy: proxy)
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     guard stream.latch.arm(continuation) else { return }
@@ -394,7 +497,7 @@ struct MacOSReviewedHTTP: Sendable {
         }
 
         static func open(_ destination: Destination, address: IPv4Address, bytes: Data) async throws -> MacOSReviewedHTTPBodyStream.Source {
-            let connection = Connection(destination, address: address)
+            let connection = Connection(destination, address: .ipv4(address))
             do {
                 _ = try await withTaskCancellationHandler {
                     try await withCheckedThrowingContinuation { continuation in

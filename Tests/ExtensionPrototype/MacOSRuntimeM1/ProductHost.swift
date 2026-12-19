@@ -419,6 +419,7 @@ import KeylaneCore
                 switch presentation {
                 case .liveToast, .finishLiveToast, .diagnostics, .desktop, .launchCommand, .commandMetadata, .openPreferences, .clearSearch, .popToRoot, .closeWindow: break
                 case .copy(let text): clipboardEffects.append(text)
+                case .celebrate, .playAsset: preconditionFailure("Unexpected celebration or audio")
                 case .toast(let toast): toastEffects.append(toast.title)
                 }
             }, requiresRuntime: true
@@ -496,6 +497,7 @@ import KeylaneCore
                 switch effect {
                 case .liveToast, .finishLiveToast, .diagnostics, .desktop, .launchCommand, .commandMetadata, .openPreferences, .clearSearch, .popToRoot, .closeWindow: break
                 case .copy(let text): copies.append(text)
+                case .celebrate, .playAsset: preconditionFailure("Unexpected celebration or audio")
                 case .toast(let toast): titles.append(toast.title)
                 }
             }, requiresRuntime: true)
@@ -519,6 +521,7 @@ import KeylaneCore
                 case .liveToast, .finishLiveToast, .diagnostics, .desktop, .launchCommand, .commandMetadata, .openPreferences, .clearSearch, .popToRoot: break
                 case .closeWindow(let clear, _): effects.append("close:" + String(clear))
                 case .copy(let text): effects.append(text)
+                case .celebrate, .playAsset: preconditionFailure("Unexpected celebration or audio")
                 case .toast(let toast): effects.append(toast.title)
                 }
         }

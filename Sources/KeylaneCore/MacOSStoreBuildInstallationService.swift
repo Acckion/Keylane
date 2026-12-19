@@ -1,30 +1,58 @@
 import Foundation
 
 /// Composes the fixed builder, protected registry and optional signed command runtime.
-package final class MacOSStoreBuildInstallationService: RaycastStoreInstallationService, @unchecked Sendable {
+package final class MacOSStoreBuildInstallationService: RaycastStoreInstallationService, RegistryArtifactVerifier, MacOSRendererInstallPolicyProviding, @unchecked Sendable {
     package var buildTarget: RaycastStoreBuildDependencies.Target { .macOSArm64 }
     private let profile: MacOSBuildProfile
     private let coordinator: MacOSExtensionBuild.Coordinator
     private let ownership: MacOSStoreOwnership
     private let admission = MacOSExtensionRunAdmission()
     private let runtimeSlot = MacOSStoreRuntimeSlot()
+    #if KEYLANE_LOCAL_STORE_TEST
+    private let trialOwner = UUID()
+    #endif
     private let driver: MacOSRestrictedNoViewDriver?
     private let seal: RaycastStoreArtifactSeal
+    package let rendererInstallPolicy: MacOSRendererInstallPolicy
+    private let policyToolReviews: [MacOSReviewedStoreTool.Review]
+    private let manifestIdentity: MacOSReviewedManifestIdentity?
     package init(profile: MacOSBuildProfile, deliver: MacOSNoViewCapabilities.Presenter? = nil,
-                 toolReviews: [MacOSReviewedStoreTool.Review] = MacOSReviewedStoreTool.production) throws {
+                 toolReviews: [MacOSReviewedStoreTool.Review] = MacOSReviewedStoreTool.production,
+                 rendererInstallPolicy: MacOSRendererInstallPolicy = .legacy,
+                 manifestIdentity: MacOSReviewedManifestIdentity? = nil) throws {
         self.profile = profile
+        self.rendererInstallPolicy = rendererInstallPolicy
+        self.manifestIdentity = manifestIdentity
         let ownership = try profile.acquireStoreOwnership()
         self.ownership = ownership
         let driver = profile.runDriver(ownership: ownership, deliver: deliver)
         self.driver = driver
+        self.policyToolReviews = driver == nil ? [] : toolReviews
         let builder = try MacOSSignedBuildService(profile: profile)
         coordinator = try .init(expected: profile.configuration.recipe, service: builder)
-        seal = try .init(publicKey: profile.publicKey, recipe: profile.sealRecipe, toolReviews: driver == nil ? [] : toolReviews)
+        seal = try .init(publicKey: profile.publicKey, recipe: profile.sealRecipe, toolReviews: driver == nil ? [] : toolReviews, priorToolchains: profile.priorToolchains)
+    }
+    private func seal(for source: RaycastStoreSource) throws -> RaycastStoreArtifactSeal {
+        let identity = rendererInstallPolicy.identity(for: source)
+        let manifestBinding = manifestIdentity?.source.slug == source.slug ? manifestIdentity : nil
+        guard identity != nil || manifestBinding != nil else { return seal }
+        let legacy = try profile.sealRecipe
+        if identity != nil { guard legacy.buildRecipe != nil else { throw RaycastStoreArtifactSeal.Failure.recipe } }
+        let policy = RaycastStoreArtifactSeal.Recipe(identifier: legacy.identifier, runtimeDigest: legacy.runtimeDigest,
+            qualifiedAPIVersions: legacy.qualifiedAPIVersions, buildRecipe: legacy.buildRecipe,
+            rendererIdentity: identity, manifestIdentity: manifestBinding)
+        return try .init(publicKey: profile.publicKey, recipe: policy, toolReviews: policyToolReviews, priorToolchains: profile.priorToolchains)
+    }
+    package static func acceptsManifestIdentity(source: RaycastStoreSource, manifest: RaycastExtensionManifest,
+                                                bytes: Data, binding: MacOSReviewedManifestIdentity?) -> Bool {
+        MacOSReviewedManifestIdentity.accepts(source: source, manifest: manifest, bytes: bytes, binding: binding)
     }
     package func qualifiedAPIVersions() async throws -> Set<String> { try profile.verify(); return try profile.sealRecipe.qualifiedAPIVersions }
     func allowsToolOnlySource(_ source: RaycastStoreSource) -> Bool { seal.hasToolReview(for: source) }
     package func build(project: RaycastStoreBuildProject, source: RaycastStoreSource, installationID: UUID) async throws -> RaycastStoreInstallCoordinator.BuiltArtifact {
         try profile.verify()
+        let seal = try seal(for: source)
+        guard project.rendererIdentity == rendererInstallPolicy.identity(for: source) else { throw RaycastStoreArtifactSeal.Failure.recipe }
         let sealAPIVersions = try profile.sealRecipe.qualifiedAPIVersions
         guard project.source == source, project.target == .macOSArm64,
               project.runtimeAPIVersion.map(sealAPIVersions.contains) ?? true,
@@ -34,16 +62,19 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
         let declared = try MacOSReviewedRaycastCommand.manifest(
             data: manifestBytes, files: Set(project.files.map(\.path)), source: source, apiVersion: project.runtimeAPIVersion,
             allowsToolOnly: allowsToolOnly)
-        guard declared.name == source.slug else { throw MacOSExtensionBuild.Failure.project }
+        guard Self.acceptsManifestIdentity(source: source, manifest: declared, bytes: manifestBytes,
+                                           binding: manifestIdentity?.source.slug == source.slug ? manifestIdentity : nil)
+        else { throw MacOSExtensionBuild.Failure.project }
         let reviewed = try (allowsToolOnly ? nil : project.runtimeAPIVersion).map {
-            try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: $0)
+            try MacOSReviewedRaycastCommand.buildEntries(for: source, apiVersion: $0, manifest: declared, manifestBytes: manifestBytes)
         } ?? []
         let policy = Dictionary(uniqueKeysWithValues: reviewed.map { ($0.commandID, $0.capabilities) })
         let eligible = declared.commands.filter { command in
             let grants = policy[command.id] ?? []
             guard !grants.contains(MacOSNoViewCapabilities.secretPreferences) || profile.preferenceVault != nil else { return false }
             return profile.configuration.runHelperSHA256 == nil ||
-                MacOSExtensionRunAdmission.supports(command: command, manifest: declared, capabilities: grants)
+                MacOSExtensionRunAdmission.supports(command: command, manifest: declared, capabilities: grants,
+                    localEntry: reviewed.first { $0.commandID == command.id && $0.requiresLocalContract })
         }
         guard !eligible.isEmpty || (allowsToolOnly && declared.commands.isEmpty) else { throw RaycastStoreInstaller.Failure.noRunnableCommands }
         let manifest = try declared.selectingStoreEntries(Set(eligible.map(\.entry)), allowsToolOnly: allowsToolOnly)
@@ -72,7 +103,11 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
                                     capabilities: capabilities, commandCapabilities: commandGrants, buildArtifact: artifact, sign: { [profile] in try profile.sign($0) })
     }
     package func verify(bytes: Data, source: RaycastStoreSource, installationID: UUID) throws -> RaycastStoreTrustedDescription {
-        try profile.verify(); return try seal.verify(bytes: bytes, source: source, installationID: installationID)
+        try profile.verify()
+        return try verifyArtifact(bytes: bytes, source: source, installationID: installationID)
+    }
+    func verifyArtifact(bytes: Data, source: RaycastStoreSource, installationID: UUID) throws -> RaycastStoreTrustedDescription {
+        try seal(for: source).verify(bytes: bytes, source: source, installationID: installationID)
     }
     package func verifyRegistryAccess() throws { try profile.verify() }
     package func quarantine(installationID: UUID, before generation: UInt64) throws {
@@ -84,6 +119,10 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
         await runtimeSlot.revokeTool(installation: installationID, before: generation)
         await admission.revoke(installationID: installationID, before: generation)
         try profile.verify()
+    }
+
+    func retireRuntimeAndWait() async {
+        await runtimeSlot.retireAndWait()
     }
 
     func revokeTool(installationID: UUID, authorization: UUID) async {
@@ -113,9 +152,11 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
                               probeAI: Bool = false, approvedPrompt: String? = nil,
                               generate: (@Sendable () async throws -> String)? = nil) async throws -> String {
         guard let driver, let authorization = tool.authorization else { throw AIToolContractError.unavailable }
+        let seal = try seal(for: installation.source)
         let text = try await runtimeSlot.run(installation: installation.id, generation: installation.generation, authorization: authorization) { [seal] in
             let (current, reviewed, artifact) = try await registry.toolSnapshot(installationID: installation.id,
                 generation: installation.generation, name: tool.name, authorization: authorization)
+            try Task.checkCancellation()
             guard let currentTool = current.tools.first(where: { $0.name == tool.name }),
                   currentTool.definition.name == call.name else { throw AIToolContractError.unavailable }
             try currentTool.definition.validate(call.arguments)
@@ -137,6 +178,7 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
             let arguments = try ai?.packet(call.arguments) ?? call.arguments
             let phase: MacOSRestrictedNoViewDriver.ToolPhase? = confirmation ? .confirmation :
                 (reviewed.hasConfirmation ? .approvedExecution : nil)
+            try Task.checkCancellation()
             let text = try await driver.runToolPhase(bytes: bytes, entry: entry, arguments: arguments, phase: phase)
             try ai?.validateResult(text)
             try Task.checkCancellation()
@@ -168,10 +210,27 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
     }
 
     package func runCurrent(_ context: RaycastStoreInstallCoordinator.RunContext) async throws {
+        try await runRequest(context.request)
+    }
+
+    func runRequest(_ context: RaycastStoreInstallCoordinator.LaunchRequest) async throws {
         guard let driver else { throw RaycastStoreInstaller.Failure.launchBlocked }
+        let seal = try seal(for: context.installation.source)
         try await runtimeSlot.run(installation: context.installation.id, generation: context.installation.generation) { [admission, profile, seal] in
-            try await admission.start(context, profileID: profile.id, seal: seal, driver: driver)
+            try await admission.startRequest(context, profileID: profile.id, seal: seal, driver: driver)
         }
+    }
+
+    // Bind the install and verification paths to the same host-owned selection.
+    static func storePolicy() throws -> (renderer: MacOSRendererInstallPolicy, manifest: MacOSReviewedManifestIdentity?) {
+        #if KEYLANE_LOCAL_STORE_TEST
+        let source = MacOSLocalTrialSource.vscode
+        let binding = MacOSLocalTrialSource.manifestIdentity
+        guard binding.source == source else { throw RaycastStoreArtifactSeal.Failure.identity }
+        return (try .react1931(for: source), binding)
+        #else
+        return (.legacy, nil)
+        #endif
     }
 
     package static func open(id: UUID, application: Bundle, hostIdentifier: String = "org.keylane.launcher",
@@ -179,10 +238,38 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
                              requiresRuntime: Bool = false) async throws -> RaycastStoreInstallCoordinator {
         let profile = try MacOSBuildProfile.open(id: id, application: application, hostIdentifier: hostIdentifier)
         if requiresRuntime, profile.configuration.runHelperSHA256 == nil { throw MacOSBuildProfile.Failure.unavailable }
-        let backend = try RaycastStoreInstallCoordinator(root: profile.root, service: Self(profile: profile, deliver: deliver), anchor: profile.anchor, requiresExistingRoot: true, preferenceVault: profile.preferenceVault)
+        let policy = try storePolicy()
+        let service = try Self(profile: profile, deliver: deliver, rendererInstallPolicy: policy.renderer,
+                               manifestIdentity: policy.manifest)
+        let backend = try RaycastStoreInstallCoordinator(root: profile.root, service: service, anchor: profile.anchor,
+                                                        requiresExistingRoot: true, preferenceVault: profile.preferenceVault)
         try await backend.migrateSDKQualifications()
         _ = try await backend.recoverPendingPublication()
         try await backend.verifyExistingProtectedRegistry()
+        try profile.rememberVerifiedToolchain()
         return backend
     }
 }
+
+#if KEYLANE_LOCAL_STORE_TEST
+extension MacOSStoreBuildInstallationService {
+    func preparePrebuilt(_ source: URL) async throws -> RaycastPrebuiltSession {
+        guard let driver else { throw RaycastStoreInstaller.Failure.unavailable }
+        return try await RaycastPrebuiltSession.build(source, owner: trialOwner, using: coordinator) { [profile] in
+            try profile.verify()
+            _ = try driver.verifiedHelper()
+        }
+    }
+
+    func runPrebuilt(_ session: RaycastPrebuiltSession, command: String) async throws -> String? {
+        guard let driver else { throw RaycastStoreInstaller.Failure.unavailable }
+        return try await runtimeSlot.run(installation: session.id, generation: 1) { [profile, trialOwner] in
+            try profile.verify()
+            let source = try session.program(for: command, owner: trialOwner)
+            let result = try await driver.runPrebuilt(source: source)
+            try session.checkCurrent()
+            return result
+        }
+    }
+}
+#endif

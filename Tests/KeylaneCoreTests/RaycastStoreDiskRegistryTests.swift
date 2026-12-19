@@ -6,13 +6,15 @@ private struct DiskRegistryFixtureTrust: RaycastStoreArtifactTrust {
     let source: RaycastStoreSource
     let bytes: Data
     let manifest: RaycastExtensionManifest
+    var replacement: (source: RaycastStoreSource, manifest: RaycastExtensionManifest)?
+    var replacementGrants: Set<String>?
     var revocationFails = false
     var expectedInstallationID: UUID?
     var grants: Set<String> = ["toast"]
 
     func verify(bytes: Data, source: RaycastStoreSource, installationID: UUID) throws -> RaycastStoreTrustedDescription {
-        guard bytes == self.bytes, source == self.source, expectedInstallationID == nil || installationID == expectedInstallationID else { throw RaycastStoreDiskRegistry.Failure.integrity }
-        return .init(extensionID: source.slug, manifest: manifest, requiredCapabilities: grants)
+        guard bytes == self.bytes, source == self.source || source == replacement?.source, expectedInstallationID == nil || installationID == expectedInstallationID else { throw RaycastStoreDiskRegistry.Failure.integrity }
+        return .init(extensionID: source.slug, manifest: source == self.source ? manifest : (replacement?.manifest ?? manifest), requiredCapabilities: source == self.source ? grants : (replacementGrants ?? grants))
     }
 
     func revoke(installationID: UUID, before generation: UInt64) async throws {
@@ -20,7 +22,68 @@ private struct DiskRegistryFixtureTrust: RaycastStoreArtifactTrust {
     }
 }
 
+private final class CountingRegistryTrust: RegistryArtifactVerifier, @unchecked Sendable {
+    let fixture: DiskRegistryFixtureTrust
+    let checks = NSLock()
+    private var count = 0
+    private var blocked = false
+    var verifications: Int { checks.withLock { count } }
+    func block() { checks.withLock { blocked = true } }
+    init(_ fixture: DiskRegistryFixtureTrust) { self.fixture = fixture }
+    func verifyRegistryAccess() throws {
+        if checks.withLock({ blocked }) { throw RaycastStoreDiskRegistry.Failure.anchor }
+    }
+    func verifyArtifact(bytes: Data, source: RaycastStoreSource, installationID: UUID) throws -> RaycastStoreTrustedDescription {
+        checks.withLock { count += 1 }
+        return try fixture.verify(bytes: bytes, source: source, installationID: installationID)
+    }
+    func verify(bytes: Data, source: RaycastStoreSource, installationID: UUID) throws -> RaycastStoreTrustedDescription {
+        try verifyRegistryAccess()
+        return try verifyArtifact(bytes: bytes, source: source, installationID: installationID)
+    }
+    func revoke(installationID: UUID, before generation: UInt64) async throws {}
+}
+
 final class RaycastStoreDiskRegistryTests: XCTestCase {
+    func testRepeatedLaunchReusesOnlyImmutableDescription() async throws {
+        let (root, fixture, digest) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let trust = CountingRegistryTrust(fixture)
+        let store = try RaycastStoreDiskRegistry(root: root, trust: trust)
+        let stage = try await store.prepare(bytes: fixture.bytes, expectedDigest: digest, source: fixture.source,
+                                            grantedCapabilities: fixture.grants)
+        let app = try await store.activate(stage)
+        let command = try XCTUnwrap(app.manifest.commands.first)
+        for _ in 0..<10 {
+            _ = try await store.validate(installationID: app.id, generation: app.generation, commandID: command.id, capabilities: [])
+        }
+        XCTAssertEqual(trust.verifications, 1)
+        do {
+            _ = try await store.validate(installationID: app.id, generation: app.generation, commandID: command.id, capabilities: ["ungranted"])
+            XCTFail("Cached description must not grant capabilities")
+        } catch { XCTAssertEqual(error as? Failure, .capability) }
+        let file = root.appendingPathComponent("registry.json")
+        let original = try Data(contentsOf: file)
+        var state = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        var rows = try XCTUnwrap(state["records"] as? [[String: Any]])
+        let changed = Data("different signed input".utf8)
+        rows[0]["bytes"] = changed.base64EncodedString()
+        rows[0]["digest"] = SHA256.hash(data: changed).map { String(format: "%02x", $0) }.joined()
+        state["records"] = rows
+        try JSONSerialization.data(withJSONObject: state).write(to: file, options: .atomic)
+        do {
+            _ = try await store.installations()
+            XCTFail("Different bytes must be reverified even with a matching disk digest")
+        } catch { XCTAssertEqual(error as? Failure, .integrity) }
+        XCTAssertEqual(trust.verifications, 2)
+        try original.write(to: file, options: .atomic)
+        trust.block()
+        do {
+            _ = try await store.validate(installationID: app.id, generation: app.generation, commandID: command.id, capabilities: [])
+            XCTFail("Registry access must still be checked")
+        } catch { XCTAssertEqual(error as? Failure, .anchor) }
+    }
+
     private typealias Failure = RaycastStoreDiskRegistry.Failure
 
     private func source(revision: String = String(repeating: "a", count: 40)) throws -> RaycastStoreSource {
@@ -39,6 +102,50 @@ final class RaycastStoreDiskRegistryTests: XCTestCase {
         let bytes = Data("synthetic verified test artifact".utf8)
         let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         return (root, try .init(source: source(), bytes: bytes, manifest: .read(directory: manifestRoot)), digest)
+    }
+
+    func testCrossRevisionIdentityMismatchCannotStageRecoverOrActivateOverOriginal() async throws {
+        for (author, name) in [("other", "demo"), ("tests", "renamed")] {
+            let (root, trust, digest) = try fixture()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let target = try source(revision: String(repeating: "b", count: 40))
+            var valid = trust
+            valid.replacement = (target, trust.manifest)
+            let registry = try RaycastStoreDiskRegistry(root: root, trust: valid)
+            let initial = try await registry.prepare(bytes: trust.bytes, expectedDigest: digest, source: trust.source,
+                                                     grantedCapabilities: trust.grants)
+            let installed = try await registry.activate(initial)
+            let directory = root.appendingPathComponent("manifest")
+            let json = #"{"name":"\#(name)","author":"\#(author)","title":"Fixture","commands":[{"name":"hello","title":"Hello","mode":"no-view"}]}"#
+            try Data(json.utf8).write(to: directory.appendingPathComponent("package.json"))
+            var changed = trust
+            changed.replacement = (target, try RaycastExtensionManifest.read(directory: directory))
+            let reopened = try RaycastStoreDiskRegistry(root: root, trust: changed)
+            do {
+                _ = try await reopened.replaceUpdateCandidate(nil, replacing: installed, bytes: trust.bytes,
+                    expectedDigest: digest, source: target, grantedCapabilities: trust.grants)
+                XCTFail("An identity mismatch must not be staged")
+            } catch { XCTAssertEqual(error as? Failure, .identity) }
+
+            // Simulate a candidate persisted before the identity check was introduced.
+            let staged = try await registry.replaceUpdateCandidate(nil, replacing: installed, bytes: trust.bytes,
+                expectedDigest: digest, source: target, grantedCapabilities: trust.grants)
+            do {
+                _ = try await reopened.recoverUpdateCandidate(for: target, replacing: installed)
+                XCTFail("An identity mismatch must not be resumed")
+            } catch { XCTAssertEqual(error as? Failure, .identity) }
+            do {
+                _ = try await reopened.activate(staged)
+                XCTFail("An identity mismatch must not be activated")
+            } catch { XCTAssertEqual(error as? Failure, .identity) }
+            let records = try await reopened.installations()
+            XCTAssertEqual(records.count, 1)
+            XCTAssertEqual(records.first?.source, installed.source)
+            XCTAssertEqual(records.first?.generation, installed.generation)
+            XCTAssertEqual(records.first?.enabled, true)
+            _ = try await reopened.validate(installationID: installed.id, generation: installed.generation,
+                commandID: installed.manifest.commands[0].id, capabilities: trust.grants)
+        }
     }
 
     func testBootstrapVerifiesExistingProfileWithoutCreatingRootOrLock() async throws {
@@ -70,6 +177,129 @@ final class RaycastStoreDiskRegistryTests: XCTestCase {
         try await registry.verifyExistingProtectedRegistry()
         XCTAssertEqual(try storage.read(), enrolled)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: registryRoot.path), [])
+    }
+
+    func testUpdateDropsRemovedScopedPreferencesAndUninstallForgetsSurvivors() async throws {
+        let (root, original, digest) = try fixture(withPreferences: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = try source(revision: String(repeating: "b", count: 40))
+        let directory = root.appendingPathComponent("manifest")
+        let json = #"""
+        {"name":"demo","author":"tests","title":"Fixture","preferences":[{"name":"value","type":"textfield"}],
+         "commands":[{"name":"hello","title":"Hello","mode":"no-view"}]}
+        """#
+        try Data(json.utf8).write(to: directory.appendingPathComponent("package.json"))
+        var trust = original
+        trust.replacement = (target, try RaycastExtensionManifest.read(directory: directory))
+        let registryRoot = root.appendingPathComponent("registry")
+        let store = try RaycastStoreDiskRegistry(root: registryRoot, trust: trust)
+        let initial = try await store.prepare(bytes: trust.bytes, expectedDigest: digest, source: trust.source,
+                                              grantedCapabilities: trust.grants)
+        let old = try await store.activate(initial)
+        let candidate = try await store.replaceUpdateCandidate(nil, replacing: old, bytes: trust.bytes,
+            expectedDigest: digest, source: target, grantedCapabilities: trust.grants)
+        let command = try XCTUnwrap(old.manifest.commands.first)
+        let global = RaycastStorePreferenceKey(scope: .extensionWide, name: "value")
+        var draft = RaycastStorePreferenceChanges()
+        draft.values[global] = .set(.string("after-staging"))
+        draft.values[.init(scope: .command(command.id), name: "value")] = .set(.bool(true))
+        try await store.save(installationID: old.id, generation: old.generation, changes: draft)
+        let updated = try await store.activate(candidate)
+        let reopened = try RaycastStoreDiskRegistry(root: registryRoot, trust: trust)
+        let retained = try await reopened.load(installationID: updated.id, generation: updated.generation)
+        XCTAssertEqual(retained.values, [global: .string("after-staging")])
+        try await reopened.uninstall(installationID: updated.id, expectedGeneration: updated.generation)
+        let fresh = try await reopened.prepare(bytes: trust.bytes, expectedDigest: digest, source: target,
+                                               grantedCapabilities: trust.grants)
+        let reinstalled = try await reopened.activate(fresh)
+        XCTAssertNotEqual(reinstalled.id, old.id)
+        let empty = try await reopened.load(installationID: reinstalled.id, generation: reinstalled.generation)
+        XCTAssertTrue(empty.values.isEmpty)
+    }
+
+    func testCrossRevisionPreferenceTypesAndPasswordIsolation() async throws {
+        for (textType, pathType, retainsSelection, succeeds) in [
+            ("file", "file", true, false),
+            ("textfield", "textfield", true, false),
+            ("textfield", "directory", true, false),
+            ("textfield", "file", true, true),
+            ("textfield", "textfield", false, true)
+        ] {
+            let (root, original, digest) = try fixture(withPreferences: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let target = try source(revision: String(repeating: "b", count: 40))
+            let directory = root.appendingPathComponent("manifest")
+            let json = #"""
+            {"name":"demo","author":"tests","title":"Fixture","preferences":[
+            {"name":"value","type":"\#(textType)"},{"name":"password","type":"password"},
+            {"name":"path","type":"\#(pathType)"}],"commands":[{"name":"hello","title":"Hello","mode":"no-view"}]}
+            """#
+            try Data(json.utf8).write(to: directory.appendingPathComponent("package.json"))
+            var trust = original
+            trust.replacement = (target, try RaycastExtensionManifest.read(directory: directory))
+            trust.grants = [MacOSNoViewCapabilities.preferences, MacOSNoViewCapabilities.secretPreferences,
+                            MacOSNoViewCapabilities.selectedPreferences]
+            let grants = retainsSelection ? trust.grants : trust.grants.subtracting([MacOSNoViewCapabilities.selectedPreferences])
+            trust.replacementGrants = grants
+            let profileID = UUID(), key = P256.Signing.PrivateKey()
+            let vault = MacOSReviewedPreferenceVault(profileKey: key.rawRepresentation, profileID: profileID)
+            let anchor = try RaycastStoreProtectedReceiptState(storage: ProtectedReceiptFixtureStore(), registryID: profileID,
+                publicKey: key.publicKey, recipe: .init(identifier: "test", runtimeDigest: String(repeating: "0", count: 64),
+                                                       qualifiedAPIVersions: []))
+            try anchor.initializeNewRegistry(observedRegistryDigest: nil)
+            let registry = try RaycastStoreDiskRegistry(root: root.appendingPathComponent("preferences"), trust: trust,
+                anchor: anchor, requiresExistingRoot: false, preferenceVault: vault)
+            let initial = try await registry.prepare(bytes: trust.bytes, expectedDigest: digest, source: trust.source,
+                                                     grantedCapabilities: trust.grants)
+            let old = try await registry.activate(initial)
+            let text = RaycastStorePreferenceKey(scope: .extensionWide, name: "value")
+            let path = RaycastStorePreferenceKey(scope: .extensionWide, name: "path")
+            let password = RaycastStorePreferenceKey(scope: .extensionWide, name: "password")
+            var changes = RaycastStorePreferenceChanges()
+            changes.values[text] = .set(.string("/synthetic/text"))
+            changes.values[path] = .set(.string("/synthetic/selected"))
+            changes.secrets[password] = .set("synthetic-secret")
+            try await registry.save(installationID: old.id, generation: old.generation, changes: changes)
+            let candidate = try await registry.replaceUpdateCandidate(nil, replacing: old, bytes: trust.bytes,
+                expectedDigest: digest, source: target, grantedCapabilities: grants)
+            do {
+                _ = try await registry.activate(candidate)
+                XCTAssertTrue(succeeds)
+            } catch {
+                XCTAssertFalse(succeeds)
+                XCTAssertEqual(error as? Failure, .preference)
+            }
+            let records = try await registry.installations()
+            let current = try XCTUnwrap(records.first)
+            XCTAssertEqual(current.id, old.id)
+            XCTAssertEqual(current.source, succeeds ? target : old.source)
+            XCTAssertEqual(current.generation, succeeds ? old.generation + 1 : old.generation)
+            let command = try XCTUnwrap(current.manifest.commands.first)
+            let artifact = try await registry.validate(installationID: current.id, generation: current.generation,
+                                                       commandID: command.id, capabilities: [])
+            let run = RaycastStoreInstallCoordinator.RunContext(installation: current, commandID: command.id,
+                                                                artifact: artifact, registry: registry)
+            let snapshot = try await registry.withCurrentRun(run, includeSecrets: true) { _, _, snapshot in snapshot }
+            let direct = RaycastStoreInstallCoordinator.LaunchRequest(installation: current, commandID: command.id,
+                registry: registry, arguments: [:], input: .init(), expected: nil)
+            let selected = try await registry.withLaunchRequest(direct, includeSecrets: true) { _, _, values, signed in
+                (signed.bytes, values.launchSecrets)
+            }
+            XCTAssertEqual(selected.0, artifact.bytes)
+            XCTAssertEqual(selected.1, snapshot.launchSecrets)
+            if succeeds {
+                let stale = RaycastStoreInstallCoordinator.LaunchRequest(installation: old, commandID: command.id,
+                    registry: registry, arguments: [:], input: .init(), expected: nil)
+                do {
+                    _ = try await registry.withLaunchRequest(stale, includeSecrets: true) { _, _, _, _ in true }
+                    XCTFail("An old declaration must not launch an updated extension")
+                } catch { XCTAssertEqual(error as? Failure, .stale) }
+            }
+            XCTAssertEqual(snapshot.values[text], .string("/synthetic/text"))
+            XCTAssertEqual(snapshot.values[path], retainsSelection ? .string("/synthetic/selected") : nil)
+            XCTAssertEqual(snapshot.launchSecrets[password], succeeds ? nil : "synthetic-secret")
+            XCTAssertEqual(snapshot.storedSecretKeys.contains(password), !succeeds)
+        }
     }
 
     func testProtectedPasswordAndFilePreferenceSurviveReopenWithoutDisclosingPasswordToSettings() async throws {

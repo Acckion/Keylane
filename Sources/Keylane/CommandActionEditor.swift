@@ -48,7 +48,7 @@ extension Model {
                 self?.setAlias(aliasKey, value: "")
             })
         }
-        return [
+        var actions: [LauncherAction] = [
             .init(id: CommandActionEditor.configureActionID, title: "编辑命令…", icon: "gearshape",
                   shortcut: .init(",", modifiers: [.command, .shift]),
                   submenu: .init(title: "编辑命令", items: children), group: 1),
@@ -57,6 +57,17 @@ extension Model {
                 self?.openSettings(page: destination.extensionPage)
             }
         ]
+        if id.rawValue.hasPrefix("extension:raycast:"),
+           let installation = extensionStore.activeInstallation(commandID: id.rawValue) {
+            let owner = installation.id.uuidString, generation = installation.generation
+            actions.append(.init(id: "hide-extension-command", title: "从主搜索中隐藏", icon: "eye.slash",
+                                 shortcut: .init("h", modifiers: [.command, .shift]), group: 1) { [weak self] in
+                guard let store = self?.extensionStore,
+                      store.activeInstallation(commandID: id.rawValue, id: owner, generation: generation) != nil else { return }
+                store.searchVisibility.setShown(false, ids: [id.rawValue])
+            })
+        }
+        return actions
     }
 }
 

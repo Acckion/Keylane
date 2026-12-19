@@ -42,6 +42,16 @@ public enum SearchRanker {
         public var isEmpty: Bool { plain.isEmpty }
     }
 
+    // Submenus keep source order. Rank only the highlight, preferring literal titles
+    // over an equally strong transliteration or acronym.
+    package static func submenuRank(_ name: Name, query: Query) -> (tier: Int, detail: Int)? {
+        guard !query.isEmpty, let fallback = score(name, query: query) else { return nil }
+        if name.plain == query.plain { return (3, 0) }
+        if name.plain.hasPrefix(query.plain) { return (2, -name.plain.count) }
+        if name.plain.contains(query.plain) { return (1, -name.plain.count) }
+        return (0, fallback)
+    }
+
     public static func score(_ title: String, query: String) -> Int? {
         let prepared = Query(query)
         return prepared.isEmpty ? 0 : score(prepareName(title), query: prepared)

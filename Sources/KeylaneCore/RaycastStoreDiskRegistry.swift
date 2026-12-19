@@ -13,6 +13,13 @@ public protocol RaycastStoreArtifactTrust: Sendable {
     func quarantine(installationID: UUID, before generation: UInt64) throws
     func revoke(installationID: UUID, before generation: UInt64) async throws
 }
+/// Opt-in only for a verifier with fixed key, recipe and policy for its lifetime.
+/// Registry access is checked independently at each transaction. Only the
+/// description derived from immutable signed bytes can be reused.
+protocol RegistryArtifactVerifier: RaycastStoreArtifactTrust {
+    func verifyArtifact(bytes: Data, source: RaycastStoreSource, installationID: UUID) throws -> RaycastStoreTrustedDescription
+}
+
 extension RaycastStoreArtifactTrust {
     public func verifyRegistryAccess() throws {}
     public func quarantine(installationID: UUID, before generation: UInt64) throws {}
@@ -22,6 +29,7 @@ public struct RaycastStoreTrustedDescription: Sendable {
     public let manifest: RaycastExtensionManifest
     /// Aggregate only, used to verify the persisted installation grant.
     public let requiredCapabilities: Set<String>
+    let localArguments: [String: MacOSReviewedRaycastCommand.Entry]
     private let commandCapabilities: [String: Set<String>]?
     let tools: [MacOSReviewedStoreTool.Tool]
 
@@ -39,8 +47,10 @@ public struct RaycastStoreTrustedDescription: Sendable {
 
     // Core verifier factory owns creation; tests use @testable controlled fixtures.
     init(extensionID: String, manifest: RaycastExtensionManifest, requiredCapabilities: Set<String>,
+         localArguments: [String: MacOSReviewedRaycastCommand.Entry] = [:],
          commandCapabilities: [String: Set<String>]? = nil, tools: [MacOSReviewedStoreTool.Tool] = []) {
         self.extensionID = extensionID; self.manifest = manifest; self.requiredCapabilities = requiredCapabilities
+        self.localArguments = localArguments
         self.commandCapabilities = commandCapabilities
         self.tools = tools
     }
@@ -107,6 +117,11 @@ public actor RaycastStoreDiskRegistry {
     private let anchor: (any RaycastStoreRegistryAnchor)?
     // Accessed only inside the locked filesystem transaction.
     private var verifiedStateDigest: String?
+    private struct ArtifactKey: Hashable {
+        let id: UUID
+        let slug, revision, digest: String
+    }
+    private var descriptions: [ArtifactKey: RaycastStoreTrustedDescription] = [:]
 
     public init(root: URL, trust: any RaycastStoreArtifactTrust, anchor: (any RaycastStoreRegistryAnchor)? = nil) throws {
         try self.init(root: root, trust: trust, anchor: anchor, requiresExistingRoot: false)
@@ -264,21 +279,35 @@ public actor RaycastStoreDiskRegistry {
         }
     }
 
-    private func recoverPendingPublication(using authority: any RaycastStoreRegistryAnchor) throws -> PublicationRecovery {
-        func bytes(_ name: String) throws -> Data? {
-            let path = root.appendingPathComponent(name).path
-            var info = stat()
-            if lstat(path, &info) != 0 { if errno == ENOENT { return nil }; throw Failure.io }
-            let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            guard fd >= 0 else { throw Failure.io }; defer { close(fd) }
-            var opened = stat()
-            guard fstat(fd, &opened) == 0, opened.st_ino == info.st_ino, opened.st_dev == info.st_dev,
-                  opened.st_mode & S_IFMT == S_IFREG, opened.st_nlink == 1, opened.st_uid == geteuid(),
-                  opened.st_size <= 64 * 1024 * 1024 else { throw Failure.io }
-            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-            let body = try file.read(upToCount: 64 * 1024 * 1024 + 1) ?? Data()
-            guard body.count <= 64 * 1024 * 1024 else { throw Failure.limit }; return body
+    private static func registryBytes(root: URL, name: String) throws -> Data? {
+        let path = root.appendingPathComponent(name).path
+        var info = stat()
+        if lstat(path, &info) != 0 { if errno == ENOENT { return nil }; throw Failure.io }
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw Failure.io }; defer { close(fd) }
+        var opened = stat()
+        guard fstat(fd, &opened) == 0, opened.st_ino == info.st_ino, opened.st_dev == info.st_dev,
+              opened.st_mode & S_IFMT == S_IFREG, opened.st_nlink == 1, opened.st_uid == geteuid(),
+              opened.st_size <= 64 * 1024 * 1024 else { throw Failure.io }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        let body = try file.read(upToCount: 64 * 1024 * 1024 + 1) ?? Data()
+        guard body.count <= 64 * 1024 * 1024 else { throw Failure.limit }; return body
+    }
+
+    // This is only a hint for old profiles. The caller must match the signed
+    // artifact AND the protected head before the regular locked migration.
+    static func legacyArtifact(root: URL) throws -> Data? {
+        for name in ["registry.json", "registry.pending"] {
+            guard let data = try registryBytes(root: root, name: name) else { continue }
+            let state = try JSONDecoder().decode(State.self, from: data)
+            guard state.version == 1, state.records.count <= 128 else { throw Failure.corrupt }
+            if let record = state.records.first ?? state.candidates?.first { return record.bytes }
         }
+        return nil
+    }
+
+    private func recoverPendingPublication(using authority: any RaycastStoreRegistryAnchor) throws -> PublicationRecovery {
+        func bytes(_ name: String) throws -> Data? { try Self.registryBytes(root: root, name: name) }
         guard let pending = try bytes("registry.pending") else { _ = try read(using: authority); return .nothing }
         let directory = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directory >= 0 else { throw Failure.io }; defer { close(directory) }
@@ -312,7 +341,21 @@ public actor RaycastStoreDiskRegistry {
         guard !record.bytes.isEmpty, record.bytes.count <= 32 * 1024 * 1024 else { throw Failure.limit }
         let digest = Self.digest(record.bytes)
         guard digest == record.digest else { throw Failure.integrity }
-        let description = try trust.verify(bytes: record.bytes, source: record.source, installationID: record.id)
+        let source = try record.source
+        let description: RaycastStoreTrustedDescription
+        if let verifier = trust as? any RegistryArtifactVerifier {
+            let key = ArtifactKey(id: record.id, slug: record.slug, revision: record.revision, digest: digest)
+            if let cached = descriptions[key] {
+                description = cached
+            } else {
+                description = try verifier.verifyArtifact(bytes: record.bytes, source: source, installationID: record.id)
+                // At most 128 active records plus 128 staged updates. Never retain package bytes.
+                if descriptions.count >= 256 { descriptions.removeAll(keepingCapacity: true) }
+                descriptions[key] = description
+            }
+        } else {
+            description = try trust.verify(bytes: record.bytes, source: source, installationID: record.id)
+        }
         guard description.extensionID == record.slug else { throw Failure.identity }
         guard record.grants.count <= 128, record.grants.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }),
               description.requiredCapabilities == record.grants else { throw Failure.capability }
@@ -349,6 +392,7 @@ public actor RaycastStoreDiskRegistry {
         }
         return .init(id: record.id, source: try record.source, generation: record.generation, manifest: description.manifest,
                      enabled: record.enabled && record.phase == .active, pendingOperation: record.phase == .pending, tools: tools,
+                     localArguments: description.localArguments,
                      reviewedAICommands: description.reviewedAICommands, aiRequestAuthorizations: record.aiRequestAuthorizations ?? [:],
                      enabledDefaultOffCommands: record.enabledDefaultOffCommands ?? [])
     }
@@ -440,13 +484,15 @@ public actor RaycastStoreDiskRegistry {
                 if let candidate = state.candidates?.first(where: { $0.id == existing.id }) {
                     guard try candidate.source == source, candidate.digest == expectedDigest, candidate.bytes == bytes,
                           candidate.grants == grantedCapabilities else { throw Failure.stale }
+                    _ = try verifiedUpdate(candidate, replacing: existing)
                     return .init(id: existing.id, source: source, contentDigest: expectedDigest)
                 }
                 guard existing.phase == .active, existing.generation < UInt64.max else { throw Failure.stale }
                 let record = Record(id: existing.id, slug: source.slug, revision: source.revision, digest: expectedDigest,
                     bytes: bytes, grants: grantedCapabilities, generation: 0, enabled: false, phase: .prepared,
                     baseGeneration: existing.generation, baseEnabled: existing.enabled)
-                _ = try verified(record); state.candidates = (state.candidates ?? []) + [record]; try write(state)
+                _ = try verifiedUpdate(record, replacing: existing)
+                state.candidates = (state.candidates ?? []) + [record]; try write(state)
                 return .init(id: record.id, source: source, contentDigest: expectedDigest)
             }
             // Reconcile a crash after durable staging without allocating another
@@ -494,6 +540,31 @@ public actor RaycastStoreDiskRegistry {
         return .init(id: record.id, source: source, contentDigest: expectedDigest)
     }
 
+    // Bind retained installation data to the verified artifacts, independently of catalog metadata.
+    private func verifiedUpdate(_ candidate: Record, replacing installed: Record) throws -> RaycastStoreTrustedDescription {
+        let next = try verified(candidate)
+        if candidate.revision != installed.revision {
+            let current = try verified(installed).manifest
+            guard next.manifest.author == current.author, next.manifest.name == current.name else { throw Failure.identity }
+        }
+        return next
+    }
+
+    /// Only an interrupted publication can expose a recovery target. Ordinary
+    /// staged builds must go through fresh discovery and confirmation.
+    func pendingUpdateSource(replacing expected: RaycastStoreInstallation) throws -> RaycastStoreSource? {
+        guard expected.pendingOperation else { return nil }
+        let fd = try lock(); defer { unlock(fd) }
+        let state = try read()
+        let installed = try confirmedInstallation(expected, in: state)
+        guard let candidate = state.candidates?.first(where: { $0.id == installed.id }) else { return nil }
+        guard candidate.phase == .prepared, candidate.slug == installed.slug,
+              let base = candidate.baseGeneration, base < UInt64.max,
+              installed.generation == base + 1, !installed.enabled else { throw Failure.stale }
+        _ = try verifiedUpdate(candidate, replacing: installed)
+        return try candidate.source
+    }
+
     /// Read-only recovery accepts only this exact candidate. A pending record
     /// names the already reserved target generation, not a new replacement base.
     func recoverUpdateCandidate(for source: RaycastStoreSource, replacing expected: RaycastStoreInstallation) throws -> RaycastStorePreparedArtifact? {
@@ -505,7 +576,7 @@ public actor RaycastStoreDiskRegistry {
         guard candidate.phase == .prepared, let base = candidate.baseGeneration, base < UInt64.max,
               (installed.phase == .active && installed.generation == base && candidate.baseEnabled == installed.enabled) ||
               (installed.phase == .pending && installed.generation == base + 1 && !installed.enabled) else { throw Failure.stale }
-        let verifiedCandidate = try verified(candidate)
+        let verifiedCandidate = try verifiedUpdate(candidate, replacing: installed)
         if expected.source == source {
             let existing = try verified(installed)
             if !MacOSReviewedStoreUpdates.accepts(expected, replacement: verifiedCandidate.manifest) ||
@@ -551,7 +622,7 @@ public actor RaycastStoreDiskRegistry {
         let record = Record(id: base.id, slug: source.slug, revision: source.revision, digest: expectedDigest,
             bytes: bytes, grants: grantedCapabilities, generation: 0, enabled: false, phase: .prepared,
             baseGeneration: base.generation, baseEnabled: base.enabled)
-        let verifiedRecord = try verified(record)
+        let verifiedRecord = try verifiedUpdate(record, replacing: base)
         if expected.source == source {
             let existing = try verified(base)
             guard MacOSReviewedStoreUpdates.accepts(expected, replacement: verifiedRecord.manifest),
@@ -613,15 +684,29 @@ public actor RaycastStoreDiskRegistry {
             let target = base + 1
             guard (old.phase == .active && old.generation == base) || (old.phase == .pending && old.generation == target) else { throw Failure.stale }
             candidate.generation = target; candidate.phase = .active; candidate.enabled = candidate.baseEnabled == true
-            candidate.preferences = old.preferences
-            if !candidate.grants.contains(MacOSNoViewCapabilities.selectedPreferences) {
-                let oldManifest = try verified(old).manifest
-                candidate.preferences = try candidate.preferences?.filter {
-                    try !["file", "directory", "appPicker"].contains(preferenceField($0.key, manifest: oldManifest).type)
+            candidate.baseGeneration = nil; candidate.baseEnabled = nil
+            let next = try verifiedUpdate(candidate, replacing: old)
+            if let preferences = old.preferences {
+                let current = try verified(old).manifest
+                // Only migrate ordinary values in their original scope. Removed fields
+                // disappear, but a reused name must still have the same type and a valid value.
+                candidate.preferences = try preferences.filter { item in
+                    let previous = try preferenceField(item.key, manifest: current)
+                    if !candidate.grants.contains(MacOSNoViewCapabilities.selectedPreferences),
+                       ["file", "directory", "appPicker"].contains(previous.type) { return false }
+                    let fields: [RaycastExtensionManifest.Field]
+                    switch item.key.scope {
+                    case .extensionWide: fields = next.manifest.preferences
+                    case .command(let id):
+                        fields = next.manifest.commands.first { $0.id == id }?.preferences ?? []
+                    }
+                    guard fields.contains(where: { $0.name == item.key.name }) else { return false }
+                    let replacement = try preferenceField(item.key, manifest: next.manifest)
+                    guard previous.type == replacement.type else { throw Failure.preference }
+                    return true
                 }
+                _ = try preferenceValues(candidate, manifest: next.manifest)
             }
-             candidate.baseGeneration = nil; candidate.baseEnabled = nil
-            let next = try verified(candidate) // incompatible preference schema fails before old state is touched
             if candidate.revision == old.revision, let ids = old.enabledDefaultOffCommands {
                 let allowed = Set(next.manifest.commands.map(\.id))
                 let surviving = ids.intersection(allowed)
@@ -669,14 +754,26 @@ public actor RaycastStoreDiskRegistry {
     func withCurrentRun<T: Sendable>(_ context: RaycastStoreInstallCoordinator.RunContext, includeSecrets: Bool = false,
         _ body: @Sendable (RaycastStoreInstallation, RaycastStoreTrustedDescription, RaycastStorePreferenceSnapshot) throws -> T
     ) throws -> T {
+        try withLaunchRequest(context.request, includeSecrets: includeSecrets) { installation, trusted, snapshot, _ in
+            try body(installation, trusted, snapshot)
+        }
+    }
+
+    func withLaunchRequest<T: Sendable>(_ context: RaycastStoreInstallCoordinator.LaunchRequest, includeSecrets: Bool,
+        _ body: @Sendable (RaycastStoreInstallation, RaycastStoreTrustedDescription, RaycastStorePreferenceSnapshot, LaunchArtifact) throws -> T
+    ) throws -> T {
         guard anchor != nil else { throw Failure.anchor }
         let fd = try lock(); defer { unlock(fd) }
         let state = try read()
         let index = try preferenceIndex(state, installationID: context.installation.id,
                                         generation: context.installation.generation)
         let record = state.records[index]
-        guard try record.source == context.artifact.source, record.digest == context.artifact.digest,
-              record.bytes == context.artifact.bytes else { throw Failure.integrity }
+        let source = try record.source
+        guard source == context.installation.source else { throw Failure.identity }
+        if let expected = context.expected {
+            guard source == expected.source, record.digest == expected.digest,
+                  record.bytes == expected.bytes else { throw Failure.integrity }
+        }
         let trusted = try verified(record)
         guard let command = trusted.manifest.commands.first(where: { $0.id == context.commandID }) else { throw Failure.identity }
         guard try record.allows(command) else { throw Failure.inactive }
@@ -686,7 +783,8 @@ public actor RaycastStoreDiskRegistry {
         if includeSecrets, trusted.capabilities(for: context.commandID).contains(MacOSNoViewCapabilities.secretPreferences) {
             snapshot.launchSecrets = secrets.filter { $0.key.scope == .extensionWide || $0.key.scope == .command(context.commandID) }
         }
-        return try body(try receipt(record), trusted, snapshot)
+        return try body(try receipt(record, trusted), trusted, snapshot,
+                        .init(source: source, digest: record.digest, bytes: record.bytes))
     }
 
     /// Reads the latest non-secret values only for the exact enabled generation.
@@ -862,11 +960,13 @@ public actor RaycastStoreDiskRegistry {
         // pending disabled state visible on restart; explicit retry requires new gen.
         try await trust.revoke(installationID: record.id, before: record.generation)
         if remove {
+            // Retain the durable disabled record until all owned sidecars are gone.
+            // A crash or unlink failure can then be reconciled and retried by ID.
+            if anchor != nil {
+                try MacOSReviewedRaycastStorage(root: root).remove(installationID: record.id)
+            }
             state.records.remove(at: index)
             try write(state)
-            if anchor != nil {
-                MacOSReviewedRaycastStorage(root: root).remove(installationID: record.id)
-            }
             return nil
         }
         record.phase = .active; record.enabled = enabled

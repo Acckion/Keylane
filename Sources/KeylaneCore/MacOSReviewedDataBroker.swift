@@ -4,7 +4,7 @@ import Foundation
 /// grants and the active ticket are checked again before network I/O.
 final class MacOSReviewedDataBroker: @unchecked Sendable {
     struct Command: Decodable, Equatable, Sendable {
-        enum Kind: String, Decodable, Sendable { case fetch, cancel, desktop, interaction, streamOpen, streamRead, streamClose, sqlite, aiAsk }
+        enum Kind: String, Decodable, Sendable { case fetch, cancel, desktop, interaction, streamOpen, streamRead, streamClose, sqlite, aiAsk, socket, localName, unixHTTP }
         let kind: Kind
         let id: Int
         let url: String?
@@ -16,6 +16,8 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
         let statement: String?
         var prompt: String? = nil
         var modelSelector: String? = nil
+        var socketPath: String? = nil
+        var socket: MacOSReviewedSockets.Packet? = nil
     }
 
     struct Reply: Encodable, Sendable {
@@ -51,13 +53,28 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
     private let authenticationAuthorized: @Sendable () -> Bool
     private let writeAuthorized: @Sendable () -> Bool
     private let fileAuthorized: @Sendable () -> Bool
+    #if KEYLANE_LOCAL_STORE_TEST
+    var trialFetch: TrialFetch?
+    #endif
     private let transport: MacOSReviewedHTTP?
+    private let unixHTTP: MacOSReviewedUnixHTTP?
+    private let localName: MacOSReviewedLocalName?
+    private let sockets: MacOSReviewedSockets?
+    private let allowVirtualSQLiteNames: Bool
 
-    init(transport: MacOSReviewedHTTP?, fileAuthorized: @escaping @Sendable () -> Bool = { false },
+    init(transport: MacOSReviewedHTTP?, allowVirtualSQLiteNames: Bool = false, fileAuthorized: @escaping @Sendable () -> Bool = { false },
+         localName: MacOSReviewedLocalName? = nil, unixHTTP: MacOSReviewedUnixHTTP? = nil,
+         socketOpen: MacOSReviewedSockets.Open? = nil,
          writeAuthorized: @escaping @Sendable () -> Bool = { false },
          authenticationAuthorized: @escaping @Sendable () -> Bool = { false },
          authorized: @escaping @Sendable () -> Bool) {
+        self.unixHTTP = unixHTTP
+        self.localName = localName
+        if let transport, let socketOpen {
+            sockets = MacOSReviewedSockets(transport: transport, allowed: { authorized() && writeAuthorized() }, open: socketOpen)
+        } else { sockets = nil }
         self.transport = transport
+        self.allowVirtualSQLiteNames = allowVirtualSQLiteNames
         self.authorized = authorized
         self.fileAuthorized = fileAuthorized
         self.writeAuthorized = writeAuthorized
@@ -72,13 +89,30 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
             var occupied = Set(tasks.keys).union(completed.map(\.id))
             for command in commands {
                 guard (1...64).contains(command.id) else { throw MacOSReviewedViewSession.Failure.invalidReply }
-                if (command.kind != .fetch && command.kind != .streamOpen && (command.body != nil || command.redirect != nil)) ||
+                if (command.kind != .socket && command.socket != nil) ||
+                    (command.kind != .unixHTTP && command.socketPath != nil) ||
+                    (command.kind != .fetch && command.kind != .streamOpen &&
+                        (command.redirect != nil || (command.kind != .unixHTTP && command.body != nil))) ||
                     (command.kind != .streamRead && command.stream != nil) ||
                     (command.kind != .sqlite && command.statement != nil) ||
                     (command.kind != .aiAsk && (command.prompt != nil || command.modelSelector != nil)) {
                     throw MacOSReviewedViewSession.Failure.invalidReply
                 }
                 switch command.kind {
+                case .localName:
+                    guard command.id > issued, occupied.count < 8, command.method == nil, command.headers == nil,
+                          let name = command.url, MacOSReviewedLocalName.canonical(name) != nil else {
+                        throw MacOSReviewedViewSession.Failure.invalidReply
+                    }
+                    occupied.insert(command.id)
+                    issued = command.id
+                case .socket:
+                    guard command.id > issued, occupied.count < 8, command.url == nil, command.method == nil,
+                          command.headers == nil, command.socket?.valid == true else {
+                        throw MacOSReviewedViewSession.Failure.invalidReply
+                    }
+                    occupied.insert(command.id)
+                    issued = command.id
                 case .aiAsk:
                     guard command.id > issued, occupied.count < 8, command.url == nil, command.method == nil,
                           command.headers == nil, let prompt = command.prompt,
@@ -96,7 +130,8 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     occupied.remove(command.id)
                 case .sqlite:
                     guard command.id > issued, occupied.count < 8, command.method == nil, command.headers == nil,
-                          let token = command.url, MacOSReviewedFileSelection.isToken(token),
+                          let token = command.url, (MacOSReviewedFileSelection.isToken(token) ||
+                              (allowVirtualSQLiteNames && MacOSReviewedSQLiteReferenceController.validVirtualName(token))),
                           let statement = command.statement, (1...4096).contains(statement.utf8.count), !statement.utf8.contains(0)
                     else { throw MacOSReviewedViewSession.Failure.invalidReply }
                     occupied.insert(command.id)
@@ -122,7 +157,11 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     else { throw MacOSReviewedViewSession.Failure.invalidReply }
                     occupied.insert(command.id)
                     issued = command.id
-                case .fetch, .streamOpen:
+                case .fetch, .streamOpen, .unixHTTP:
+                    if command.kind == .unixHTTP {
+                        guard let path = command.socketPath, path.hasPrefix("/"), path.utf8.count < 104,
+                              !path.utf8.contains(0) else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                    }
                     guard command.id > issued, let url = command.url, url.utf8.count <= 2048,
                           let method = command.method, method.count <= 8,
                           let headers = command.headers, headers.count <= MacOSReviewedHTTP.requestHeaderLimit,
@@ -149,6 +188,69 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     tasks.removeValue(forKey: command.id)?.cancel()
                     streams.removeValue(forKey: command.id)?.close()
                     completed.removeAll { $0.id == command.id }
+                }
+            case .unixHTTP:
+                try lock.withLock {
+                    guard !closed, command.id > lastID, tasks.count + completed.count < 8,
+                          let path = command.socketPath, let url = command.url, let method = command.method,
+                          let headers = command.headers else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                    lastID = command.id
+                    guard let unixHTTP, tasks.count < 4 else {
+                        completed.append(.init(id: command.id, error: "denied"))
+                        return
+                    }
+                    tasks[command.id] = Task.detached { [weak self, authorized, writeAuthorized] in
+                        do {
+                            guard authorized(), writeAuthorized() else { throw CancellationError() }
+                            let reply = try await unixHTTP.perform(path: path, url: url, method: method,
+                                headers: headers, body: command.body ?? Data())
+                            self?.complete(.init(id: command.id, status: reply.status, headers: reply.headers,
+                                body: reply.body, url: url, publication: { authorized() && writeAuthorized() && unixHTTP.allowed }))
+                        } catch {
+                            self?.complete(.init(id: command.id, error: "unavailable"))
+                        }
+                    }
+                }
+            case .localName:
+                try lock.withLock {
+                    guard !closed, command.id > lastID, tasks.count + completed.count < 8, let name = command.url
+                    else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                    lastID = command.id
+                    guard let localName, tasks.count < 4 else {
+                        completed.append(.init(id: command.id, error: "denied"))
+                        return
+                    }
+                    tasks[command.id] = Task.detached { [weak self, authorized, writeAuthorized] in
+                        do {
+                            guard authorized(), writeAuthorized() else { throw CancellationError() }
+                            let addresses = try await localName.lookup(name)
+                            let body = try JSONEncoder().encode(addresses)
+                            self?.complete(.init(id: command.id, status: 200, headers: [:], body: body,
+                                url: "localName", publication: { authorized() && writeAuthorized() && localName.allowed }))
+                        } catch {
+                            self?.complete(.init(id: command.id, error: "unavailable"))
+                        }
+                    }
+                }
+            case .socket:
+                try lock.withLock {
+                    guard !closed, command.id > lastID, tasks.count + completed.count < 8, let packet = command.socket
+                    else { throw MacOSReviewedViewSession.Failure.invalidReply }
+                    lastID = command.id
+                    guard let sockets, tasks.count < 4 else {
+                        completed.append(.init(id: command.id, error: "denied"))
+                        return
+                    }
+                    tasks[command.id] = Task.detached { [weak self, authorized, writeAuthorized] in
+                        do {
+                            let value = try await sockets.perform(packet)
+                            let body = try JSONEncoder().encode(value)
+                            self?.complete(.init(id: command.id, status: 200, headers: [:], body: body,
+                                                 url: "socket", publication: { authorized() && writeAuthorized() }))
+                        } catch {
+                            self?.complete(.init(id: command.id, error: "unavailable"))
+                        }
+                    }
                 }
             case .interaction, .sqlite, .aiAsk:
                 let isSQLite = command.kind == .sqlite
@@ -210,7 +312,8 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                             let bytes = try await stream.next()
                             if bytes == nil { self?.closeStream(handle) }
                             self?.complete(.init(id: command.id, status: bytes == nil ? 204 : 200,
-                                headers: [:], body: bytes ?? Data(), url: "stream"))
+                                headers: [:], body: bytes ?? Data(), url: "stream",
+                                publication: { stream.isAuthorizedForDelivery() }))
                         } catch {
                             self?.closeStream(handle)
                             if !(error is CancellationError) {
@@ -230,6 +333,10 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     guard !closed, command.id > lastID,
                           tasks.count + completed.count < 8 else { throw MacOSReviewedViewSession.Failure.invalidReply }
                     lastID = command.id
+                    #if KEYLANE_LOCAL_STORE_TEST
+                    let trial = command.kind == .fetch ? trialFetch : nil
+                    let transport = trial == nil ? self.transport : trial?.transport(for: url)
+                    #endif
                     guard tasks.count < 4, let transport else {
                         completed.append(.init(id: command.id, error: transport == nil ? "denied" : "limit"))
                         return
@@ -238,7 +345,10 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                     let methodAuthorized = request.writes ? writeAuthorized : authorized
                     let authenticationAuthorized = self.authenticationAuthorized
                     let permitted: @Sendable () -> Bool = {
-                        methodAuthorized() && (!request.authenticated || authenticationAuthorized())
+                        #if KEYLANE_LOCAL_STORE_TEST
+                        if let trial { return trial.allowed() }
+                        #endif
+                        return methodAuthorized() && (!request.authenticated || authenticationAuthorized())
                     }
                     tasks[command.id] = Task.detached(priority: .utility) { [weak self, permitted] in
                         let result: Reply
@@ -250,10 +360,27 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                                 self?.completeStream(command.id, stream)
                                 return
                             }
+                            #if KEYLANE_LOCAL_STORE_TEST
+                            let watcher = trial.map { lease in
+                                Task.detached { [weak self] in
+                                    while !Task.isCancelled {
+                                        guard lease.allowed() else {
+                                            self?.revokeFetch(command.id)
+                                            return
+                                        }
+                                        try await Task.sleep(for: .milliseconds(50))
+                                    }
+                                }
+                            }
+                            defer { watcher?.cancel() }
+                            #endif
                             let value = try await transport.fetch(request, allowAuthentication: request.authenticated, authorized: permitted)
                             try Task.checkCancellation()
                             guard permitted() else { throw MacOSReviewedHTTP.Failure.denied }
-                            result = .init(id: command.id, status: value.status, headers: value.headers, body: value.body, url: value.url)
+                            // A reply can wait in the mailbox after I/O has completed.
+                            // Recheck the same method/auth grant just before serialization.
+                            result = .init(id: command.id, status: value.status, headers: value.headers,
+                                           body: value.body, url: value.url, publication: permitted)
                         } catch is CancellationError { return }
                         catch {
                             result = .init(id: command.id, error: (error as? MacOSReviewedHTTP.Failure)?.rawValue ?? "unavailable")
@@ -264,6 +391,17 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
             }
         }
     }
+
+    #if KEYLANE_LOCAL_STORE_TEST
+    private func revokeFetch(_ id: Int) {
+        lock.withLock {
+            if let task = tasks.removeValue(forKey: id) {
+                task.cancel()
+                completed.append(.init(id: id, error: "denied"))
+            }
+        }
+    }
+    #endif
 
     private func completeStream(_ id: Int, _ stream: MacOSReviewedHTTPBodyStream) {
         lock.withLock {
@@ -277,7 +415,8 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
                 return
             }
             streams[id] = stream
-            completed.append(.init(id: id, status: 200, headers: [:], body: Data(), url: "stream:\(id)"))
+            completed.append(.init(id: id, status: 200, headers: [:], body: Data(), url: "stream:\(id)",
+                                   publication: { stream.isAuthorizedForDelivery() }))
         }
     }
 
@@ -297,6 +436,7 @@ final class MacOSReviewedDataBroker: @unchecked Sendable {
     }
 
     func stop() {
+        if let sockets { Task { await sockets.stop() } }
         lock.withLock {
             closed = true
             for task in tasks.values { task.cancel() }

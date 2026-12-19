@@ -32,6 +32,7 @@ actor MacOSReviewedHTTPBodyStream {
     }
     deinit { source.close() }
     nonisolated func close() { source.close() }
+    nonisolated func isAuthorizedForDelivery() -> Bool { authorized() }
 
     private func fill() async throws -> Bool {
         try Task.checkCancellation()

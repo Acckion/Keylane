@@ -32,7 +32,7 @@ public struct RaycastStoreSourcePackage: Sendable {
             case .missingManifest: return "扩展缺少 package.json。"
             case .invalidManifest: return "扩展命令清单无效，需要修正后再安装。"
             case .unsupportedPlatform: return "此扩展未声明支持 macOS，仍可在商店中浏览。"
-            case .missingDependencyLock: return "扩展声明了依赖但没有 package-lock.json，无法固定依赖版本。"
+            case .missingDependencyLock: return "扩展声明了依赖但没有受支持的 npm、pnpm、Bun 或 Yarn Classic 依赖锁文件，无法固定依赖版本。"
             case .invalidDependencyLock: return "扩展的依赖锁文件格式无效或版本不受支持。"
             }
         }
@@ -41,6 +41,48 @@ public struct RaycastStoreSourcePackage: Sendable {
     public let source: RaycastStoreSource
     /// Includes original manifests, lockfiles, license notices and source verbatim.
     public let files: [String: Data]
+    let dependencyLock: Data?
+    #if KEYLANE_LOCAL_STORE_TEST
+    private(set) var bundledCommands = false
+
+    // Only emitted JS and assets enter this path. Never substitute a bundled
+    // package for a reviewed source or treat its dev dependencies as inputs.
+    init(bundled source: RaycastStoreSource, directory: URL, github: TrialGitHubProject? = nil) throws {
+        try TrialPackageInstaller.checkIdentity(source)
+        var remaining = 32 << 20
+        var files = [String: Data]()
+        let item = try RaycastPrebuiltImport.inspect(PrebuiltDirectory(url: directory), remaining: &remaining,
+            checkName: { guard github == nil ? $0 == source.slug : github?.slug == source.slug else { throw Failure.invalidManifest } },
+            includeDependencies: false) { path, data in
+                if let data { files[path] = data }
+            }
+        guard let bytes = files["package.json"],
+              var json = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              let commands = json["commands"] as? [[String: Any]] else { throw Failure.invalidManifest }
+        if let github {
+            guard RaycastStoreSource.validSlug(item.name) else { throw Failure.invalidManifest }
+            json["name"] = github.slug
+            json["title"] = (json["title"] as? String ?? item.name) + " · GitHub"
+            json["keylaneGitHubSource"] = github.label
+        }
+        let built = Set(item.commands)
+        json["commands"] = commands.filter { built.contains($0["name"] as? String ?? "") }
+        let data = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys, .withoutEscapingSlashes])
+        let metadata = try Self.installableMetadata(data)
+        files["package.json"] = data
+        for command in metadata.commands {
+            let path = command.name + ".js"
+            let bridge = "const entry = require('../" + path + "'); export default entry?.default ?? entry;"
+            files["src/" + path] = Data(bridge.utf8)
+        }
+        self.source = source
+        self.metadata = metadata
+        self.files = files
+        licensePaths = []
+        dependencyLock = nil
+        bundledCommands = true
+    }
+    #endif
     public let metadata: Metadata
     public let licensePaths: [String]
 
@@ -55,8 +97,25 @@ public struct RaycastStoreSourcePackage: Sendable {
         }
         guard let manifest = files["package.json"] else { throw Failure.missingManifest }
         let metadata = try Self.installableMetadata(manifest, allowsToolOnly: allowsToolOnly)
+        // Preserve the original blobs. Only the isolated dependency planner sees this projection.
+        if let npm = files["package-lock.json"] {
+            guard files["npm-shrinkwrap.json"] == nil else { throw Failure.invalidDependencyLock }
+            dependencyLock = npm
+        } else if let shrinkwrap = files["npm-shrinkwrap.json"] {
+            dependencyLock = shrinkwrap
+        } else if let pnpm = files["pnpm-lock.yaml"] {
+            dependencyLock = try Self.projectPNPMLock(pnpm)
+        } else if let bun = files["bun.lock"] {
+            guard files["bun.lockb"] == nil else { throw Failure.invalidDependencyLock }
+            dependencyLock = try Self.projectBunLock(bun)
+        } else if let yarn = files["yarn.lock"] {
+            guard files["bun.lockb"] == nil else { throw Failure.invalidDependencyLock }
+            dependencyLock = try Self.projectYarnLock(yarn, manifest: manifest)
+        } else {
+            dependencyLock = nil
+        }
         if [metadata.dependencies, metadata.devDependencies, metadata.optionalDependencies, metadata.peerDependencies].contains(where: { !($0 ?? [:]).isEmpty }) {
-            guard let lock = files["package-lock.json"] else { throw Failure.missingDependencyLock }
+            guard let lock = dependencyLock else { throw Failure.missingDependencyLock }
             guard let metadata = try? JSONDecoder().decode(LockMetadata.self, from: lock),
                   (1...3).contains(metadata.lockfileVersion) else {
                 throw Failure.invalidDependencyLock

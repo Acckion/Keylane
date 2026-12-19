@@ -2,7 +2,7 @@ import XCTest
 @testable import KeylaneCore
 
 private actor StoreFixtureBackend: RaycastStoreBackend {
-    enum Behavior { case normal, failPrepare, indeterminatePrepare, invalidArtifact, failAfterCommit, cancelPrepare, suspendPrepare }
+    enum Behavior { case normal, failPrepare, indeterminatePrepare, invalidArtifact, failAfterCommit, cancelPrepare, suspendPrepare, suspendInstall }
     let behavior: Behavior
     let manifest: RaycastExtensionManifest
     var receipt: RaycastStoreInstallation?
@@ -42,6 +42,13 @@ private actor StoreFixtureBackend: RaycastStoreBackend {
         return .init(id: UUID(), source: source, contentDigest: behavior == .invalidArtifact ? "bad" : String(repeating: "a", count: 64))
     }
     func install(_ artifact: RaycastStorePreparedArtifact) async throws -> RaycastStoreInstallation {
+        if behavior == .suspendInstall {
+            await withCheckedContinuation { continuation in
+                preparationGate = continuation
+                preparingObserver?.resume(); preparingObserver = nil
+            }
+            try Task.checkCancellation()
+        }
         installs += 1
         let result = RaycastStoreInstallation(id: UUID(), source: artifact.source, generation: 1, manifest: manifest, enabled: true)
         receipt = result
@@ -127,6 +134,34 @@ final class RaycastStoreInstallerTests: XCTestCase {
         XCTAssertNotEqual(replacement.id, original.id)
         let count = await backend.installs
         XCTAssertEqual(count, 2)
+    }
+
+    func testClosingStoreOnlyCancelsBeforePublication() async throws {
+        for behavior in [StoreFixtureBackend.Behavior.suspendPrepare, .suspendInstall] {
+            let backend = try backend(behavior), installer = RaycastStoreInstaller(backend: backend)
+            let source = try source()
+            let preparation = StoreInstallPreparation()
+            let task = Task {
+                try await StoreInstallPreparation.$current.withValue(preparation) {
+                    try await installer.prepareAndInstall(source)
+                }
+            }
+            await backend.awaitPreparing()
+            let accepted = preparation.requestCancellation()
+            XCTAssertEqual(accepted, behavior == .suspendPrepare)
+            if accepted { task.cancel() }
+            await backend.releasePreparation()
+            if behavior == .suspendPrepare {
+                do { _ = try await task.value; XCTFail() }
+                catch { XCTAssertEqual(error as? RaycastStoreInstaller.Failure, .cancelled) }
+            } else {
+                let installed = try await task.value
+                XCTAssertEqual(installed.source, source)
+            }
+            let count = await backend.installs
+            XCTAssertEqual(count, behavior == .suspendPrepare ? 0 : 1)
+            XCTAssertFalse(preparation.requestCancellation())
+        }
     }
 
     func testConcurrentInstallForSameExtensionCannotCommitTwice() async throws {
