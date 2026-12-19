@@ -55,7 +55,13 @@ package final class MacOSExtensionRunAdmission: Sendable {
                        profileID: UUID, seal: RaycastStoreArtifactSeal,
                        driver: any MacOSExtensionNoViewDriver) async throws {
         try Task.checkCancellation()
-        let run = try await context.registry.withCurrentRun(context, includeSecrets: true) { installation, trusted, snapshot in
+        try await startRequest(context.request, profileID: profileID, seal: seal, driver: driver)
+    }
+
+    func startRequest(_ context: RaycastStoreInstallCoordinator.LaunchRequest, profileID: UUID,
+                      seal: RaycastStoreArtifactSeal, driver: any MacOSExtensionNoViewDriver) async throws {
+        try Task.checkCancellation()
+        let run = try await context.registry.withLaunchRequest(context, includeSecrets: true) { installation, trusted, snapshot, signed in
             try Task.checkCancellation()
             guard Self.supports(commandID: context.commandID, trusted: trusted) else { throw Failure.unsupportedCommand }
             guard let command = trusted.manifest.commands.first(where: { $0.id == context.commandID }) else {
@@ -74,7 +80,7 @@ package final class MacOSExtensionRunAdmission: Sendable {
             #if KEYLANE_LOCAL_STORE_TEST
             launchContext.isLocalTrialCommand = trusted.localArguments[command.id]?.localTextArguments == true
             #endif
-            let artifact = try seal.open(context.artifact, installation: installation, commandID: context.commandID)
+            let artifact = try seal.open(signed, installation: installation, commandID: context.commandID)
             let grants = trusted.capabilities(for: context.commandID)
             #if KEYLANE_LOCAL_STORE_TEST
             if grants.contains(TrialEditorRecents.capability) {

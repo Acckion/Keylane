@@ -34,7 +34,20 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
         }
     }
 
+    struct LaunchRequest: Sendable {
+        let installation: RaycastStoreInstallation
+        let commandID: String
+        let registry: RaycastStoreDiskRegistry
+        let arguments: [String: String]
+        let input: MacOSReviewedCommandLifecycle.Input
+        let expected: RaycastStoreDiskRegistry.LaunchArtifact?
+    }
+
     public struct RunContext: Sendable {
+        var request: LaunchRequest {
+            .init(installation: installation, commandID: commandID, registry: registry,
+                  arguments: arguments, input: input, expected: artifact)
+        }
         public let installation: RaycastStoreInstallation
         public let commandID: String
         public let artifact: RaycastStoreDiskRegistry.LaunchArtifact
@@ -318,6 +331,13 @@ public actor RaycastStoreInstallCoordinator: RaycastStoreBackend, RaycastStorePr
     package func launch(_ installation: RaycastStoreInstallation, commandID: String, arguments: [String: String] = [:],
                         input: MacOSReviewedCommandLifecycle.Input = .init()) async throws {
         guard !runtimeRetired else { throw MacOSExtensionRunAdmission.Failure.retired }
+        // The native runner can select the signed bytes and admit the lease in
+        // one anchored transaction. Other services still receive a validated artifact.
+        if let native = service as? MacOSStoreBuildInstallationService {
+            try Task.checkCancellation()
+            return try await native.runRequest(.init(installation: installation, commandID: commandID,
+                registry: registry, arguments: arguments, input: input, expected: nil))
+        }
         let artifact = try await registry.validate(installationID: installation.id, generation: installation.generation,
                                                    commandID: commandID, capabilities: [])
         try Task.checkCancellation()

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Composes the fixed builder, protected registry and optional signed command runtime.
-package final class MacOSStoreBuildInstallationService: RaycastStoreInstallationService, MacOSRendererInstallPolicyProviding, @unchecked Sendable {
+package final class MacOSStoreBuildInstallationService: RaycastStoreInstallationService, RegistryArtifactVerifier, MacOSRendererInstallPolicyProviding, @unchecked Sendable {
     package var buildTarget: RaycastStoreBuildDependencies.Target { .macOSArm64 }
     private let profile: MacOSBuildProfile
     private let coordinator: MacOSExtensionBuild.Coordinator
@@ -103,7 +103,11 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
                                     capabilities: capabilities, commandCapabilities: commandGrants, buildArtifact: artifact, sign: { [profile] in try profile.sign($0) })
     }
     package func verify(bytes: Data, source: RaycastStoreSource, installationID: UUID) throws -> RaycastStoreTrustedDescription {
-        try profile.verify(); return try seal(for: source).verify(bytes: bytes, source: source, installationID: installationID)
+        try profile.verify()
+        return try verifyArtifact(bytes: bytes, source: source, installationID: installationID)
+    }
+    func verifyArtifact(bytes: Data, source: RaycastStoreSource, installationID: UUID) throws -> RaycastStoreTrustedDescription {
+        try seal(for: source).verify(bytes: bytes, source: source, installationID: installationID)
     }
     package func verifyRegistryAccess() throws { try profile.verify() }
     package func quarantine(installationID: UUID, before generation: UInt64) throws {
@@ -206,10 +210,14 @@ package final class MacOSStoreBuildInstallationService: RaycastStoreInstallation
     }
 
     package func runCurrent(_ context: RaycastStoreInstallCoordinator.RunContext) async throws {
+        try await runRequest(context.request)
+    }
+
+    func runRequest(_ context: RaycastStoreInstallCoordinator.LaunchRequest) async throws {
         guard let driver else { throw RaycastStoreInstaller.Failure.launchBlocked }
         let seal = try seal(for: context.installation.source)
         try await runtimeSlot.run(installation: context.installation.id, generation: context.installation.generation) { [admission, profile, seal] in
-            try await admission.start(context, profileID: profile.id, seal: seal, driver: driver)
+            try await admission.startRequest(context, profileID: profile.id, seal: seal, driver: driver)
         }
     }
 
