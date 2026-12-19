@@ -638,3 +638,41 @@ private func runFolderScenario(_ mode: String) throws {
 for mode in ["grouped", "empty", "failure", "timeout", "cancel"] {
     try runFolderScenario(mode)
 }
+
+// Deliver events directly to the router, without posting them or installing a tap.
+do {
+    let binding = Shortcut(key: 9, modifiers: 768)
+    precondition(binding.prefersPhysicalKeyDown(for: "clipboard"))
+    precondition(!binding.prefersPhysicalKeyDown(for: "dictionary"))
+    precondition(!Shortcut(gesture: .doubleLeftShift).prefersPhysicalKeyDown(for: "clipboard"))
+    let tap = PhysicalShortcutEventTap()
+    var fired = [Bool]()
+    tap.match = { shortcut, held in binding.matchesPhysicalChord(shortcut, held: held) ? 1 : nil }
+    tap.dispatch = { _, released in fired.append(released) }
+    func send(_ type: CGEventType, _ code: CGKeyCode, _ flags: CGEventFlags, repeated: Bool = false) {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: type != .keyUp)!
+        event.type = type
+        event.flags = flags
+        event.setIntegerValueField(.keyboardEventAutorepeat, value: repeated ? 1 : 0)
+        _ = tap.routeKeyboardEvent(type, event)
+    }
+    let both: CGEventFlags = [.maskCommand, .maskShift]
+    send(.flagsChanged, 55, .maskCommand)
+    send(.flagsChanged, 56, both)
+    send(.flagsChanged, 55, .maskShift)
+    send(.flagsChanged, 56, [])
+    send(.keyDown, 9, [])
+    send(.flagsChanged, 56, .maskShift)
+    send(.flagsChanged, 55, both)
+    send(.keyDown, 9, both, repeated: true)
+    send(.keyUp, 9, both)
+    send(.keyDown, 8, both)
+    send(.keyUp, 8, both)
+    precondition(fired.isEmpty)
+    send(.keyDown, 9, both)
+    send(.keyDown, 9, both, repeated: true)
+    send(.flagsChanged, 55, .maskShift)
+    send(.keyUp, 9, .maskShift)
+    precondition(fired == [false, true])
+    print("PASS clipboard chord requires a fresh V press and fires once")
+}

@@ -41,6 +41,10 @@ final class PhysicalShortcutEventTap {
             releaseActive()
             return Unmanaged.passUnretained(event)
         }
+        return routeKeyboardEvent(type, event)
+    }
+
+    func routeKeyboardEvent(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         guard !ModifierShortcuts.isUnmodifiedSyntheticEvent(event) else { return Unmanaged.passUnretained(event) }
         let key = UInt32(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
         if type == .flagsChanged {
