@@ -8,6 +8,8 @@ import KeylaneCore
 final class PhysicalShortcutEventTap {
     private var port: CFMachPort?
     private var source: CFRunLoopSource?
+    // A press queued before a protected interval must not run after that interval.
+    private(set) var inputGeneration: UInt64 = 0
     private var fnHeld = false
     private var pressed: [UInt32: UInt32] = [:]
     private var suppressedUntilUp: Set<UInt32> = []
@@ -31,20 +33,22 @@ final class PhysicalShortcutEventTap {
 
     private func route(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            inputGeneration &+= 1
             fnHeld = false
             releaseActive()
             if let port { CGEvent.tapEnable(tap: port, enable: true) }
             return Unmanaged.passUnretained(event)
         }
-        if IsSecureEventInputEnabled() {
+        return routeKeyboardEvent(type, event, secureInput: IsSecureEventInputEnabled())
+    }
+
+    func routeKeyboardEvent(_ type: CGEventType, _ event: CGEvent, secureInput: Bool) -> Unmanaged<CGEvent>? {
+        if secureInput {
+            inputGeneration &+= 1
             fnHeld = false
             releaseActive()
             return Unmanaged.passUnretained(event)
         }
-        return routeKeyboardEvent(type, event)
-    }
-
-    func routeKeyboardEvent(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         guard !ModifierShortcuts.isUnmodifiedSyntheticEvent(event) else { return Unmanaged.passUnretained(event) }
         let key = UInt32(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
         if type == .flagsChanged {

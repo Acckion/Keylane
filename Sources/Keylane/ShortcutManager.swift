@@ -103,10 +103,12 @@ final class ShortcutManager {
 
     func enqueue(id: UInt32, release: Bool = false, gestureEpoch: UUID? = nil) -> Bool {
         guard let action = ids[id], let queued = registrations[action] else { return false }
+        let inputGeneration = physicalTap.inputGeneration
         DispatchQueue.main.async { [weak self] in
             guard let self, self.ids[id] == action, let registration = self.registrations[action],
                   registration.id == id, registration.scope == queued.scope,
                   registration.scope == self.scopeForAction(action) else { return }
+            if queued.usesPhysicalTap && !release && self.physicalTap.inputGeneration != inputGeneration { return }
             if let gestureEpoch {
                 guard self.gestureEpoch == gestureEpoch else { return }
                 if !release && (!AXIsProcessTrusted() || IsSecureEventInputEnabled()) { return }
@@ -217,8 +219,7 @@ final class ShortcutManager {
     }
 
     private func usesPhysicalTap(_ shortcut: Shortcut, for action: String) -> Bool {
-        if shortcut.needsPhysicalChordMonitor { return true }
-        return shortcut.prefersPhysicalKeyDown(for: action) && AXIsProcessTrusted() && physicalTap.start()
+        shortcut.usesPhysicalKeyDown(for: action, trusted: AXIsProcessTrusted(), start: physicalTap.start)
     }
 
     private func register(_ shortcut: Shortcut, for action: String, scope: ShortcutRegistrationScope) throws -> Registration {
@@ -284,8 +285,9 @@ final class ShortcutManager {
     struct Failure: LocalizedError { let errorDescription: String?; init(_ text: String) { errorDescription = text } }
 }
 extension Shortcut {
-    func prefersPhysicalKeyDown(for action: String) -> Bool {
-        needsPhysicalChordMonitor || (action == "clipboard" && gesture == nil)
+    // Decide at registration only. Never switch to Carbon in response to Secure Input.
+    func usesPhysicalKeyDown(for action: String, trusted: Bool, start: () -> Bool) -> Bool {
+        needsPhysicalChordMonitor || (action == "clipboard" && gesture == nil && trusted && start())
     }
 
     var label: String { keycaps.joined() }
