@@ -706,7 +706,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
                     active() && self.resolveDesktopFile(token) == url
                 }
             }
-            return await delegate.extensionDesktopOperation(operation, url: url, target: delegate.previousApplication, current: active)
+            return await delegate.extensionDesktopOperation(operation, url: url, target: delegate.previousApplication,
+                                                            resolveFile: resolveDesktopFile, current: active)
         case .clipboardHistory, .trash:
             return await delegate.extensionDesktopConsent(action, title: command.title, resolveFile: resolveDesktopFile,
                 issueHistoryFile: { Delegate.issueExtensionHistoryFile($0, selection: &self.externalSelection) },
@@ -715,7 +716,8 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private func performDesktop(_ action: MacOSReviewedDesktopAction, url: URL?, current: @escaping @Sendable () -> Bool) {
-        guard let window = delegate?.window, window.isVisible else { return }
+        guard current(), action.permitsDelivery(to: url, resolveFile: resolveDesktopFile),
+              let window = delegate?.window, window.isVisible else { return }
         let workspace = NSWorkspace.shared
         switch action.kind {
         case .copy, .paste:

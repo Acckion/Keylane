@@ -151,7 +151,7 @@
 | EXT-01-a | 无 VM 的 macOS 扩展构建与运行迁移 | M1 已合入 #241，受限运行与商店集成待合并 #261 | 签名构建、Darwin依赖、schema2资源收据、受保护安装／更新／恢复完成；受限JSC，原Node仍blocked。M2 进展：无界面命令准入、真实签名 JavaScriptCore 进程与同宿主撤销已验证，签名测试宿主的统一调度和单配置互斥已验证，普通偏好、提示和文本复制的首方能力桥已验证，Launcher 与原生动作已接线，支持显式启用的传统钥匙串签名预览。扩展商店、首次配置确认和安装后命令登记已接线。正式签名配置、公开扩展安装与交互实测，以及跨宿主撤销转发待完成。M3–M5未开始，性能预算未验收。草稿 #261 已接入逐命令审核、受保护模型授权、逐次批准与一次性发送，尚无公开扩展获 AI 发送权限，真实模型和安装版待验收 | [设计](MACOS-EXTENSION-RUNTIME.md)、[M1终审](MACOS-BUILD-M1.md) |
 | EXT-02 | no-view / view / menu-bar 三类命令 | 部分实现；第 07 批菜单栏与生命周期待合并 | 固定 Work Time Countdown 和签名样板已覆盖，实际菜单交互与休眠计时未验收 | [第 07 批](MACOS-RAYCAST-API-PLAN.md#第-07-批菜单栏命令生命周期与深链) |
 | EXT-03 | List / Grid / Detail / Form / Actions | 部分实现；第 05／06／08 批待合并 | 列表、详情、网格与表单已接入隔离运行路径；第 06 批补接原生焦点、字段重置、普通值记忆和 Markdown 编辑快捷键；第 08 批接通原生选择面板、提交及受限桌面动作，完整兼容和安装版实机待验收 | [API 表](RAYCAST-API-COVERAGE.csv)、[第 05 批](MACOS-RAYCAST-API-PLAN.md#第-05-批list-与-detail) |
-| EXT-04 | 存储、网络、文件、系统工具和 Utilities | 部分实现 | 用公开契约和隔离运行证据缩小 partial 项 | [API 表](RAYCAST-API-COVERAGE.csv) |
+| EXT-04 | 存储、网络、文件、系统工具和 Utilities | 部分实现 | 助手描述符和桌面交付复核待合并、待实机验收。用公开契约和隔离运行证据缩小 partial 项 | [API 表](RAYCAST-API-COVERAGE.csv) |
 | EXT-05 | 扩展 AI / Tool API | 未实现 | 当前兼容说明列为待覆盖，单独核对授权与执行 | [API 说明](RAYCAST-API-COVERAGE.md) |
 | EXT-06 | OAuth 与依赖 OAuth 的命令 | 待确认范围 | 现有兼容目标明确列为例外，保留差异并在开发前确认范围 | [兼容目标](RAYCAST-COMPATIBILITY.md) |
 | EXT-07 | 扩展商店、发布、更新与开发工具链 | 商店详情与单项重试、分类筛选与分组动作菜单、设置入口与统一命令管理待合并 | 分开调查本地开发、市场元数据、分发和版本更新 | [原型](EXTENSION-PROTOTYPE.md)、[开发者文档](https://developers.raycast.com) |
@@ -199,6 +199,9 @@
 | 2026-11-21 | EXTRA-01 暂存架网格审查修复待合并 | [PR #211](https://github.com/Acckion/Keylane/pull/211)，覆盖空架后续裁剪及存档恢复、搜索时横向选择；验收结果见 PR |
 
 | 2026-11-21 | BASE-08：Theme Studio 及设置颜色隔离，标记待合并 | 功能分支 `feat/theme-studio`，[PR #220](https://github.com/Acckion/Keylane/pull/220)，`d414663` / `d8e5c96`；自动化与本机安装证据见 [模块记录](features/THEME-STUDIO.md)，用户最终验收仍待完成 |
+
+维护记录：2026-12-19，EXT-04，`88576830`（待合并）。助手注册前检查整组描述符，桌面操作执行前复核动作、网址或当前文件选择。3 项离线合成测试通过，核心和宿主已离线编译，未运行扩展或安装验收。
+
 维护记录：2026-11-21，BASE-01/BASE-11 搜索模块定向失效与逐条评分复用待合并；330 项 Swift 测试、27 项脚本测试、搜索集成及完整构建通过，实机性能待验收。见 [记录](SEARCH-INVALIDATION.md)。
 
 维护记录：2026-11-21，AI-13 / PR #215 修复 Grep 的 CRLF 换行识别；使用文件后部匹配及混合换行合成样本回归；23 项定向 Swift 测试、27 项脚本测试通过，未安装验收。
