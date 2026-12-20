@@ -34,7 +34,7 @@
 | BASE-06 | 设置全文搜索、定位到模块与命令 | 已实现 | 新增设置页持续补搜索关键词与定位锚点 | [设置入口](../Sources/Keylane/Settings.swift) |
 | BASE-07 | 共用菜单栏条目与生命周期 | 已实现 | 新模块复用登记、更新、注销和可见性设置 | 已有实机及隔离记录；[菜单栏](MENU-BAR-CALENDAR.md) |
 | BASE-08 | 主题与自定义主题导入/共享 | 待合并 | Theme Studio 三栏编辑、滚动交互预览、深浅色分配、JSON/链接导入共享已在功能分支实现；使用 Keylane 自有主题格式，完整安装版验收仍待完成 | [实现与验证](features/THEME-STUDIO.md)、[issue #196](https://github.com/Acckion/Keylane/issues/196)、[PR #220](https://github.com/Acckion/Keylane/pull/220)；已通过隔离交互、341 项 Swift 与 27 项脚本测试，本机安装与签名已核对；审查增加紧凑栏主题透明间隙与独立表面回归 |
-| BASE-09 | 通用动态占位符及修饰符 | 部分实现 | 片段、快捷链接分别支持部分语法，核对共用解析与完整修饰符 | [片段](SNIPPETS.md)、[快捷链接](QUICKLINKS.md)、[参考](https://manual.raycast.com/dynamic-placeholders) |
+| BASE-09 | 通用动态占位符及修饰符 | 部分实现 | [行内参数](INLINE-ARGUMENTS.md)待合并，片段、快捷链接分别支持部分语法，核对共用解析与完整修饰符 | [片段](SNIPPETS.md)、[快捷链接](QUICKLINKS.md)、[参考](https://manual.raycast.com/dynamic-placeholders) |
 | BASE-10 | 首次引导、权限、辅助使用与本地化 | 部分实现 | 持续核对默认状态、拒绝/撤销、VoiceOver、对比度和中文输入 | [协作规范](../AGENTS.md)、[架构](LAUNCHER-ARCHITECTURE.md) |
 | BASE-11 | 启动/查询性能、内存与后台生命周期 | 部分实现 | 使用可重复工作负载，分别记录耗时、内存与功能回归；有界查询调度、动态元数据与公共缓存预算待合并；启动器滚动热路径与动画节拍已修复、待合并与实机验收；长期能耗与平均内存仍待验收 | [历史验证证据](evidence/)、[查询调度](SEARCH-WORK-COALESCING.md)、[细项](TODO.md) |
 
@@ -52,7 +52,7 @@
 | FILE-01 | 文件检索、筛选、预览与文件信息 | 部分实现 | 首页默认只查文件名并保留正文开关、文件页每批 100 项待合并；Spotlight 正文查询与移除自动补录已合入 #300，隔离回归已通过，安装版待复验；搜索范围、排序和大型目录继续对照；索引清理与事务计数已合入；重启恢复和正文队列拆分已合入，查询调度待合并，安装版长期能耗待复验 | [细项](TODO.md)、[Raycast](https://manual.raycast.com/file-search) |
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
 | FILE-02-a | 文件列表拖出复制（文件搜索、剪贴板、下载） | 已实现，待合并 | 原生手势和临时文件隔离验证；安装版拖到 Finder 待验收 | [实现与验证](LIST-FILE-DRAG.md) |
-| CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | OCR 候选查询优化待合并；真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
+| CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | OCR 候选查询优化、剪贴板快捷键主键校验待合并；真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
 | SHOT-01 | 截图/录屏管理、OCR、搜索与文件动作 | 部分实现 | 局部事件入架修复待合并；截图列表单项更新性能优化待合并；跨应用分享、粘贴、云盘和权限验收 | [截图](SCREENSHOTS.md)、[Raycast](https://manual.raycast.com/screenshots) |
 | SHOT-02 | 截图捕获入口 | 已实现 | 核对不同捕获方式、快捷键及输出选择 | [截图](SCREENSHOTS.md) |
 | SHOT-03 | 截图标注与图片编辑 | 待核对 | 原长期计划保留，先确认编辑器现状和工具清单 | [原计划](archive/FEATURES.csv) |
@@ -62,7 +62,7 @@
 | CONTACT-01 | 联系人搜索、字段动作及系统通讯录集成 | 部分实现 | 真机首次授权、编辑与删除等操作边界复核 | [模块](../Sources/Keylane/ContactsLauncherModule.swift) |
 | NOTE-01 | Apple 备忘录搜索、新建与原生编辑 | 部分实现 | 常用账户、授权恢复和安装版快捷键验收 | [Apple 备忘录](APPLE-NOTES.md) |
 | NOTE-02 | Raycast Notes 式独立笔记体验 | 待确认范围 | 现有选择是集成 Apple 备忘录，单独记录笔记/浮窗/同步差异 | [当前方案](APPLE-NOTES.md)、[Raycast Notes](https://manual.raycast.com/notes) |
-| LINK-01 | 快捷链接集合、参数、标签、置顶及迁移 | 部分实现 | 网站图标、模板、浏览器标签及临时打开方式 | [快捷链接](QUICKLINKS.md)、[差异](TODO.md)、[Raycast](https://manual.raycast.com/quicklinks) |
+| LINK-01 | 快捷链接集合、参数、标签、置顶及迁移 | 部分实现 | [行内参数](INLINE-ARGUMENTS.md)待合并，网站图标、模板、浏览器标签及临时打开方式 | [快捷链接](QUICKLINKS.md)、[差异](TODO.md)、[Raycast](https://manual.raycast.com/quicklinks) |
 | LINK-02 | Safari、Chrome、Edge 本机书签搜索 | 待合并 | 搜索、筛选、打开及复制网址；已安装版的 Safari 权限与浏览器打开待验收 | [浏览器书签](BROWSER-BOOKMARKS.md) |
 | SNIP-01 | 文字片段、富文本、缩写与动态字段 | 部分实现 | 应用兼容性、中文输入法、Secure Input 与字段语法对照 | [片段](SNIPPETS.md)、[Raycast](https://manual.raycast.com/snippets) |
 
@@ -151,7 +151,7 @@
 | EXT-01-a | 无 VM 的 macOS 扩展构建与运行迁移 | M1 已合入 #241，受限运行与商店集成待合并 #261 | 签名构建、Darwin依赖、schema2资源收据、受保护安装／更新／恢复完成；受限JSC，原Node仍blocked。M2 进展：无界面命令准入、真实签名 JavaScriptCore 进程与同宿主撤销已验证，签名测试宿主的统一调度和单配置互斥已验证，普通偏好、提示和文本复制的首方能力桥已验证，Launcher 与原生动作已接线，支持显式启用的传统钥匙串签名预览。扩展商店、首次配置确认和安装后命令登记已接线。正式签名配置、公开扩展安装与交互实测，以及跨宿主撤销转发待完成。M3–M5未开始，性能预算未验收。草稿 #261 已接入逐命令审核、受保护模型授权、逐次批准与一次性发送，尚无公开扩展获 AI 发送权限，真实模型和安装版待验收 | [设计](MACOS-EXTENSION-RUNTIME.md)、[M1终审](MACOS-BUILD-M1.md) |
 | EXT-02 | no-view / view / menu-bar 三类命令 | 部分实现；第 07 批菜单栏与生命周期待合并 | 固定 Work Time Countdown 和签名样板已覆盖，实际菜单交互与休眠计时未验收 | [第 07 批](MACOS-RAYCAST-API-PLAN.md#第-07-批菜单栏命令生命周期与深链) |
 | EXT-03 | List / Grid / Detail / Form / Actions | 部分实现；第 05／06／08 批待合并 | 列表、详情、网格与表单已接入隔离运行路径；第 06 批补接原生焦点、字段重置、普通值记忆和 Markdown 编辑快捷键；第 08 批接通原生选择面板、提交及受限桌面动作，完整兼容和安装版实机待验收 | [API 表](RAYCAST-API-COVERAGE.csv)、[第 05 批](MACOS-RAYCAST-API-PLAN.md#第-05-批list-与-detail) |
-| EXT-04 | 存储、网络、文件、系统工具和 Utilities | 部分实现 | 用公开契约和隔离运行证据缩小 partial 项 | [API 表](RAYCAST-API-COVERAGE.csv) |
+| EXT-04 | 存储、网络、文件、系统工具和 Utilities | 部分实现 | 助手描述符和桌面交付复核待合并、待实机验收。用公开契约和隔离运行证据缩小 partial 项 | [API 表](RAYCAST-API-COVERAGE.csv) |
 | EXT-05 | 扩展 AI / Tool API | 未实现 | 当前兼容说明列为待覆盖，单独核对授权与执行 | [API 说明](RAYCAST-API-COVERAGE.md) |
 | EXT-06 | OAuth 与依赖 OAuth 的命令 | 待确认范围 | 现有兼容目标明确列为例外，保留差异并在开发前确认范围 | [兼容目标](RAYCAST-COMPATIBILITY.md) |
 | EXT-07 | 扩展商店、发布、更新与开发工具链 | 商店详情与单项重试、分类筛选与分组动作菜单、设置入口与统一命令管理待合并 | 分开调查本地开发、市场元数据、分发和版本更新 | [原型](EXTENSION-PROTOTYPE.md)、[开发者文档](https://developers.raycast.com) |
@@ -189,6 +189,8 @@
 
 ## 维护记录
 
+- 2026-12-13 · BASE-09、LINK-01 · a88f7a45 待合并。行内参数支持按内容调宽、Tab 循环及方向键跨框。4 项定向测试及宽度检查通过，中文输入法与焦点切换待实机验收。
+
 | 日期 | 范围 | 基线与证据 |
 | --- | --- | --- |
 | 2026-11-21 | 建立全仓库总表，纳入 macOS 功能、AI、扩展、同步、平台及长期项目 | dev `9e73f01`；Raycast 官方手册目录及专项页面；仓库模块文档；PR #201/#211/#212/#214/#215 当前均未合并 |
@@ -197,6 +199,9 @@
 | 2026-11-21 | EXTRA-01 暂存架网格审查修复待合并 | [PR #211](https://github.com/Acckion/Keylane/pull/211)，覆盖空架后续裁剪及存档恢复、搜索时横向选择；验收结果见 PR |
 
 | 2026-11-21 | BASE-08：Theme Studio 及设置颜色隔离，标记待合并 | 功能分支 `feat/theme-studio`，[PR #220](https://github.com/Acckion/Keylane/pull/220)，`d414663` / `d8e5c96`；自动化与本机安装证据见 [模块记录](features/THEME-STUDIO.md)，用户最终验收仍待完成 |
+
+维护记录：2026-12-19，EXT-04，`88576830`（待合并）。助手注册前检查整组描述符，桌面操作执行前复核动作、网址或当前文件选择。3 项离线合成测试通过，核心和宿主已离线编译，未运行扩展或安装验收。
+
 维护记录：2026-11-21，BASE-01/BASE-11 搜索模块定向失效与逐条评分复用待合并；330 项 Swift 测试、27 项脚本测试、搜索集成及完整构建通过，实机性能待验收。见 [记录](SEARCH-INVALIDATION.md)。
 
 维护记录：2026-11-21，AI-13 / PR #215 修复 Grep 的 CRLF 换行识别；使用文件后部匹配及混合换行合成样本回归；23 项定向 Swift 测试、27 项脚本测试通过，未安装验收。
@@ -792,3 +797,5 @@
 维护记录：2026-12-09，EXT-01-a，PR #299 第 23 批首段。官方 API Examples 的 15 条命令已登记，13 条非 OAuth 使用锁定源码跑过隔离断言，OAuth 两条未运行。替身、真实缺口和实机验收分开记录，未调整运行权限或商店准入。
 
 维护记录：2026-12-09，EXT-01-a，PR #299。新增「设置 → 开发者」与固定 API Examples 显式导入，五条示例复用签名安装和命令登记。测试通过固定源码摘要、生产构建、临时收据、命令输出及停用；不纳入商店兼容数量，不安装、不通过开发者模式扩大运行权限。
+
+2026-12-19，CLIP-01（`fix/clipboard-shortcut-trigger`，待合并）。辅助功能可用且监听启动成功时，剪贴板历史组合键仅在主键首次按下时触发，注册时无辅助功能权限或监听创建失败则普通组合键沿用系统热键。监听模式在安全输入期间暂停，检测到保护状态后丢弃排队的按下动作，退出后需重新按主键。隔离合成事件验证 ⌘⇧V 触发一次，仅按修饰键、其他字母、V 先按后补修饰键及自动重复均不额外触发。安全输入切换和注册回退仅做模拟，安装版实体键盘、真实安全输入及系统热键回退待验收。

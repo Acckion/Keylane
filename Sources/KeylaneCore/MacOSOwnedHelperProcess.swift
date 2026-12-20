@@ -6,6 +6,19 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
     enum Failure: Error { case transport, failed }
     enum FrameStep { case send(Data), wait, finish }
 
+    // Validate the entire plan before registering any ordered dup2 actions.
+    static func installMappings(_ mappings: [(Int32, Int32)], owned: Set<Int32>, hasOwnership: Bool,
+                                install: (Int32, Int32) throws -> Void) throws {
+        let destinations: [Int32] = hasOwnership ? [0, 1, 2, 3, 4] : [0, 1, 2, 3]
+        guard mappings.map({ $0.1 }) == destinations else { throw Failure.transport }
+        var remaining = owned
+        for (source, target) in mappings {
+            guard source >= 0, remaining.remove(source) != nil else { throw Failure.transport }
+            remaining.remove(target) // An earlier dup2 must not overwrite a later source.
+        }
+        for (source, target) in mappings { try install(source, target) }
+    }
+
     private let lock = NSLock()
     private var cancelled = false
     private var cancellationFailure: (any Error)?
@@ -48,7 +61,7 @@ final class MacOSOwnedHelperProcess: @unchecked Sendable {
             descriptors.insert(inherited)
             mappings.append((inherited, 4))
         }
-        for (source, target) in mappings {
+        try Self.installMappings(mappings, owned: descriptors, hasOwnership: ownership != nil) { source, target in
             guard posix_spawn_file_actions_adddup2(&actions, source, target) == 0 else { throw Failure.transport }
         }
         let argv = ([helper.path] + arguments).map { strdup($0) } + [nil], environment = [strdup("PATH=/usr/bin:/bin"),nil]

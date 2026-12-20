@@ -8,3 +8,10 @@ swiftc -package-name Keylane -swift-version 5 -target "$(uname -m)-apple-macos26
 cp Tests/Integration/launcher-modules-main.swift "$task_directory/main.swift"
 swiftc -package-name Keylane -swift-version 5 -target "$(uname -m)-apple-macos26.0" -I "$task_directory" -L "$task_directory" -lKeylaneCore -Xlinker -rpath -Xlinker "$task_directory" Sources/Keylane/PermissionFeature.swift Sources/Keylane/AIActionSource.swift Sources/Keylane/LauncherCommandConfiguration.swift Sources/Keylane/LauncherModuleRegistry.swift Sources/Keylane/ExtensionStoreMenu.swift Sources/Keylane/AIToolRuntime.swift Sources/Keylane/LauncherCommandSearch.swift Sources/Keylane/ResourceCache.swift Sources/Keylane/ModuleArtwork.swift Sources/Keylane/ModifierShortcuts.swift Sources/Keylane/ModifierGestureMonitor.swift Sources/Keylane/PhysicalShortcutEventTap.swift Sources/Keylane/ShortcutManager.swift "$task_directory/main.swift" -o "$task_directory/verify"
 "$task_directory/verify" "$@"
+
+cp Tests/Integration/inline-layout-main.swift "$task_directory/main.swift"
+swiftc -package-name Keylane -swift-version 5 -target "$(uname -m)-apple-macos26.0" \
+    -I "$task_directory" -L "$task_directory" -lKeylaneCore -Xlinker -rpath -Xlinker "$task_directory" \
+    Sources/Keylane/SearchField.swift Sources/Keylane/InlineArgumentBar.swift \
+    "$task_directory/main.swift" -o "$task_directory/verify-layout"
+"$task_directory/verify-layout"

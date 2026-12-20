@@ -83,7 +83,8 @@ extension Delegate {
                     }
                 }
                 return await self.extensionDesktopOperation(action, url: url, target: target,
-                    expectedSelection: expectedSelection, expectedClipboardGeneration: overwriteGeneration) {
+                    expectedSelection: expectedSelection, expectedClipboardGeneration: overwriteGeneration,
+                    resolveFile: { selection.resolve(token: $0) }) {
                     current() && scope()
                 }
             case .browserTabs, .browserText:
@@ -343,8 +344,9 @@ extension Delegate {
     @MainActor func extensionDesktopOperation(_ action: MacOSReviewedDesktopAction, url: URL?, target: NSRunningApplication?,
                                               expectedSelection: SnippetTextTarget.Position? = nil,
                                               expectedClipboardGeneration: Int? = nil,
+                                              resolveFile: (String) -> URL?,
                                               current: @escaping @MainActor () -> Bool) async -> Data? {
-        guard current(), !Task.isCancelled else { return nil }
+        guard current(), !Task.isCancelled, action.permitsDelivery(to: url, resolveFile: resolveFile) else { return nil }
         let workspace = NSWorkspace.shared
         let done = Data("{}".utf8)
         switch action.kind {
