@@ -508,13 +508,9 @@ final class MacOSLauncherExtensionPage: ObservableObject {
 
     @ViewBuilder private func dropdown(open: Binding<Bool>) -> some View {
         if let dropdown = frame?.detail.list?.dropdown {
-            let options = dropdown.sections.flatMap { section in
-                section.options.map { option in
-                    ResultFilterOption(id: option.value, title: option.title,
-                        symbol: ExtensionPageIcon.symbol(option.icon?.source) ?? "line.3.horizontal.decrease",
-                        keywords: section.title.map { [$0] } ?? [],
-                        sectionTitle: section.title)
-                }
+            let options = dropdown.filterOptions { icon in
+                AnyView(ExtensionPageIcon(artwork: icon, access: artwork, cache: images,
+                                          fallback: "line.3.horizontal.decrease", size: 18))
             }
             ResultTypeFilter(selection: Binding(get: { self.list?.currentDropdown ?? "" }, set: { value in
                 guard var next = self.list, value != next.currentDropdown else { return }

@@ -33,8 +33,15 @@ struct ExtensionGridCheck {
           \(MacOSReviewedRaycastListAdapter.source)
           const item = id => Grid.Item({ id, title: "Tile " + id, content: "★",
             subtitle: id === "d" ? "Featured pick" : "Subtitle " + id });
+          const menu = Grid.Dropdown({ children: [
+            Grid.Dropdown.Item({ value: "all", title: "All" }),
+            Grid.Dropdown.Section({ title: "Palette", children: [
+              Grid.Dropdown.Item({ value: "fire", title: "Orange", keywords: ["amber", "橙色"], icon: "star-16" }),
+              Grid.Dropdown.Item({ value: "sea", title: "Blue" })
+            ] })
+          ] });
           const grid = Grid({ columns: 3, aspectRatio: Grid.AspectRatio.SixteenToNine, inset: Grid.Inset.Zero,
-            children: [item("a"), item("b"), item("c"),
+            searchBarAccessory: menu, children: [item("a"), item("b"), item("c"),
               Grid.Section({ title: "Empty", children: [] }),
               Grid.Section({ title: "Featured", subtitle: "Two", columns: 2, aspectRatio: Grid.AspectRatio.ThreeToTwo,
                 inset: Grid.Inset.Small, fit: Grid.Fit.Fill, children: [item("d"), item("e")] }),
@@ -77,7 +84,23 @@ struct ExtensionGridCheck {
 
     static func main() throws {
         let list = try snapshot()
-        guard let grid = list.grid else { throw CocoaError(.coderReadCorrupt) }
+        guard let grid = list.grid, let dropdown = list.dropdown else { throw CocoaError(.coderReadCorrupt) }
+        let options = dropdown.filterOptions { icon in
+            precondition(icon.source == "star-16")
+            return AnyView(Image(systemName: "star"))
+        }
+        precondition(options.map(\.id) == ["all", "fire", "sea"])
+        precondition(options[0].customIcon == nil && options[1].customIcon != nil)
+        for query in ["Amber", "橙色"] {
+            precondition(ResultFilterPanel.matches(options, query: query).map(\.id) == ["fire"])
+        }
+        let grouped = ResultFilterPanel.matches(options, query: "palette")
+        precondition(grouped.map(\.id) == ["fire", "sea"])
+        precondition(ResultFilterPanel.rowsHeight(options, limit: 1) == 43)
+        precondition(ResultFilterPanel.rowsHeight(grouped, limit: 8) == 2 * 43 + 22)
+        let many = (0..<12).map { ResultFilterOption(id: String($0), title: "Item", symbol: "", sectionTitle: String($0)) }
+        precondition(ResultFilterPanel.rowsHeight(many, limit: 8) == 8 * 43)
+        print("PASS dropdown — keyword search, section search, icon mapping and heading height")
         let layout = ExtensionGridLayout(grid, sections: list.matchingSections(""))
         precondition(layout.sections.map { $0.items.count } == [3, 2, 1])
         precondition(layout.sections[1].title == "Featured" && layout.sections[1].subtitle == "Two")

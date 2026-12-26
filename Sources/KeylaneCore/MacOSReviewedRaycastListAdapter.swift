@@ -175,7 +175,9 @@ enum MacOSReviewedRaycastListAdapter {
       const row = rows.get(selected);
       const content = row && separate(row, ["panel", "row-detail"]);
       const showsDetail = props.isShowingDetail === true;
-      const activePanel = content?.get("panel") ?? (!row && emptyNode ? separate(emptyNode, ["panel"]).get("panel") : undefined) ?? panel;
+      // While loading, the host shows a progress view instead of the empty view.
+      const visibleEmpty = !row && emptyNode && props.isLoading !== true;
+      const activePanel = content?.get("panel") ?? (visibleEmpty ? separate(emptyNode, ["panel"]).get("panel") : undefined) ?? panel;
       const filters = filtersLocally(props.filtering, props.onSearchTextChange);
       bind("listSelect", id => {
         local.selected = id;
@@ -189,7 +191,8 @@ enum MacOSReviewedRaycastListAdapter {
         const d = dropdownNode.props;
         const option = item => {
           if (item.type !== "option") throw new Error("Invalid dropdown item");
-          return { value: item.props.value, title: item.props.title, icon: artwork(item.props.icon) };
+          const { value, title, keywords, icon } = item.props;
+          return { value, title, keywords, icon: artwork(icon) };
         };
         const groups = [];
         let open;

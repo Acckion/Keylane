@@ -99,8 +99,10 @@ extension MacOSReviewedViewSession {
                 package let value: String
                 package let title: String
                 package let icon: Artwork?
+                package let keywords: [String]?
                 var valid: Bool {
                     bounded(value, 96, required: true) && bounded(title, 256, required: true) && icon?.valid != false
+                        && (keywords.map { $0.count <= 12 && $0.allSatisfy { bounded($0, 128) } } ?? true)
                 }
             }
             package struct Section: Decodable, Equatable, Sendable {

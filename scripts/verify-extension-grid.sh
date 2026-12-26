@@ -9,6 +9,6 @@ flags=(-package-name Keylane -swift-version 5 -target "$(uname -m)-apple-macos26
 swiftc "${flags[@]}" -enable-testing -emit-library -emit-module -module-name KeylaneCore \
     -emit-module-path "$scratch/KeylaneCore.swiftmodule" Sources/KeylaneCore/*.swift -lsqlite3 -o "$scratch/libKeylaneCore.dylib"
 swiftc "${flags[@]}" -I "$scratch" -L "$scratch" -lKeylaneCore -Xlinker -rpath -Xlinker "$scratch" \
-    Sources/Keylane/{LauncherScrollRouting,ResultGrid,ExtensionGridLayout,ResultList,ResultFileDrag,ResultTypeFilter,VisualStyle,ThemeStore,ThemeStyle,ContentActionButtonStyle,NativeHoverButton,SearchField,ResourceCache,WorkspaceItemIcon}.swift \
+    Sources/Keylane/{LauncherScrollRouting,ResultGrid,ExtensionGridLayout,ExtensionDropdown,ResultList,ResultFileDrag,ResultTypeFilter,VisualStyle,ThemeStore,ThemeStyle,ContentActionButtonStyle,NativeHoverButton,SearchField,ResourceCache,WorkspaceItemIcon}.swift \
     Tests/Integration/extension-grid-main.swift -o "$scratch/verify"
 "$scratch/verify"

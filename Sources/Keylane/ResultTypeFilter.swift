@@ -10,6 +10,7 @@ struct ResultFilterOption: Identifiable {
     var iconPath: String? = nil
     var subtitle: String? = nil
     var artwork: NSImage? = nil
+    var customIcon: AnyView? = nil
     var destructive = false
     var keywords: [String] = []
     var sectionTitle: String? = nil
@@ -61,7 +62,7 @@ struct ResultTypeFilter: View {
                     .transition(.opacity)
             } else {
                 LauncherHeaderMenuButton(title: current.title, symbol: current.symbol, width: width,
-                                         accessibilityTitle: "筛选：\(current.title)", action: toggle)
+                                         accessibilityTitle: "筛选：\(current.title)", icon: current.customIcon, action: toggle)
                 .transition(.opacity)
             }
         }
@@ -135,7 +136,16 @@ struct ResultFilterPanel: View {
     static func rowsHeight(_ options: [ResultFilterOption], limit: Int) -> CGFloat {
         let visible = options.prefix(limit)
         let separators = visible.dropLast().filter(\.separatesFollowingGroup).count
-        return CGFloat(max(1, visible.count) * 43 + separators * 16)
+        let headings = visible.indices.filter { showsHeading(options, at: $0) }.count
+        // Short menus should fit their section headings. Long menus scroll
+        // within the existing row budget, even with a heading before each row.
+        let height = max(1, visible.count) * 43 + headings * 22
+        return CGFloat(min(height, max(1, limit) * 43) + separators * 16)
+    }
+
+    private static func showsHeading(_ options: [ResultFilterOption], at index: Int) -> Bool {
+        guard let title = options[index].sectionTitle, !title.isEmpty else { return false }
+        return index == 0 || options[index - 1].sectionTitle != title
     }
 
     static func matches(_ options: [ResultFilterOption], query: String) -> [ResultFilterOption] {
@@ -165,13 +175,15 @@ struct ResultFilterPanel: View {
                 ScrollView {
                     LazyVStack(spacing: 3) {
                         ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
-                            if let section = option.sectionTitle, index == 0 || options[index - 1].sectionTitle != section {
-                                Text(section).font(VisualStyle.sectionText).foregroundStyle(.secondary)
+                            if let section = option.sectionTitle, Self.showsHeading(options, at: index) {
+                                Text(section).font(VisualStyle.sectionText).foregroundStyle(.secondary).lineLimit(1)
+                                    .frame(height: 19)
                                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)
                                     .accessibilityAddTraits(.isHeader)
                             }
                             LauncherMenuRow(title: option.title, symbol: option.symbol, selected: highlighted == index,
-                                            style: .filter, destructive: option.destructive, artwork: option.artwork, iconPath: option.iconPath,
+                                            style: .filter, destructive: option.destructive, artwork: option.artwork,
+                                            iconPath: option.iconPath, customIcon: option.customIcon,
                                             activate: { activate(option) }, highlight: { highlighted = index }) {
                                 if let help = option.help {
                                     Image(systemName: "info.circle").help(help).accessibilityLabel(help)
@@ -250,6 +262,7 @@ struct LauncherMenuRow<Trailing: View>: View {
     var compact = false
     var artwork: NSImage? = nil
     var iconPath: String? = nil
+    var customIcon: AnyView? = nil
     let activate: () -> Void
     let highlight: () -> Void
     @ViewBuilder let trailing: () -> Trailing
@@ -257,9 +270,10 @@ struct LauncherMenuRow<Trailing: View>: View {
     var body: some View {
         Button(action: activate) {
             HStack(spacing: style == .action ? VisualStyle.actionSpacing : 11) {
-                if artwork != nil || iconPath != nil || !symbol.isEmpty {
+                if customIcon != nil || artwork != nil || iconPath != nil || !symbol.isEmpty {
                     Group {
-                        if let iconPath { WorkspaceItemIcon(path: iconPath).frame(width: 18, height: 18) }
+                        if let customIcon { customIcon }
+                        else if let iconPath { WorkspaceItemIcon(path: iconPath).frame(width: 18, height: 18) }
                         else if let artwork { Image(nsImage: artwork).resizable().scaledToFit().frame(width: 18, height: 18) }
                         else { Image(systemName: symbol).font(compact ? .system(size: 12) : VisualStyle.actionSymbol).symbolRenderingMode(.monochrome) }
                     }

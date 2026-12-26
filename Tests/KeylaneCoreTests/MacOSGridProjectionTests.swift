@@ -5,14 +5,15 @@ import XCTest
 final class MacOSGridProjectionTests: XCTestCase {
     private typealias Snapshot = MacOSReviewedViewSession.ListSnapshot
 
-    // Only supply the renderer's node shape and inert event registration. No guest,
+    // Only the node shape and in-memory event handlers are provided. No guest,
     // cache, filesystem or native callbacks are installed in this context.
     private func project(_ fixture: String) throws -> Snapshot {
         let context = try XCTUnwrap(JSContext())
         let result = context.evaluateScript("""
         (() => {
           const grants = new Set();
-          const bind = () => {};
+          const handlers = new Map(), afterProjection = [];
+          const bind = (name, fn) => { if (typeof fn === 'function') handlers.set(name, fn); };
           const h = (type, props, ...children) =>
             ({ type, props, children: children.flat().filter(child => child != null) });
           \(MacOSReviewedRaycastListAdapter.source)
@@ -113,6 +114,75 @@ final class MacOSGridProjectionTests: XCTestCase {
         XCTAssertEqual(overrideGrid.aspectRatio, 0.75)
         XCTAssertEqual(overrideGrid.fit, "fill")
         XCTAssertEqual(overrideGrid.inset, "sm")
+    }
+
+    func testEmptyViewUsesOnlyVisibleActions() throws {
+        let list = try project("""
+        const panel = name => h("panel", { name });
+        const tile = Grid.Item({ id: "one", title: "One", content: "★", actions: panel("tile") });
+        const empty = Grid.EmptyView({ title: "No matches", description: "Try another filter",
+          icon: {source: {light: "empty.png", dark: "empty-dark.png"}}, actions: panel("empty") });
+        const render = (items, isLoading, expected) => {
+          const output = listProjection(Grid({ isLoading, children: [...items, empty], actions: panel("root") }),
+                                        "fixture", 0);
+          if (output.activePanel?.props.name !== expected) throw new Error("Expected panel " + expected);
+          return output.list;
+        };
+        render([], true, "root");
+        render([], false, "empty");
+        render([tile], false, "tile");
+        handlers.get("listSelect")(undefined);
+        render([tile], false, "empty");
+        handlers.get("listSelect")("one");
+        render([tile], false, "tile");
+        return JSON.stringify(render([], false, "empty"));
+        """)
+        XCTAssertTrue(list.valid)
+        XCTAssertNil(list.selectedID)
+        XCTAssertEqual(list.empty?.title, "No matches")
+        XCTAssertEqual(list.empty?.description, "Try another filter")
+        XCTAssertEqual(list.empty?.icon?.darkSource, "empty-dark.png")
+    }
+
+    func testDropdownKeywordsSelectionAndPagination() throws {
+        let list = try project("""
+        const received = [];
+        const menu = Grid.Dropdown({ defaultValue: "all", tooltip: "Filter", onChange: v => received.push(v),
+          onSearchTextChange: q => received.push(q), children: [
+            Grid.Dropdown.Item({ title: "All", value: "all" }),
+            Grid.Dropdown.Section({ title: "Colors", children: Grid.Dropdown.Item({
+              value: "fire", title: "Orange", keywords: ["amber", "橙色"], icon: "star-16" }) })
+          ] });
+        const node = Grid({ searchBarAccessory: menu, children: Grid.Item({ id: "one", content: "★" }),
+          pagination: { hasMore: true, pageSize: 12, onLoadMore: () => received.push("more") } });
+        if (frame(node).dropdown.value !== "all") throw new Error("Incorrect default");
+        handlers.get("listDropdownQuery")("amber");
+        handlers.get("listDropdown")("fire");
+        handlers.get("listMore")();
+        if (received.join(",") !== "amber,fire,more") throw new Error("Incorrect callback order");
+        return JSON.stringify(frame(node));
+        """)
+        XCTAssertTrue(list.valid)
+        let dropdown = try XCTUnwrap(list.dropdown)
+        XCTAssertEqual(dropdown.value, "fire")
+        XCTAssertEqual(dropdown.sections.last?.title, "Colors")
+        XCTAssertEqual(dropdown.options.last?.keywords, ["amber", "橙色"])
+        XCTAssertEqual(dropdown.options.last?.icon?.source, "star-16")
+        XCTAssertEqual(dropdown.observesQuery, true)
+        XCTAssertEqual(dropdown.filtering, false)
+        XCTAssertTrue(list.hasMore)
+        XCTAssertEqual(list.pageSize, 12)
+    }
+
+    func testDropdownKeywordBounds() throws {
+        for (keywords, valid) in [("Array(12).fill('x'.repeat(128))", true),
+                                  ("Array(13).fill('x')", false), ("['x'.repeat(129)]", false)] {
+            let list = try project("""
+            const option = Grid.Dropdown.Item({title: "Red", value: "r", keywords: \(keywords)});
+            return JSON.stringify(frame(Grid({ searchBarAccessory: Grid.Dropdown({children:option}) })));
+            """)
+            XCTAssertEqual(list.valid, valid)
+        }
     }
 
     func testEnumLiteralsBecomeNumbersBeforeHostDecoding() throws {
