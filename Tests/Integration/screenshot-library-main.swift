@@ -14,7 +14,7 @@ struct ScreenshotLibraryCheck {
 
     @MainActor private static func run() async throws {
         _ = NSApplication.shared
-        if CommandLine.arguments.contains("--shelf-only") { try await verifyShelfIntegration(); try await verifyUnavailableShelfScope(); return }
+        if CommandLine.arguments.contains("--shelf-only") { try await verifyCloudShelf(); try await verifyShelfIntegration(); try await verifyUnavailableShelfScope(); return }
         let identifier = "org.keylane.test.screenshots." + UUID().uuidString
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(identifier, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -146,6 +146,7 @@ struct ScreenshotLibraryCheck {
         try await verifyLiveChanges(library, folder: folder, image: qr, movie: movie)
         try await verifyOCRLifecycle(in: folder, defaults: defaults)
         try await verifyRetention()
+        try await verifyCloudShelf()
         try await verifyShelfIntegration()
         try await verifyUnavailableShelfScope()
         print("Screenshot scope, live changes, mixed media, latest image, Quick Look thumbnail, OCR and QR, file copy, pinning, grid zoom, and trash passed")
@@ -467,6 +468,60 @@ struct ScreenshotLibraryCheck {
         try await Task.sleep(for: .milliseconds(200))
         try require(FileManager.default.fileExists(atPath: disabled.path), "Disabled extension started cleanup")
         print("PASS screenshot retention: unlimited, cancellation, background trash, pin rename, ordinary media, scope, and permission failure")
+    }
+
+    @MainActor private static func verifyCloudShelf() async throws {
+        let suite = "org.keylane.test.cloud-shelf." + UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let cloud = root.appendingPathComponent("Library/CloudStorage/Fixture")
+        let drive = root.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/ScreenShot")
+        for folder in [cloud, drive] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(try JSONEncoder().encode([cloud, drive].map { ScreenshotScope(path: $0.path, bookmark: nil) }), forKey: "screenshotScopes")
+        let old = drive.appendingPathComponent("Screenshot old.png")
+        let placeholder = cloud.appendingPathComponent("Screenshot placeholder.png")
+        let outside = root.appendingPathComponent("removed.png")
+        try writeImage(old)
+        try Data().write(to: placeholder)
+        let library = ScreenshotLibrary(defaults: defaults)
+        defer { library.enabled = false }
+        var received: [URL] = []
+        library.addToShelf = { received += $0; return true }
+        library.autoShelf = true; library.enabled = true; library.start()
+        try await wait("cloud baseline") { !library.scanning && library.results.count == 2 }
+        try require(library.results.contains { $0.needsCloudAccess }, "Expected simulated placeholder")
+        try FileManager.default.moveItem(at: old, to: outside)
+        try await wait("individual cloud file disappears") { library.results.count == 1 }
+        try FileManager.default.moveItem(at: outside, to: old)
+        try writeImage(placeholder)
+        try await wait("cloud files restored") { library.results.count == 2 && !library.results.contains { $0.needsCloudAccess } }
+        try await Task.sleep(for: .seconds(1))
+        try require(received.isEmpty, "Restored cloud captures reached shelf: \(received.map(\.lastPathComponent))")
+        let fresh = drive.appendingPathComponent("Screenshot fresh.png")
+        try writeImage(fresh)
+        try await wait("fresh cloud capture") { received.count == 1 }
+        try FileManager.default.moveItem(at: fresh, to: outside)
+        library.refresh()
+        try await wait("full scan without delivered capture") { !library.scanning && library.results.count == 2 }
+        try FileManager.default.moveItem(at: outside, to: fresh)
+        library.refresh()
+        try await wait("full scan restores delivered capture") { !library.scanning && library.results.count == 3 }
+        try await Task.sleep(for: .seconds(1))
+        try require(received.map(\.lastPathComponent) == [fresh.lastPathComponent], "Only one new cloud capture expected")
+        // A hidden provider stub can be absent even from the first catalog snapshot.
+        try writeImage(outside)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: outside.path)
+        let late = drive.appendingPathComponent("Screenshot late sync.png")
+        try FileManager.default.moveItem(at: outside, to: late)
+        try await wait("old cloud file appears late") { library.results.count == 4 }
+        try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: old.path)
+        try await Task.sleep(for: .seconds(1))
+        try require(received.map(\.lastPathComponent) == [fresh.lastPathComponent], "Late sync or metadata update replayed an old capture")
+        print("PASS cloud placeholder, missing file, late sync, fresh capture and rescan without replay")
     }
 
     @MainActor private static func verifyShelfIntegration() async throws {
