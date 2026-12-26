@@ -4,6 +4,7 @@ import KeylaneCore
 struct ResultGridSection<Item: Identifiable>: Identifiable {
     let id: String
     let title: String
+    var subtitle: String? = nil
     let items: [Item]
     var columns: Int? = nil
     var inset: CGFloat? = nil
@@ -63,7 +64,9 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
     var tileAspectRatio: CGFloat = 1
     var reachedEnd: ((Item) -> Void)? = nil
     var caption: ((Item) -> String)? = nil
+    var captionSubtitle: ((Item) -> String?)? = nil
     let itemTitle: (Item) -> String
+    var itemTooltip: ((Item) -> String?)? = nil
     var activate: ((Item) -> Void)? = nil
     @ViewBuilder let tile: (Item) -> Tile
     @ViewBuilder let emptyState: () -> EmptyState
@@ -79,17 +82,22 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
                 }
                 ForEach(visibleSections) { section in
                     VStack(alignment: .leading, spacing: spacing) {
-                        if !section.title.isEmpty || showsCounts { HStack(spacing: 10) {
-                            Text(section.title)
-                            if showsCounts {
-                                Text(section.items.count.formatted())
-                                    .monospacedDigit()
-                                    .foregroundStyle(.tertiary)
+                        if !section.title.isEmpty || section.subtitle?.isEmpty == false || showsCounts {
+                            HStack(spacing: 10) {
+                                if !section.title.isEmpty { Text(section.title) }
+                                if let subtitle = section.subtitle, !subtitle.isEmpty {
+                                    Text(subtitle).foregroundStyle(.tertiary).lineLimit(1)
+                                }
+                                if showsCounts {
+                                    Text(section.items.count.formatted())
+                                        .monospacedDigit()
+                                        .foregroundStyle(.tertiary)
+                                }
                             }
+                            .font(VisualStyle.sectionText)
+                            .foregroundStyle(.secondary)
+                            .accessibilityAddTraits(.isHeader)
                         }
-                        .font(VisualStyle.sectionText)
-                        .foregroundStyle(.secondary)
-                        .accessibilityAddTraits(.isHeader) }
 
                         let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: spacing),
                                             count: max(1, section.columns ?? columnCount))
@@ -104,12 +112,16 @@ struct ResultGrid<Item: Identifiable, Tile: View, EmptyState: View>: View {
                                         tile(item)
                                     }
                                     .accessibilityLabel(itemTitle(item))
-                                    if let caption {
-                                        Text(caption(item)).font(VisualStyle.rowText).lineLimit(1)
+                                    if let title = caption?(item), !title.isEmpty {
+                                        Text(title).font(VisualStyle.rowText).lineLimit(1)
+                                            .accessibilityHidden(true)
+                                    }
+                                    if let subtitle = captionSubtitle?(item), !subtitle.isEmpty {
+                                        Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                             .accessibilityHidden(true)
                                     }
                                 }
-                                .help(itemTitle(item))
+                                .help(itemTooltip?(item) ?? itemTitle(item))
                                 .id(id)
                                 .onAppear {
                                     if section.id == visibleSections.last?.id, item.id == section.items.last?.id {

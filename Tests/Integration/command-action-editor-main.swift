@@ -638,3 +638,70 @@ private func runFolderScenario(_ mode: String) throws {
 for mode in ["grouped", "empty", "failure", "timeout", "cancel"] {
     try runFolderScenario(mode)
 }
+
+// Deliver events directly to the router, without posting them or installing a tap.
+do {
+    let binding = Shortcut(key: 9, modifiers: 768)
+    precondition(binding.usesPhysicalKeyDown(for: "clipboard", trusted: true, start: { true }))
+    precondition(!binding.usesPhysicalKeyDown(for: "dictionary", trusted: true, start: { true }))
+    precondition(!Shortcut(gesture: .doubleLeftShift).usesPhysicalKeyDown(for: "clipboard", trusted: true, start: { true }))
+    precondition(!binding.usesPhysicalKeyDown(for: "clipboard", trusted: false, start: { fatalError("AX unavailable") }))
+    precondition(!binding.usesPhysicalKeyDown(for: "clipboard", trusted: true, start: { false }))
+    print("PASS ordinary clipboard registration retains Carbon without AX or when tap creation fails")
+    let tap = PhysicalShortcutEventTap()
+    var secure = false
+    var fired = [Bool]()
+    tap.match = { shortcut, held in binding.matchesPhysicalChord(shortcut, held: held) ? 1 : nil }
+    tap.dispatch = { _, released in fired.append(released) }
+    func send(_ type: CGEventType, _ code: CGKeyCode, _ flags: CGEventFlags, repeated: Bool = false) {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: type != .keyUp)!
+        event.type = type
+        event.flags = flags
+        event.setIntegerValueField(.keyboardEventAutorepeat, value: repeated ? 1 : 0)
+        let forwarded = tap.routeKeyboardEvent(type, event, secureInput: secure)
+        if secure { precondition(forwarded != nil) }
+    }
+    let both: CGEventFlags = [.maskCommand, .maskShift]
+    send(.flagsChanged, 55, .maskCommand)
+    send(.flagsChanged, 56, both)
+    send(.flagsChanged, 55, .maskShift)
+    send(.flagsChanged, 56, [])
+    send(.keyDown, 9, [])
+    send(.flagsChanged, 56, .maskShift)
+    send(.flagsChanged, 55, both)
+    send(.keyDown, 9, both, repeated: true)
+    send(.keyUp, 9, both)
+    send(.keyDown, 8, both)
+    send(.keyUp, 8, both)
+    precondition(fired.isEmpty)
+    send(.keyDown, 9, both)
+    send(.keyDown, 9, both, repeated: true)
+    send(.flagsChanged, 55, .maskShift)
+    send(.keyUp, 9, .maskShift)
+    precondition(fired == [false, true])
+    print("PASS clipboard chord requires a fresh V press and fires once")
+
+    fired.removeAll()
+    var pending = [UInt64]()
+    tap.dispatch = { _, released in
+        if !released { pending.append(tap.inputGeneration) }
+        fired.append(released)
+    }
+    send(.keyDown, 9, both)
+    secure = true
+    send(.flagsChanged, 55, .maskShift)
+    send(.keyUp, 9, [])
+    send(.keyDown, 9, both)
+    secure = false
+    send(.flagsChanged, 55, .maskCommand)
+    send(.flagsChanged, 56, both)
+    send(.keyDown, 9, both, repeated: true)
+    send(.keyUp, 9, both)
+    precondition(fired == [false, true] && pending.count == 1 && pending[0] != tap.inputGeneration)
+    send(.keyDown, 9, both)
+    send(.keyDown, 9, both, repeated: true)
+    send(.keyUp, 9, both)
+    precondition(fired == [false, true, false, true] && pending.filter { $0 == tap.inputGeneration }.count == 1)
+    tap.dispatch = nil
+    print("PASS simulated Secure Input invalidates pending presses and requires one fresh clipboard chord")
+}

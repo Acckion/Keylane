@@ -15,6 +15,7 @@ final class ShortcutManager {
         let reference: EventHotKeyRef?
         let shortcut: Shortcut
         let scope: ShortcutRegistrationScope
+        var usesPhysicalTap: Bool { reference == nil && shortcut.gesture == nil }
     }
 
     private var registrations: [String: Registration] = [:]
@@ -51,7 +52,7 @@ final class ShortcutManager {
     private func refreshGestures() {
         stopGestureSession()
         gestures.configure(Set(registrations.values.compactMap { $0.shortcut.gesture }), readsRawKeyboard: readsRawKeyboard)
-        if !registrations.values.contains(where: { $0.shortcut.needsPhysicalChordMonitor }) { physicalTap.stop() }
+        if !registrations.values.contains(where: { $0.usesPhysicalTap }) { physicalTap.stop() }
     }
 
     private func dispatchGesture(_ signal: ModifierShortcutTracker.Signal) {
@@ -74,7 +75,7 @@ final class ShortcutManager {
         physicalTap.match = { [weak self] shortcut, held in
             guard let self, !self.suspended, AXIsProcessTrusted(),
                   let (action, registration) = self.registrations.first(where: {
-                      $0.value.shortcut.needsPhysicalChordMonitor && $0.value.shortcut.matchesPhysicalChord(shortcut, held: held)
+                      $0.value.usesPhysicalTap && $0.value.shortcut.matchesPhysicalChord(shortcut, held: held)
                   }),
                   registration.scope == self.scopeForAction(action) else { return nil }
             self.gestures.interrupt()
@@ -91,7 +92,9 @@ final class ShortcutManager {
             let owner = Unmanaged<ShortcutManager>.fromOpaque(context).takeUnretainedValue()
             var id = EventHotKeyID()
             guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr,
-                  id.signature == 0x4B4C414E, owner.enqueue(id: id.id, release: GetEventKind(event) == UInt32(kEventHotKeyReleased)) else { return OSStatus(eventNotHandledErr) }
+                  id.signature == 0x4B4C414E, let action = owner.ids[id.id],
+                  owner.registrations[action]?.reference != nil,
+                  owner.enqueue(id: id.id, release: GetEventKind(event) == UInt32(kEventHotKeyReleased)) else { return OSStatus(eventNotHandledErr) }
             return noErr
         }, types.count, &types, Unmanaged.passUnretained(self).toOpaque(), &handler)
     }
@@ -100,10 +103,12 @@ final class ShortcutManager {
 
     func enqueue(id: UInt32, release: Bool = false, gestureEpoch: UUID? = nil) -> Bool {
         guard let action = ids[id], let queued = registrations[action] else { return false }
+        let inputGeneration = physicalTap.inputGeneration
         DispatchQueue.main.async { [weak self] in
             guard let self, self.ids[id] == action, let registration = self.registrations[action],
                   registration.id == id, registration.scope == queued.scope,
                   registration.scope == self.scopeForAction(action) else { return }
+            if queued.usesPhysicalTap && !release && self.physicalTap.inputGeneration != inputGeneration { return }
             if let gestureEpoch {
                 guard self.gestureEpoch == gestureEpoch else { return }
                 if !release && (!AXIsProcessTrusted() || IsSecureEventInputEnabled()) { return }
@@ -126,22 +131,24 @@ final class ShortcutManager {
                 guard let shortcut = proposed[action], specs[action] != shortcut else { continue }
                 let scope = scopeForAction(action)
                 guard scope != .unavailable else { continue }
-                if let existing = existingByShortcut[shortcut] {
+                if let existing = existingByShortcut[shortcut],
+                   existing.usesPhysicalTap == usesPhysicalTap(shortcut, for: action) {
                     // Carbon registers the chord. Its destination can change without releasing it.
                     additions[action] = Registration(id: existing.id, reference: existing.reference,
                                                      shortcut: shortcut, scope: scope)
                 } else {
-                    let registration = try register(shortcut, scope: scope)
+                    let registration = try register(shortcut, for: action, scope: scope)
                     additions[action] = registration
                     created.append(registration)
                 }
             }
         } catch {
             created.forEach { if let reference = $0.reference { UnregisterEventHotKey(reference) } }
-            if !registrations.values.contains(where: { $0.shortcut.needsPhysicalChordMonitor }) { physicalTap.stop() }
+            if !registrations.values.contains(where: { $0.usesPhysicalTap }) { physicalTap.stop() }
             throw error
         }
-        let gestureBindingsChanged = proposed.filter { $0.value.needsEventMonitor } != specs.filter { $0.value.needsEventMonitor }
+        let gestureBindingsChanged = proposed["clipboard"] != specs["clipboard"]
+            || proposed.filter { $0.value.needsEventMonitor } != specs.filter { $0.value.needsEventMonitor }
         if gestureBindingsChanged { stopGestureSession() }
         let transferred = Set(additions.values.map(\.id))
         for (action, registration) in Array(registrations) where proposed[action] != specs[action] {
@@ -179,7 +186,7 @@ final class ShortcutManager {
 
     func removeStaleRegistrations() {
         let stale = registrations.filter { $0.value.scope != scopeForAction($0.key) }
-        let gesturesChanged = stale.values.contains { $0.shortcut.needsEventMonitor }
+        let gesturesChanged = stale.values.contains { $0.shortcut.needsEventMonitor || $0.usesPhysicalTap }
         if gesturesChanged { stopGestureSession() }
         stale.keys.forEach(unregister)
         if gesturesChanged { refreshGestures() }
@@ -202,7 +209,7 @@ final class ShortcutManager {
             do {
                 if let reason = ShortcutValidation.conflict(in: [action: shortcut]) { throw Failure(reason) }
                 guard !registered.contains(where: { $0.overlaps(shortcut) }) else { throw Failure("快捷键与已恢复的绑定重复。") }
-                track(try register(shortcut, scope: scope), for: action)
+                track(try register(shortcut, for: action, scope: scope), for: action)
                 registered.insert(shortcut)
             } catch {
                 failures.append("\(action)：\(error.localizedDescription)")
@@ -211,7 +218,11 @@ final class ShortcutManager {
         if !failures.isEmpty { throw Failure("部分快捷键未能恢复：\n" + failures.joined(separator: "\n")) }
     }
 
-    private func register(_ shortcut: Shortcut, scope: ShortcutRegistrationScope) throws -> Registration {
+    private func usesPhysicalTap(_ shortcut: Shortcut, for action: String) -> Bool {
+        shortcut.usesPhysicalKeyDown(for: action, trusted: AXIsProcessTrusted(), start: physicalTap.start)
+    }
+
+    private func register(_ shortcut: Shortcut, for action: String, scope: ShortcutRegistrationScope) throws -> Registration {
         var reference: EventHotKeyRef?
         let id = nextID
         nextID += 1
@@ -220,6 +231,11 @@ final class ShortcutManager {
             if shortcut.needsPhysicalChordMonitor, !physicalTap.start() {
                 throw Failure("无法监听 Fn 或区分左右的快捷键，请检查辅助功能与输入监控。")
             }
+            return Registration(id: id, reference: nil, shortcut: shortcut, scope: scope)
+        }
+        // For ⌘⇧V require a fresh V key-down. Modifier transitions, including
+        // those while V is held, must never activate clipboard history.
+        if usesPhysicalTap(shortcut, for: action) {
             return Registration(id: id, reference: nil, shortcut: shortcut, scope: scope)
         }
         let result = RegisterEventHotKey(shortcut.key, shortcut.modifiers, EventHotKeyID(signature: 0x4B4C414E, id: id),
@@ -269,6 +285,11 @@ final class ShortcutManager {
     struct Failure: LocalizedError { let errorDescription: String?; init(_ text: String) { errorDescription = text } }
 }
 extension Shortcut {
+    // Decide at registration only. Never switch to Carbon in response to Secure Input.
+    func usesPhysicalKeyDown(for action: String, trusted: Bool, start: () -> Bool) -> Bool {
+        needsPhysicalChordMonitor || (action == "clipboard" && gesture == nil && trusted && start())
+    }
+
     var label: String { keycaps.joined() }
     var keycaps: [String] {
         if let gesture { return gesture.keycaps }

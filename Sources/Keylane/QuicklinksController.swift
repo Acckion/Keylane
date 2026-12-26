@@ -163,6 +163,19 @@ final class QuicklinksController: ObservableObject {
     }
 
     @discardableResult
+    func launchInline(_ link: Quicklink, values: [String], completion: @escaping (Bool) -> Void) {
+        do {
+            let template = try link.parsedTemplate(context: templateContext())
+            guard let named = InlineArgument.named(template.parameters, values) else {
+                throw Message("参数已变化，请重新填写。")
+            }
+            try open(template.url(values: named), applicationID: link.openingApplicationID, completion: completion)
+        } catch {
+            feedback(error.localizedDescription, .failure)
+            completion(false)
+        }
+    }
+
     func launch(_ link: Quicklink, presentParameters: () -> Void) -> Bool {
         clearInput()
         do {
@@ -257,7 +270,7 @@ final class QuicklinksController: ObservableObject {
         selectedID = nil
     }
 
-    private func open(_ url: URL, applicationID: String?) throws {
+    private func open(_ url: URL, applicationID: String?, completion: ((Bool) -> Void)? = nil) throws {
         let target = url.isFileURL ? url.resolvingSymlinksInPath() : url
         if url.isFileURL {
             let values: URLResourceValues
@@ -281,8 +294,10 @@ final class QuicklinksController: ObservableObject {
                 throw Message("指定的打开应用不可用（\(applicationID)）。请重新选择应用。")
             }
             openWithApplication(target, application) { [weak self] error in
-                guard let error else { return }
-                DispatchQueue.main.async { self?.feedback("指定应用无法打开此链接：\(error.localizedDescription)", .failure) }
+                DispatchQueue.main.async {
+                    if let error { self?.feedback("指定应用无法打开此链接：\(error.localizedDescription)", .failure) }
+                    completion?(error == nil)
+                }
             }
         } else {
             if QuicklinkTemplate.isApplicationLink(target), defaultHandler(target) == nil {
@@ -291,6 +306,7 @@ final class QuicklinksController: ObservableObject {
             guard openURL(target) else {
                 throw Message(url.isFileURL ? "无法打开本地文件或文件夹。" : "无法打开快捷链接。")
             }
+            completion?(true)
         }
     }
 

@@ -223,6 +223,14 @@ package struct MacOSReviewedDesktopAction: Decodable, Sendable {
     static let queryCapabilities: Set<String> = ["clipboard.read", "desktop.selection.read", "desktop.applications.read", "desktop.finder.selection", "files.selection.read", "clipboard.history.read", Query.activeWindow.capability, Query.visibleWindows.capability, MacOSReviewedWindowChange.capability,
             MacOSReviewedBrowserSession.tabsCapability, MacOSReviewedBrowserSession.contentCapability]
 
+    package func permitsDelivery(to url: URL?, resolveFile: (String) -> URL?) -> Bool {
+        guard valid else { return false }
+        guard let target else { return url == nil }
+        guard let url else { return false }
+        if kind == .browser { return MacOSReviewedViewSession.ArtworkAccess.webLink(target) == url }
+        return url.isFileURL && resolveFile(target) == url
+    }
+
     var valid: Bool {
         if let application {
             guard kind == .open, !application.isEmpty, application.utf8.count <= 256,
