@@ -72,13 +72,16 @@ enum MacOSReviewedRaycastListAdapter {
     function artwork(value) {
       if (!value) return undefined;
       if (typeof value === "string") return { source: value };
-      const { source, fallback, mask } = value;
+      const { source, fallback, mask, tintColor } = value;
       const uri = typeof source === "string" ? source : source?.light ?? source?.dark;
-      if (typeof uri !== "string") return typeof fallback === "string" ? { source: fallback, mask } : undefined;
+      const primary = typeof uri === "string" ? uri : fallback;
+      if (typeof primary !== "string") return undefined;
       return {
-        source: uri,
+        source: primary,
         darkSource: typeof source?.dark === "string" ? source.dark : undefined,
-        fallback: typeof fallback === "string" ? fallback : undefined,
+        tintColor: typeof tintColor === "string" ? tintColor : tintColor?.light,
+        darkTintColor: tintColor?.dark,
+        fallback: typeof fallback === "string" && fallback !== primary ? fallback : undefined,
         mask,
       };
     }

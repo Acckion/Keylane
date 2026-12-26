@@ -23,7 +23,8 @@ private struct TileContent: NSViewRepresentable {
 @main
 @MainActor
 struct ExtensionGridCheck {
-    private static func snapshot() throws -> ExtensionGridLayout.Snapshot {
+    private static func snapshot(rootRatio: String = "Grid.AspectRatio.SixteenToNine",
+                                 groupRatio: String = "Grid.AspectRatio.ThreeToTwo") throws -> ExtensionGridLayout.Snapshot {
         guard let context = JSContext() else { throw CocoaError(.coderReadCorrupt) }
         let result = context.evaluateScript("""
         (() => {
@@ -36,14 +37,15 @@ struct ExtensionGridCheck {
           const menu = Grid.Dropdown({ children: [
             Grid.Dropdown.Item({ value: "all", title: "All" }),
             Grid.Dropdown.Section({ title: "Palette", children: [
-              Grid.Dropdown.Item({ value: "fire", title: "Orange", keywords: ["amber", "橙色"], icon: "star-16" }),
+              Grid.Dropdown.Item({ value: "fire", title: "Orange", keywords: ["amber", "橙色"],
+                icon: { source: "circle-filled-16", tintColor: { light: "#f00", dark: "#0000ff" } } }),
               Grid.Dropdown.Item({ value: "sea", title: "Blue" })
             ] })
           ] });
-          const grid = Grid({ columns: 3, aspectRatio: Grid.AspectRatio.SixteenToNine, inset: Grid.Inset.Zero,
+          const grid = Grid({ columns: 3, aspectRatio: \(rootRatio), inset: Grid.Inset.Zero,
             searchBarAccessory: menu, children: [item("a"), item("b"), item("c"),
               Grid.Section({ title: "Empty", children: [] }),
-              Grid.Section({ title: "Featured", subtitle: "Two", columns: 2, aspectRatio: Grid.AspectRatio.ThreeToTwo,
+              Grid.Section({ title: "Featured", subtitle: "Two", columns: 2, aspectRatio: \(groupRatio),
                 inset: Grid.Inset.Small, fit: Grid.Fit.Fill, children: [item("d"), item("e")] }),
               Grid.Section({ title: "Last", children: item("f") })] });
           return JSON.stringify({ pageID: 1, markdown: "", actions: [], list: listProjection(grid, 1, 0).list });
@@ -82,12 +84,52 @@ struct ExtensionGridCheck {
         return rects
     }
 
+    private static func checkRatios() throws {
+        let cases: [(String, CGFloat)] = [
+            ("Grid.AspectRatio.One", 1), ("Grid.AspectRatio.ThreeToTwo", 3 / 2),
+            ("Grid.AspectRatio.TwoToThree", 2 / 3), ("Grid.AspectRatio.FourToThree", 4 / 3),
+            ("Grid.AspectRatio.ThreeToFour", 3 / 4), ("Grid.AspectRatio.SixteenToNine", 16 / 9),
+            ("Grid.AspectRatio.NineToSixteen", 9 / 16), ("1.25", 1.25), ("0.25", 0.25), ("4", 4)
+        ]
+        for (index, root) in cases.enumerated() {
+            // Deliberately use a different value in the middle group to catch lost overrides.
+            let group = cases[(index + 1) % cases.count]
+            let list = try snapshot(rootRatio: root.0, groupRatio: group.0)
+            guard let grid = list.grid else { throw CocoaError(.coderReadCorrupt) }
+            let layout = ExtensionGridLayout(grid, sections: list.matchingSections(""))
+            let frames = measure(layout, width: 228, scheme: .light, selected: "a")
+            guard let first = frames["a"], let middle = frames["d"], let last = frames["f"] else {
+                fatalError("Missing content with \(root.0) and \(group.0)")
+            }
+            // At 228 pt the outer tiles are 64 pt and 100 pt wide respectively.
+            precondition(abs(first.height - 64 / root.1) <= 1 && first.size == last.size, root.0)
+            precondition(abs(middle.height + 8 - 100 / group.1) <= 1, group.0)
+        }
+        print("PASS ratios — 7 enum cases and 3 legacy numbers at root, override and inherited positions")
+    }
+
+    private static func checkTint(_ icon: MacOSReviewedViewSession.Artwork) {
+        let view = ExtensionPageIcon(artwork: icon, access: nil, cache: ExtensionPageImageCache(), size: 48)
+        for scheme in [ColorScheme.light, .dark] {
+            let renderer = ImageRenderer(content: view.background(Color.black).environment(\.colorScheme, scheme))
+            guard let image = renderer.cgImage,
+                  let center = NSBitmapImageRep(cgImage: image).colorAt(x: image.width / 2, y: image.height / 2)?
+                    .usingColorSpace(.sRGB) else { fatalError("Missing icon pixels") }
+            let redMinusBlue = center.redComponent - center.blueComponent
+            precondition(scheme == .light ? redMinusBlue > 0.8 : redMinusBlue < -0.8,
+                         "Unexpected icon color for \(scheme): \(center)")
+        }
+        print("PASS icon — light and dark pixels")
+    }
+
     static func main() throws {
+        try checkRatios()
         let list = try snapshot()
         guard let grid = list.grid, let dropdown = list.dropdown else { throw CocoaError(.coderReadCorrupt) }
         let options = dropdown.filterOptions { icon in
-            precondition(icon.source == "star-16")
-            return AnyView(Image(systemName: "star"))
+            precondition(icon.source == "circle-filled-16")
+            checkTint(icon)
+            return AnyView(ExtensionPageIcon(artwork: icon, access: nil, cache: ExtensionPageImageCache(), size: 18))
         }
         precondition(options.map(\.id) == ["all", "fire", "sea"])
         precondition(options[0].customIcon == nil && options[1].customIcon != nil)

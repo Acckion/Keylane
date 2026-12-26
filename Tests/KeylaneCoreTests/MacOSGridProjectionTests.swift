@@ -78,6 +78,34 @@ final class MacOSGridProjectionTests: XCTestCase {
         XCTAssertEqual(row.gridCaption, "")
     }
 
+    func testThemedArtworkOnTilesAndEmptyView() throws {
+        let list = try project("""
+        const icon = { source: { light: "sun.png", dark: "moon.png" },
+          tintColor: { light: "#123", dark: "#abcd" }, fallback: "star-16", mask: "circle" };
+        return JSON.stringify(frame(Grid({ children: [
+          Grid.Item({ id: "themed", content: { value: icon, tooltip: "Sky" } }),
+          Grid.Item({ id: "solid", content: { source: "star-16", tintColor: "blue" } }),
+          Grid.EmptyView({ title: "Empty", icon: { fallback: "star-16", tintColor: "#fa12" } })
+        ] })));
+        """)
+        XCTAssertTrue(list.valid)
+        let icon = try XCTUnwrap(list.rows.first?.icon)
+        XCTAssertEqual(icon.source, "sun.png")
+        XCTAssertEqual(icon.darkSource, "moon.png")
+        XCTAssertEqual(icon.tintColor, "#123")
+        XCTAssertEqual(icon.darkTintColor, "#abcd")
+        XCTAssertEqual(icon.mask, "circle")
+        XCTAssertEqual(icon.fallback, "star-16")
+        XCTAssertEqual(list.rows.first?.gridTooltip, "Sky")
+        XCTAssertEqual(list.rows.last?.icon?.tintColor, "blue")
+        XCTAssertEqual(list.empty?.icon?.source, "star-16")
+        XCTAssertEqual(list.empty?.icon?.tintColor, "#fa12")
+        for field in ["tintColor", "darkTintColor"] {
+            let data = try JSONSerialization.data(withJSONObject: ["source": "star-16", field: String(repeating: "x", count: 33)])
+            XCTAssertFalse(try JSONDecoder().decode(MacOSReviewedViewSession.Artwork.self, from: data).valid)
+        }
+    }
+
     func testCaptionFallbackAndMetadataBounds() throws {
         let legacy = try JSONDecoder().decode(Snapshot.Row.self, from: Data(#"{"id":"a","title":"Legacy"}"#.utf8))
         XCTAssertTrue(legacy.valid)

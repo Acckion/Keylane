@@ -5,11 +5,14 @@ extension MacOSReviewedViewSession {
     package struct Artwork: Decodable, Equatable, Hashable, Sendable {
         package let source: String
         package let darkSource: String?
+        package let tintColor: String?
+        package let darkTintColor: String?
         package let fallback: String?
         package let mask: String?
         var valid: Bool {
             !source.isEmpty && source.utf8.count <= 2048 && (fallback?.utf8.count ?? 0) <= 256
                 && bounded(darkSource, 2048, required: darkSource != nil)
+                && bounded(tintColor, 32) && bounded(darkTintColor, 32)
                 && (mask == nil || mask == "circle" || mask == "roundedRectangle")
         }
     }
