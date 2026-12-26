@@ -69,6 +69,10 @@ extension MacOSReviewedViewSession {
             }
             package let id: String
             package let glyph: String?
+            package let gridTitle: String?
+            package let gridTooltip: String?
+            package let darkColor: String?
+            package var gridCaption: String { gridTitle ?? title }
             package let color: String?
             package let title: String
             package let subtitle: String?
@@ -77,6 +81,7 @@ extension MacOSReviewedViewSession {
             package let accessories: [Accessory]?
             var valid: Bool {
                 bounded(id, 96, required: true) && bounded(title, 512, required: true)
+                    && bounded(gridTitle, 512) && bounded(gridTooltip, 256) && bounded(darkColor, 32)
                     && bounded(subtitle, 512) && bounded(glyph, 128) && bounded(color, 32) && icon?.valid != false
                     && (keywords.map { $0.count <= 12 && $0.allSatisfy { bounded($0, 128) } } ?? true)
                     && (accessories.map { $0.count <= 4 && $0.allSatisfy(\.valid) } ?? true)
@@ -232,13 +237,15 @@ extension MacOSReviewedViewSession {
 
 extension MacOSReviewedViewSession.ListSnapshot {
     package func matchingSections(_ query: String) -> [Section] {
-        guard filtering else { return sections }
+        let visible = grid == nil ? sections : sections.filter { !$0.rows.isEmpty }
+        guard filtering else { return visible }
         let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
         let tokens = query.folding(options: options, locale: nil).split(whereSeparator: \.isWhitespace)
-        guard !tokens.isEmpty else { return sections }
-        return sections.compactMap { section in
+        guard !tokens.isEmpty else { return visible }
+        return visible.compactMap { section in
             let rows = section.rows.filter { row in
-                let searchable = ([row.title] + (row.keywords ?? [])).map { $0.folding(options: options, locale: nil) }
+                let labels = grid == nil ? [row.title] : [row.gridCaption, row.subtitle ?? ""]
+                let searchable = (labels + (row.keywords ?? [])).map { $0.folding(options: options, locale: nil) }
                 return tokens.allSatisfy { token in
                     searchable.contains { text in
                         if text.contains(token) { return true }
