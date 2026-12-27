@@ -447,27 +447,13 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         flushList()
     }
 
-    private let gridInsets: [String: CGFloat] = ["zero": 0, "sm": 4, "md": 8, "lg": 16]
-
-    private func gridSections(_ list: ListState) -> [ResultGridSection<List.Row>] {
-        list.sections.enumerated().map { index, section in
-            .init(id: String(index), title: section.title ?? "", items: section.rows, columns: section.grid?.columns,
-                  inset: section.grid.flatMap { gridInsets[$0.inset] }, aspectRatio: section.grid.map { CGFloat($0.aspectRatio) })
-        }
-    }
-
-    private func gridSelection(_ list: ListState, sections: [ResultGridSection<List.Row>]) -> ResultGridSelection<String>? {
-        guard let row = list.selected, let section = sections.first(where: { $0.items.contains { $0.id == row } }) else { return nil }
-        return .init(sectionID: section.id, itemID: row)
-    }
-
     private func move(_ delta: Int, vertical: Bool = true) {
         guard frame?.detail.confirmation == nil, let list,
               let id = list.selected, let i = list.rowIDs.firstIndex(of: id) else { return }
         if let grid = frame?.detail.list?.grid {
-            let sections = gridSections(list)
-            if let selection = gridSelection(list, sections: sections) {
-                let target = selection.moving(delta, vertical: vertical, columns: grid.columns, in: sections)
+            let layout = ExtensionGridLayout(grid, sections: list.sections)
+            if let selection = layout.selection(id) {
+                let target = selection.moving(delta, vertical: vertical, columns: grid.columns, in: layout.sections)
                 if target != selection { select(target.itemID) }
                 else if delta > 0, i == list.rowIDs.count - 1 { loadMore(endingAt: id) }
             }
@@ -522,13 +508,9 @@ final class MacOSLauncherExtensionPage: ObservableObject {
 
     @ViewBuilder private func dropdown(open: Binding<Bool>) -> some View {
         if let dropdown = frame?.detail.list?.dropdown {
-            let options = dropdown.sections.flatMap { section in
-                section.options.map { option in
-                    ResultFilterOption(id: option.value, title: option.title,
-                        symbol: ExtensionPageIcon.symbol(option.icon?.source) ?? "line.3.horizontal.decrease",
-                        keywords: section.title.map { [$0] } ?? [],
-                        sectionTitle: section.title)
-                }
+            let options = dropdown.filterOptions { icon in
+                AnyView(ExtensionPageIcon(artwork: icon, access: artwork, cache: images,
+                                          fallback: "line.3.horizontal.decrease", size: 18))
             }
             ResultTypeFilter(selection: Binding(get: { self.list?.currentDropdown ?? "" }, set: { value in
                 guard var next = self.list, value != next.currentDropdown else { return }
@@ -864,6 +846,7 @@ final class MacOSLauncherExtensionPage: ObservableObject {
     }
 
     private struct Content: View {
+        @Environment(\.colorScheme) private var colorScheme
         @ObservedObject var state: MacOSLauncherExtensionPage
         @ObservedObject var approval: AIToolApprovalBroker
 
@@ -957,21 +940,14 @@ final class MacOSLauncherExtensionPage: ObservableObject {
         }
 
         private func gridContent(_ grid: List.Grid, snapshot: List, list: ListState) -> some View {
-            let sections = state.gridSections(list)
-            let fits = Dictionary(uniqueKeysWithValues: list.sections.flatMap { section in
-                section.rows.map { ($0.id, section.grid?.fit ?? grid.fit) }
-            })
-            return ResultGrid(sections: sections,
-                selection: Binding(get: { state.gridSelection(list, sections: sections) },
-                                   set: { if let id = $0?.itemID { state.select(id) } }),
-                columnCount: grid.columns, showsCounts: false, contentInset: state.gridInsets[grid.inset] ?? 8,
-                tileAspectRatio: grid.aspectRatio, reachedEnd: { state.loadMore(endingAt: $0.id) },
-                caption: { $0.title }, itemTitle: { $0.subtitle ?? $0.title }) { row in
+            ExtensionGridLayout(grid, sections: list.sections)
+                .content(selected: list.selected, select: state.select, reachedEnd: state.loadMore(endingAt:)) { row, fills in
                     if let glyph = row.glyph { Text(glyph).font(.system(size: 36)) }
-                    else if let color = ExtensionPageIcon.color(row.color) { Rectangle().fill(color) }
-                    else {
+                    else if let color = ExtensionPageIcon.color(colorScheme == .dark ? row.darkColor ?? row.color : row.color) {
+                        Rectangle().fill(color)
+                    } else {
                         ExtensionPageIcon(artwork: row.icon, access: state.artwork, cache: state.images, size: .infinity,
-                                          fill: fits[row.id] == "fill")
+                                          fill: fills)
                     }
                 } emptyState: {
                     if state.frame?.detail.isLoading == true { ProgressView().controlSize(.small).padding(30) }
