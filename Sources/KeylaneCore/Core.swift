@@ -30,7 +30,7 @@ public enum SearchRanker {
     public struct Query {
         fileprivate let plain: String
         fileprivate let simplified: String
-        fileprivate let compact: String
+        let compact: String
 
         public init(_ text: String) {
             plain = SearchRanker.normalize(text)

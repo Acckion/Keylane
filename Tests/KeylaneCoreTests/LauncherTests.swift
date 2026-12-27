@@ -278,6 +278,37 @@ final class LauncherTests: XCTestCase {
         XCTAssertNotNil(ranking("", .high).match(id: "default", title: "Utility"))
     }
 
+    func testLauncherSingleTypingError() throws {
+        for sensitivity in [LauncherSearchRanking.Sensitivity.low, .medium] {
+            for (typed, title) in [("safrai", "Safari"), ("safzri", "Safari"), ("safri", "Safari"),
+                                   ("saffari", "Safari"), ("safair", "Safari"), ("asfari", "Safari"),
+                                   ("calucl", "Calculator"), ("clipbaord", "Search Clipboard History"),
+                                   ("jiantiebna", "剪贴板历史"), ("ＦＩＮＤＲＥ", "Finder"),
+                                   ("visual stduio", "Visual Studio Code"), ("vcs", "VSC")] {
+                let rank = LauncherSearchRanking(query: typed, aliases: [:], favorites: [], usage: [:], sensitivity: sensitivity)
+                XCTAssertNotNil(rank.match(id: "app", title: title), typed)
+            }
+        }
+    }
+
+    func testLauncherTypoPriorityAndLimits() throws {
+        func ranking(_ text: String, _ sensitivity: LauncherSearchRanking.Sensitivity = .medium) -> LauncherSearchRanking {
+            .init(query: text, aliases: ["alias": "finder"], favorites: ["typo"], usage: ["typo": 999], sensitivity: sensitivity)
+        }
+        let rank = ranking("findre")
+        let typo = try XCTUnwrap(rank.match(id: "typo", title: "Finder"))
+        XCTAssertTrue(try XCTUnwrap(rank.match(id: "exact", title: "Findre")).precedes(typo))
+        XCTAssertTrue(try XCTUnwrap(rank.match(id: "prefix", title: "Findre Pro")).precedes(typo))
+        XCTAssertTrue(try XCTUnwrap(rank.match(id: "keyword", title: "Utility", names: ["findre"])).precedes(typo))
+        XCTAssertNotNil(rank.match(id: "alias", title: "Utility"))
+        XCTAssertNotNil(rank.match(id: "keyword", title: "Utility", names: ["finder"]))
+        XCTAssertNil(ranking("findre", .high).match(id: "app", title: "Finder"))
+        for (text, title) in [("fi", "If"), ("fin", "Fun"), ("fxndzr", "Finder"),
+                              ("f1nder", "Finder"), ("f?nder", "Finder"), ("fndre", "Finder")] {
+            XCTAssertNil(ranking(text).match(id: "other", title: title), text)
+        }
+    }
+
     func testInvisibleOnlyQueryDoesNotPromoteSystemSettings() {
         let rank = LauncherSearchRanking(query: "\u{200B}", aliases: [:], favorites: [], usage: [:])
         XCTAssertNil(rank.match(id: "settings", title: "系统设置", kind: .systemSetting))
