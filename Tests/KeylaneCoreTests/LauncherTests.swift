@@ -309,6 +309,48 @@ final class LauncherTests: XCTestCase {
         }
     }
 
+    func testCorrectedTitleOutranksWeakSubsequenceButNotLiteralHits() throws {
+        let rank = LauncherSearchRanking(query: "findr", aliases: ["alias": "findr"], favorites: ["weak"], usage: ["weak": 999])
+        let finder = try XCTUnwrap(rank.match(id: "finder", title: "Finder"))
+        let weak = try XCTUnwrap(rank.match(id: "weak", title: "Friendly Streaming"))
+        XCTAssertTrue(finder.precedes(weak))
+        for candidate in [rank.match(id: "exact", title: "Findr"), rank.match(id: "prefix", title: "Findr Pro"),
+                          rank.match(id: "keyword", title: "Utility", names: ["findr"]),
+                          rank.match(id: "both", title: "Friendly Streaming", names: ["findr"]),
+                          rank.match(id: "alias", title: "Other")] {
+            XCTAssertTrue(try XCTUnwrap(candidate).precedes(finder))
+        }
+    }
+
+    func testCorrectionStartsAtInteriorWordOnly() {
+        for text in ["remote desktpo", "remotedesktpo", "remote desktoop", "remote desktp"] {
+            let rank = LauncherSearchRanking(query: text, aliases: [:], favorites: [], usage: [:], sensitivity: .medium)
+            XCTAssertNotNil(rank.match(id: "rd", title: "Microsoft Remote Desktop"), text)
+            XCTAssertNotNil(rank.match(id: "rd", title: "Remote Desktop"), text)
+            XCTAssertNil(rank.match(id: "mid", title: "Microsoft Xremote Desktop"), text)
+        }
+        let two = LauncherSearchRanking(query: "remtoe desktpo", aliases: [:], favorites: [], usage: [:], sensitivity: .medium)
+        XCTAssertNil(two.match(id: "rd", title: "Microsoft Remote Desktop"))
+    }
+
+    func testSyntheticTypoRankingWorkload() {
+        let names = (0..<1000).map { "Example Suite \($0) Remote Desktop" }
+        let prepared = Dictionary(uniqueKeysWithValues: names.map { ($0, SearchRanker.prepareName($0)) })
+        var times = [Double]()
+        var hits = 0
+        for query in ["remote desktpo", "findr", "remtoe desktop", "unrelated", "remote desktop"] {
+            let rank = LauncherSearchRanking(query: query, aliases: [:], favorites: [], usage: [:], sensitivity: .medium)
+            let start = ProcessInfo.processInfo.systemUptime
+            let count = names.reduce(0) { sum, name in
+                sum + (rank.match(id: name, title: name, prepareName: { prepared[$0]! }) == nil ? 0 : 1)
+            }
+            times.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
+            hits += count
+        }
+        print("SYNTHETIC_RANKING 1000 names ms=\(times) hits=\(hits)")
+        XCTAssertEqual(hits, 3000)
+    }
+
     func testInvisibleOnlyQueryDoesNotPromoteSystemSettings() {
         let rank = LauncherSearchRanking(query: "\u{200B}", aliases: [:], favorites: [], usage: [:])
         XCTAssertNil(rank.match(id: "settings", title: "系统设置", kind: .systemSetting))
@@ -331,7 +373,8 @@ final class LauncherTests: XCTestCase {
         tap.cancel(); XCTAssertFalse(tap.update(pressed:true,time:2)); XCTAssertFalse(tap.update(pressed:false,time:2.8))
     }
     func testRealCatalogSearchBaseline() throws {
-        let apps = ApplicationCatalog.scan(roots: ApplicationCatalog.defaultRoots, excluded: [], languages: ["zh-Hans-CN"])
+        let roots = ProcessInfo.processInfo.environment["KEYLANE_TEST_CATALOG_ROOT"].map { [$0] } ?? ApplicationCatalog.defaultRoots
+        let apps = ApplicationCatalog.scan(roots: roots, excluded: [], languages: ["zh-Hans-CN"])
         guard !apps.isEmpty else { throw XCTSkip("No installed applications available") }
         var samples: [Double] = []
         for query in ["系统", "System Settings", "xtsz", "Terminal", "vsc", "Safari", "计算器", "Calculator", "设置", "mail", "notes", "finder"] {

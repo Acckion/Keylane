@@ -13,12 +13,21 @@ public enum SearchRanker {
         let plain: String
         let simplified: String
         let latin: String
+        // UTF-8 offsets immediately following spaces removed from the transliteration.
+        let latinWordStarts: [Int]
         let initials: String
         init(_ title: String) {
             plain = SearchRanker.normalize(title)
             simplified = plain.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? plain
             let words = SearchRanker.normalize(title.applyingTransform(.toLatin, reverse: false) ?? title)
             latin = words.replacingOccurrences(of: " ", with: "")
+            var starts: [Int] = []
+            if latin != words {
+                for (index, byte) in words.utf8.enumerated() where byte == 32 {
+                    starts.append(index - starts.count)
+                }
+            }
+            latinWordStarts = starts
             initials = words.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).compactMap(\.first).map(String.init).joined()
         }
     }

@@ -99,10 +99,12 @@ public struct LauncherSearchRanking {
             } else if matchesAlias && alias.range(of: trimmedQuery, options: aliasOptions.union(.anchored)) != nil {
                 score = 1400
                 priority = 2
-            } else if titleScore >= minimum && titleScore > 0 {
+            } else if titleScore >= minimum && titleScore > 0 && (typo == nil || titleScore >= 600) {
                 score = titleScore
                 priority = 1
             } else {
+                // Compare weak subsequences, corrections and literal keywords by score.
+                // A weak title must neither outrank a correction nor mask a stronger keyword.
                 score = best
                 priority = 0
             }
@@ -139,19 +141,24 @@ private struct LauncherTypoQuery {
     private static func isLetter(_ byte: UInt8) -> Bool { (97...122).contains(byte) }
 
     func matches(_ name: SearchRanker.Name) -> Bool {
-        matches(name.plain) || (name.latin != name.plain && matches(name.latin))
+        matches(name.plain) || (name.latin != name.plain && matches(name.latin, wordStarts: name.latinWordStarts))
     }
 
-    private func matches(_ text: String) -> Bool {
-        text.utf8.withContiguousStorageIfAvailable { matches($0) }
-            ?? Array(text.utf8).withUnsafeBufferPointer { matches($0) }
+    private func matches(_ text: String, wordStarts: [Int] = []) -> Bool {
+        text.utf8.withContiguousStorageIfAvailable { matches($0, wordStarts: wordStarts) }
+            ?? Array(text.utf8).withUnsafeBufferPointer { matches($0, wordStarts: wordStarts) }
     }
 
-    private func matches(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
+    private func matches(_ bytes: UnsafeBufferPointer<UInt8>, wordStarts: [Int]) -> Bool {
         let count = letters.count
         guard bytes.count >= count - 1 else { return false }
+        var boundaries = wordStarts.makeIterator()
+        var nextBoundary = boundaries.next()
         for start in 0...(bytes.count - count + 1) {
-            guard Self.isLetter(bytes[start]), start == 0 || !Self.isLetter(bytes[start - 1]) else { continue }
+            let followsSpace = start == nextBoundary
+            if followsSpace { nextBoundary = boundaries.next() }
+            guard Self.isLetter(bytes[start]),
+                  start == 0 || followsSpace || !Self.isLetter(bytes[start - 1]) else { continue }
             let available = bytes.count - start
             var i = 0
             while i < count && i < available && letters[i] == bytes[start + i] { i += 1 }
