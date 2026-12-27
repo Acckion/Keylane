@@ -290,6 +290,12 @@ let rootMatch = LauncherCommandSearch.Input(query: "Demo", page: .root, aliases:
                                             fallbackOrder: fallbackOrder)
 let matched = scopedSearch.results(for: rootMatch, registry: scopedRegistry)
 precondition(matched.map(\.id) == ["script:demo"] && matched.allSatisfy { !$0.isFallback })
+for typed in ["Dmeo", "Deno"] {
+    let input = LauncherCommandSearch.Input(query: typed, page: .root, aliases: [:], favorites: [], usage: [:],
+                                            sensitivity: .medium, fallbackOrder: fallbackOrder)
+    let corrected = scopedSearch.results(for: input, registry: scopedRegistry)
+    precondition(corrected.map(\.id) == ["script:demo"] && corrected.allSatisfy { !$0.isFallback })
+}
 let scriptsNoMatch = LauncherCommandSearch.Input(query: noMatch, page: .root, aliases: [:], favorites: [], usage: [:],
                                                 namespace: .prefix("script:"), fallbackOrder: fallbackOrder)
 precondition(scopedSearch.results(for: scriptsNoMatch, registry: scopedRegistry).isEmpty)
