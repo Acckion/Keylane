@@ -53,7 +53,7 @@
 | FILE-02 | 文件打开方式、分享、复制、定位等动作 | 部分实现 | 真实分享服务、取消、权限与焦点验收 | [细项](TODO.md) |
 | FILE-02-a | 文件列表拖出复制（文件搜索、剪贴板、下载） | 已实现，待合并 | 原生手势和临时文件隔离验证；安装版拖到 Finder 待验收 | [实现与验证](LIST-FILE-DRAG.md) |
 | CLIP-01 | 剪贴板历史、持久化、搜索及 OCR | 部分实现 | OCR 候选查询优化、剪贴板快捷键主键校验待合并；真实跨应用粘贴、采集边界和隐私设置回归 | [实现](../Sources/Keylane/ClipboardActions.swift)、[细项](TODO.md)、[Raycast](https://manual.raycast.com/clipboard-history) |
-| SHOT-01 | 截图/录屏管理、OCR、搜索与文件动作 | 部分实现 | 局部事件入架修复待合并；截图列表单项更新性能优化待合并；跨应用分享、粘贴、云盘和权限验收 | [截图](SCREENSHOTS.md)、[Raycast](https://manual.raycast.com/screenshots) |
+| SHOT-01 | 截图/录屏管理、OCR、搜索与文件动作 | 部分实现 | 局部事件入架、云盘旧截图去重修复待合并；截图列表单项更新性能优化待合并；跨应用分享、粘贴、云盘和权限验收 | [截图](SCREENSHOTS.md)、[Raycast](https://manual.raycast.com/screenshots) |
 | SHOT-02 | 截图捕获入口 | 已实现 | 核对不同捕获方式、快捷键及输出选择 | [截图](SCREENSHOTS.md) |
 | SHOT-03 | 截图标注与图片编辑 | 待核对 | 原长期计划保留，先确认编辑器现状和工具清单 | [原计划](archive/FEATURES.csv) |
 | SHOT-04 | 屏幕区域长截图 | 待合并 | 手动滚动自动识别与自动滚动已接入；#281 修复前台目标、控制条及导出恢复；固定栏须避开，安装版权限与跨应用验收待完成 | [滚动截图](SCROLLING-SCREENSHOTS.md) |
@@ -175,7 +175,7 @@
 | TEAM-01 | 组织共享、角色与私有扩展 | 待确认范围 | 此前暂不纳入当前批次，长期目标中保留，开发前确认 | [历史决定](TODO.md)、[Raycast Teams](https://manual.raycast.com/teams) |
 | TEAM-02 | 企业 SSO、SCIM、MDM 和管理控制 | 待确认范围 | 调查所需服务、身份及设备管理基础设施，再确定批次 | [Raycast 企业功能目录](https://manual.raycast.com/) |
 | SERVICE-01 | 账号、计费与 AI Credits | 待确认范围 | Keylane 当前以用户自己的模型连接为主，商业服务方案另定 | [提供方](AI-PROVIDERS.md)、[Raycast AI Credits](https://manual.raycast.com/ai/ai-credits) |
-| EXTRA-01 | 暂存架、内容投放与桌面管理 | 部分实现 | 网格管理、显式关闭空架后保留、搜索中横向选卡待合并；真实 Finder 拖放待验收 | [暂存架](DROP-SHELF.md)、[PR #211](https://github.com/Acckion/Keylane/pull/211) |
+| EXTRA-01 | 暂存架、内容投放与桌面管理 | 部分实现 | 网格管理、显式关闭空架后保留、搜索中横向选卡、云盘旧截图去重待合并；真实 Finder 拖放待验收 | [暂存架](DROP-SHELF.md)、[PR #211](https://github.com/Acckion/Keylane/pull/211) |
 | EXTRA-02 | 下载扩展及截图/下载自动入架 | 部分实现；独立分组、窗口避让和监听延迟优化已合入 | 真实下载完成识别、首次授权及自动投放安装版验收 | [下载联动](DOWNLOADS-SHELF.md) |
 
 ## 下一步执行
@@ -805,5 +805,7 @@
 2026-12-19，CLIP-01（`fix/clipboard-shortcut-trigger`，待合并）。辅助功能可用且监听启动成功时，剪贴板历史组合键仅在主键首次按下时触发，注册时无辅助功能权限或监听创建失败则普通组合键沿用系统热键。监听模式在安全输入期间暂停，检测到保护状态后丢弃排队的按下动作，退出后需重新按主键。隔离合成事件验证 ⌘⇧V 触发一次，仅按修饰键、其他字母、V 先按后补修饰键及自动重复均不额外触发。安全输入切换和注册回退仅做模拟，安装版实体键盘、真实安全输入及系统热键回退待验收。
 
 2026-12-26 · EXT-03 · [#312](https://github.com/Acckion/Keylane/pull/312) 已合入 `dev`。[#306](https://github.com/Acckion/Keylane/pull/306) 的 `7215d0f4` 在宿主侧兼容旧包，待合并。网格与列表 15 项回归通过，另用合成数据复核旧包直接传入比例的情况。七种字符串和三种数字在默认网格、分组覆盖与继承时的离屏尺寸均与新版一致。未运行第三方扩展或安装版。
+
+2026-12-26，SHOT-01 / EXTRA-01（`fix/shelf-old-screenshots`，待合并）。合成目录复现占位文件恢复和单个文件短暂消失后重复入架。截图观察期间保留云盘历史路径，完整扫描、局部事件与稳定性复查共用去重规则。隔离验证见 [下载与暂存架联动](DOWNLOADS-SHELF.md)。真实 iCloud 同步与安装版待验收。
 
 2026-12-27，BASE-01 / APP-01（`fix/launcher-typo-tolerance`，待合并）。主搜索低、中灵敏度下，应用和命令的名称、关键词、别名及拼音在单词开头允许一次相邻字母互换、错字母、多字母或漏字母。忽略空格后限 4 至 64 个拉丁字母，3 个字母仅允许完整单词相邻互换。准确命中优先，高灵敏度、文件索引、系统设置页结果和显式动作沿用原策略。34 项定向测试及 38 项 Launcher 集成检查通过，覆盖输入 Dmeo 或 Deno 时返回 Demo 命令而不进入备用列表。独立调用主搜索排序器扫描本机 159 个应用，6 组输入均将目标排到应用结果首位。未启动目标应用，安装版完整结果列表和交互待验收。

@@ -104,6 +104,10 @@ final class ScreenshotLibrary: ObservableObject {
     @Published private(set) var shelfError = ""
     var addToShelf: (([URL]) -> Bool)?
     private var incomingTracker = IncomingFileTracker()
+    // Unlike a local deletion, disappearance from a provider may just be eviction.
+    // Keep this session's cloud baseline independent of the currently readable files.
+    private var knownCloudCaptures = Set<String>()
+    private var monitoringSince = Date()
     private var incomingTimer: Task<Void, Never>?
     @Published var disabledCommands: Set<String> { didSet { defaults.set(Array(disabledCommands), forKey: "disabledScreenshotCommands") } }
     @Published var columns: Int { didSet { defaults.set(columns, forKey: "screenshotColumns") } }
@@ -399,8 +403,14 @@ final class ScreenshotLibrary: ObservableObject {
         defaults.set(try? JSONEncoder().encode(updated), forKey: "pinnedScreenshotIdentities")
     }
 
-    private func configureShelfMonitoring() {
+    private func resetCaptureHistory() {
         incomingTracker.reset()
+        knownCloudCaptures.removeAll()
+        monitoringSince = Date()
+    }
+
+    private func configureShelfMonitoring() {
+        resetCaptureHistory()
         incomingTimer?.cancel(); incomingTimer = nil
         shelfError = ""
         if enabled && (autoShelf || pageActive) { refresh() }
@@ -411,10 +421,30 @@ final class ScreenshotLibrary: ObservableObject {
         UTType(filenameExtension: file.url.pathExtension)?.conforms(to: .image) == true ? 0.35 : 2
     }
 
-    private func receiveNewCaptures(_ candidates: [IncomingFile], complete: Bool, pendingOnly: Bool = false) {
-        guard autoShelf, enabled, complete else { return }
-        let ready = pendingOnly ? incomingTracker.recheckPending(candidates, settleFor: Self.settleTime)
-            : incomingTracker.update(candidates, settleFor: Self.settleTime)
+    private func receiveNewCaptures(_ candidates: [IncomingFile], items: [ScreenshotMedia],
+                                    changedPaths: Set<String>? = nil, pendingOnly: Bool = false) {
+        guard autoShelf, enabled else { return }
+        let seeding = !incomingTracker.isSeeded
+        // Include placeholders in the initial baseline without attempting a download.
+        // Hidden .icloud stubs can first appear as ordinary files well after startup.
+        for item in items where item.isCloudManaged && (seeding || item.modified < monitoringSince) {
+            knownCloudCaptures.insert(item.catalogPath)
+        }
+        let eligible = knownCloudCaptures.isEmpty ? candidates : candidates.filter { !knownCloudCaptures.contains($0.id) }
+        let ready: [IncomingFile]
+        if let changedPaths {
+            ready = incomingTracker.observeChanges(eligible, paths: changedPaths, settleFor: Self.settleTime)
+        } else if pendingOnly {
+            ready = incomingTracker.recheckPending(eligible, settleFor: Self.settleTime)
+        } else {
+            ready = incomingTracker.update(eligible, settleFor: Self.settleTime)
+        }
+        if !ready.isEmpty {
+            let delivered = Set(ready.map(\.id))
+            for item in items where item.isCloudManaged && delivered.contains(item.catalogPath) {
+                knownCloudCaptures.insert(item.catalogPath)
+            }
+        }
         deliverAndSchedule(ready)
     }
 
@@ -505,8 +535,7 @@ final class ScreenshotLibrary: ObservableObject {
                 self.checkFolders()
                 if case .success(let changed) = outcome, self.unavailableScopePaths.isEmpty {
                     for visibility in changed.visibility { self.applyDirectoryVisibility(visibility) }
-                    let ready = self.incomingTracker.observeChanges(changed.incoming, paths: paths, settleFor: Self.settleTime)
-                    self.deliverAndSchedule(ready)
+                    self.receiveNewCaptures(changed.incoming, items: changed.items, changedPaths: paths)
                     self.applyCatalogChanges(changed.items, paths: paths)
                 } else {
                     self.needsRefresh = true
@@ -595,7 +624,7 @@ final class ScreenshotLibrary: ObservableObject {
                 self.checkFolders()
                 guard self.unavailableScopePaths.isEmpty else { return }
                 if case .success(let snapshot) = result {
-                    self.receiveNewCaptures(snapshot.incoming, complete: true, pendingOnly: true)
+                    self.receiveNewCaptures(snapshot.incoming, items: snapshot.items, pendingOnly: true)
                     self.applyCatalogChanges(snapshot.items, paths: Set(paths))
                 } else { self.needsRefresh = true }
                 self.advanceWatcherWork()
@@ -688,7 +717,9 @@ final class ScreenshotLibrary: ObservableObject {
                 }
                 self.hiddenCatalogDirectories = snapshot.hiddenDirectories
                 self.visitedCatalogDirectories = snapshot.visitedDirectories
-                self.receiveNewCaptures(incoming, complete: scansEveryScope && snapshot.inaccessibleFolders == 0 && self.unavailableScopePaths.isEmpty)
+                if scansEveryScope && snapshot.inaccessibleFolders == 0 && self.unavailableScopePaths.isEmpty {
+                    self.receiveNewCaptures(incoming, items: snapshot.items)
+                }
                 if self.items != snapshot.items || showingProgress {
                     let preferred = self.selectionAfterRename(in: snapshot.items)
                     self.catalogPaths = Set(snapshot.items.map(\.catalogPath))
@@ -721,7 +752,7 @@ final class ScreenshotLibrary: ObservableObject {
         cancelSearch(); cancelImageTextCopies()
         searchingText = false; scanning = false; skippedOCR = 0
         guard !enabled || !autoShelf else { return }
-        incomingTimer?.cancel(); incomingTimer = nil; incomingTracker.reset()
+        incomingTimer?.cancel(); incomingTimer = nil; resetCaptureHistory()
         pendingCapturePaths.removeAll()
         pendingDirectoryPaths.removeAll()
         watcher.stop()

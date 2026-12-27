@@ -11,6 +11,7 @@ public struct ScreenshotMedia: Identifiable, Hashable, Sendable {
     public let size: Int
     public let kind: Kind
     public let needsCloudAccess: Bool
+    public let isCloudManaged: Bool
     public struct Identity: Codable, Hashable, Sendable {
         fileprivate let volume: Data
         fileprivate let file: Data
@@ -22,7 +23,7 @@ public struct ScreenshotMedia: Identifiable, Hashable, Sendable {
 
     public internal(set) var identity: Identity? = nil
     init(url: URL, date: Date, modified: Date, size: Int, kind: Kind, needsCloudAccess: Bool,
-         identity: Identity? = nil, catalogPath: String? = nil) {
+         identity: Identity? = nil, catalogPath: String? = nil, isCloudManaged: Bool = false) {
         self.url = url
         self.catalogPath = catalogPath ?? url.standardizedFileURL.path
         self.date = date
@@ -30,6 +31,7 @@ public struct ScreenshotMedia: Identifiable, Hashable, Sendable {
         self.size = size
         self.kind = kind
         self.needsCloudAccess = needsCloudAccess
+        self.isCloudManaged = isCloudManaged || needsCloudAccess
         self.identity = identity
     }
 
@@ -113,9 +115,12 @@ public enum ScreenshotCatalog {
         if let volume = values.volumeIdentifier as? Data, let file = values.fileResourceIdentifier as? Data {
             identity = .init(volume: volume, file: file)
         } else { identity = nil }
+        // Provider metadata can disappear while a file is being materialized.
+        let cloudManaged = values.isUbiquitousItem == true || values.ubiquitousItemDownloadingStatus != nil
+            || catalogPath.contains("/Library/Mobile Documents/") || catalogPath.contains("/Library/CloudStorage/")
         return .init(url: url, date: values.creationDate ?? modified, modified: modified,
                      size: values.fileSize ?? 0, kind: kind, needsCloudAccess: needsCloudAccess(url, values: values),
-                     identity: identity, catalogPath: catalogPath)
+                     identity: identity, catalogPath: catalogPath, isCloudManaged: cloudManaged)
     }
 
     /// Metadata-only admission on a bounded set of changed paths. It never enumerates
